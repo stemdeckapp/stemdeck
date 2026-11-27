@@ -854,10 +854,31 @@
 .dj-platter-svg { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
 .dj-platter-tick { fill: none; stroke: rgba(255, 255, 255, 0.04); stroke-width: 1; }
 .dj-platter-tick.is-mid { stroke: rgba(255, 255, 255, 0.1); }
-.dj-platter-tick.is-lit { stroke: var(--side); stroke-opacity: 0.75; }
-.dj-platter-spin circle { fill: rgba(232, 236, 240, 0.28); }
+/* The disc that turns (djDecks.js spinDisc): a layer of its own that the
+   frame loop only rotates, so the compositor moves it and nothing is
+   painted per frame. Under the static tick ring, needle and times. */
+.dj-platter-disc { position: absolute; inset: 0; border-radius: 50%; pointer-events: none; will-change: transform; transform: rotate(0deg); }
+.dj-platter-disc-svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+.dj-platter-art { position: absolute; inset: 18.27%; border-radius: 50%; overflow: hidden; }
+.dj-platter-cover { display: block; width: 100%; height: 100%; object-fit: cover; opacity: 0.7; }
+.dj-platter-cover[hidden] { display: none; }
+/* No cover (none, or one that failed to load or is empty): the StemDeck
+   logo, in its own amber on both decks, a fixed size, behind the shade so
+   the times over it keep their contrast. */
+/* Faint, under the shade: the small times over it keep 4.5:1 at its brightest. */
+.dj-platter-logo { display: none; position: absolute; left: 50%; top: 50%; width: 64%; height: 64%; transform: translate(-50%, -50%); opacity: 0.8; }
+.dj-platter-art.is-logo .dj-platter-logo { display: block; }
+/* Over the turning label, under the times: they stay readable on any cover. */
+.dj-platter > .dj-platter-shade { inset: 18.27%; background: radial-gradient(circle, rgba(9, 12, 16, 0.82) 0 55%, rgba(9, 12, 16, 0.5) 100%); }
+.dj-strobe circle { fill: rgba(232, 236, 240, 0.42); }
+.dj-strobe circle.is-hi { fill: var(--side); }
+/* Reduced motion: the disc stays still; a playing deck lights its strobe ring. */
+@media (prefers-reduced-motion: reduce) {
+  .dj-platter-disc { transform: none !important; will-change: auto; }
+  .dj-strobe circle { fill: rgba(232, 236, 240, 0.18); }
+  .dj-platter.is-playing .dj-strobe circle { fill: var(--side); }
+}
 .dj-platter-jumps circle { fill: var(--jump); }
-.dj-platter-needle { stroke: rgba(232, 236, 240, 0.5); stroke-width: 1; }
 .dj-platter-centre {
   position: absolute;
   inset: 18.27%;

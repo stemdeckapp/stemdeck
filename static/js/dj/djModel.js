@@ -239,6 +239,45 @@ export function platterAngle(sec) {
   return (((Number(sec) || 0) / PLATTER_TURN_SEC) * 360) % 360;
 }
 
+// How long the disc takes to come up to speed, and to brake to a stop, in
+// seconds: a steady push and a steady brake, so a stop ends instead of
+// creeping on.
+export const SPIN_START_SEC = 0.22;
+export const SPIN_STOP_SEC = 0.35;
+// A position change bigger than playing explains is a jump (a seek, Cue,
+// a loop pass, a jump point): the disc jumps with it.
+const SPIN_JUMP_SEC = 0.25;
+
+/**
+ * One frame of the disc. The disc turns with the song: a second of song
+ * is 360 / PLATTER_TURN_SEC degrees (33 1/3 rpm at 1x), so a deck at 1.08x
+ * turns 8% faster, and the position is the one the strips are drawn from.
+ * Starting, it comes up to speed (`ease` rises to 1 over SPIN_START_SEC);
+ * stopping, it brakes from the speed it had to a stop in SPIN_STOP_SEC,
+ * slowing evenly, and is then still. A jump moves it
+ * at once, and while stopped a drag on it moves it with the hand.
+ *
+ * @param {{angle:number, ease:number, speed:number, pos:number|null}} s
+ *   the last frame's state (start from {angle: 0, ease: 0, speed: 0, pos: null})
+ * @param {{dt:number, pos:number, playing:boolean, rate:number}} f
+ * @returns the next state; `angle` in degrees, 0 to 360
+ */
+export function spinStep(s, { dt, pos, playing, rate }) {
+  const turn = 360 / PLATTER_TURN_SEC;
+  const step = Math.max(0, Math.min(0.1, Number(dt) || 0));
+  const r = Number(rate) > 0 ? Number(rate) : 1;
+  const moved = s.pos === null ? 0 : pos - s.pos;
+  let { angle, ease, speed } = s;
+  ease = playing ? Math.min(1, ease + step / SPIN_START_SEC) : Math.max(0, ease - step / SPIN_STOP_SEC);
+  if (playing) speed = turn * r;
+  const jumped = moved < -0.02 || moved > r * step + SPIN_JUMP_SEC;
+  if (jumped || (!playing && moved !== 0)) angle += moved * turn;
+  else if (playing) angle += moved * turn * ease;
+  else angle += speed * ease * step;
+  angle = ((angle % 360) + 360) % 360;
+  return { angle, ease, speed, pos };
+}
+
 /**
  * Seconds of real time until a fade of `bars` bars has to start so it ends
  * with the deck's song: what is left of the song at its playing speed, less

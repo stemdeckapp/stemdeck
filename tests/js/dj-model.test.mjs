@@ -11,7 +11,7 @@ import {
   suggestNext, moveItem, barsToSec, layoutSet, envValue, envMove, envAdd, envRemove,
   fmtClock, fmtPct, cueTime, cueSheet, trackList,
   playingBpm, matchPct, beatStatus, goesWith, GOES_RANK, crossfadeGains, eqDb, eqGain,
-  jogSeconds, platterAngle, fadeCountdown, fmtTenths, fmtRecClock,
+  jogSeconds, platterAngle, fadeCountdown, fmtTenths, fmtRecClock, spinStep, SPIN_START_SEC, SPIN_STOP_SEC,
 } from '../../static/js/dj/djModel.js';
 
 let passed = 0;
@@ -181,6 +181,52 @@ check('the platter angle turns with the song', near(platterAngle(0.45), 90) && n
 }
 check('fmtTenths shows minutes, seconds and tenths', fmtTenths(242.6) === '4:02.6' && fmtTenths(59.99) === '0:59.9' && fmtTenths(-3) === '0:00.0');
 check('fmtRecClock counts minutes and seconds', fmtRecClock(0) === '00:00' && fmtRecClock(75.9) === '01:15' && fmtRecClock(3725) === '1:02:05');
+
+// ─── The disc ───
+{
+  const FRAME = 1 / 60;
+  // Play `seconds` of frames at `rate` from song second `pos`; returns the
+  // state and the degrees turned in the last second.
+  const play = (s, { seconds, rate = 1, playing = true, pos = s.pos ?? 0 }) => {
+    let p = pos;
+    const angles = [];
+    const n = Math.round(seconds / FRAME);
+    for (let i = 0; i < n; i++) {
+      if (playing) p += rate * FRAME;
+      s = spinStep(s, { dt: FRAME, pos: p, playing, rate });
+      angles.push(s.angle);
+    }
+    let turned = 0;
+    for (let i = Math.max(1, n - 60); i < n; i++) turned += ((angles[i] - angles[i - 1]) + 360) % 360;
+    return { s, turned };
+  };
+  const rest = { angle: 0, ease: 0, speed: 0, pos: null };
+  const one = play(rest, { seconds: 3, rate: 1 });
+  check('at 1x the disc turns at 33 1/3 rpm (200 degrees a second)', Math.abs(one.turned - 200) < 1, `${one.turned.toFixed(2)} deg/s`);
+  const fast = play(rest, { seconds: 3, rate: 1.08 });
+  check('at 1.08x it turns 8% faster', Math.abs(fast.turned - 216) < 1, `${fast.turned.toFixed(2)} deg/s`);
+  const start = play(rest, { seconds: SPIN_START_SEC, rate: 1 });
+  check('starting, it comes up to speed rather than jumping to it', start.turned / (SPIN_START_SEC * 200) < 0.7);
+  check('and is at full speed once SPIN_START_SEC has passed', near(play(rest, { seconds: SPIN_START_SEC + 0.02 }).s.ease, 1));
+  const half = play(one.s, { seconds: SPIN_STOP_SEC / 2, playing: false });
+  check('stopping, it brakes evenly: half way through, half speed', Math.abs(half.s.ease - 0.5) < 0.05);
+  const stopping = play(one.s, { seconds: SPIN_STOP_SEC + 0.02, playing: false });
+  check('and has stopped once SPIN_STOP_SEC has passed', stopping.s.ease === 0);
+  const stopped = play(stopping.s, { seconds: 1, playing: false });
+  const held = play(stopped.s, { seconds: 1, playing: false });
+  check('paused, it holds still', held.turned === 0 && held.s.angle === stopped.s.angle);
+  // A seek of 0.45 s of song (a quarter turn) while playing.
+  const before = one.s;
+  const jumped = spinStep(before, { dt: FRAME, pos: before.pos + 0.45, playing: true, rate: 1 });
+  check('a seek moves it at once by the song it skipped', near(((jumped.angle - before.angle) + 360) % 360, 90, 1e-6));
+  const back = spinStep(before, { dt: FRAME, pos: before.pos - 1.8, playing: true, rate: 1 });
+  check('a jump back (a loop pass, Cue) moves it back', near(back.angle, before.angle, 1e-6));
+  // Stopped, a drag on the platter moves the song and the disc with the hand.
+  const dragged = spinStep(stopped.s, { dt: FRAME, pos: stopped.s.pos + 0.1, playing: false, rate: 1 });
+  check('stopped, a drag turns it with the hand', near(((dragged.angle - stopped.s.angle) + 360) % 360, 20, 1e-6));
+  check('the angle stays between 0 and 360', [one, fast, stopped].every((x) => x.s.angle >= 0 && x.s.angle < 360));
+  check('a long frame (a hidden tab) counts as at most 0.1 s', spinStep(rest, { dt: 30, pos: 0, playing: true, rate: 1 }).ease < 0.5);
+}
 
 console.log(`\n${passed}/${passed + failed} checks passed`);
 process.exit(failed === 0 ? 0 : 1);

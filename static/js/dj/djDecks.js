@@ -6,7 +6,7 @@
 // its songs rated against what the decks play, and Auto-mix (djCrate.js).
 //
 // Each deck plays a song's stems (djDeckEngine.js) through the mixer
-// (djMixer.js). A deck has a platter (drag it to nudge the song), Play, Cue
+// (djMixer.js). A deck has a platter (drag it to move the song by hand), Play, Cue
 // and Match beat, a speed fader that keeps the key, and its parts:
 // StemDeck's own, so a deck can lose its vocals or its bass live. Pro adds
 // beat loops and jump points on the song's beat grid, effects held on the
@@ -19,7 +19,7 @@ import { dj, onChange, change } from "./djStore.js";
 import { peaksOf, loadPeaks } from "./djData.js";
 import {
   harmonicMatch, harmonicLevel, playingBpm, beatStatus,
-  eqDb, jogSeconds, platterAngle, fmtTenths, fmtClock, fmtPct, barsToSec,
+  eqDb, jogSeconds, spinStep, fmtTenths, fmtClock, fmtPct, barsToSec,
 } from "./djModel.js";
 import {
   beatLoop, beatIndexAt, beatTime, downbeatSet, localBpm, matchRate, alignTarget, nearestBeat,
@@ -45,6 +45,15 @@ const METER_DB = 36;
 const WINDOW_BEATS = 32;
 // The platter's tick ring: one tick every 3 degrees.
 const TICKS = 120;
+// The disc's strobe ring: this many dots, every STROBE_HI-th one large and
+// in the deck's colour, so the turning reads at a glance.
+const STROBE_DOTS = 60;
+const STROBE_HI = 5;
+// A disc at rest, before the first frame of its song.
+const SPIN_REST = Object.freeze({ angle: 0, ease: 0, speed: 0, pos: null });
+// Reduced motion: the disc stays still and its strobe ring lights while the
+// deck plays, instead of turning (dj.css has the same query).
+const reducedMotion = typeof matchMedia === "function" ? matchMedia("(prefers-reduced-motion: reduce)") : null;
 // Auto-mix blends over this many bars, and loads the next song this long
 // before the blend starts.
 export const AUTO_FADE_BARS = 16;
@@ -68,6 +77,8 @@ function newDeck(letter) {
     loading: false,
     error: null,
     loadSeq: 0,
+    spin: SPIN_REST,
+    shownPlaying: null,
     played: false,
     syncOnPlay: false,
     // In step with the other deck after Match beat: {leader, offset}, see lockTick.
@@ -255,21 +266,49 @@ export function createDecksView() {
     platter.setAttribute("role", "slider");
     tx(platter, "dj.dk.platter", "aria-label", { letter: L });
     platter.append(el("span", "dj-platter-rim"), el("span", "dj-platter-groove"), el("span", "dj-platter-face"));
+    // The disc that turns: the song's cover, or the StemDeck logo when the
+    // song has none (no picture, or one that fails to load or is empty), and
+    // a strobe ring, on a layer of its own that the frame loop only rotates
+    // (spinDisc, below). The times over it do not turn, and the shade under
+    // them keeps them readable on any cover.
+    const disc = el("div", "dj-platter-disc");
+    const art = el("span", "dj-platter-art is-logo");
+    const artImg = el("img", "dj-platter-cover");
+    artImg.alt = "";
+    artImg.decoding = "async";
+    artImg.referrerPolicy = "no-referrer";
+    artImg.hidden = true;
+    const showLogo = () => {
+      artImg.hidden = true;
+      art.classList.add("is-logo");
+    };
+    artImg.addEventListener("error", showLogo);
+    artImg.addEventListener("load", () => {
+      if (!artImg.naturalWidth || !artImg.naturalHeight) { showLogo(); return; }
+      artImg.hidden = false;
+      art.classList.remove("is-logo");
+    });
+    const logo = el("img", "dj-platter-logo");
+    logo.alt = "";
+    logo.src = "/img/stemdeck-waveform-symbol.svg";
+    art.append(artImg, logo);
+    const ds = svg("svg", { class: "dj-platter-disc-svg", viewBox: "0 0 208 208", "aria-hidden": "true" });
+    const strobe = svg("g", { class: "dj-strobe" });
+    for (let k = 0; k < STROBE_DOTS; k++) {
+      const hi = k % STROBE_HI === 0;
+      strobe.append(svg("circle", { class: hi ? "is-hi" : "", cx: 104, cy: hi ? 25 : 26, r: hi ? 2.2 : 1.1, transform: `rotate(${(k * 360) / STROBE_DOTS} 104 104)` }));
+    }
+    ds.append(strobe);
+    disc.append(art, ds);
+    platter.append(disc, el("span", "dj-platter-shade"));
+    // The rim: a fixed tick ring, and a dot for each jump point at its place
+    // in the song. The song's progress is the REMAIN time in the centre and
+    // the waveform strip above; the rim no longer draws it.
     const ps = svg("svg", { class: "dj-platter-svg", viewBox: "0 0 208 208", "aria-hidden": "true" });
-    const maskId = `djPlatterMask${L}`;
-    const defs = svg("defs");
-    const mask = svg("mask", { id: maskId });
-    const maskArc = svg("circle", { cx: 104, cy: 104, r: 100.75, fill: "none", stroke: "#fff", "stroke-width": 8, pathLength: 1000, transform: "rotate(-90 104 104)", "stroke-dasharray": "0 1000" });
-    mask.append(maskArc);
-    defs.append(mask);
     const ticksDim = svg("path", { class: "dj-platter-tick", d: tickPath(104, 99, 102.5, TICKS, 2, 0) });
     const ticksMid = svg("path", { class: "dj-platter-tick is-mid", d: tickPath(104, 99, 102.5, TICKS, 2, 1) });
-    const ticksLit = svg("path", { class: "dj-platter-tick is-lit", d: tickPath(104, 99, 102.5, TICKS), mask: `url(#${maskId})` });
-    const spin = svg("g", { class: "dj-platter-spin" });
-    for (let k = 0; k < 5; k++) spin.append(svg("circle", { cx: 104, cy: 31.5, r: 1, transform: `rotate(${k * 75} 104 104)` }));
     const jumpDots = svg("g", { class: "dj-platter-jumps" });
-    const needle = svg("line", { class: "dj-platter-needle", x1: 104, y1: 9, x2: 104, y2: 15 });
-    ps.append(defs, ticksDim, ticksMid, ticksLit, spin, jumpDots, needle);
+    ps.append(ticksDim, ticksMid, jumpDots);
     const centre = el("div", "dj-platter-centre");
     const remLabel = tx(el("span", "dj-platter-label"), "dj.dk.remain");
     const remain = el("span", "dj-platter-time");
@@ -379,30 +418,25 @@ export function createDecksView() {
 
     card.append(head, stage, foot);
     Object.assign(u, {
-      card, title, artist, fit, fitText, note, bpm, bpmSub, platter, maskArc, spin, jumpDots, remMain, remTenth, pitchBpm, pitchPct,
+      card, title, artist, fit, fitText, note, bpm, bpmSub, platter, disc, art, artImg, jumpDots, remMain, remTenth, pitchBpm, pitchPct,
       play, playIcon, playText, cue, sync, speed, loopBtns, jumpBox, addBtn, partBtns, fxBtns,
     });
     return card;
   }
 
-  // A platter. Stopped, dragging round it moves the song (a full turn is
-  // 1.8 s, as on a turntable at 33 RPM). Playing, it nudges: the song runs
-  // faster or slower by how fast the hand moves, and back to its speed when
-  // the hand stops. Left and Right do the same from the keyboard.
+  // A platter, held like a record. Dragging round it moves the song by the
+  // hand (a full turn is 1.8 s, as on a turntable at 33 RPM), forward or
+  // back, stopped or playing: a playing deck is held silent under the hand
+  // (djDeckEngine hold) and plays on from where the hand lets go. The frame
+  // loop draws the place the hand has put the song, so the waveform, the
+  // times and the disc move with it in the same frame. Left and Right, while
+  // playing, push the song ahead or hold it back for a moment instead.
   function bindPlatter(p, d) {
     let lastAngle = 0;
-    let lastT = 0;
     let settle = 0;
     const angleOf = (e) => {
       const r = p.getBoundingClientRect();
       return Math.atan2(e.clientY - (r.top + r.height / 2), e.clientX - (r.left + r.width / 2));
-    };
-    const bend = (songPerSec) => {
-      if (!isPlaying(d)) return;
-      d.lock = null;
-      d.engine.setRate(Math.max(0.5, Math.min(1.5, rateOf(d) + songPerSec)));
-      clearTimeout(settle);
-      settle = setTimeout(() => d.engine?.setRate(rateOf(d)), 90);
     };
     p.addEventListener("pointerdown", (e) => {
       if (e.button !== 0 || !ready(d)) return;
@@ -411,29 +445,28 @@ export function createDecksView() {
       p.setPointerCapture(e.pointerId);
       p.classList.add("is-held");
       lastAngle = angleOf(e);
-      lastT = performance.now();
+      unlockFrom(d.letter);
+      clearTimeout(settle);
+      if (isPlaying(d)) {
+        d.engine.setRate(rateOf(d));
+        d.engine.hold(true);
+      }
+      const engine = d.engine;
       const move = (ev) => {
         const a = angleOf(ev);
         let delta = a - lastAngle;
         if (delta > Math.PI) delta -= 2 * Math.PI;
         if (delta < -Math.PI) delta += 2 * Math.PI;
         lastAngle = a;
-        const now = performance.now();
-        const dt = Math.max(0.008, (now - lastT) / 1000);
-        lastT = now;
-        const sec = jogSeconds(delta);
-        if (isPlaying(d)) bend(Math.max(-0.4, Math.min(0.4, sec / dt / 4)));
-        else {
-          unlockFrom(d.letter);
-          d.engine.seek(Math.max(0, Math.min(durOf(d), posOf(d) + sec)));
-          paintMotion(d);
-        }
+        if (d.engine !== engine) return;
+        engine.seek(Math.max(0, Math.min(durOf(d), posOf(d) + jogSeconds(delta))));
       };
       const up = () => {
         p.classList.remove("is-held");
         p.removeEventListener("pointermove", move);
         p.removeEventListener("pointerup", up);
         p.removeEventListener("pointercancel", up);
+        if (d.engine === engine && engine.isHeld()) engine.hold(false);
       };
       p.addEventListener("pointermove", move);
       p.addEventListener("pointerup", up);
@@ -453,7 +486,6 @@ export function createDecksView() {
       } else {
         unlockFrom(d.letter);
         d.engine.seek(Math.max(0, Math.min(durOf(d), posOf(d) + dir * (e.shiftKey ? 1 : 0.1))));
-        paintMotion(d);
       }
     });
   }
@@ -675,6 +707,7 @@ export function createDecksView() {
     d.points = [];
     d.cues = [];
     d.played = false;
+    d.spin = SPIN_REST;
     d.syncOnPlay = false;
     unlockFrom(d.letter);
     d.note = "";
@@ -1007,6 +1040,16 @@ export function createDecksView() {
     const playing = isPlaying(d);
     u.card.classList.toggle("is-loading", d.loading);
     u.title.textContent = tr ? tr.title : t("dj.deck.empty");
+    // The disc's cover: the song's own picture once it has loaded, the
+    // StemDeck logo until then and whenever there is none.
+    const thumb = tr?.thumb || "";
+    if (u.artImg.dataset.src !== thumb) {
+      u.artImg.dataset.src = thumb;
+      u.artImg.hidden = true;
+      u.art.classList.add("is-logo");
+      if (thumb) u.artImg.src = thumb;
+      else u.artImg.removeAttribute("src");
+    }
     u.artist.textContent = tr?.artist || "";
     const lvl = tr && o.track ? harmonicLevel(harmonicMatch(tr.key, o.track.key)) : "unknown";
     u.fit.hidden = !tr || !o.track;
@@ -1089,9 +1132,6 @@ export function createDecksView() {
     const u = ui[d.letter];
     const tr = d.track;
     const dur = durOf(d) || 1;
-    const f = Math.min(1, pos / dur);
-    u.maskArc.setAttribute("stroke-dasharray", `${(f * 1000).toFixed(1)} 1000`);
-    u.spin.setAttribute("transform", `rotate(${platterAngle(pos).toFixed(1)} 104 104)`);
     // What is left at the deck's speed, in real seconds.
     const left = Math.max(0, dur - pos) / rateOf(d);
     const rem = fmtTenths(left);
@@ -1196,13 +1236,37 @@ export function createDecksView() {
   let raf = 0;
   // Every frame reads where each deck is heard at the frame's own timestamp,
   // so the strips scroll by exactly the time between frames.
+  let lastFrame = 0;
   function frame(now) {
     raf = 0;
     if (!shown) return;
-    for (const d of [decks.A, decks.B]) if (d.track) paintMotion(d, d.engine ? d.engine.positionAt(now) : 0);
+    const dt = lastFrame ? (now - lastFrame) / 1000 : 0;
+    lastFrame = now;
+    for (const d of [decks.A, decks.B]) {
+      if (!d.track) continue;
+      const pos = d.engine ? d.engine.positionAt(now) : 0;
+      paintMotion(d, pos);
+      spinDisc(d, pos, dt);
+    }
     paintMeters();
     crate.tick();
     raf = requestAnimationFrame(frame);
+  }
+
+  // Turn a deck's disc: only its transform changes, on a layer of its own
+  // (dj.css .dj-platter-disc), so a frame redraws nothing. With reduced
+  // motion it stays still and the platter says it is playing instead.
+  function spinDisc(d, pos, dt) {
+    const u = ui[d.letter];
+    const playing = isPlaying(d);
+    if (playing !== d.shownPlaying) {
+      d.shownPlaying = playing;
+      u.platter.classList.toggle("is-playing", playing);
+    }
+    if (reducedMotion?.matches) return;
+    const before = d.spin.angle;
+    d.spin = spinStep(d.spin, { dt, pos, playing, rate: rateOf(d) });
+    if (d.spin.angle !== before) u.disc.style.transform = `rotate(${d.spin.angle.toFixed(2)}deg)`;
   }
   let playState = "";
   const timer = setInterval(() => {
@@ -1245,6 +1309,7 @@ export function createDecksView() {
       shown = false;
       cancelAnimationFrame(raf);
       raf = 0;
+      lastFrame = 0;
       ro?.disconnect();
     },
     /** Leaving DJ Mode: both decks stop and Auto-mix lets go. */
@@ -1263,6 +1328,6 @@ export function createDecksView() {
       if (what === "language") crate.relabel();
     },
     /** For the tests and measurements: the decks and the mixer. */
-    _debug: () => ({ decks, mix, mixer: mixerIfMade(), change }),
+    _debug: () => ({ decks, mix, mixer: mixerIfMade(), change, drawnAt: (L) => ui[L].strip.drawnAt() }),
   };
 }

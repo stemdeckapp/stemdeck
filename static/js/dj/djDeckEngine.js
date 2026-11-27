@@ -135,6 +135,10 @@ export function createDeckEngine(ctx, { output, onEnded } = {}) {
   let rate = 1;
   let playing = false;
   let paused = 0; // song second while stopped
+  // The song second a hand holds the disc at while the deck plays (null: not
+  // held). Held, nothing sounds and the song stays where the hand puts it;
+  // let go, it plays on from there. The deck stays playing throughout.
+  let held = null;
   let loop = null;
   let anchors = [];
   let sched = null; // {c, p}: planned up to context time c, song second p
@@ -165,6 +169,7 @@ export function createDeckEngine(ctx, { output, onEnded } = {}) {
     cache.clear();
     playing = false;
     paused = 0;
+    held = null;
     loop = null;
     anchors = [];
     sched = null;
@@ -312,7 +317,7 @@ export function createDeckEngine(ctx, { output, onEnded } = {}) {
   }
 
   function plan() {
-    if (!playing || !sched) return;
+    if (!playing || held !== null || !sched) return;
     const has = (k) => !!cache.get(k)?.result;
     const out = planPieces({ c: sched.c, p: sched.p, untilC: ctx.currentTime + SCHEDULE_AHEAD, rate, loop, chunkSec, duration, has });
     for (const piece of out.pieces) startPiece(piece);
@@ -338,6 +343,7 @@ export function createDeckEngine(ctx, { output, onEnded } = {}) {
 
   const tick = createTickLoop(() => {
     if (!playing) return;
+    if (held !== null) { tick.schedule(); return; }
     if (ctx.currentTime - latency() >= endsAt) {
       playing = false;
       paused = duration;
@@ -353,6 +359,7 @@ export function createDeckEngine(ctx, { output, onEnded } = {}) {
 
   /** The song second heard now. */
   function position() {
+    if (held !== null) return held;
     if (!playing || !anchors.length) return paused;
     return heardAt(ctx.currentTime);
   }
@@ -365,7 +372,12 @@ export function createDeckEngine(ctx, { output, onEnded } = {}) {
   let lastShown = 0;
   const outputClock = createOutputClock();
   function positionAt(perfNow = performance.now()) {
-    if (!playing || !anchors.length) return paused;
+    // Stopped or held, the place is exact; it is also where the smoothing
+    // below starts again, so a hand's small step back is drawn.
+    if (held !== null || !playing || !anchors.length) {
+      lastShown = held ?? paused;
+      return lastShown;
+    }
     const ts = typeof ctx.getOutputTimestamp === "function" ? ctx.getOutputTimestamp() : null;
     const p = heardAt(outputClock.at(ts, perfNow, ctx.currentTime));
     // The output pair is re-taken each audio callback; a correction never
@@ -406,6 +418,7 @@ export function createDeckEngine(ctx, { output, onEnded } = {}) {
    */
   function play({ from, at } = {}) {
     if (playing || destroyed || !duration) return false;
+    held = null;
     if (ctx.state === "suspended") ctx.resume().catch(() => {});
     if (Number.isFinite(from)) paused = Math.max(0, Math.min(duration, from));
     if (paused >= duration - 0.05) paused = 0;
@@ -424,6 +437,7 @@ export function createDeckEngine(ctx, { output, onEnded } = {}) {
   function pause() {
     if (!playing) return;
     paused = position();
+    held = null;
     playing = false;
     tick.cancel();
     stopNodes(0);
@@ -438,14 +452,49 @@ export function createDeckEngine(ctx, { output, onEnded } = {}) {
   function seek(sec, { at } = {}) {
     const t = Math.max(0, Math.min(duration || 0, Number(sec) || 0));
     if (!playing) { paused = t; return; }
+    if (held !== null) {
+      held = t;
+      // Ready where the hand lets go.
+      fetchChunk(Math.floor(t / chunkSec));
+      return;
+    }
     reanchor(t, at);
+  }
+
+  /**
+   * A hand on the disc while the deck plays: `on` holds the song where it is
+   * heard now, silent, and seek() then moves it; off plays on from where the
+   * hand left it, heard one latency later, as after play(). The deck stays
+   * playing (isPlaying) throughout, as a turntable's motor does.
+   */
+  function hold(on) {
+    if (!playing) return;
+    if (on) {
+      if (held !== null) return;
+      held = position();
+      stopNodes(0);
+      try { stNode?.port.postMessage({ type: "reset" }); } catch { /* gone */ }
+      anchors = [];
+      sched = null;
+      endsAt = Infinity;
+      waiting = null;
+      return;
+    }
+    if (held === null) return;
+    const from = held >= duration - 0.05 ? Math.max(0, duration - 0.05) : held;
+    held = null;
+    try { stNode?.port.postMessage({ type: "reset" }); } catch { /* gone */ }
+    const c = startAt();
+    setRateParams(rate, c);
+    anchor(c, from);
+    plan();
   }
 
   /** The deck's speed, as a rate (0.92 to 1.08 on the fader). A glide. */
   function setRate(r) {
     const next = Math.max(0.5, Math.min(1.5, Number(r) || 1));
     if (next === rate) return;
-    if (!playing) {
+    if (!playing || held !== null) {
       rate = next;
       setRateParams(rate, ctx.currentTime);
       return;
@@ -463,7 +512,7 @@ export function createDeckEngine(ctx, { output, onEnded } = {}) {
   /** Loop song seconds start to end (null: no loop, carry on from here). */
   function setLoop(next) {
     loop = next && next.end > next.start ? { start: next.start, end: next.end } : null;
-    if (playing) reanchor();
+    if (playing && held === null) reanchor();
   }
 
   /** Keep the audio at these song seconds ready for a jump. */
@@ -502,6 +551,8 @@ export function createDeckEngine(ctx, { output, onEnded } = {}) {
     setPart,
     pin,
     destroy,
+    hold,
+    isHeld: () => held !== null,
     isPlaying: () => playing,
     getRate: () => rate,
     getDuration: () => duration,

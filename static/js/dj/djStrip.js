@@ -82,7 +82,9 @@ export function createStrip(canvas) {
    * `s` is {track id, duration, pxPerSec, win, beats, down, peaks, parts
    * the song has, parts on, colours, stemColour, loop}.
    */
+  let drawnPos = null;
   function draw(s) {
+    drawnPos = s.id ? s.pos : null;
     const w = canvas.clientWidth;
     const h = canvas.clientHeight;
     if (!w || !h) return;
@@ -148,6 +150,8 @@ export function createStrip(canvas) {
 
   return {
     draw,
+    /** The song second the playhead was last drawn at (null: no song). */
+    drawnAt: () => drawnPos,
     /** Forget the drawn tiles (the colours changed). */
     reset() { key = ""; tiles = new Map(); },
   };

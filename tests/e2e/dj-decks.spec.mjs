@@ -293,6 +293,209 @@ test.describe("DJ Mode decks", () => {
     }
   });
 
+  test("the disc turns while the deck plays, faster at 1.08x, and holds when paused", async ({ page }) => {
+    await openDj(page);
+    await load(page, "A", JOB_ID);
+    const angle = () => ev(page, () => {
+      const m = getComputedStyle(document.querySelector("#djMode .dj-deck.dj-side-a .dj-platter-disc")).transform;
+      if (!m || m === "none") return 0;
+      const [a, b] = m.slice(7, -1).split(",").map(Number);
+      return ((Math.atan2(b, a) * 180) / Math.PI + 360) % 360;
+    });
+    // Degrees turned over `ms`, sampled every frame so no full turn is missed.
+    const turned = (ms) => ev(page, (wait) => new Promise((resolve) => {
+      const el = document.querySelector("#djMode .dj-deck.dj-side-a .dj-platter-disc");
+      const read = () => {
+        const m = getComputedStyle(el).transform;
+        if (!m || m === "none") return 0;
+        const [a, b] = m.slice(7, -1).split(",").map(Number);
+        return ((Math.atan2(b, a) * 180) / Math.PI + 360) % 360;
+      };
+      let last = read();
+      let sum = 0;
+      const t0 = performance.now();
+      const step = () => {
+        const now = read();
+        sum += ((now - last) + 360) % 360;
+        last = now;
+        if (performance.now() - t0 < wait) requestAnimationFrame(step);
+        else resolve({ sum, seconds: (performance.now() - t0) / 1000 });
+      };
+      requestAnimationFrame(step);
+    }), ms);
+    await seekDeck(page, "A", 0.2);
+    await setSpeed(page, "A", 8);
+    await dj(page, ".dj-deck.dj-side-a .dj-pad-play").click();
+    await page.waitForTimeout(700);
+    const spin = await turned(1500);
+    // 33 1/3 rpm is 200 degrees a second; at 1.08x, 216.
+    expect(spin.sum / spin.seconds).toBeGreaterThan(216 * 0.9);
+    expect(spin.sum / spin.seconds).toBeLessThan(216 * 1.1);
+    await expect(dj(page, ".dj-deck.dj-side-a .dj-platter")).toHaveClass(/is-playing/);
+    // The times over it do not turn.
+    const upright = await ev(page, () => getComputedStyle(document.querySelector("#djMode .dj-deck.dj-side-a .dj-platter-centre")).transform);
+    expect(upright).toBe("none");
+    await dj(page, ".dj-deck.dj-side-a .dj-pad-play").click();
+    await page.waitForTimeout(1000);
+    const a1 = await angle();
+    await page.waitForTimeout(800);
+    expect(await angle()).toBe(a1);
+    await expect(dj(page, ".dj-deck.dj-side-a .dj-platter")).not.toHaveClass(/is-playing/);
+  });
+
+  test("the disc shows the song's cover, and the StemDeck logo when there is none or it fails to load", async ({ page }) => {
+    // A 1x1 PNG for the song with a cover, a 404 for the one whose cover is gone.
+    const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64");
+    await page.route("**/e2e-cover/ok.png", (r) => r.fulfill({ status: 200, contentType: "image/png", body: png }));
+    await page.route("**/e2e-cover/gone.png", (r) => r.fulfill({ status: 404, body: "" }));
+    await page.route(/\/api\/jobs$/, async (r) => {
+      const res = await r.fetch();
+      const jobs = await res.json();
+      for (const job of jobs) {
+        if (job.job_id === JOB_ID) job.thumbnail = "/e2e-cover/ok.png";
+        if (job.job_id === SIBLING_JOB_ID) job.thumbnail = "/e2e-cover/gone.png";
+        if (job.job_id === MP3_JOB_ID) job.thumbnail = null;
+      }
+      await r.fulfill({ response: res, json: jobs });
+    });
+    await openDj(page);
+    // A cover that fails to load anywhere raises the start-up failure banner
+    // (boot-diagnostics.js treats every failed resource as one); it is not
+    // what this checks, so it is put away.
+    const banner = page.locator("#boot-failure button");
+    if (await banner.isVisible()) await banner.click();
+    const art = (L) => ev(page, (deck) => {
+      const a = document.querySelector(`#djMode .dj-deck.dj-side-${deck} .dj-platter-art`);
+      const cover = a.querySelector(".dj-platter-cover");
+      const logo = a.querySelector(".dj-platter-logo");
+      return { isLogo: a.classList.contains("is-logo"), cover: !cover.hidden && getComputedStyle(cover).display !== "none", logo: getComputedStyle(logo).display !== "none" && logo.naturalWidth > 0, inDisc: !!a.closest(".dj-platter-disc") };
+    }, L);
+
+    await load(page, "A", JOB_ID);
+    await expect.poll(async () => (await art("a")).cover).toBe(true);
+    expect(await art("a")).toEqual({ isLogo: false, cover: true, logo: false, inDisc: true });
+
+    // No thumbnail at all.
+    await load(page, "B", MP3_JOB_ID);
+    await expect.poll(async () => (await art("b")).logo).toBe(true);
+    expect(await art("b")).toEqual({ isLogo: true, cover: false, logo: true, inDisc: true });
+
+    // A thumbnail that fails to load.
+    await load(page, "B", SIBLING_JOB_ID);
+    await page.waitForTimeout(300);
+    expect(await art("b")).toEqual({ isLogo: true, cover: false, logo: true, inDisc: true });
+
+    // And back to a song with a cover: the logo goes.
+    await load(page, "B", JOB_ID);
+    await expect.poll(async () => (await art("b")).cover).toBe(true);
+    expect((await art("b")).logo).toBe(false);
+  });
+
+  test("a drag on the disc moves the waveform with the hand, both ways, stopped and playing", async ({ page }) => {
+    await openDj(page);
+    await load(page, "A", JOB_ID);
+    await dj(page, ".dj-deck.dj-side-a .dj-platter").scrollIntoViewIfNeeded();
+    const box = await dj(page, ".dj-deck.dj-side-a .dj-platter").boundingBox();
+    const cx = box.x + box.width / 2;
+    const cy = box.y + box.height / 2;
+    const R = box.width * 0.38;
+    // Clockwise from 12 o'clock: clockwise moves the song ahead, a full turn
+    // is 1.8 s, so a quarter turn is 0.45 s.
+    const at = (a) => [cx + R * Math.sin(a), cy - R * Math.cos(a)];
+    let hand = 0;
+    const turn = async (to, steps) => {
+      for (let i = 1; i <= steps; i++) {
+        const [x, y] = at(hand + ((to - hand) * i) / steps);
+        await page.mouse.move(x, y);
+      }
+      hand = to;
+    };
+    // What the strip drew on the last frame, and the deck's own place.
+    const shown = () => ev(page, () => new Promise((resolve) => {
+      requestAnimationFrame(() => requestAnimationFrame(() => {
+        const dbg = window.__dj.decksDebug();
+        const e = dbg.decks.A.engine;
+        resolve({ drawn: dbg.drawnAt("A"), pos: e.getPosition(), held: e.isHeld(), playing: e.isPlaying() });
+      }));
+    }));
+    const grab = async () => {
+      hand = 0;
+      const [x, y] = at(0);
+      await page.mouse.move(x, y);
+      await page.mouse.down();
+    };
+
+    // Stopped.
+    await seekDeck(page, "A", 2.5);
+    await grab();
+    await turn(Math.PI / 2, 15);
+    let s = await shown();
+    expect(s.drawn).toBeCloseTo(2.95, 2);
+    expect(s.pos).toBeCloseTo(s.drawn, 3);
+    await turn(-Math.PI / 2, 30);
+    s = await shown();
+    expect(s.drawn).toBeCloseTo(2.05, 2);
+    expect(s.pos).toBeCloseTo(s.drawn, 3);
+    await page.mouse.up();
+
+    // Playing: the hand holds the song, moves it, and lets it play on.
+    await seekDeck(page, "A", 1.5);
+    await dj(page, ".dj-deck.dj-side-a .dj-pad-play").click();
+    await page.waitForTimeout(600);
+    await grab();
+    const p0 = (await shown()).drawn;
+    s = await shown();
+    expect(s.held).toBe(true);
+    expect(s.playing).toBe(true);
+    // Held still, it does not run on.
+    expect(s.drawn).toBeCloseTo(p0, 3);
+    await turn(Math.PI / 2, 15);
+    s = await shown();
+    expect(s.drawn).toBeCloseTo(p0 + 0.45, 2);
+    expect(s.pos).toBeCloseTo(s.drawn, 3);
+    await turn(-Math.PI / 2, 30);
+    s = await shown();
+    expect(s.drawn).toBeCloseTo(p0 - 0.45, 2);
+    expect(s.pos).toBeCloseTo(s.drawn, 3);
+    await page.mouse.up();
+    await page.waitForTimeout(700);
+    const after = await ev(page, () => new Promise((resolve) => {
+      requestAnimationFrame((t) => {
+        const dbg = window.__dj.decksDebug();
+        const e = dbg.decks.A.engine;
+        const o = dbg.mixer.ctx.getOutputTimestamp();
+        const raw = e.heardAt(o.contextTime + Math.max(0, t - o.performanceTime) / 1000);
+        resolve({ drawn: dbg.drawnAt("A"), raw, held: e.isHeld(), playing: e.isPlaying() });
+      });
+    }));
+    expect(after.held).toBe(false);
+    expect(after.playing).toBe(true);
+    // It plays on from where the hand let go (0.7 s on, less the latency).
+    expect(after.drawn).toBeGreaterThan(p0 - 0.45 + 0.2);
+    expect(after.drawn).toBeLessThan(p0 - 0.45 + 0.75);
+    // The waveform and the speakers in step again.
+    expect(Math.abs(after.drawn - after.raw) * 1000).toBeLessThan(15);
+    await dj(page, ".dj-deck.dj-side-a .dj-pad-play").click();
+  });
+
+  test("with reduced motion the disc stays still and lights its strobe ring while playing", async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await openDj(page);
+    await load(page, "A", JOB_ID);
+    await dj(page, ".dj-deck.dj-side-a .dj-pad-play").click();
+    await page.waitForTimeout(800);
+    const state = await ev(page, () => {
+      const p = document.querySelector("#djMode .dj-deck.dj-side-a .dj-platter");
+      const disc = p.querySelector(".dj-platter-disc");
+      const dot = p.querySelector(".dj-strobe circle:not(.is-hi)");
+      return { transform: getComputedStyle(disc).transform, playing: p.classList.contains("is-playing"), dot: getComputedStyle(dot).fill };
+    });
+    expect(state.transform).toBe("none");
+    expect(state.playing).toBe(true);
+    // Lit in deck A's amber (#e8b848), not the grey of a still deck.
+    expect(state.dot.replace(/ /g, "")).toBe("rgb(232,184,72)");
+  });
+
   test("a 4 beat loop holds the deck between two beats of its grid", async ({ page }) => {
     await openDj(page);
     await load(page, "A", JOB_ID);
