@@ -24,6 +24,7 @@ async function openDj(page) {
   await page.goto("/", { waitUntil: "domcontentloaded" });
   await chooseMode(page, "dj");
   await expect(dj(page, ".dj-songs-table tbody tr").first()).toBeVisible();
+  await exposeDj(page);
   // Quiet: the master at 0.22 on its fader is a gain of 0.048.
   await ev(page, () => {
     const input = document.querySelector('#djMode .dj-hslider[data-vol="master"]');
@@ -34,11 +35,18 @@ async function openDj(page) {
   await dj(page, ".dj-show-all").click();
 }
 
+// The DJ module on window, so a wait can read it synchronously:
+// waitForFunction does not await a predicate's promise, and a promise is
+// truthy, so an async predicate passes at once.
+async function exposeDj(page) {
+  await page.evaluate(async () => { window.__dj = await import("/js/dj/dj.js"); });
+}
+
 async function load(page, L, id) {
   await dj(page, `.dj-songs-table tbody tr[data-id="${id}"] .dj-load-btn[data-deck="${L}"]`).click();
-  await page.waitForFunction(async ([deck, job]) => {
-    const d = (await import("/js/dj/dj.js")).decksDebug()?.decks[deck];
-    return d && d.track?.id === job && !d.loading && !d.error;
+  await page.waitForFunction(([deck, job]) => {
+    const d = window.__dj.decksDebug()?.decks[deck];
+    return !!d && d.track?.id === job && !d.loading && !d.error && d.engine.getDuration() > 0;
   }, [L, id], { timeout: 20000 });
 }
 
@@ -317,7 +325,7 @@ test.describe("DJ Mode decks", () => {
     await dj(page, ".dj-rec").click();
     await expect(dj(page, ".dj-rec-toggle")).toHaveText(/Stop recording/);
     await dj(page, ".dj-rec-toggle").click();
-    await page.waitForFunction(async () => !!(await import("/js/dj/dj.js")).lastRecording());
+    await page.waitForFunction(() => !!window.__dj.lastRecording());
     const rec = await ev(page, async () => {
       const file = (await import("/js/dj/dj.js")).lastRecording();
       const bytes = await (await fetch(file.url)).arrayBuffer();
@@ -378,9 +386,9 @@ test.describe("DJ Mode decks", () => {
     // The 6 s song is inside the 16 bar blend from its start: the next song
     // (the 2 s sibling, so it may end soon after) plays on B and the
     // crossfader leaves A.
-    await page.waitForFunction(async () => {
-      const { decks, mix } = (await import("/js/dj/dj.js")).decksDebug();
-      return decks.B.engine?.isPlaying() && decks.B.played && mix.x > -0.99 && mix.auto?.phase === "blend";
+    await page.waitForFunction(() => {
+      const { decks, mix } = window.__dj.decksDebug();
+      return !!decks.B.engine?.isPlaying() && decks.B.played && mix.x > -0.99 && mix.auto?.phase === "blend";
     }, null, { timeout: 15000 });
   });
 
@@ -455,6 +463,7 @@ test("every DJ Mode Guide entry points at a control that is there", async ({ pag
 async function openDjAgain(page) {
   await chooseMode(page, "dj");
   await expect(dj(page, ".dj-songs-table tbody tr").first()).toBeVisible();
+  await exposeDj(page);
   await dj(page, ".dj-show-all").click();
   await load(page, "A", JOB_ID);
   await dj(page, ".dj-level-pro").click();
