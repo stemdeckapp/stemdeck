@@ -4474,6 +4474,7 @@ input, textarea { font-family: inherit; }
 .release-inapp-progress-text { margin: 0; font-size: 11px; color: var(--muted); }
 .release-inapp-error { margin: 0; font-size: 12px; color: #e54e4e; }
 .release-full-download { margin: 0 0 12px; font-size: 13px; line-height: 1.45; text-align: left; color: var(--fg); }
+.release-needs-library { margin: 0 0 12px; font-size: 13px; line-height: 1.45; text-align: left; color: var(--fg); }
 
 /* The release dialog lives outside `.daw`, so the scoped `.daw .hidden` rule
    does not reach its inner elements and there is no global `.hidden` rule.
@@ -4485,6 +4486,7 @@ input, textarea { font-family: inherit; }
 .release-inapp-progress.hidden,
 .release-inapp-error.hidden,
 .release-full-download.hidden,
+.release-needs-library.hidden,
 .release-card .about-link.hidden {
   display: none !important;
 }

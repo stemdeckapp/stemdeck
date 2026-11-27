@@ -14,18 +14,30 @@ const ASSETS = [
   "StemDeck-Windows-x64-runtime-version.json",
 ].map((name) => ({ name, browser_download_url: `https://example.invalid/${name}` }));
 
-async function installedAppOffered(page, check) {
+const LINUX_ASSETS = [
+  "StemDeck-Linux-x64.NVIDIA.tar.gz",
+  "StemDeck-Linux-x64-app.tar.gz",
+  "StemDeck-Linux-x64-app.tar.gz.sha256",
+  "StemDeck-Linux-x64-runtime-version.json",
+  "StemDeck-Linux-x64-requires.json",
+].map((name) => ({ name, browser_download_url: `https://example.invalid/${name}` }));
+
+async function installedAppOffered(page, check, { os = "windows", assets = ASSETS } = {}) {
   await stubTauri(page);
-  // After stubTauri's script: a Windows NVIDIA install, and the updater's
-  // answer for this release.
-  await page.addInitScript((answer) => {
+  // After stubTauri's script: an NVIDIA install on `os`, and the updater's
+  // answer for this release. Every check_app_update query is recorded.
+  await page.addInitScript(({ answer, target }) => {
+    window.__updateQueries = [];
     const invoke = window.__TAURI__.core.invoke;
     window.__TAURI__.core.invoke = (cmd, args) => {
-      if (cmd === "build_target") return Promise.resolve({ os: "windows", arch: "x64", gpu: "nvidia" });
-      if (cmd === "check_app_update") return Promise.resolve(answer);
+      if (cmd === "build_target") return Promise.resolve({ os: target, arch: "x64", gpu: "nvidia" });
+      if (cmd === "check_app_update") {
+        window.__updateQueries.push(args.query);
+        return Promise.resolve(answer);
+      }
       return invoke(cmd, args);
     };
-  }, check);
+  }, { answer: check, target: os });
   await page.route("**/api/health**", (route) =>
     route.fulfill({
       status: 200,
@@ -42,7 +54,7 @@ async function installedAppOffered(page, check) {
         prerelease: false,
         body: "notes",
         html_url: "https://example.invalid",
-        assets: ASSETS,
+        assets,
       }),
     }));
   await page.goto("/", { waitUntil: "domcontentloaded" });
@@ -77,5 +89,51 @@ test.describe("update dialog", () => {
     await installedAppOffered(page, { supported: true, appSha256: "0".repeat(64) });
     await expect(page.locator("#releaseDownloadApp")).toBeVisible();
     await expect(page.locator("#releaseFullDownload")).toBeHidden();
+    await expect(page.locator("#releaseNeedsLibrary")).toBeHidden();
+  });
+});
+
+// Linux: a release whose executable links a library this machine lacks would
+// not start after the swap, and there is no rollback (#1148). The shell checks
+// the release's library list; the dialog names what to install.
+test.describe("update dialog on Linux", () => {
+  test("the query carries the release's library list", async ({ page }) => {
+    await installedAppOffered(page, { supported: true, appSha256: "0".repeat(64) }, { os: "linux", assets: LINUX_ASSETS });
+    await expect(page.locator("#releaseDownloadApp")).toBeVisible();
+    const queries = await page.evaluate(() => window.__updateQueries);
+    expect(queries.at(-1).requiresUrl).toBe("https://example.invalid/StemDeck-Linux-x64-requires.json");
+  });
+
+  test("a missing library is named with what to install, and no update is offered", async ({ page }) => {
+    await installedAppOffered(page, {
+      supported: false,
+      reason: "this update needs libasound.so.2, which is not installed",
+      missingLibraries: ["libasound.so.2"],
+    }, { os: "linux", assets: LINUX_ASSETS });
+    const note = page.locator("#releaseNeedsLibrary");
+    await expect(note).toBeVisible();
+    await expect(note).toContainText("libasound.so.2");
+    await expect(note).toContainText("libasound2 (Debian, Ubuntu), alsa-lib (Fedora, Arch)");
+    await expect(page.locator("#releaseDownloadApp")).toBeHidden();
+    await expect(page.locator("#releaseFullDownload")).toBeHidden();
+  });
+
+  test("a library with no known package points at the README", async ({ page }) => {
+    await installedAppOffered(page, {
+      supported: false,
+      reason: "this update needs libexample.so.3, which is not installed",
+      missingLibraries: ["libexample.so.3"],
+    }, { os: "linux", assets: LINUX_ASSETS });
+    await expect(page.locator("#releaseNeedsLibrary")).toContainText("README-LINUX.txt");
+  });
+
+  test("a Linux release without a library list is not applied in place", async ({ page }) => {
+    await installedAppOffered(page, { supported: true, appSha256: "0".repeat(64) }, {
+      os: "linux",
+      assets: LINUX_ASSETS.filter((a) => !a.name.endsWith("-requires.json")),
+    });
+    await expect(page.locator("#releaseDownload")).toBeVisible();
+    await expect(page.locator("#releaseDownloadApp")).toBeHidden();
+    expect(await page.evaluate(() => window.__updateQueries.length)).toBe(0);
   });
 });

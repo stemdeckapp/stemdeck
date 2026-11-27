@@ -14,6 +14,8 @@ mod dragout;
 mod dropin;
 mod mediaperm;
 mod reaper;
+#[cfg(any(target_os = "linux", test))]
+mod requiredlibs;
 mod telemetry;
 #[cfg(any(not(target_os = "macos"), test))]
 mod torchswap;
@@ -363,6 +365,12 @@ struct AppUpdatePlan {
 struct AppUpdateQuery {
     app_sha_url: String,
     runtime_id_url: String,
+    /// The release's `StemDeck-Linux-x64-requires.json`: the shared libraries
+    /// its executable links (#1148). Linux only; the page leaves it out
+    /// elsewhere, and a Linux release without one is not offered in place.
+    #[serde(default)]
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    requires_url: Option<String>,
 }
 
 /// Whether this release can be installed in place, and the verified checksum to
@@ -374,6 +382,10 @@ struct AppUpdateAvailability {
     supported: bool,
     app_sha256: Option<String>,
     reason: Option<String>,
+    /// Linux: the shared libraries the release's executable needs and this
+    /// machine does not have. The page names them, since the full download
+    /// would not start either until they are installed (#1148).
+    missing_libraries: Vec<String>,
 }
 
 #[derive(Clone, Serialize)]
@@ -1567,6 +1579,37 @@ async fn check_app_update(query: AppUpdateQuery) -> Result<AppUpdateAvailability
             })
         };
 
+        // The new executable must be able to start here: a library it links
+        // and this machine lacks stops it in the dynamic loader after the swap,
+        // with no way back (#1148). Checked first, because the full download
+        // every other answer below falls back to needs the library too, so
+        // the page names it whichever way the rest would have gone.
+        #[cfg(target_os = "linux")]
+        {
+            let Some(requires_url) = query.requires_url.as_deref() else {
+                return unsupported("the release does not list the libraries it needs");
+            };
+            let requires = match fetch_text(requires_url).await {
+                Ok(text) => text,
+                Err(e) => {
+                    return unsupported(&format!("could not read the release library list: {e}"))
+                }
+            };
+            let needed = match requiredlibs::parse_required_libraries(&requires) {
+                Ok(needed) => needed,
+                Err(e) => return unsupported(&e),
+            };
+            let missing = requiredlibs::missing_libraries(&needed, requiredlibs::library_loadable);
+            if !missing.is_empty() {
+                return Ok(AppUpdateAvailability {
+                    supported: false,
+                    reason: Some(requiredlibs::missing_reason(&missing)),
+                    missing_libraries: missing,
+                    ..Default::default()
+                });
+            }
+        }
+
         // A root-owned install (Linux `install.sh --global` puts it in
         // /opt/stemdeck) cannot rewrite itself. Check before promising an
         // update we would fail to apply.
@@ -1606,6 +1649,7 @@ async fn check_app_update(query: AppUpdateQuery) -> Result<AppUpdateAvailability
             supported: true,
             app_sha256: Some(sha256),
             reason: None,
+            missing_libraries: Vec::new(),
         })
     }
 }

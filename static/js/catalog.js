@@ -3614,9 +3614,42 @@ function updaterAssetNames(target) {
     return { app: "StemDeck-Windows-x64-app.zip", runtimeId: "StemDeck-Windows-x64-runtime-version.json" };
   }
   if (target.os === "linux") {
-    return { app: "StemDeck-Linux-x64-app.tar.gz", runtimeId: "StemDeck-Linux-x64-runtime-version.json" };
+    // requires: the shared libraries the release's executable links, so the
+    // shell can refuse an update this machine could not start (#1148).
+    return {
+      app: "StemDeck-Linux-x64-app.tar.gz",
+      runtimeId: "StemDeck-Linux-x64-runtime-version.json",
+      requires: "StemDeck-Linux-x64-requires.json",
+    };
   }
   return null;
+}
+
+// What to install for a library check_app_update reports missing. Package names
+// are the same in every language, so they are not translated. A library not
+// listed here is still named; README-LINUX.txt lists the runtime packages.
+const LINUX_LIBRARY_PACKAGES = {
+  "libasound.so.2": "libasound2 (Debian, Ubuntu), alsa-lib (Fedora, Arch)",
+};
+
+// Names what the update needs and this machine lacks. Shown instead of the
+// update button: the full download would not start either until it is
+// installed, so sending the person there would only move the failure (#1148).
+function showMissingLibraries(missing) {
+  const el = document.getElementById("releaseNeedsLibrary");
+  if (!el) return;
+  if (!missing.length) {
+    el.classList.add("hidden");
+    el.textContent = "";
+    return;
+  }
+  const packages = missing.map((lib) => LINUX_LIBRARY_PACKAGES[lib]).filter(Boolean);
+  const parts = [i18nT("release.needsLibrary", { libs: missing.join(", ") })];
+  parts.push(packages.length
+    ? i18nT("release.needsLibraryInstall", { packages: packages.join("; ") })
+    : i18nT("release.needsLibraryReadme"));
+  el.textContent = parts.join(" ");
+  el.classList.remove("hidden");
 }
 
 // Resolves the app-layer asset for the in-app updater, or null when this
@@ -3643,17 +3676,26 @@ async function resolveInAppUpdatePlan(release, target) {
   const appShaAsset = findReleaseAsset(release, `${names.app}.sha256`);
   const runtimeIdAsset = findReleaseAsset(release, names.runtimeId);
   if (!appAsset || !appShaAsset || !runtimeIdAsset) return null;
+  const requiresAsset = names.requires ? findReleaseAsset(release, names.requires) : null;
+  // A Linux release without its library list cannot be checked, so it is not
+  // applied in place: the full download is always correct.
+  if (names.requires && !requiresAsset) {
+    console.info("[catalog] in-app update unavailable: the release lists no required libraries");
+    return null;
+  }
 
-  const check = await window.__TAURI__.core.invoke("check_app_update", {
-    query: {
-      appShaUrl: appShaAsset.browser_download_url,
-      runtimeIdUrl: runtimeIdAsset.browser_download_url,
-    },
-  });
+  const query = {
+    appShaUrl: appShaAsset.browser_download_url,
+    runtimeIdUrl: runtimeIdAsset.browser_download_url,
+  };
+  if (requiresAsset) query.requiresUrl = requiresAsset.browser_download_url;
+  const check = await window.__TAURI__.core.invoke("check_app_update", { query });
   if (!check?.supported) {
     console.info("[catalog] in-app update unavailable:", check?.reason || "unknown");
+    const missing = Array.isArray(check?.missingLibraries) ? check.missingLibraries : [];
+    showMissingLibraries(missing);
     document.getElementById("releaseFullDownload")
-      ?.classList.toggle("hidden", !RUNTIME_CHANGED.test(String(check?.reason || "")));
+      ?.classList.toggle("hidden", missing.length > 0 || !RUNTIME_CHANGED.test(String(check?.reason || "")));
     return null;
   }
 
@@ -3751,6 +3793,8 @@ async function openReleaseDialog() {
   if (version) version.textContent = `v${normalizeVersion(latestRelease.tag_name)}`;
   // Shown again only when this release is found to need a full download.
   document.getElementById("releaseFullDownload")?.classList.add("hidden");
+  // Shown again only when this release needs a library this machine lacks.
+  showMissingLibraries([]);
   if (notes) {
     const body = (latestRelease.body || "").trim();
     notes.innerHTML = body

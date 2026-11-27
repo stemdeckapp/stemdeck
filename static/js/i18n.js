@@ -3044,6 +3044,10 @@ const en = {
   "settings.midi.engineName.basic_pitch": "Basic Pitch",
   "settings.midi.engineName.piano_hr": "ByteDance Piano Transcription",
   "settings.midi.engineName.ymt3": "YourMT3+",
+  // Release dialog, Linux: the update links a library this machine lacks (#1148).
+  "release.needsLibrary": "This version needs {libs}, which this computer does not have, so it would not start here.",
+  "release.needsLibraryInstall": "Install {packages} first, then open this window again to update.",
+  "release.needsLibraryReadme": "Install the package that provides it first (README-LINUX.txt lists them), then open this window again to update.",
 };
 
 const pl = {
@@ -5862,6 +5866,10 @@ const pl = {
   "settings.midi.engineName.basic_pitch": "Basic Pitch",
   "settings.midi.engineName.piano_hr": "ByteDance Piano Transcription",
   "settings.midi.engineName.ymt3": "YourMT3+",
+  // Release dialog, Linux: the update links a library this machine lacks (#1148).
+  "release.needsLibrary": "Ta wersja potrzebuje biblioteki {libs}, której nie ma na tym komputerze, więc nie uruchomiłaby się tutaj.",
+  "release.needsLibraryInstall": "Najpierw zainstaluj {packages}, a potem otwórz to okno ponownie, aby zaktualizować.",
+  "release.needsLibraryReadme": "Najpierw zainstaluj pakiet, który ją dostarcza (lista jest w README-LINUX.txt), a potem otwórz to okno ponownie, aby zaktualizować.",
 };
 
 const ja = {
@@ -8644,6 +8652,10 @@ const ja = {
   "settings.midi.engineName.basic_pitch": "Basic Pitch",
   "settings.midi.engineName.piano_hr": "ByteDance Piano Transcription",
   "settings.midi.engineName.ymt3": "YourMT3+",
+  // Release dialog, Linux: the update links a library this machine lacks (#1148).
+  "release.needsLibrary": "このバージョンには {libs} が必要ですが、このコンピューターには入っていないため、ここでは起動しません。",
+  "release.needsLibraryInstall": "先に {packages} をインストールしてから、もう一度この画面を開いてアップデートしてください。",
+  "release.needsLibraryReadme": "先にそれを含むパッケージをインストールしてから (一覧は README-LINUX.txt にあります)、もう一度この画面を開いてアップデートしてください。",
 };
 
 const zhHans = {
@@ -11426,6 +11438,10 @@ const zhHans = {
   "settings.midi.engineName.basic_pitch": "Basic Pitch",
   "settings.midi.engineName.piano_hr": "ByteDance Piano Transcription",
   "settings.midi.engineName.ymt3": "YourMT3+",
+  // Release dialog, Linux: the update links a library this machine lacks (#1148).
+  "release.needsLibrary": "此版本需要 {libs}，但这台电脑上没有，所以它无法在这里启动。",
+  "release.needsLibraryInstall": "请先安装 {packages}，然后重新打开此窗口进行更新。",
+  "release.needsLibraryReadme": "请先安装提供它的软件包（README-LINUX.txt 中有列表），然后重新打开此窗口进行更新。",
 };
 
 const de = {
@@ -14224,6 +14240,10 @@ const de = {
   "settings.midi.engineName.basic_pitch": "Basic Pitch",
   "settings.midi.engineName.piano_hr": "ByteDance Piano Transcription",
   "settings.midi.engineName.ymt3": "YourMT3+",
+  // Release dialog, Linux: the update links a library this machine lacks (#1148).
+  "release.needsLibrary": "Diese Version braucht die Bibliothek {libs}, die auf diesem Computer fehlt, deshalb würde sie hier nicht starten.",
+  "release.needsLibraryInstall": "Installiere zuerst {packages} und öffne dieses Fenster dann erneut, um zu aktualisieren.",
+  "release.needsLibraryReadme": "Installiere zuerst das Paket, das sie mitbringt (README-LINUX.txt listet sie auf), und öffne dieses Fenster dann erneut, um zu aktualisieren.",
 };
 
 const pt = {
@@ -17024,6 +17044,10 @@ const pt = {
   "settings.midi.engineName.basic_pitch": "Basic Pitch",
   "settings.midi.engineName.piano_hr": "ByteDance Piano Transcription",
   "settings.midi.engineName.ymt3": "YourMT3+",
+  // Release dialog, Linux: the update links a library this machine lacks (#1148).
+  "release.needsLibrary": "Esta versão precisa da biblioteca {libs}, que este computador não tem, então ela não iniciaria aqui.",
+  "release.needsLibraryInstall": "Instale {packages} primeiro e depois abra esta janela de novo para atualizar.",
+  "release.needsLibraryReadme": "Instale primeiro o pacote que a fornece (o README-LINUX.txt lista os pacotes) e depois abra esta janela de novo para atualizar.",
 };
 
 const id = {
@@ -19806,6 +19830,10 @@ const id = {
   "settings.midi.engineName.basic_pitch": "Basic Pitch",
   "settings.midi.engineName.piano_hr": "ByteDance Piano Transcription",
   "settings.midi.engineName.ymt3": "YourMT3+",
+  // Release dialog, Linux: the update links a library this machine lacks (#1148).
+  "release.needsLibrary": "Versi ini membutuhkan {libs}, yang tidak ada di komputer ini, jadi versi ini tidak akan bisa berjalan di sini.",
+  "release.needsLibraryInstall": "Pasang {packages} terlebih dahulu, lalu buka jendela ini lagi untuk memperbarui.",
+  "release.needsLibraryReadme": "Pasang dulu paket yang menyediakannya (README-LINUX.txt mencantumkannya), lalu buka jendela ini lagi untuk memperbarui.",
 };
 
 const fr = {
@@ -22606,6 +22634,10 @@ const fr = {
   "settings.midi.engineName.basic_pitch": "Basic Pitch",
   "settings.midi.engineName.piano_hr": "ByteDance Piano Transcription",
   "settings.midi.engineName.ymt3": "YourMT3+",
+  // Release dialog, Linux: the update links a library this machine lacks (#1148).
+  "release.needsLibrary": "Cette version a besoin de la bibliothèque {libs}, absente de cet ordinateur, elle ne démarrerait donc pas ici.",
+  "release.needsLibraryInstall": "Installez d'abord {packages}, puis rouvrez cette fenêtre pour mettre à jour.",
+  "release.needsLibraryReadme": "Installez d'abord le paquet qui la fournit (README-LINUX.txt les liste), puis rouvrez cette fenêtre pour mettre à jour.",
 };
 
 // European Portuguese. Overrides only: anything not listed here resolves
@@ -26315,6 +26347,10 @@ const es = {
   "settings.midi.engineName.basic_pitch": "Basic Pitch",
   "settings.midi.engineName.piano_hr": "ByteDance Piano Transcription",
   "settings.midi.engineName.ymt3": "YourMT3+",
+  // Release dialog, Linux: the update links a library this machine lacks (#1148).
+  "release.needsLibrary": "Esta versión necesita la biblioteca {libs}, que este equipo no tiene, así que no se iniciaría aquí.",
+  "release.needsLibraryInstall": "Instala primero {packages} y luego vuelve a abrir esta ventana para actualizar.",
+  "release.needsLibraryReadme": "Instala primero el paquete que la incluye (README-LINUX.txt los enumera) y luego vuelve a abrir esta ventana para actualizar.",
 };
 
 // Korean. Like ja, zhHans and id, Korean does not inflect nouns for
@@ -29106,6 +29142,10 @@ const ko = {
   "settings.midi.engineName.basic_pitch": "Basic Pitch",
   "settings.midi.engineName.piano_hr": "ByteDance Piano Transcription",
   "settings.midi.engineName.ymt3": "YourMT3+",
+  // Release dialog, Linux: the update links a library this machine lacks (#1148).
+  "release.needsLibrary": "이번 버전에는 {libs}이(가) 필요한데 이 컴퓨터에는 없어서 여기서는 실행되지 않아요.",
+  "release.needsLibraryInstall": "먼저 {packages}을(를) 설치한 다음 이 창을 다시 열어 업데이트하세요.",
+  "release.needsLibraryReadme": "먼저 이를 제공하는 패키지를 설치한 다음(README-LINUX.txt에 목록이 있어요) 이 창을 다시 열어 업데이트하세요.",
 };
 
 export const TRANSLATIONS = { en, pl, ja, ko, "zh-Hans": zhHans, de, fr, es, pt, "pt-PT": ptPT, id };
