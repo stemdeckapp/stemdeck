@@ -20,12 +20,15 @@ import { isRecording, closeRecordPanel } from "./capture/recordUi.js";
 import { armedTracks, setArmed } from "./capture/takeLanes.js";
 import { openKaraoke, closeKaraoke, isKaraokeOpen, onKaraokeChange } from "./karaoke/karaoke.js";
 import { openStreamer, closeStreamer, isStreamerOpen, onStreamerChange, isStreamerTakeOpen } from "./streamer/streamer.js";
+// DJ Mode is a preview mockup (dj/dj.js), offered last in the menu.
+import { openDj, closeDj, isDjOpen, onDjChange } from "./dj/dj.js";
 
 // Karaoke and Streamer are not modes of mode.js: they are views over Practice
 // or Advanced, opened and closed on their own, one at a time. The menu offers
 // them, and shows the open one as current.
-const SELECTABLE = [...AVAILABLE, "karaoke", "streamer"];
-const current = () => (isKaraokeOpen() ? "karaoke" : isStreamerOpen() ? "streamer" : getMode());
+const SELECTABLE = [...AVAILABLE, "karaoke", "streamer", "dj"];
+const MENU = [...MODES, "dj"];
+const current = () => (isDjOpen() ? "dj" : isKaraokeOpen() ? "karaoke" : isStreamerOpen() ? "streamer" : getMode());
 
 let btn = null;
 let menu = null;
@@ -78,7 +81,7 @@ function build() {
   menu.id = "modeMenu";
   menu.setAttribute("role", "menu");
   menu.hidden = true;
-  for (const m of MODES) {
+  for (const m of MENU) {
     const item = el("button", "mode-item");
     item.type = "button";
     item.dataset.mode = m;
@@ -106,6 +109,20 @@ function build() {
 
 function choose(m) {
   if (!SELECTABLE.includes(m)) return;
+  if (m === "dj") {
+    // A Streamer take is open: refused, as Practice and Advanced are below.
+    if (isStreamerOpen() && isStreamerTakeOpen()) {
+      note.textContent = t("streamer.rec.stopFirst");
+      note.hidden = false;
+      return;
+    }
+    if (isKaraokeOpen()) closeKaraoke();
+    if (isStreamerOpen()) closeStreamer();
+    if (isDjOpen() || openDj()) close();
+    return;
+  }
+  // Any other choice leaves DJ Mode.
+  if (isDjOpen()) closeDj();
   if (m === "karaoke") {
     if (isKaraokeOpen() || openKaraoke()) { close(); return; }
     // Refused: a take is recording.
@@ -232,5 +249,6 @@ export function initModeUi() {
   onLanguageChange(paint);
   onKaraokeChange(paint);
   onStreamerChange(paint);
+  onDjChange(paint);
   paint();
 }

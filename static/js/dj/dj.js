@@ -1,0 +1,465 @@
+// DJ Mode (preview mockup): a full-screen workspace for building a DJ set
+// from the library, after MixMeister Studio and Fusion, with what StemDeck
+// adds of its own: every song is already split into stems, so a transition
+// can fade drums, bass, vocals and the rest each on its own.
+//
+// Entered from the Mode menu (modeUi.js), like Karaoke and Performance, and
+// one of them at a time. It covers everything right of the sidebar rail, so
+// the Mode button stays where it is, and closes with its own Close button or
+// Escape.
+//
+// MOCKUP: nothing plays, saves or renders. The songs, their BPM, key,
+// length and waveforms are the library's own; the set's order, transitions,
+// tempo curve and envelopes are invented and kept in memory only (djData.js
+// marks every invented value). The tabs:
+//   Decks       djDecks.js       the live view: two decks, the mixer, the
+//                                library and Auto-mix (djCrate.js)
+//   Plan a mix  djTransition.js  one join, a crossfade lane per stem
+//   Playlist    djPlaylist.js    order, BPM, key, Camelot, neighbour hints
+//   Timeline    djTimeline.js    the mix laid out, tempo curve, envelopes
+// Export (djExport.js: render settings and the cue sheet) opens from the
+// header's Record mix menu.
+
+import { t, plural, onLanguageChange } from "../i18n.js";
+import { el, button, tx, icon, relabel } from "./djUi.js";
+import { dj, VIEWS, seed, onChange, change, setView, setPro, layout } from "./djStore.js";
+import { loadLibrary, loadPeaks } from "./djData.js";
+import { fmtClock, fmtRecClock } from "./djModel.js";
+import { createPlaylistView } from "./djPlaylist.js";
+import { createTimelineView } from "./djTimeline.js";
+import { createTransitionView } from "./djTransition.js";
+import { createDecksView } from "./djDecks.js";
+import { createExportView } from "./djExport.js";
+
+const VIEW_FACTORY = {
+  decks: createDecksView,
+  transition: createTransitionView,
+  playlist: createPlaylistView,
+  timeline: createTimelineView,
+};
+
+let root = null;
+let open = false;
+let built = false;
+let ui = null;
+let opener = null;
+const views = {};
+let exportView = null;
+const listeners = new Set();
+// The elements this view made inert on open, to give back on close.
+let madeInert = [];
+// MOCKUP: Record mix only runs a clock; nothing is captured.
+const rec = { on: false, startedAt: 0, last: 0, timer: 0 };
+
+// ── Build ──
+
+function build() {
+  root = document.getElementById("djMode");
+  if (!root) return false;
+  root.replaceChildren();
+  tx(root, "dj.regionAria", "aria-label");
+  root.tabIndex = -1;
+
+  const head = el("header", "dj-head");
+
+  // Left: the mark, the title, Record mix.
+  const left = el("div", "dj-head-left");
+  const mark = el("span", "dj-head-mark");
+  mark.append(icon("logo", 16, 1.5));
+  const titles = el("div", "dj-head-titles");
+  const title = tx(el("h2", "dj-head-title"), "dj.title");
+  tx(title, "dj.mockNote", "title");
+  const summary = el("p", "dj-head-sub");
+  titles.append(title, summary);
+
+  const recWrap = el("div", "dj-rec-wrap");
+  const recBtn = button("dj-rec", () => toggleRecMenu());
+  recBtn.setAttribute("aria-haspopup", "menu");
+  recBtn.setAttribute("aria-expanded", "false");
+  recBtn.setAttribute("aria-controls", "djRecMenu");
+  const recDot = el("span", "dj-rec-dot");
+  recDot.append(icon("recDot", 12, 1.5));
+  const recTime = el("span", "dj-rec-time", fmtRecClock(0));
+  recBtn.append(recDot, tx(el("span"), "dj.head.record"), recTime);
+  tx(recBtn, "dj.head.recordTitle", "title");
+  const recMenu = el("div", "dj-menu");
+  recMenu.id = "djRecMenu";
+  recMenu.setAttribute("role", "menu");
+  recMenu.hidden = true;
+  const recToggle = button("dj-menu-item", () => { closeRecMenu(true); setRecording(!rec.on); });
+  recToggle.setAttribute("role", "menuitem");
+  const recToggleText = el("span");
+  const recToggleDot = el("span", "dj-rec-dot");
+  recToggleDot.append(icon("recDot", 12, 1.5));
+  recToggle.append(recToggleDot, recToggleText);
+  const exportItem = button("dj-menu-item", () => { closeRecMenu(); openExport(); });
+  exportItem.setAttribute("role", "menuitem");
+  exportItem.append(icon("export", 14, 1.5), tx(el("span"), "dj.head.export"));
+  recMenu.append(recToggle, exportItem);
+  recMenu.addEventListener("keydown", onMenuKey);
+  recWrap.append(recBtn, recMenu);
+  left.append(mark, titles, recWrap);
+
+  // Centre: the tabs.
+  const tabs = el("div", "dj-tabs");
+  tabs.setAttribute("role", "tablist");
+  tx(tabs, "dj.tabsAria", "aria-label");
+  const tabBtns = {};
+  for (const v of VIEWS) {
+    const b = button("dj-tab", () => setView(v));
+    b.id = `djTab-${v}`;
+    b.setAttribute("role", "tab");
+    b.setAttribute("aria-controls", `djView-${v}`);
+    b.dataset.view = v;
+    tx(b, `dj.view.${v}`);
+    tabs.append(b);
+    tabBtns[v] = b;
+  }
+  tabs.addEventListener("keydown", onTabsKey);
+
+  // Right: headphone and master volume, Simple or Pro, close.
+  const right = el("div", "dj-head-right");
+  const vol = (key, ariaKey, prop) => {
+    const wrap = el("label", "dj-head-vol");
+    const input = el("input", "dj-hslider");
+    input.type = "range";
+    input.min = "0";
+    input.max = "100";
+    tx(input, ariaKey, "aria-label");
+    const paint = () => {
+      const pct = Math.round(dj[prop] * 100);
+      input.value = String(pct);
+      input.style.setProperty("--fill", `${pct}%`);
+      input.setAttribute("aria-valuetext", `${pct}%`);
+    };
+    input.addEventListener("input", () => { dj[prop] = Number(input.value) / 100; paint(); });
+    paint();
+    wrap.append(tx(el("span", "dj-head-vol-label"), key), input);
+    return wrap;
+  };
+  const level = el("div", "dj-seg-group");
+  level.setAttribute("role", "group");
+  tx(level, "dj.head.levelAria", "aria-label");
+  const simple = button("dj-seg-btn dj-seg-sm", () => setPro(false));
+  tx(simple, "dj.head.simple");
+  tx(simple, "dj.head.simpleTitle", "title");
+  const pro = button("dj-seg-btn dj-seg-sm", () => setPro(true));
+  tx(pro, "dj.head.pro");
+  tx(pro, "dj.head.proTitle", "title");
+  level.append(simple, pro);
+  const close = button("dj-icon-btn dj-close", () => closeDj());
+  close.append(icon("x", 16, 1.5));
+  tx(close, "dj.close", "label");
+  right.append(vol("dj.head.phones", "dj.head.phonesAria", "phones"), vol("dj.head.master", "dj.head.masterAria", "master"), level, close);
+
+  head.append(left, tabs, right);
+
+  const body = el("div", "dj-body");
+  const loading = tx(el("p", "dj-loading"), "dj.loading");
+  body.append(loading);
+
+  // Export, as a dialog over the views.
+  const dialog = el("dialog", "dj-dialog");
+  tx(dialog, "dj.head.export", "aria-label");
+  const dHead = el("div", "dj-dialog-head");
+  const dClose = button("dj-icon-btn", () => dialog.close());
+  dClose.append(icon("x", 16, 1.5));
+  tx(dClose, "dj.ex.close", "label");
+  dHead.append(tx(el("h3", "dj-dialog-title"), "dj.head.export"), dClose);
+  const dBody = el("div", "dj-dialog-body");
+  dialog.append(dHead, dBody);
+  dialog.addEventListener("close", () => {
+    exportView?.hide();
+    ui.recBtn.focus({ preventScroll: true });
+  });
+
+  root.append(head, body, dialog);
+  root.addEventListener("keydown", onRootKey);
+  document.addEventListener("pointerdown", onOutside, true);
+  ui = { head, summary, tabBtns, body, loading, recBtn, recTime, recMenu, recToggle, recToggleText, simple, pro, dialog, dBody };
+  paintRec();
+  paintLevel();
+  built = true;
+  return true;
+}
+
+// ── Record mix ──
+
+function paintRec() {
+  ui.recBtn.classList.toggle("is-on", rec.on);
+  ui.recToggleText.textContent = t(rec.on ? "dj.head.recordStop" : "dj.head.recordStart");
+  const sec = rec.on ? (performance.now() - rec.startedAt) / 1000 : rec.last;
+  ui.recTime.textContent = fmtRecClock(sec);
+}
+
+function setRecording(on) {
+  if (rec.on === on) return;
+  rec.on = on;
+  clearInterval(rec.timer);
+  rec.timer = 0;
+  if (on) {
+    rec.startedAt = performance.now();
+    rec.timer = setInterval(paintRec, 250);
+  } else {
+    rec.last = (performance.now() - rec.startedAt) / 1000;
+  }
+  paintRec();
+}
+
+function toggleRecMenu() {
+  if (ui.recMenu.hidden) openRecMenu();
+  else closeRecMenu(true);
+}
+
+function openRecMenu() {
+  paintRec();
+  ui.recMenu.hidden = false;
+  ui.recBtn.setAttribute("aria-expanded", "true");
+  ui.recToggle.focus();
+}
+
+function closeRecMenu(refocus = false) {
+  if (!ui || ui.recMenu.hidden) return;
+  ui.recMenu.hidden = true;
+  ui.recBtn.setAttribute("aria-expanded", "false");
+  if (refocus) ui.recBtn.focus();
+}
+
+function onMenuKey(e) {
+  const items = [...ui.recMenu.querySelectorAll("[role=menuitem]")];
+  const i = items.indexOf(document.activeElement);
+  if (e.key === "ArrowDown") items[(i + 1) % items.length].focus();
+  else if (e.key === "ArrowUp") items[(i - 1 + items.length) % items.length].focus();
+  else if (e.key === "Escape") closeRecMenu(true);
+  else if (e.key === "Tab") { closeRecMenu(); return; }
+  else return;
+  e.preventDefault();
+  e.stopPropagation();
+}
+
+function onOutside(e) {
+  if (!ui || ui.recMenu.hidden) return;
+  if (!(e.target instanceof Element) || !e.target.closest(".dj-rec-wrap")) closeRecMenu();
+}
+
+function openExport() {
+  if (!dj.ready) return;
+  if (!exportView) {
+    exportView = createExportView();
+    ui.dBody.append(exportView.el);
+  } else exportView.update("all");
+  ui.dialog.showModal();
+}
+
+function paintLevel() {
+  ui.simple.setAttribute("aria-pressed", String(!dj.pro));
+  ui.pro.setAttribute("aria-pressed", String(dj.pro));
+}
+
+async function fill() {
+  const library = await loadLibrary();
+  seed(library);
+  ui.loading.remove();
+  for (const v of VIEWS) {
+    const view = VIEW_FACTORY[v]();
+    view.el.id = `djView-${v}`;
+    view.el.setAttribute("role", "tabpanel");
+    view.el.setAttribute("aria-labelledby", `djTab-${v}`);
+    view.el.classList.add("dj-view", `dj-view-${v}`);
+    view.el.hidden = true;
+    ui.body.append(view.el);
+    views[v] = view;
+  }
+  onChange(onStoreChange);
+  paintHead();
+  showView();
+  // The waveforms, one song at a time (real peaks for library songs, a
+  // drawn stand-in for the invented ones); every view redraws as each lands.
+  for (const tr of dj.library) {
+    await loadPeaks(tr);
+    if (open) change("peaks");
+  }
+}
+
+function onStoreChange(what) {
+  if (what === "view") showView();
+  if (what === "level") paintLevel();
+  paintHead();
+  if (ui.dialog.open && what !== "peaks") exportView?.update(what);
+  for (const v of VIEWS) {
+    const view = views[v];
+    if (!view) continue;
+    // A hidden view catches up when it is shown.
+    if (view.el.hidden) view.stale = true;
+    else view.update?.(what);
+  }
+}
+
+function showView() {
+  for (const v of VIEWS) {
+    const on = v === dj.view;
+    const b = ui.tabBtns[v];
+    b.setAttribute("aria-selected", String(on));
+    b.tabIndex = on ? 0 : -1;
+    const view = views[v];
+    if (!view) continue;
+    if (on) {
+      view.el.hidden = false;
+      if (view.stale) {
+        view.stale = false;
+        view.update?.("all");
+      }
+      view.show?.();
+    } else if (!view.el.hidden) {
+      view.el.hidden = true;
+      view.hide?.();
+    }
+  }
+}
+
+function paintHead() {
+  if (!ui) return;
+  if (!dj.ready) {
+    ui.summary.textContent = "";
+    return;
+  }
+  if (dj.view === "decks") {
+    ui.summary.textContent = t("dj.head.live", { name: t("dj.setName") });
+    return;
+  }
+  const lay = layout();
+  ui.summary.textContent = t("dj.head.summary", {
+    name: t("dj.setName"),
+    tracks: plural("dj.head.tracks", dj.set.length),
+    length: fmtClock(lay.total),
+  });
+}
+
+// ── Keys ──
+
+function onTabsKey(e) {
+  const i = VIEWS.indexOf(dj.view);
+  let next = null;
+  if (e.key === "ArrowRight") next = VIEWS[(i + 1) % VIEWS.length];
+  else if (e.key === "ArrowLeft") next = VIEWS[(i - 1 + VIEWS.length) % VIEWS.length];
+  else if (e.key === "Home") next = VIEWS[0];
+  else if (e.key === "End") next = VIEWS[VIEWS.length - 1];
+  if (!next) return;
+  e.preventDefault();
+  setView(next);
+  ui.tabBtns[next].focus();
+}
+
+const isTyping = (n) => n instanceof Element && !!n.closest("input:not([type=range]):not([type=checkbox]), textarea, select, [contenteditable=true]");
+
+// Keys pressed inside DJ Mode are DJ Mode's: none of them reaches the
+// studio's shortcuts (Space plays the song under it, Delete trashes it).
+function onRootKey(e) {
+  // The Export dialog closes itself on Escape; DJ Mode stays open.
+  if (e.target instanceof Element && e.target.closest("dialog[open]")) {
+    e.stopPropagation();
+    return;
+  }
+  if (e.key === "Escape" && !e.defaultPrevented && !isTyping(e.target)) {
+    e.preventDefault();
+    closeDj();
+  }
+  e.stopPropagation();
+}
+
+// Delete and Backspace from anywhere else (the rail, the Mode menu) never
+// reach the studio's "trash the open song" while DJ Mode covers it.
+function onWindowKey(e) {
+  if (!open || !(e.key === "Delete" || e.key === "Backspace")) return;
+  if (root.contains(e.target) || isTyping(e.target)) return;
+  e.preventDefault();
+  e.stopPropagation();
+}
+
+// ── Open / close ──
+
+function setInert() {
+  const targets = [
+    ...document.querySelectorAll(".daw-topbar > :not(.daw-brand)"),
+    ...document.querySelectorAll("#catalogPanel > :not(.sidebar-rail)"),
+    ...document.querySelectorAll(".daw-main-col, #master-drawer"),
+  ];
+  madeInert = targets.filter((n) => !n.hasAttribute("inert"));
+  for (const n of madeInert) n.setAttribute("inert", "");
+}
+
+function clearInert() {
+  for (const n of madeInert) n.removeAttribute("inert");
+  madeInert = [];
+}
+
+/** Open DJ Mode. The Mode menu closes Karaoke and Performance first. */
+export function openDj() {
+  if (open) return true;
+  if (!built && !build()) return false;
+  open = true;
+  root.hidden = false;
+  document.documentElement.classList.add("dj-open");
+  setInert();
+  window.addEventListener("keydown", onWindowKey, true);
+  opener = document.activeElement instanceof HTMLElement && !root.contains(document.activeElement) ? document.activeElement : null;
+  root.focus({ preventScroll: true });
+  if (!dj.ready && !ui.filling) {
+    ui.filling = true;
+    fill().catch((err) => {
+      console.warn("[dj] building DJ Mode failed:", err);
+      ui.loading.textContent = t("dj.loadFailed");
+    });
+  } else if (dj.ready) {
+    showView();
+  }
+  notify();
+  return true;
+}
+
+export function closeDj() {
+  if (!open) return;
+  open = false;
+  for (const v of VIEWS) views[v]?.hide?.();
+  if (ui.dialog.open) ui.dialog.close();
+  closeRecMenu();
+  // Leaving DJ Mode ends a recording: nothing runs where it cannot be seen.
+  setRecording(false);
+  root.hidden = true;
+  document.documentElement.classList.remove("dj-open");
+  clearInert();
+  window.removeEventListener("keydown", onWindowKey, true);
+  notify();
+  // Back to what opened it, or the Mode button when that was the menu (its
+  // item hides with it) or nothing in particular.
+  const usable = opener && opener !== document.body && opener.isConnected && !opener.closest(".mode-menu");
+  const back = usable ? opener : document.getElementById("modeBtn");
+  back?.focus({ preventScroll: true });
+  opener = null;
+}
+
+export function isDjOpen() {
+  return open;
+}
+
+/** Called with the new open state whenever it changes (the Mode menu). */
+export function onDjChange(cb) {
+  listeners.add(cb);
+  return () => listeners.delete(cb);
+}
+
+function notify() {
+  document.dispatchEvent(new CustomEvent("stemdeck:dj-changed", { detail: { open } }));
+  for (const cb of listeners) {
+    try { cb(open); } catch (err) { console.warn("[dj] change listener failed:", err); }
+  }
+}
+
+onLanguageChange(() => {
+  if (!built) return;
+  relabel();
+  paintHead();
+  paintRec();
+  for (const v of VIEWS) views[v]?.update?.("language");
+  exportView?.update("language");
+});
