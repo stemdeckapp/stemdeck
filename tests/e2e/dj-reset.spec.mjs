@@ -18,14 +18,16 @@ async function openDj(page) {
   await stubUpdateCheck(page);
   await page.goto("/", { waitUntil: "domcontentloaded" });
   await chooseMode(page, "dj");
-  await expect(page.locator(`#catalogList .cat-item.deck-row[data-id="${JOB_ID}"]`).first()).toBeVisible();
+  await expect(page.locator(`#catalogList .cat-item.deck-row[data-id="${JOB_ID}"] >> visible=true`).first()).toBeVisible();
   await page.evaluate(async () => { window.__dj = await import("/js/dj/dj.js"); });
   // Quiet: the master low.
   await setRange(page, '.dj-hslider[data-vol="master"]', 22);
 }
 
 async function loadA(page) {
-  await page.locator(`#catalogList .cat-item.deck-row[data-id="${JOB_ID}"] .cat-deck-load[data-deck="A"]`).first().click();
+  // The row in the open folder: the same song can also be in Recently
+  // played, a closed folder that comes first.
+  await page.locator(`#catalogList .cat-item.deck-row[data-id="${JOB_ID}"] >> visible=true`).first().locator('.cat-deck-load[data-deck="A"]').click();
   await page.waitForFunction((job) => {
     const d = window.__dj.decksDebug()?.decks.A;
     return !!d && d.track?.id === job && !d.loading && !d.error && d.engine.getDuration() > 0;

@@ -14,8 +14,7 @@
 // - The "Fits" tag and the "Fits the decks" sort, by djFit.js.
 // - Recently played and the lists made in DJ Mode, from the server
 //   (GET /api/dj/crates, app/api/dj.py), as folders of their own.
-// - Auto-mix plays the folder open in the library (catalog.js
-//   libraryOpenCollection), read through collection() here.
+// - The Queue (djQueue.js) reads its songs through track() here.
 //
 // The library keeps its own copy of a song (its row); a deck needs the
 // server's (the stems' files, the beat grid's tempo and key), which DJ Mode
@@ -24,7 +23,7 @@
 // for (djData.loadSong).
 
 import { t } from "../i18n.js";
-import { setLibraryDeckMode, refreshLibraryDecks, libraryOpenCollection } from "../catalog.js";
+import { setLibraryDeckMode, refreshLibraryDecks } from "../catalog.js";
 import { dj, addSong } from "./djStore.js";
 import { loadSong } from "./djData.js";
 import { fitOf, deckOf } from "./djFit.js";
@@ -33,10 +32,9 @@ import { fetchCrates } from "./djApi.js";
 /**
  * `decks()` gives {A, B}: each the {track, bpm, key} a deck plays, or null.
  * `load(letter, id)` puts the library song `id` on a deck; `queue(id)`
- * adds it to the Queue. `onChange()` is told when the library, or what is
- * open in it, changed, and `onSong()` when a song became readable.
+ * adds it to the Queue. `onSong()` is told when a song became readable.
  */
-export function createLibraryLink({ decks, load, queue, onChange, onSong }) {
+export function createLibraryLink({ decks, load, queue, onSong }) {
   let on = false;
   let last = "A";
   let lists = [];
@@ -95,7 +93,6 @@ export function createLibraryLink({ decks, load, queue, onChange, onSong }) {
       { id: "recent", kind: "recent", name: t("dj.lib.crate.recent"), ids: recent },
       ...lists.map((l) => ({ id: l.id, kind: "list", name: l.name, ids: l.songs })),
     ],
-    changed: () => onChange?.(),
   };
 
   async function refreshLists() {
@@ -144,14 +141,5 @@ export function createLibraryLink({ decks, load, queue, onChange, onSong }) {
     },
     /** Recently played changed on the server (a song started on a deck). */
     refreshLists,
-    /**
-     * The folder open in the library, for Auto-mix: {id, name, tracks} with
-     * the songs DJ Mode can play, in the folder's order; null when none is open.
-     */
-    collection() {
-      const c = libraryOpenCollection();
-      if (!c) return null;
-      return { id: c.id, name: c.name, tracks: c.ids.map(trackOf).filter(Boolean) };
-    },
   };
 }

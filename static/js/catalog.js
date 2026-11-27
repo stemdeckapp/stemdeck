@@ -1874,12 +1874,9 @@ function wireTrackDragAndLoad(el, trackId) {
 //   deckOf(id)         "A", "B", "AB" or null: where the song is loaded
 //   fit(id)            { fits, rank } against the decks, or null (no deck loaded)
 //   collections()      [{ id, kind: "recent" | "list", name, ids }]
-//   changed()          the library or what is open in it changed (Auto-mix)
 let _deckMode = null;
 // "library" (the library's own order) or "fits" ("Fits the decks").
 let _deckSort = "library";
-// The folder opened last, by id: Auto-mix plays the folder open in the library.
-let _lastOpenedFolderId = null;
 // DJ Mode's own folders (Recently played, its earlier lists) open this visit.
 const _deckCollectionOpen = new Set();
 const DECK_COLLECTION_PREFIX = "dj-";
@@ -1907,46 +1904,6 @@ export function refreshLibraryDecks({ rebuild = false } = {}) {
     return;
   }
   paintDeckFits(document.getElementById("catalogList"));
-}
-
-/**
- * The folder open in the library, for Auto-mix: { id, name, ids } with the
- * finished songs not in the Trash, in the order the folder shows them, or
- * null when none is open. The Favorites view plays the favourites; otherwise
- * the folder opened last while it stays open, else the first open folder from
- * the top (DJ Mode's own folders first, then the library's, each subfolder
- * after its parent).
- */
-export function libraryOpenCollection() {
-  const trash = new Set(getTrashFolder()?.items || []);
-  const playable = (ids) => ids.filter((id) => tracks[id]?.status === "done" && !trash.has(id));
-  if (catalogView === "favorites") {
-    const favs = oldestFirst(Object.keys(tracks).filter((id) => tracks[id]?.favorite));
-    return { id: "favorites", name: i18nT("nav.favorites"), ids: playable(favs) };
-  }
-  const open = openLibraryFolders();
-  const pick = open.find((f) => f.id === _lastOpenedFolderId) || open[0] || null;
-  return pick ? { id: pick.id, name: pick.name, ids: playable(pick.ids) } : null;
-}
-
-function openLibraryFolders() {
-  const out = [];
-  if (_deckMode) {
-    for (const c of _deckMode.collections?.() || []) {
-      const id = DECK_COLLECTION_PREFIX + c.id;
-      if (_deckCollectionOpen.has(id)) out.push({ id, name: c.name, ids: c.ids });
-    }
-  }
-  const walk = (parentId) => {
-    for (const f of folders) {
-      if (f.id === TRASH_ID || (f.parentId ?? null) !== parentId || f.collapsed) continue;
-      out.push({ id: f.id, name: f.name, ids: oldestFirst(f.items) });
-      // A closed folder hides its subfolders too, so only an open one is walked.
-      walk(f.id);
-    }
-  };
-  walk(null);
-  return out;
 }
 
 /** `ids` in the order the library shows them: its own, or by fit while DJ Mode sorts by it. */
@@ -2102,12 +2059,9 @@ function renderDeckCollection(c, trashIds) {
   }
   head.addEventListener("click", () => {
     const nowOpen = !_deckCollectionOpen.has(id);
-    if (nowOpen) {
-      _deckCollectionOpen.add(id);
-      _lastOpenedFolderId = id;
-    } else _deckCollectionOpen.delete(id);
+    if (nowOpen) _deckCollectionOpen.add(id);
+    else _deckCollectionOpen.delete(id);
     el.classList.toggle("collapsed", !nowOpen);
-    _deckMode?.changed?.();
   });
   el.append(head, body);
   return el;
@@ -2764,10 +2718,7 @@ function renderFolder(folder) {
     folderClickTimer = window.setTimeout(() => {
       folder.collapsed = !folder.collapsed;
       el.classList.toggle("collapsed", folder.collapsed);
-      if (!folder.collapsed) _lastOpenedFolderId = folder.id;
       saveState();
-      // DJ Mode's Auto-mix plays the folder open in the library.
-      _deckMode?.changed?.();
     }, 180);
   });
 
@@ -2909,8 +2860,6 @@ function render() {
   }
   if (_deckMode) {
     paintDeckSort();
-    // After this build: Auto-mix reads what is open from the list it made.
-    queueMicrotask(() => _deckMode?.changed?.());
   }
 
   list.innerHTML = "";
