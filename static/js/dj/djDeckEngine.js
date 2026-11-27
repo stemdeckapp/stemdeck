@@ -31,6 +31,7 @@ import { createTickLoop } from "../tickLoop.js";
 import { hasCompressedStems } from "../playbackStems.js";
 import { sourceAt, anchorAt, planPieces } from "./djDeckClock.js";
 import { createOutputClock } from "./djWave.js";
+import { deckAudio, buffersBytes } from "./djAudioShare.js";
 
 export const PARTS = Object.freeze(["vocals", "drums", "bass", "other"]);
 
@@ -123,7 +124,18 @@ export function createDeckEngine(ctx, { output, onEnded } = {}) {
   let duration = 0;
   let chunkSec = CHUNK_SEC;
   let whole = false; // decoded whole (MP3): one chunk, never evicted
-  const cache = new Map(); // chunk -> {promise, result: Map<stemName, AudioBuffer>|null}
+  // The decoded audio is kept in deckAudio (djAudioShare.js), shared with
+  // the other deck when it plays the same song: `mine` are the chunks this
+  // deck holds there, under keys made from the song's stems.
+  const me = {};
+  const mine = new Set();
+  let songKey = "";
+  const keyOf = (k) => `${songKey}#${k}`;
+  const chunkAt = (k) => (mine.has(k) ? deckAudio.peek(keyOf(k)) : null);
+  function releaseAll() {
+    for (const k of mine) deckAudio.release(keyOf(k), me);
+    mine.clear();
+  }
   let loadError = null;
   let downloads = new AbortController();
   let decodedSize = 0;
@@ -166,7 +178,9 @@ export function createDeckEngine(ctx, { output, onEnded } = {}) {
     downloads.abort();
     downloads = new AbortController();
     const signal = downloads.signal;
-    cache.clear();
+    // The song this deck had: let go of its audio. The other deck keeps
+    // what it holds of it, so a song on both decks plays on there.
+    releaseAll();
     playing = false;
     paused = 0;
     held = null;
@@ -180,25 +194,32 @@ export function createDeckEngine(ctx, { output, onEnded } = {}) {
     stems = deckStems(jobStems).map((s) => ({ ...s, header: null }));
     if (!stems.length) { loadError = "dj.err.noStems"; return false; }
     await worklet;
+    if (signal.aborted || destroyed) return false;
     whole = hasCompressedStems(stems);
+    // The song's audio is shared by its stems' files: the same song on the
+    // other deck reads the same entries.
+    songKey = `${stems.map((s) => s.url).join("|")}|${whole ? "whole" : CHUNK_SEC}`;
     if (whole) {
-      const buffers = new Map();
-      await Promise.all(stems.map(async (s) => {
-        try {
-          const res = await fetch(s.url, { signal });
-          if (!res.ok) throw new Error(`fetch ${res.status}`);
-          const buf = await ctx.decodeAudioData(await res.arrayBuffer());
-          buffers.set(s.name, buf);
-          duration = Math.max(duration, buf.duration);
-          decodedSize += buf.length * buf.numberOfChannels * 4;
-        } catch (err) {
-          if (!signal.aborted) console.warn(`[dj] ${s.name} could not be read:`, err);
-        }
-      }));
+      const list = stems;
+      mine.add(0);
+      const buffers = await deckAudio.acquire(keyOf(0), me, async (shared) => {
+        const out = new Map();
+        await Promise.all(list.map(async (s) => {
+          try {
+            const res = await fetch(s.url, { signal: shared });
+            if (!res.ok) throw new Error(`fetch ${res.status}`);
+            out.set(s.name, await ctx.decodeAudioData(await res.arrayBuffer()));
+          } catch (err) {
+            if (!shared.aborted) console.warn(`[dj] ${s.name} could not be read:`, err);
+          }
+        }));
+        return out;
+      });
       if (signal.aborted || destroyed) return false;
-      if (!buffers.size) { loadError = "dj.err.unreadable"; return false; }
+      if (!buffers?.size) { mine.delete(0); loadError = "dj.err.unreadable"; return false; }
+      for (const buf of buffers.values()) duration = Math.max(duration, buf.duration);
+      decodedSize = buffersBytes(buffers);
       chunkSec = duration + 1;
-      cache.set(0, { promise: Promise.resolve(buffers), result: buffers });
       return true;
     }
     chunkSec = CHUNK_SEC;
@@ -217,14 +238,14 @@ export function createDeckEngine(ctx, { output, onEnded } = {}) {
     return !destroyed && !signal.aborted;
   }
 
+  // Chunk k of every stem, held for this deck in deckAudio: read once by
+  // Range request when no deck has it, else the copy the other deck holds.
   function fetchChunk(k) {
     if (k < 0 || k * chunkSec >= duration) return Promise.resolve(null);
-    const hit = cache.get(k);
-    if (hit) return hit.promise;
-    const signal = downloads.signal;
-    const entry = { promise: null, result: null };
-    entry.promise = (async () => {
-      const pairs = await Promise.all(stems.filter((s) => s.header).map(async (s) => {
+    mine.add(k);
+    const list = stems;
+    return deckAudio.acquire(keyOf(k), me, async (signal) => {
+      const pairs = await Promise.all(list.filter((s) => s.header).map(async (s) => {
         const { dataOffset, dataSize, bytesPerFrame, sampleRate } = s.header;
         const bytes = Math.floor(chunkSec * sampleRate) * bytesPerFrame;
         const from = dataOffset + k * bytes;
@@ -239,14 +260,9 @@ export function createDeckEngine(ctx, { output, onEnded } = {}) {
           return [s.name, null];
         }
       }));
-      const map = new Map(pairs.filter(([, b]) => b));
-      // Nothing arrived: forget it, so the next plan asks again.
-      if (!map.size) cache.delete(k);
-      else entry.result = map;
-      return map;
-    })();
-    cache.set(k, entry);
-    return entry.promise;
+      // Nothing arrived: the share forgets it, so the next plan asks again.
+      return new Map(pairs.filter(([, b]) => b));
+    });
   }
 
   // Chunks kept: round the one heard, from the one being read to the ones
@@ -263,7 +279,11 @@ export function createDeckEngine(ctx, { output, onEnded } = {}) {
     for (let k = read - 1; k <= ahead; k++) keep.add(k);
     if (loop) for (let k = Math.floor(loop.start / chunkSec); k <= Math.floor(loop.end / chunkSec); k++) keep.add(k);
     for (const sec of pinned) keep.add(Math.floor(sec / chunkSec));
-    for (const k of [...cache.keys()]) if (!keep.has(k)) cache.delete(k);
+    for (const k of [...mine]) {
+      if (keep.has(k)) continue;
+      deckAudio.release(keyOf(k), me);
+      mine.delete(k);
+    }
   }
 
   // ── Scheduling ──
@@ -282,7 +302,7 @@ export function createDeckEngine(ctx, { output, onEnded } = {}) {
   }
 
   function startPiece(piece) {
-    const buffers = cache.get(piece.chunk)?.result;
+    const buffers = chunkAt(piece.chunk);
     if (!buffers) return;
     for (const s of stems) {
       const buf = buffers.get(s.name);
@@ -318,7 +338,7 @@ export function createDeckEngine(ctx, { output, onEnded } = {}) {
 
   function plan() {
     if (!playing || held !== null || !sched) return;
-    const has = (k) => !!cache.get(k)?.result;
+    const has = (k) => !!chunkAt(k);
     const out = planPieces({ c: sched.c, p: sched.p, untilC: ctx.currentTime + SCHEDULE_AHEAD, rate, loop, chunkSec, duration, has });
     for (const piece of out.pieces) startPiece(piece);
     sched = { c: out.c, p: out.p };
@@ -533,7 +553,7 @@ export function createDeckEngine(ctx, { output, onEnded } = {}) {
     downloads.abort();
     tick.dispose();
     stopNodes(0);
-    cache.clear();
+    releaseAll();
     for (const g of Object.values(parts)) { try { g.disconnect(); } catch { /* gone */ } }
     try { input.disconnect(); } catch { /* gone */ }
     const node = stNode;
@@ -571,10 +591,12 @@ export function createDeckEngine(ctx, { output, onEnded } = {}) {
     memoryBytes() {
       if (whole) return decodedSize;
       let n = 0;
-      for (const e of cache.values()) for (const b of e.result?.values() || []) n += b.length * b.numberOfChannels * 4;
+      for (const k of mine) n += buffersBytes(chunkAt(k));
       return n;
     },
     isWhole: () => whole,
+    /** What both decks keep decoded together (djAudioShare.js): {entries, decoded, bytes}. */
+    sharedAudio: () => deckAudio.stats(),
     /** For measurement: the anchors and the sources queued. */
     debug: () => ({ anchors: anchors.map((a) => ({ ...a })), queued: nodes.size, latency: latency(), stage: stage?.stage || null }),
   };
