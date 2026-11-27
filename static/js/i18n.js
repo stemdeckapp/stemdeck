@@ -3427,6 +3427,7 @@ const en = {
   "help.djSort": "Library order keeps the library's own order. Fits the decks lists first the songs that fit what the decks play, then the rest, and the songs on a deck last.",
   "help.djRecent": "The songs last played on a deck, newest first. Shown only in DJ Mode.",
   "help.djList": "A list made in DJ Mode, kept as it was. Its songs also stay in their own folders. Shown only in DJ Mode.",
+  "help.djDeckSong": "The song on this deck. To load another, drag a song from the library onto the deck, or press A or B on its row.",
 };
 
 const pl = {
@@ -6630,6 +6631,7 @@ const pl = {
   "help.djSort": "Kolejność biblioteki zachowuje własną kolejność biblioteki. Pasujące do decków pokazuje najpierw utwory pasujące do tego, co grają decki, potem resztę, a utwory na deckach na końcu.",
   "help.djRecent": "Utwory ostatnio grane na decku, najnowsze najpierw. Widoczne tylko w trybie DJ.",
   "help.djList": "Lista utworzona w trybie DJ, zachowana bez zmian. Jej utwory zostają też w swoich folderach. Widoczna tylko w trybie DJ.",
+  "help.djDeckSong": "Utwór na tym decku. Aby wczytać inny, przeciągnij utwór z biblioteki na deck albo naciśnij A lub B w jego wierszu.",
 };
 
 const ja = {
@@ -9791,6 +9793,7 @@ const ja = {
   "help.djSort": "ライブラリの順は、ライブラリ自身の順のままです。デッキに合う順は、デッキで再生中の曲に合う曲を先に、残りをその後に、デッキに載っている曲を最後に並べます。",
   "help.djRecent": "最近デッキで再生した曲を新しい順に表示します。DJ モードでだけ表示されます。",
   "help.djList": "DJ モードで作ったリストを、そのまま残しています。その曲はそれぞれのフォルダーにも残ります。DJ モードでだけ表示されます。",
+  "help.djDeckSong": "このデッキの曲です。別の曲を読み込むには、ライブラリから曲をデッキへドラッグするか、その行の A か B を押します。",
 };
 
 const zhHans = {
@@ -12952,6 +12955,7 @@ const zhHans = {
   "help.djSort": "曲库顺序保持曲库自己的顺序。与唱盘相配先列出与唱盘正在播放的相配的歌曲，然后是其余的，唱盘上的歌曲排在最后。",
   "help.djRecent": "最近在唱盘上播放过的歌曲，最新的在前。只在 DJ 模式中显示。",
   "help.djList": "在 DJ 模式中建立的列表，原样保留。其中的歌曲也留在各自的文件夹里。只在 DJ 模式中显示。",
+  "help.djDeckSong": "这台唱盘上的歌曲。要载入另一首，把曲库中的歌曲拖到唱盘上，或按它那一行的 A 或 B。",
 };
 
 const de = {
@@ -16131,6 +16135,7 @@ const de = {
   "help.djSort": "Reihenfolge der Bibliothek behält die eigene Reihenfolge der Bibliothek. Passt zu den Decks zeigt zuerst die Songs, die zu dem passen, was die Decks spielen, dann den Rest und die Songs auf einem Deck zuletzt.",
   "help.djRecent": "Die zuletzt auf einem Deck gespielten Songs, die neuesten zuerst. Nur im DJ-Modus zu sehen.",
   "help.djList": "Eine im DJ-Modus angelegte Liste, so behalten, wie sie war. Ihre Songs bleiben auch in ihren eigenen Ordnern. Nur im DJ-Modus zu sehen.",
+  "help.djDeckSong": "Der Song auf diesem Deck. Um einen anderen zu laden, zieh einen Song aus der Bibliothek auf das Deck oder drück A oder B in seiner Zeile.",
 };
 
 const pt = {
@@ -19312,6 +19317,7 @@ const pt = {
   "help.djSort": "Ordem da biblioteca mantém a ordem da própria biblioteca. Combina com os decks lista primeiro as músicas que combinam com o que os decks tocam, depois o resto, e por último as músicas que estão em um deck.",
   "help.djRecent": "As últimas músicas tocadas em um deck, as mais recentes primeiro. Aparece só no Modo DJ.",
   "help.djList": "Uma lista criada no Modo DJ, mantida como estava. As músicas dela também continuam nas próprias pastas. Aparece só no Modo DJ.",
+  "help.djDeckSong": "A música neste deck. Para carregar outra, arraste uma música da biblioteca para o deck ou aperte A ou B na linha dela.",
 };
 
 const id = {
@@ -22473,6 +22479,7 @@ const id = {
   "help.djSort": "Urutan pustaka mempertahankan urutan pustaka sendiri. Cocok dengan deck menampilkan dulu lagu yang cocok dengan yang diputar deck, lalu sisanya, dan lagu yang ada di deck paling akhir.",
   "help.djRecent": "Lagu yang terakhir diputar di deck, yang terbaru lebih dulu. Hanya tampil di Mode DJ.",
   "help.djList": "Daftar yang dibuat di Mode DJ, disimpan seperti semula. Lagu-lagunya juga tetap di foldernya sendiri. Hanya tampil di Mode DJ.",
+  "help.djDeckSong": "Lagu di deck ini. Untuk memuat lagu lain, seret lagu dari pustaka ke deck, atau tekan A atau B di barisnya.",
 };
 
 const fr = {
@@ -25654,6 +25661,7 @@ const fr = {
   "help.djSort": "Ordre de la bibliothèque garde l'ordre de la bibliothèque. Assorti aux platines liste d'abord les morceaux qui s'accordent avec ce que jouent les platines, puis les autres, et en dernier ceux qui sont sur une platine.",
   "help.djRecent": "Les morceaux joués en dernier sur une platine, les plus récents d'abord. Visible seulement en Mode DJ.",
   "help.djList": "Une liste faite en Mode DJ, gardée telle quelle. Ses morceaux restent aussi dans leurs propres dossiers. Visible seulement en Mode DJ.",
+  "help.djDeckSong": "Le morceau sur cette platine. Pour en charger un autre, faites glisser un morceau de la bibliothèque sur la platine, ou appuyez sur A ou B sur sa ligne.",
 };
 
 // European Portuguese. Overrides only: anything not listed here resolves
@@ -26635,6 +26643,7 @@ const ptPT = {
   "library.deck.recentEmpty": "As músicas que tocar num deck aparecem aqui, as mais recentes primeiro.",
   "help.djSong": "No Modo DJ, um clique não abre a música. Carregue em A ou B para a pôr nesse deck, arraste-a para um deck ou carregue em Enter para a pôr no último deck usado (no início, o deck A).",
   "help.djRecent": "As últimas músicas tocadas num deck, as mais recentes primeiro. Aparece só no Modo DJ.",
+  "help.djDeckSong": "A música neste deck. Para carregar outra, arraste uma música da biblioteca para o deck ou carregue em A ou B na linha dela.",
 };
 
 const es = {
@@ -29831,6 +29840,7 @@ const es = {
   "help.djSort": "Orden de la biblioteca mantiene el orden propio de la biblioteca. Encaja con los platos muestra primero las canciones que encajan con lo que suena en los platos, luego el resto y al final las que están en un plato.",
   "help.djRecent": "Las últimas canciones que sonaron en un plato, las más recientes primero. Solo se muestra en el Modo DJ.",
   "help.djList": "Una lista creada en el Modo DJ, guardada tal como estaba. Sus canciones también siguen en sus propias carpetas. Solo se muestra en el Modo DJ.",
+  "help.djDeckSong": "La canción de este plato. Para cargar otra, arrastra una canción de la biblioteca al plato o pulsa A o B en su fila.",
 };
 
 // Korean. Like ja, zhHans and id, Korean does not inflect nouns for
@@ -33001,6 +33011,7 @@ const ko = {
   "help.djSort": "라이브러리 순서는 라이브러리 자체 순서를 그대로 둬요. 덱에 맞는 순은 덱에서 재생 중인 곡과 맞는 곡을 먼저, 그다음 나머지를, 덱에 올라간 곡을 마지막에 보여 줘요.",
   "help.djRecent": "덱에서 최근에 재생한 곡을 최신 순으로 보여 줘요. DJ 모드에서만 보여요.",
   "help.djList": "DJ 모드에서 만든 목록을 그대로 두었어요. 그 곡들은 각자의 폴더에도 그대로 있어요. DJ 모드에서만 보여요.",
+  "help.djDeckSong": "이 덱의 곡이에요. 다른 곡을 불러오려면 라이브러리에서 곡을 덱으로 끌어다 놓거나, 그 행의 A나 B를 눌러요.",
 };
 
 export const TRANSLATIONS = { en, pl, ja, ko, "zh-Hans": zhHans, de, fr, es, pt, "pt-PT": ptPT, id };

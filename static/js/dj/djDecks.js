@@ -30,6 +30,7 @@ import { getMixer, mixerIfMade, EQ_BANDS, EFFECTS } from "./djMixer.js";
 import { fetchBeats, fetchCues, saveCues, notePlayed } from "./djApi.js";
 import { createCrate } from "./djCrate.js";
 import { createLibraryLink } from "./djLibrary.js";
+import { TRACK_DRAG_TYPE } from "../catalog.js";
 import { partsOf } from "./djWave.js";
 import { createStrip } from "./djStrip.js";
 import { STEM_COLORS } from "../constants.js";
@@ -257,6 +258,7 @@ export function createDecksView() {
     // The deck last used is the one Enter on a library row loads on.
     card.addEventListener("pointerdown", () => link.useDeck(L), true);
     card.addEventListener("focusin", () => link.useDeck(L));
+    bindDrop(card, d);
 
     // Head: letter, title, artist and key fit; the tempo at the right.
     const head = el("div", "dj-deck-head");
@@ -507,6 +509,34 @@ export function createDecksView() {
         unlockFrom(d.letter);
         d.engine.seek(Math.max(0, Math.min(durOf(d), posOf(d) + dir * (e.shiftKey ? 1 : 0.1))));
       }
+    });
+  }
+
+  // A library row dropped on a deck loads it there, as Karaoke's queue takes
+  // one (karaokeQueue.js): the row carries its track id as TRACK_DRAG_TYPE
+  // (catalog.js). The deck says it will take the song while one is held
+  // over it, and the drop makes it the deck used last.
+  function bindDrop(card, d) {
+    const takes = (e) => [...(e.dataTransfer?.types || [])].includes(TRACK_DRAG_TYPE);
+    // A drag let go elsewhere, or cancelled with Escape, leaves no mark.
+    document.addEventListener("dragend", () => card.classList.remove("is-drop"));
+    card.addEventListener("dragover", (e) => {
+      if (!takes(e)) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = "copy";
+      card.classList.add("is-drop");
+    });
+    card.addEventListener("dragleave", (e) => {
+      if (!card.contains(e.relatedTarget)) card.classList.remove("is-drop");
+    });
+    card.addEventListener("drop", (e) => {
+      if (!takes(e)) return;
+      e.preventDefault();
+      card.classList.remove("is-drop");
+      const id = e.dataTransfer.getData(TRACK_DRAG_TYPE);
+      if (!id) return;
+      link.useDeck(d.letter);
+      loadFromLibrary(d, id);
     });
   }
 

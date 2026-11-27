@@ -1246,6 +1246,12 @@
 }
 .dj-head-select:hover { border-color: var(--dj-strong); }
 
+/* A library song held over a deck: the deck that will take it, in its colour. */
+.dj-deck.is-drop {
+  background: color-mix(in srgb, var(--side) 8%, var(--panel));
+  box-shadow: inset 0 0 0 2px var(--side);
+}
+
 /* A deck says what it is doing: loading, in step, why not. */
 .dj-deck-note { color: var(--accent); font: 500 12px/1.3 var(--font-sans); }
 .dj-deck-note[hidden] { display: none; }

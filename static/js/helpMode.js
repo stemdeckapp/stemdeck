@@ -512,6 +512,7 @@ const HELP = [
   ['#djMode .dj-ov-status', "help.djBeatStatus"],
   ['#djMode .dj-phase', "help.djPhase"],
   ['#djMode .dj-deck-tempo', "help.djBpm"],
+  ['#djMode .dj-deck-title', "help.djDeckSong"],
   ['#djMode .dj-fit', "help.djKeyFit"],
   ['#djMode .dj-platter', "help.djPlatter"],
   ['#djMode .dj-pad-play', "help.djPlay"],
