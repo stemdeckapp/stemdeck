@@ -13,6 +13,7 @@ mod dmabuf;
 mod dragout;
 mod dropin;
 mod mediaperm;
+mod midiio;
 mod reaper;
 #[cfg(any(target_os = "linux", test))]
 mod requiredlibs;
@@ -629,6 +630,8 @@ fn main() {
         })
         .manage(BackendState::default())
         .manage(dropin::DropInbox::default())
+        // MIDI controllers (#1151). Dormant: nothing starts until the page asks.
+        .manage(midiio::MidiIo::default())
         // Only ever fires where the native drop handler is on, which is Linux
         // (see dropin::NATIVE_FILE_DROP). Elsewhere the page handles drops.
         .on_window_event(|window, event| {
@@ -687,6 +690,13 @@ fn main() {
             store_set_many,
             reset_user_data,
             mark_store_migration_done,
+            midiio::midi_io_status,
+            midiio::midi_io_subscribe,
+            midiio::midi_io_open_input,
+            midiio::midi_io_close_input,
+            midiio::midi_io_open_output,
+            midiio::midi_io_close_output,
+            midiio::midi_io_send,
         ])
         .build(tauri::generate_context!())
         .expect("failed to build StemDeck desktop app")
@@ -697,6 +707,8 @@ fn main() {
                 // exit (#993).
                 #[cfg(target_os = "linux")]
                 dmabuf::clear_on_exit();
+                // Close MIDI ports, bounded in time (src/midiio/mod.rs).
+                midiio::shutdown(&app_handle.state::<midiio::MidiIo>());
             }
             if let tauri::RunEvent::WindowEvent {
                 event: tauri::WindowEvent::CloseRequested { api, .. },

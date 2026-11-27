@@ -25,6 +25,10 @@ Tauri
 License: MIT or Apache-2.0, depending on component
 Website: https://tauri.app/
 
+midir (MIDI controllers in the desktop app)
+License: MIT
+Website: https://github.com/Boddlnagg/midir
+
 FastAPI
 License: MIT
 Website: https://fastapi.tiangolo.com/
