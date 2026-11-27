@@ -1,0 +1,346 @@
+"""DJ Mode: the saved lists in the library sidebar, and each song's cue points.
+
+Two JSON files under the data folder, no database:
+
+- ``dj/crates.json``: the person's own lists (a name and the songs in it, in
+  order) and Recently played (the songs last started on a deck, newest first,
+  at most ``RECENT_MAX``). Favorites are the library's own favourite flag
+  (``PUT /api/jobs/{id}/favorite``), so there is one truth for them.
+- ``dj/cues.json``: per song, the cue points added on a deck ("+ Add"), in
+  song seconds.
+
+Routes, under ``/api/dj``::
+
+    GET    /crates                         every list and Recently played
+    POST   /crates          {name}         a new list (201)
+    PATCH  /crates/{crate}  {name}         rename a list
+    DELETE /crates/{crate}                 delete a list (its songs stay in the library)
+    POST   /crates/{crate}/songs {job_id}  add a song; to "recent", play it first
+    DELETE /crates/{crate}/songs/{job_id}  take a song out
+    GET    /cues/{job_id}                  a song's cue points
+    PUT    /cues/{job_id}   {cues}         replace them
+
+Checked in this order, before any I/O: the list id against ``CRATE_ID_RE``
+(or ``recent``), the job id against ``JOB_ID_RE``, the body, then the job in
+the registry. Every refusal is ``{"detail": <fixed sentence>, "code": <code>}``,
+never the submitted value back. Both files are written whole and atomically
+under one lock, so two tabs cannot interleave a read and a write.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import math
+import re
+import secrets
+import threading
+from pathlib import Path
+from typing import Any
+
+from fastapi import APIRouter, Request
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, Field, StrictStr, field_validator
+
+from app.core import config
+from app.core.config import JOB_ID_RE
+from app.core.registry import get as registry_get
+from app.core.takes import write_json_atomic
+
+logger = logging.getLogger("stemdeck.api")
+
+router = APIRouter(prefix="/dj", tags=["dj"])
+
+CRATE_ID_RE = re.compile(r"^c[0-9a-f]{12}\Z")
+RECENT_ID = "recent"
+NAME_MAX = 60
+LISTS_MAX = 200
+SONGS_PER_LIST_MAX = 5000
+RECENT_MAX = 50
+CUES_MAX = 64
+STORE_VERSION = 1
+
+# Where the two files live. None means DATA_DIR/dj, read when it is needed so
+# a test (tests/conftest.py) can point it at its own folder.
+_DJ_DIR: Path | None = None
+_lock = threading.Lock()
+
+# Control characters, and the line and paragraph separators.
+_BAD_NAME_CHARS = re.compile(r"[\x00-\x1f\x7f  ]")
+
+
+def _dir() -> Path:
+    return _DJ_DIR if _DJ_DIR is not None else Path(config.DATA_DIR) / "dj"
+
+
+def _refuse(status: int, code: str, detail: str) -> JSONResponse:
+    return JSONResponse({"detail": detail, "code": code}, status_code=status)
+
+
+def _not_found() -> JSONResponse:
+    return _refuse(404, "not_found", "Not found.")
+
+
+# --- the files ---------------------------------------------------------------
+
+
+def _read(name: str) -> dict[str, Any]:
+    path = _dir() / name
+    if not path.is_file():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        logger.warning("dj: could not read %s, starting it empty", name, exc_info=True)
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _write(name: str, data: dict[str, Any]) -> None:
+    write_json_atomic(_dir() / name, {"version": STORE_VERSION, **data})
+
+
+def _crates_state() -> tuple[list[dict[str, Any]], list[str]]:
+    """The lists and Recently played, with anything malformed left out."""
+    data = _read("crates.json")
+    lists = []
+    for c in data.get("crates") or []:
+        if not isinstance(c, dict) or not CRATE_ID_RE.match(str(c.get("id"))):
+            continue
+        name = c.get("name")
+        if not isinstance(name, str) or not name.strip():
+            continue
+        songs = [s for s in (c.get("songs") or []) if isinstance(s, str) and JOB_ID_RE.match(s)]
+        lists.append({"id": c["id"], "name": name[:NAME_MAX], "songs": songs[:SONGS_PER_LIST_MAX]})
+    recent = [s for s in (data.get("recent") or []) if isinstance(s, str) and JOB_ID_RE.match(s)]
+    return lists[:LISTS_MAX], recent[:RECENT_MAX]
+
+
+def _save_crates(lists: list[dict[str, Any]], recent: list[str]) -> None:
+    _write("crates.json", {"crates": lists, "recent": recent})
+
+
+def _known(songs: list[str]) -> list[str]:
+    """The songs still in the library: a deleted song drops out of every list."""
+    return [s for s in songs if registry_get(s) is not None]
+
+
+def _crate_out(c: dict[str, Any]) -> dict[str, Any]:
+    return {"id": c["id"], "name": c["name"], "kind": "list", "songs": _known(c["songs"])}
+
+
+def _recent_out(recent: list[str]) -> dict[str, Any]:
+    return {"id": RECENT_ID, "name": "", "kind": "recent", "songs": _known(recent)}
+
+
+# --- bodies ------------------------------------------------------------------
+
+
+class CrateName(BaseModel):
+    name: StrictStr = Field(min_length=1, max_length=200)
+
+    @field_validator("name")
+    @classmethod
+    def _clean(cls, v: str) -> str:
+        v = v.strip()
+        if not v or len(v) > NAME_MAX or _BAD_NAME_CHARS.search(v):
+            raise ValueError("bad name")
+        return v
+
+
+class SongRef(BaseModel):
+    job_id: StrictStr = Field(min_length=1, max_length=64)
+
+
+class CuesBody(BaseModel):
+    cues: list[float] = Field(max_length=CUES_MAX)
+
+
+def _parse(model: type[BaseModel], raw: bytes) -> BaseModel | JSONResponse:
+    """A body, with NaN and Infinity refused at parse time and nothing echoed back."""
+
+    def _no_constants(_token: str) -> float:
+        raise ValueError("non-finite")
+
+    try:
+        data = json.loads(raw or b"null", parse_constant=_no_constants)
+    except (ValueError, UnicodeDecodeError):
+        return _refuse(422, "bad_body", "The request body is not valid JSON.")
+    if not isinstance(data, dict):
+        return _refuse(422, "bad_body", "The request body must be a JSON object.")
+    try:
+        return model(**data)
+    except Exception:
+        return _refuse(422, "bad_body", "The request body is not valid.")
+
+
+# The body is read by hand (Request) rather than declared, so a NaN or a
+# wrong type gets this module's fixed refusal and not Pydantic's echo of it.
+async def _body(request: Request, model: type[BaseModel]) -> BaseModel | JSONResponse:
+    return _parse(model, await request.body())
+
+
+# --- lists -------------------------------------------------------------------
+
+
+@router.get("/crates")
+def list_crates() -> dict[str, Any]:
+    with _lock:
+        lists, recent = _crates_state()
+    return {"crates": [_crate_out(c) for c in lists] + [_recent_out(recent)]}
+
+
+@router.post("/crates", status_code=201)
+async def create_crate(request: Request):
+    body = await _body(request, CrateName)
+    if isinstance(body, JSONResponse):
+        return body
+    with _lock:
+        lists, recent = _crates_state()
+        if len(lists) >= LISTS_MAX:
+            return _refuse(409, "too_many_lists", "There are as many lists as DJ Mode keeps.")
+        if any(c["name"].casefold() == body.name.casefold() for c in lists):
+            return _refuse(409, "name_taken", "A list with that name already exists.")
+        crate = {"id": "c" + secrets.token_hex(6), "name": body.name, "songs": []}
+        lists.append(crate)
+        _save_crates(lists, recent)
+    return JSONResponse(_crate_out(crate), status_code=201)
+
+
+@router.patch("/crates/{crate_id}")
+async def rename_crate(crate_id: str, request: Request):
+    if crate_id == RECENT_ID:
+        return _refuse(409, "fixed_list", "Recently played cannot be renamed.")
+    if not CRATE_ID_RE.match(crate_id):
+        return _not_found()
+    body = await _body(request, CrateName)
+    if isinstance(body, JSONResponse):
+        return body
+    with _lock:
+        lists, recent = _crates_state()
+        crate = next((c for c in lists if c["id"] == crate_id), None)
+        if crate is None:
+            return _not_found()
+        if any(c is not crate and c["name"].casefold() == body.name.casefold() for c in lists):
+            return _refuse(409, "name_taken", "A list with that name already exists.")
+        crate["name"] = body.name
+        _save_crates(lists, recent)
+    return _crate_out(crate)
+
+
+@router.delete("/crates/{crate_id}")
+def delete_crate(crate_id: str):
+    if crate_id == RECENT_ID:
+        return _refuse(409, "fixed_list", "Recently played cannot be deleted.")
+    if not CRATE_ID_RE.match(crate_id):
+        return _not_found()
+    with _lock:
+        lists, recent = _crates_state()
+        kept = [c for c in lists if c["id"] != crate_id]
+        if len(kept) == len(lists):
+            return _not_found()
+        _save_crates(kept, recent)
+    return {"deleted": crate_id}
+
+
+@router.post("/crates/{crate_id}/songs")
+async def add_song(crate_id: str, request: Request):
+    if crate_id != RECENT_ID and not CRATE_ID_RE.match(crate_id):
+        return _not_found()
+    body = await _body(request, SongRef)
+    if isinstance(body, JSONResponse):
+        return body
+    if not JOB_ID_RE.match(body.job_id):
+        return _not_found()
+    job = registry_get(body.job_id)
+    if job is None or job.status != "done":
+        return _not_found()
+    with _lock:
+        lists, recent = _crates_state()
+        if crate_id == RECENT_ID:
+            recent = [body.job_id] + [s for s in recent if s != body.job_id]
+            recent = recent[:RECENT_MAX]
+            _save_crates(lists, recent)
+            return _recent_out(recent)
+        crate = next((c for c in lists if c["id"] == crate_id), None)
+        if crate is None:
+            return _not_found()
+        if body.job_id not in crate["songs"]:
+            if len(crate["songs"]) >= SONGS_PER_LIST_MAX:
+                return _refuse(409, "list_full", "This list holds as many songs as a list keeps.")
+            crate["songs"].append(body.job_id)
+            _save_crates(lists, recent)
+    return _crate_out(crate)
+
+
+@router.delete("/crates/{crate_id}/songs/{job_id}")
+def remove_song(crate_id: str, job_id: str):
+    if crate_id != RECENT_ID and not CRATE_ID_RE.match(crate_id):
+        return _not_found()
+    if not JOB_ID_RE.match(job_id):
+        return _not_found()
+    with _lock:
+        lists, recent = _crates_state()
+        if crate_id == RECENT_ID:
+            recent = [s for s in recent if s != job_id]
+            _save_crates(lists, recent)
+            return _recent_out(recent)
+        crate = next((c for c in lists if c["id"] == crate_id), None)
+        if crate is None:
+            return _not_found()
+        crate["songs"] = [s for s in crate["songs"] if s != job_id]
+        _save_crates(lists, recent)
+    return _crate_out(crate)
+
+
+# --- cue points --------------------------------------------------------------
+
+
+def _all_cues() -> dict[str, list[float]]:
+    raw = _read("cues.json").get("cues")
+    if not isinstance(raw, dict):
+        return {}
+    out = {}
+    for job_id, cues in raw.items():
+        if isinstance(job_id, str) and JOB_ID_RE.match(job_id) and isinstance(cues, list):
+            out[job_id] = [
+                float(c) for c in cues[:CUES_MAX] if isinstance(c, int | float) and math.isfinite(c)
+            ]
+    return out
+
+
+@router.get("/cues/{job_id}")
+def get_cues(job_id: str):
+    if not JOB_ID_RE.match(job_id):
+        return _not_found()
+    if registry_get(job_id) is None:
+        return _not_found()
+    with _lock:
+        cues = _all_cues().get(job_id, [])
+    return {"job_id": job_id, "cues": cues}
+
+
+@router.put("/cues/{job_id}")
+async def put_cues(job_id: str, request: Request):
+    if not JOB_ID_RE.match(job_id):
+        return _not_found()
+    body = await _body(request, CuesBody)
+    if isinstance(body, JSONResponse):
+        return body
+    job = registry_get(job_id)
+    if job is None:
+        return _not_found()
+    duration = float(job.duration_sec or 0)
+    # A cue past the song's end can never be jumped to.
+    limit = duration + 1 if duration > 0 else math.inf
+    if any(not math.isfinite(c) or c < 0 or c > limit for c in body.cues):
+        return _refuse(422, "bad_cue", "A cue point is outside the song.")
+    cues = sorted({round(c, 3) for c in body.cues})
+    with _lock:
+        everything = _all_cues()
+        if cues:
+            everything[job_id] = cues
+        else:
+            everything.pop(job_id, None)
+        _write("cues.json", {"cues": everything})
+    return {"job_id": job_id, "cues": cues}

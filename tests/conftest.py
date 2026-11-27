@@ -351,3 +351,14 @@ def _isolate_video_encoder(tmp_path, monkeypatch):
     _ve.reset_state()
     yield
     _ve.reset_state()
+
+
+@pytest.fixture(autouse=True)
+def _isolate_dj_store(tmp_path, monkeypatch):
+    """DJ Mode's lists and cue points (app/api/dj.py) are written under the
+    data folder, which in tests is the repository itself unless pointed away.
+    Every test gets a folder of its own, so nothing is written there and no
+    list carries from one test into the next."""
+    from app.api import dj as _dj
+
+    monkeypatch.setattr(_dj, "_DJ_DIR", tmp_path / "dj-store")

@@ -1,0 +1,261 @@
+"""DJ Mode's lists and cue points (app/api/dj.py)."""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app.api import dj as dj_mod
+from app.core.models import Job
+from app.core.registry import _jobs
+
+JOB = "abcdefabcdef"
+OTHER = "0123456789ab"
+
+
+@pytest.fixture(autouse=True)
+def _isolate_registry():
+    _jobs.clear()
+    yield
+    _jobs.clear()
+
+
+@pytest.fixture
+def client():
+    from app.main import app
+
+    return TestClient(app)
+
+
+def _done(job_id: str, duration: float = 200.0) -> Job:
+    job = Job(id=job_id)
+    job.status = "done"
+    job.duration_sec = duration
+    _jobs[job.id] = job
+    return job
+
+
+@pytest.fixture
+def songs():
+    return _done(JOB), _done(OTHER)
+
+
+def _store(name: str) -> dict:
+    return json.loads((dj_mod._DJ_DIR / name).read_text(encoding="utf-8"))
+
+
+# --- 1. happy paths -----------------------------------------------------------
+
+
+def test_lists_start_with_recently_played_only(client):
+    r = client.get("/api/dj/crates")
+    assert r.status_code == 200
+    assert r.json() == {"crates": [{"id": "recent", "name": "", "kind": "recent", "songs": []}]}
+
+
+def test_create_add_rename_remove_delete(client, songs):
+    r = client.post("/api/dj/crates", json={"name": "  Friday warm-up  "})
+    assert r.status_code == 201
+    crate = r.json()
+    assert crate["name"] == "Friday warm-up"
+    assert crate["kind"] == "list"
+    assert dj_mod.CRATE_ID_RE.match(crate["id"])
+    cid = crate["id"]
+
+    assert client.post(f"/api/dj/crates/{cid}/songs", json={"job_id": JOB}).json()["songs"] == [JOB]
+    # Adding twice keeps one.
+    r = client.post(f"/api/dj/crates/{cid}/songs", json={"job_id": JOB})
+    assert r.json()["songs"] == [JOB]
+    client.post(f"/api/dj/crates/{cid}/songs", json={"job_id": OTHER})
+    assert _store("crates.json")["crates"][0]["songs"] == [JOB, OTHER]
+
+    r = client.patch(f"/api/dj/crates/{cid}", json={"name": "Saturday"})
+    assert r.status_code == 200 and r.json()["name"] == "Saturday"
+
+    r = client.delete(f"/api/dj/crates/{cid}/songs/{JOB}")
+    assert r.status_code == 200 and r.json()["songs"] == [OTHER]
+
+    r = client.delete(f"/api/dj/crates/{cid}")
+    assert r.status_code == 200
+    assert [c["id"] for c in client.get("/api/dj/crates").json()["crates"]] == ["recent"]
+
+
+def test_recently_played_is_newest_first_without_repeats(client, songs):
+    client.post("/api/dj/crates/recent/songs", json={"job_id": JOB})
+    client.post("/api/dj/crates/recent/songs", json={"job_id": OTHER})
+    r = client.post("/api/dj/crates/recent/songs", json={"job_id": JOB})
+    assert r.status_code == 200
+    assert r.json()["songs"] == [JOB, OTHER]
+
+
+def test_recently_played_is_capped(client, monkeypatch):
+    monkeypatch.setattr(dj_mod, "RECENT_MAX", 3)
+    ids = [f"{i:012x}" for i in range(5)]
+    for job_id in ids:
+        _done(job_id)
+        client.post("/api/dj/crates/recent/songs", json={"job_id": job_id})
+    assert client.get("/api/dj/crates").json()["crates"][-1]["songs"] == ids[::-1][:3]
+
+
+def test_a_deleted_song_drops_out_of_every_list(client, songs):
+    cid = client.post("/api/dj/crates", json={"name": "A"}).json()["id"]
+    client.post(f"/api/dj/crates/{cid}/songs", json={"job_id": JOB})
+    client.post("/api/dj/crates/recent/songs", json={"job_id": JOB})
+    del _jobs[JOB]
+    crates = client.get("/api/dj/crates").json()["crates"]
+    assert all(JOB not in c["songs"] for c in crates)
+
+
+def test_cues_round_trip_sorted_and_rounded(client, songs):
+    r = client.put(f"/api/dj/cues/{JOB}", json={"cues": [64.5, 12.12345, 64.5]})
+    assert r.status_code == 200
+    assert r.json()["cues"] == [12.123, 64.5]
+    assert client.get(f"/api/dj/cues/{JOB}").json() == {"job_id": JOB, "cues": [12.123, 64.5]}
+    assert client.get(f"/api/dj/cues/{OTHER}").json()["cues"] == []
+    # Clearing them removes the song from the file.
+    client.put(f"/api/dj/cues/{JOB}", json={"cues": []})
+    assert JOB not in _store("cues.json")["cues"]
+
+
+# --- 2. validation ------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"name": ""},
+        {"name": "   "},
+        {"name": "x" * 61},
+        {"name": "two\nlines"},
+        {"name": 5},
+        {},
+        [],
+    ],
+)
+def test_a_bad_list_name_is_refused(client, body):
+    r = client.post("/api/dj/crates", json=body)
+    assert r.status_code == 422
+    assert r.json()["code"] == "bad_body"
+
+
+def test_a_cue_outside_the_song_is_refused(client, songs):
+    for bad in ([-1.0], [500.0]):
+        r = client.put(f"/api/dj/cues/{JOB}", json={"cues": bad})
+        assert r.status_code == 422
+        assert r.json()["code"] == "bad_cue"
+
+
+def test_non_finite_cues_are_refused_without_echo(client, songs):
+    r = client.put(
+        f"/api/dj/cues/{JOB}",
+        content=b'{"cues": [NaN]}',
+        headers={"Content-Type": "application/json"},
+    )
+    assert r.status_code == 422
+    assert "NaN" not in r.text
+
+
+def test_too_many_cues_are_refused(client, songs):
+    r = client.put(f"/api/dj/cues/{JOB}", json={"cues": [float(i) for i in range(65)]})
+    assert r.status_code == 422
+
+
+# --- 3. not found -------------------------------------------------------------
+
+
+def test_unknown_job_and_list_are_404(client, songs):
+    cid = client.post("/api/dj/crates", json={"name": "A"}).json()["id"]
+    assert (
+        client.post(f"/api/dj/crates/{cid}/songs", json={"job_id": "ffffffffffff"}).status_code
+        == 404
+    )
+    assert client.get("/api/dj/cues/ffffffffffff").status_code == 404
+    assert client.put("/api/dj/cues/ffffffffffff", json={"cues": [1.0]}).status_code == 404
+    assert client.patch("/api/dj/crates/c000000000000", json={"name": "B"}).status_code == 404
+    assert client.delete("/api/dj/crates/c000000000000").status_code == 404
+
+
+def test_a_song_still_separating_cannot_be_listed(client):
+    job = Job(id=JOB)
+    job.status = "separating"
+    _jobs[JOB] = job
+    r = client.post("/api/dj/crates/recent/songs", json={"job_id": JOB})
+    assert r.status_code == 404
+
+
+# --- 4. conflicts and capacity ------------------------------------------------
+
+
+def test_names_are_unique_ignoring_case(client):
+    client.post("/api/dj/crates", json={"name": "Friday"})
+    r = client.post("/api/dj/crates", json={"name": "FRIDAY"})
+    assert r.status_code == 409 and r.json()["code"] == "name_taken"
+
+
+def test_recently_played_cannot_be_renamed_or_deleted(client):
+    assert client.patch("/api/dj/crates/recent", json={"name": "X"}).json()["code"] == "fixed_list"
+    assert client.delete("/api/dj/crates/recent").status_code == 409
+
+
+def test_the_number_of_lists_is_capped(client, monkeypatch):
+    monkeypatch.setattr(dj_mod, "LISTS_MAX", 2)
+    client.post("/api/dj/crates", json={"name": "A"})
+    client.post("/api/dj/crates", json={"name": "B"})
+    r = client.post("/api/dj/crates", json={"name": "C"})
+    assert r.status_code == 409 and r.json()["code"] == "too_many_lists"
+
+
+def test_a_full_list_refuses_more(client, songs, monkeypatch):
+    monkeypatch.setattr(dj_mod, "SONGS_PER_LIST_MAX", 1)
+    cid = client.post("/api/dj/crates", json={"name": "A"}).json()["id"]
+    client.post(f"/api/dj/crates/{cid}/songs", json={"job_id": JOB})
+    r = client.post(f"/api/dj/crates/{cid}/songs", json={"job_id": OTHER})
+    assert r.status_code == 409 and r.json()["code"] == "list_full"
+
+
+# --- 5. path traversal --------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/api/dj/cues/..%2F..%2Fetc%2Fpasswd",
+        "/api/dj/cues/ABCDEFABCDEF",
+        "/api/dj/crates/..%2F..%2Fsettings/songs",
+        "/api/dj/crates/c00000000000g",
+    ],
+)
+def test_crafted_ids_are_404_not_500(client, songs, path):
+    r = (
+        client.get(path)
+        if path.startswith("/api/dj/cues")
+        else client.patch(path, json={"name": "x"})
+    )
+    assert r.status_code in (404, 405)
+    assert r.status_code != 500
+
+
+def test_a_crafted_job_id_in_a_body_is_404(client, songs):
+    cid = client.post("/api/dj/crates", json={"name": "A"}).json()["id"]
+    r = client.post(f"/api/dj/crates/{cid}/songs", json={"job_id": "../../etc/passwd"})
+    assert r.status_code == 404
+    assert not any(p.name != "crates.json" for p in dj_mod._DJ_DIR.iterdir())
+
+
+# --- the files ----------------------------------------------------------------
+
+
+def test_an_unreadable_file_starts_empty(client, songs):
+    dj_mod._DJ_DIR.mkdir(parents=True, exist_ok=True)
+    (dj_mod._DJ_DIR / "crates.json").write_text("{not json", encoding="utf-8")
+    assert client.get("/api/dj/crates").status_code == 200
+    r = client.post("/api/dj/crates", json={"name": "A"})
+    assert r.status_code == 201
+    assert _store("crates.json")["version"] == dj_mod.STORE_VERSION
+
+
+def test_the_store_is_written_under_the_isolated_folder(client, tmp_path):
+    client.post("/api/dj/crates", json={"name": "A"})
+    assert (tmp_path / "dj-store" / "crates.json").is_file()
