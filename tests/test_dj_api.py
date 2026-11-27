@@ -261,6 +261,32 @@ def test_the_store_is_written_under_the_isolated_folder(client, tmp_path):
     assert (tmp_path / "dj-store" / "crates.json").is_file()
 
 
+def test_every_dj_file_is_on_the_disk_before_it_takes_its_name(client, songs, monkeypatch):
+    """A crash right after the rename must not leave an empty or truncated
+    Queue, list or cue file under the real name: the data is fsynced before
+    os.replace, and the folder after it. It was written and renamed with no
+    fsync at all."""
+    import os
+
+    from app.core import takes
+
+    events: list[str] = []
+    real_fsync, real_replace = os.fsync, os.replace
+    monkeypatch.setattr(os, "fsync", lambda fd: (events.append("fsync"), real_fsync(fd))[1])
+    monkeypatch.setattr(
+        os, "replace", lambda a, b: (events.append("replace"), real_replace(a, b))[1]
+    )
+    monkeypatch.setattr(takes, "fsync_dir", lambda d: events.append(f"fsync_dir {d.name}"))
+    for method, url, body in (
+        ("put", "/api/dj/queue", {"songs": [JOB]}),
+        ("put", f"/api/dj/cues/{JOB}", {"cues": [1.0]}),
+        ("post", "/api/dj/crates", {"name": "Set"}),
+    ):
+        events.clear()
+        assert getattr(client, method)(url, json=body).status_code in (200, 201)
+        assert events == ["fsync", "replace", "fsync_dir dj-store"], url
+
+
 # --- the Queue ----------------------------------------------------------------
 
 
