@@ -2,8 +2,8 @@
 // to change it.
 //
 // The views never keep their own copy of the set: they read `dj` and call
-// `change()`, which tells every listener what changed ("set", "transition",
-// "envelope", "tempo", "select", "view", "zoom", "level"). Nothing here is saved; a
+// `change()`, which tells every listener what changed ("set", "envelope",
+// "tempo", "select", "view", "zoom", "level"). Nothing here is saved; a
 // real implementation stores the set as a document of its own (see the
 // report's backend notes).
 
@@ -12,7 +12,7 @@ import { defaultSet, defaultTransition, defaultVolume, defaultStemEnvelopes, def
 
 // The tabs, in order. Export is not a tab: it opens from the header's
 // Record mix control (dj.js).
-export const VIEWS = Object.freeze(["decks", "transition", "playlist", "timeline"]);
+export const VIEWS = Object.freeze(["decks", "playlist", "timeline"]);
 
 export const dj = {
   ready: false,
@@ -51,7 +51,7 @@ export function onChange(cb) {
 
 /** Tell every view what changed. */
 export function change(what) {
-  if (what === "set" || what === "transition" || what === "tempo") layoutCache = null;
+  if (what === "set" || what === "tempo") layoutCache = null;
   for (const cb of listeners) {
     try { cb(what); } catch (err) { console.warn("[dj] a view failed to update:", err); }
   }

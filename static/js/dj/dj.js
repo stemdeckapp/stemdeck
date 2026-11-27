@@ -14,7 +14,6 @@
 // marks every invented value). The tabs:
 //   Decks       djDecks.js       the live view: two decks, the mixer, the
 //                                library and Auto-mix (djCrate.js)
-//   Plan a mix  djTransition.js  one join, a crossfade lane per stem
 //   Playlist    djPlaylist.js    order, BPM, key, Camelot, neighbour hints
 //   Timeline    djTimeline.js    the mix laid out, tempo curve, envelopes
 // Export (djExport.js: render settings and the cue sheet) opens from the
@@ -27,13 +26,11 @@ import { loadLibrary, loadPeaks } from "./djData.js";
 import { fmtClock, fmtRecClock } from "./djModel.js";
 import { createPlaylistView } from "./djPlaylist.js";
 import { createTimelineView } from "./djTimeline.js";
-import { createTransitionView } from "./djTransition.js";
 import { createDecksView } from "./djDecks.js";
 import { createExportView } from "./djExport.js";
 
 const VIEW_FACTORY = {
   decks: createDecksView,
-  transition: createTransitionView,
   playlist: createPlaylistView,
   timeline: createTimelineView,
 };

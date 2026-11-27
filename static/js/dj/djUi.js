@@ -75,7 +75,6 @@ const ICONS = {
   dj: [["circle", { cx: 9, cy: 12, r: 7 }], ["circle", { cx: 9, cy: 12, r: 2 }], "M18 4v11a2 2 0 1 0 2 2V8"],
   playlist: ["M4 6h11M4 11h11M4 16h7", ["path", { d: "M17 13v7l4-3.5z", fill: "currentColor", stroke: "none" }]],
   timeline: [["rect", { x: 3, y: 5, width: 10, height: 5, rx: 1.2 }], ["rect", { x: 10, y: 13, width: 11, height: 5, rx: 1.2 }], "M3 21h18"],
-  transition: ["M3 7h6c4 0 6 10 12 10", "M3 17h6c4 0 6-10 12-10"],
   decks: [["circle", { cx: 7, cy: 12, r: 4.5 }], ["circle", { cx: 17, cy: 12, r: 4.5 }], ["circle", { cx: 7, cy: 12, r: 1 }], ["circle", { cx: 17, cy: 12, r: 1 }]],
   export: ["M12 4v11M7 10l5 5 5-5M5 20h14"],
   close: ["M6 6l12 12M18 6L6 18"],

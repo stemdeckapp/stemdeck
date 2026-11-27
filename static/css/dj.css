@@ -126,22 +126,6 @@
 .dj-btn-quiet { color: var(--fg-2); font-weight: 500; }
 .dj-btn-primary { background: var(--accent); border-color: var(--accent); color: var(--dj-on-accent); }
 .dj-btn-primary:hover:not(:disabled) { background: var(--gold-bright); border-color: var(--gold-bright); }
-.dj-link-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  height: 24px;
-  padding: 0 8px;
-  border: 1px solid transparent;
-  border-radius: var(--radius-xs);
-  background: none;
-  color: var(--accent);
-  font-size: 12px;
-  font-weight: 600;
-  cursor: pointer;
-}
-.dj-link-btn:hover { border-color: var(--gold-line); background: var(--gold-soft); }
-
 .dj-select { display: inline-flex; flex-direction: column; gap: 5px; min-width: 0; }
 .dj-select-label { color: var(--muted); font-size: 11px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; }
 .dj-sel, .dj-input {
@@ -754,84 +738,6 @@
 .dj-env-tempo { --env: var(--dj-tempo); --env-fill: color-mix(in srgb, var(--dj-tempo) 8%, transparent); }
 .dj-env-stem { --env: var(--stem); --env-fill: color-mix(in srgb, var(--stem) 14%, transparent); }
 
-/* ── Transition ── */
-.dj-transition { display: flex; flex-direction: column; gap: 10px; height: 100%; --tr-pre: 14%; --tr-mid: 72%; }
-.dj-tr-head { flex: none; display: grid; grid-template-columns: auto minmax(0, 1fr); grid-template-areas: "nav pair" "hints hints" "ctl ctl"; gap: 10px 16px; padding: 12px 14px; }
-.dj-tr-nav { grid-area: nav; display: flex; align-items: center; gap: 6px; }
-.dj-tr-joinsel { width: 240px; }
-.dj-tr-pair { grid-area: pair; display: flex; align-items: center; gap: 12px; min-width: 0; }
-.dj-tr-side {
-  flex: 1;
-  min-width: 0;
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 10px;
-  padding: 8px 10px;
-  border: 1px solid var(--dj-line);
-  border-radius: var(--radius-sm);
-  background: var(--dj-row);
-}
-.dj-tr-dir {
-  padding: 2px 7px;
-  border-radius: 5px;
-  background: var(--dj-row-a);
-  color: var(--dj-row-a-edge);
-  font-size: 10.5px;
-  font-weight: 700;
-  letter-spacing: 0.05em;
-  text-transform: uppercase;
-}
-.dj-tr-in .dj-tr-dir { background: var(--dj-row-b); color: var(--dj-row-b-edge); }
-.dj-tr-names { display: flex; flex-direction: column; min-width: 0; }
-.dj-tr-title { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.dj-tr-artist { color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.dj-tr-meta { display: flex; align-items: center; gap: 8px; color: var(--dj-text-2); font-size: 12px; white-space: nowrap; }
-.dj-tr-arrow { color: var(--accent); flex: none; }
-.dj-tr-hints { grid-area: hints; display: flex; gap: 8px; flex-wrap: wrap; }
-.dj-tr-ctl { grid-area: ctl; display: flex; align-items: flex-end; gap: 14px; flex-wrap: wrap; }
-.dj-tr-preset .dj-sel { width: 190px; }
-.dj-tr-len { display: flex; flex-direction: column; gap: 5px; }
-
-.dj-tr-frame { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow-x: hidden; overflow-y: auto; padding-bottom: 8px; }
-.dj-tr-lanes-head, .dj-tr-row, .dj-tr-clash { display: grid; grid-template-columns: 150px minmax(0, 1fr); }
-.dj-tr-lanes-head { position: sticky; top: 0; z-index: 4; background: var(--dj-card); border-bottom: 1px solid var(--dj-line); }
-.dj-tr-lab {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 0 12px;
-  border-right: 1px solid var(--dj-line);
-  color: var(--dj-text-2);
-  font-size: 12px;
-  font-weight: 600;
-  min-width: 0;
-}
-.dj-tr-lab-ruler { height: 28px; color: var(--muted); font-size: 11px; }
-.dj-tr-lab-dir { margin-left: auto; color: var(--muted); font-size: 11px; font-weight: 500; }
-.dj-tr-ruler { position: relative; height: 28px; margin-right: 16px; background: linear-gradient(90deg, transparent var(--tr-pre), rgba(244, 183, 64, 0.06) var(--tr-pre), rgba(244, 183, 64, 0.06) calc(var(--tr-pre) + var(--tr-mid)), transparent calc(var(--tr-pre) + var(--tr-mid))); }
-.dj-tr-tick { position: absolute; top: 0; bottom: 0; padding: 7px 0 0 4px; border-left: 1px solid var(--dj-edge); color: var(--muted); font: 500 10.5px var(--font-mono); white-space: nowrap; }
-.dj-tr-tick.is-edge { border-left: 2px solid var(--accent); color: var(--accent); font-weight: 700; }
-.dj-tr-row { height: 52px; border-bottom: 1px solid var(--dj-line); }
-.dj-tr-row.is-in { border-bottom-color: var(--dj-edge); margin-bottom: 0; }
-.dj-tr-row.is-in + .dj-tr-row { border-top: 6px solid var(--dj-ws); }
-.dj-tr-lane { position: relative; margin-right: 16px; overflow: visible; }
-.dj-tr-gridline { position: absolute; top: 0; bottom: 0; border-left: 1px solid var(--dj-line); }
-.dj-tr-gridline.is-edge { border-left: 1px solid rgba(244, 183, 64, 0.5); }
-.dj-tr-wave { position: absolute; top: 5px; bottom: 5px; --wave: color-mix(in srgb, var(--stem) 38%, transparent); }
-.dj-tr-wave.is-out { left: 0; width: calc(var(--tr-pre) + var(--tr-mid)); }
-.dj-tr-wave.is-in { left: var(--tr-pre); width: calc(100% - var(--tr-pre)); }
-.dj-tr-env { position: absolute; top: 5px; bottom: 5px; left: var(--tr-pre); width: var(--tr-mid); }
-.dj-tr-row.is-out .dj-tr-lab { background: linear-gradient(90deg, var(--dj-row-a), transparent); }
-.dj-tr-row.is-in .dj-tr-lab { background: linear-gradient(90deg, var(--dj-row-b), transparent); }
-.dj-tr-clash { margin-top: 8px; min-height: 30px; }
-.dj-tr-clash .dj-tr-lab { color: var(--muted); font-size: 11px; }
-.dj-tr-clash-strip { position: relative; height: 14px; margin: 8px 16px 0 0; border-radius: 4px; background: var(--dj-row); }
-.dj-tr-clash-mark { position: absolute; top: 0; bottom: 0; border-radius: 3px; background: repeating-linear-gradient(135deg, var(--stem) 0 4px, transparent 4px 8px); opacity: 0.85; }
-.dj-tr-clash-note { grid-column: 2; padding: 6px 16px 0 0; font-size: 12px; }
-.dj-tr-clash-note.is-ok { color: var(--dj-good); }
-.dj-tr-clash-note.is-warn { color: var(--dj-ok); }
-
 /* ── Decks ── */
 .dj-side-a { --side: var(--dj-a); }
 .dj-side-b { --side: var(--dj-b); }
@@ -1356,8 +1262,4 @@
   .dj-pl-side { grid-template-columns: minmax(0, 1fr); }
   .dj-pl-stats { grid-template-columns: 1fr 1fr; }
   .dj-tl-help { display: none; }
-  .dj-tr-head { grid-template-columns: minmax(0, 1fr); grid-template-areas: "nav" "pair" "hints" "ctl"; }
-  .dj-tr-pair { flex-direction: column; align-items: stretch; }
-  .dj-tr-arrow { align-self: center; transform: rotate(90deg); }
-  .dj-tr-lanes-head, .dj-tr-row, .dj-tr-clash { grid-template-columns: 96px minmax(0, 1fr); }
 }

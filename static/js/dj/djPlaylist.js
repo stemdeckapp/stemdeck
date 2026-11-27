@@ -10,7 +10,7 @@
 import { t } from "../i18n.js";
 import { formatKey } from "../keyLabel.js";
 import { el, button, tx, icon, svg, camelotBadge, camelotColor } from "./djUi.js";
-import { dj, layout, notInSet, moveTrack, addTrack, removeTrack, select, selectJoin, setView } from "./djStore.js";
+import { dj, layout, notInSet, moveTrack, addTrack, removeTrack, select } from "./djStore.js";
 import { camelot, compatibleCodes, transitionHint, suggestNext, fmtClock, fmtPct as signed } from "./djModel.js";
 
 const MATCH_KEY = {
@@ -185,13 +185,7 @@ export function createPlaylistView() {
       : t("dj.tempo.unknown");
     tempoHint.append(icon("sync", 13), el("span", "", jumpText));
     const plan = el("span", "dj-join-plan", t("dj.pl.joinPlan", { bars: tr.bars, preset: t(`dj.preset.${tr.preset}`) }));
-    const edit = button("dj-link-btn", () => {
-      selectJoin(i);
-      setView("transition");
-    });
-    edit.append(icon("transition", 13), el("span", "", t("dj.pl.editJoin")));
-    edit.setAttribute("aria-label", t("dj.pl.editJoinAria", { from: a.title, to: b.title }));
-    li.append(el("span", "dj-join-line"), keyHint, tempoHint, plan, edit);
+    li.append(el("span", "dj-join-line"), keyHint, tempoHint, plan);
     return li;
   }
 

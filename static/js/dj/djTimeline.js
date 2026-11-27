@@ -3,8 +3,7 @@
 //
 // - Tracks sit on two alternating rows, A and B, so each overlap (a
 //   transition) is the stretch where both rows sound. A transition is a
-//   button: it chooses that join; double-click opens it in the Transition
-//   view.
+//   button: it chooses that join.
 // - The tempo curve runs above the tracks across the whole set: each track
 //   is time-stretched to the tempo where it starts (djModel.layoutSet), so
 //   dragging the curve moves every track after it.
@@ -18,7 +17,7 @@
 
 import { t } from "../i18n.js";
 import { el, button, tx, icon, makeSwitch, makeEnvelope, waveSvg, camelotBadge } from "./djUi.js";
-import { dj, layout, change, select, selectJoin, setView, TEMPO_MIN, TEMPO_MAX } from "./djStore.js";
+import { dj, layout, change, select, selectJoin, TEMPO_MIN, TEMPO_MAX } from "./djStore.js";
 import { peaksOf } from "./djData.js";
 import { camelot, transitionHint, fmtClock, fmtPct, barsToSec, TRANSITION_STEMS } from "./djModel.js";
 
@@ -275,17 +274,6 @@ export function createTimelineView() {
     r.setAttribute("aria-label", t("dj.tl.regionAria", { from: dj.set[i].title, to: dj.set[i + 1].title, bars: tr.bars, preset: t(`dj.preset.${tr.preset}`) }));
     r.title = `${full}. ${t("dj.tl.regionTitle")}`;
     r.addEventListener("click", () => selectJoin(i));
-    r.addEventListener("dblclick", () => {
-      selectJoin(i);
-      setView("transition");
-    });
-    r.addEventListener("keydown", (e) => {
-      if (e.key === "Enter" && e.shiftKey) {
-        e.preventDefault();
-        selectJoin(i);
-        setView("transition");
-      }
-    });
     return r;
   }
 

@@ -387,47 +387,9 @@ export function envRemove(points, i) {
   return points.filter((_, j) => j !== i).map((p) => ({ ...p }));
 }
 
-// ── Transitions ──
+// ── Stems ──
 
-export const TRANSITION_PRESETS = Object.freeze(["blend", "bassSwap", "vocalDrop", "cut", "echoOut"]);
 export const TRANSITION_STEMS = Object.freeze(["drums", "bass", "vocals", "other"]);
-export const TRANSITION_BARS = Object.freeze([4, 8, 16, 32, 64]);
-
-const fadeOut = (at = 0, to = 1) => [{ x: 0, v: 1 }, ...(at > 0 ? [{ x: at, v: 1 }] : []), ...(to < 1 ? [{ x: to, v: 0 }] : []), { x: 1, v: 0 }];
-const fadeIn = (at = 0, to = 1) => [{ x: 0, v: 0 }, ...(at > 0 ? [{ x: at, v: 0 }] : []), ...(to < 1 ? [{ x: to, v: 1 }] : []), { x: 1, v: 1 }];
-const step = (at, out) => (out
-  ? [{ x: 0, v: 1 }, { x: at - 0.01, v: 1 }, { x: at + 0.01, v: 0 }, { x: 1, v: 0 }]
-  : [{ x: 0, v: 0 }, { x: at - 0.01, v: 0 }, { x: at + 0.01, v: 1 }, { x: 1, v: 1 }]);
-
-/**
- * The per-stem lanes of a transition preset: for each stem, the outgoing
- * track's gain (out) and the incoming track's (in), across the transition.
- * - blend: every stem crossfades evenly.
- * - bassSwap: the basslines swap in one beat at the middle (two basslines
- *   at once is the classic muddy mix); the rest blends.
- * - vocalDrop: the outgoing vocals leave in the first fifth, the incoming
- *   vocals wait for the last quarter: never two singers at once.
- * - cut: everything switches at the middle.
- * - echoOut: the outgoing drums leave first, the incoming drums come in
- *   at the middle.
- */
-export function presetLanes(name) {
-  const lanes = {};
-  for (const s of TRANSITION_STEMS) lanes[s] = { out: fadeOut(), in: fadeIn() };
-  if (name === "bassSwap") lanes.bass = { out: step(0.5, true), in: step(0.5, false) };
-  if (name === "vocalDrop") lanes.vocals = { out: fadeOut(0, 0.2), in: fadeIn(0.75) };
-  if (name === "cut") for (const s of TRANSITION_STEMS) lanes[s] = { out: step(0.5, true), in: step(0.5, false) };
-  if (name === "echoOut") {
-    lanes.drums = { out: fadeOut(0, 0.25), in: fadeIn(0.5, 0.55) };
-    lanes.other = { out: fadeOut(0.1, 0.7), in: fadeIn(0.2) };
-  }
-  return lanes;
-}
-
-/** The mirror image of an envelope (1 - v), for "B follows A". */
-export function mirror(points) {
-  return points.map((p) => ({ x: p.x, v: 1 - p.v }));
-}
 
 // ── Time and cue sheets ──
 

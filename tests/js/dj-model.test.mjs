@@ -9,7 +9,7 @@
 import {
   camelot, harmonicMatch, harmonicLevel, compatibleCodes, tempoJump, tempoLevel, transitionHint,
   suggestNext, moveItem, barsToSec, layoutSet, envValue, envMove, envAdd, envRemove,
-  presetLanes, mirror, fmtClock, fmtPct, cueTime, cueSheet, trackList, TRANSITION_STEMS,
+  fmtClock, fmtPct, cueTime, cueSheet, trackList,
   playingBpm, matchPct, beatStatus, goesWith, GOES_RANK, crossfadeGains, eqDb, eqGain,
   jogSeconds, platterAngle, fadeCountdown, fmtTenths, fmtRecClock,
 } from '../../static/js/dj/djModel.js';
@@ -115,20 +115,6 @@ check('16 bars at 120 BPM last 32 s', near(barsToSec(16, 120), 32));
   check('envAdd puts a point on the line in order', added.index === 1 && near(added.points[1].v, 0.75) && added.points.length === 4);
   check('envAdd refuses a point on top of another', envAdd(pts, 0.5).index === -1);
   check('envRemove keeps the end points', envRemove(pts, 0).length === 3 && envRemove(pts, 1).length === 2);
-  check('mirror flips the values', JSON.stringify(mirror(pts).map((p) => p.v)) === '[0,0.5,1]');
-}
-
-// ─── Transition presets ───
-
-{
-  const blend = presetLanes('blend');
-  check('every preset has a lane per stem', TRANSITION_STEMS.every((s) => blend[s]?.out && blend[s]?.in));
-  const swap = presetLanes('bassSwap');
-  check('bass swap: one bassline before the middle, the other after',
-    envValue(swap.bass.out, 0.4) === 1 && envValue(swap.bass.in, 0.4) === 0 && envValue(swap.bass.out, 0.6) === 0 && envValue(swap.bass.in, 0.6) === 1);
-  const vox = presetLanes('vocalDrop');
-  const both = [0.1, 0.3, 0.5, 0.7, 0.9].some((x) => envValue(vox.vocals.out, x) > 0.2 && envValue(vox.vocals.in, x) > 0.2);
-  check('vocals out first: never two singers at once', !both);
 }
 
 // ─── Time and cue sheets ───

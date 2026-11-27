@@ -10,7 +10,7 @@
 // envelopes are a made-up starting point; nothing is saved anywhere.
 
 import { fetchJobs } from "../shared/jobs.js";
-import { TRANSITION_STEMS, presetLanes, suggestNext } from "./djModel.js";
+import { TRANSITION_STEMS, suggestNext } from "./djModel.js";
 
 // How many points a waveform keeps: the library's peaks.json resolution, so
 // the Decks view's zoomed waveforms keep every point it has.
@@ -93,10 +93,10 @@ const OPENING = [
   { bars: 16, preset: "bassSwap" },
 ];
 
-/** A transition for each join: its length in bars, preset and stem lanes. */
+/** A transition for each join: its length in bars and its preset. */
 export function defaultTransition(i) {
   const o = OPENING[i % OPENING.length];
-  return { bars: o.bars, preset: o.preset, lanes: presetLanes(o.preset), mirror: false };
+  return { bars: o.bars, preset: o.preset };
 }
 
 /** FAKE: a volume envelope per track: full, with a small lift into the drop. */
