@@ -38,6 +38,7 @@ atomically under one lock, so two tabs cannot interleave a read and a write.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import math
@@ -207,6 +208,13 @@ def _parse(model: type[BaseModel], raw: bytes) -> BaseModel | JSONResponse:
 
 # The body is read by hand (Request) rather than declared, so a NaN or a
 # wrong type gets this module's fixed refusal and not Pydantic's echo of it.
+#
+# The routes that read a body (async, on the event loop) do their locked
+# read, change and fsynced write in a worker thread (asyncio.to_thread):
+# the lock may be held by another request, and the fsync takes as long as
+# the disk does, and neither may hold up every other request and stream
+# the loop serves. The routes without a body are plain functions, which
+# FastAPI already runs in its thread pool.
 async def _body(request: Request, model: type[BaseModel]) -> BaseModel | JSONResponse:
     return _parse(model, await request.body())
 
@@ -226,16 +234,20 @@ async def create_crate(request: Request):
     body = await _body(request, CrateName)
     if isinstance(body, JSONResponse):
         return body
-    with _lock:
-        lists, recent = _crates_state()
-        if len(lists) >= LISTS_MAX:
-            return _refuse(409, "too_many_lists", "There are as many lists as DJ Mode keeps.")
-        if any(c["name"].casefold() == body.name.casefold() for c in lists):
-            return _refuse(409, "name_taken", "A list with that name already exists.")
-        crate = {"id": "c" + secrets.token_hex(6), "name": body.name, "songs": []}
-        lists.append(crate)
-        _save_crates(lists, recent)
-    return JSONResponse(_crate_out(crate), status_code=201)
+
+    def save():
+        with _lock:
+            lists, recent = _crates_state()
+            if len(lists) >= LISTS_MAX:
+                return _refuse(409, "too_many_lists", "There are as many lists as DJ Mode keeps.")
+            if any(c["name"].casefold() == body.name.casefold() for c in lists):
+                return _refuse(409, "name_taken", "A list with that name already exists.")
+            crate = {"id": "c" + secrets.token_hex(6), "name": body.name, "songs": []}
+            lists.append(crate)
+            _save_crates(lists, recent)
+        return JSONResponse(_crate_out(crate), status_code=201)
+
+    return await asyncio.to_thread(save)
 
 
 @router.patch("/crates/{crate_id}")
@@ -247,16 +259,20 @@ async def rename_crate(crate_id: str, request: Request):
     body = await _body(request, CrateName)
     if isinstance(body, JSONResponse):
         return body
-    with _lock:
-        lists, recent = _crates_state()
-        crate = next((c for c in lists if c["id"] == crate_id), None)
-        if crate is None:
-            return _not_found()
-        if any(c is not crate and c["name"].casefold() == body.name.casefold() for c in lists):
-            return _refuse(409, "name_taken", "A list with that name already exists.")
-        crate["name"] = body.name
-        _save_crates(lists, recent)
-    return _crate_out(crate)
+
+    def save():
+        with _lock:
+            lists, recent = _crates_state()
+            crate = next((c for c in lists if c["id"] == crate_id), None)
+            if crate is None:
+                return _not_found()
+            if any(c is not crate and c["name"].casefold() == body.name.casefold() for c in lists):
+                return _refuse(409, "name_taken", "A list with that name already exists.")
+            crate["name"] = body.name
+            _save_crates(lists, recent)
+        return _crate_out(crate)
+
+    return await asyncio.to_thread(save)
 
 
 @router.delete("/crates/{crate_id}")
@@ -286,22 +302,28 @@ async def add_song(crate_id: str, request: Request):
     job = registry_get(body.job_id)
     if job is None or job.status != "done":
         return _not_found()
-    with _lock:
-        lists, recent = _crates_state()
-        if crate_id == RECENT_ID:
-            recent = [body.job_id] + [s for s in recent if s != body.job_id]
-            recent = recent[:RECENT_MAX]
-            _save_crates(lists, recent)
-            return _recent_out(recent)
-        crate = next((c for c in lists if c["id"] == crate_id), None)
-        if crate is None:
-            return _not_found()
-        if body.job_id not in crate["songs"]:
-            if len(crate["songs"]) >= SONGS_PER_LIST_MAX:
-                return _refuse(409, "list_full", "This list holds as many songs as a list keeps.")
-            crate["songs"].append(body.job_id)
-            _save_crates(lists, recent)
-    return _crate_out(crate)
+
+    def save():
+        with _lock:
+            lists, recent = _crates_state()
+            if crate_id == RECENT_ID:
+                recent = [body.job_id] + [s for s in recent if s != body.job_id]
+                recent = recent[:RECENT_MAX]
+                _save_crates(lists, recent)
+                return _recent_out(recent)
+            crate = next((c for c in lists if c["id"] == crate_id), None)
+            if crate is None:
+                return _not_found()
+            if body.job_id not in crate["songs"]:
+                if len(crate["songs"]) >= SONGS_PER_LIST_MAX:
+                    return _refuse(
+                        409, "list_full", "This list holds as many songs as a list keeps."
+                    )
+                crate["songs"].append(body.job_id)
+                _save_crates(lists, recent)
+        return _crate_out(crate)
+
+    return await asyncio.to_thread(save)
 
 
 @router.delete("/crates/{crate_id}/songs/{job_id}")
@@ -367,14 +389,18 @@ async def put_cues(job_id: str, request: Request):
     if any(not math.isfinite(c) or c < 0 or c > limit for c in body.cues):
         return _refuse(422, "bad_cue", "A cue point is outside the song.")
     cues = sorted({round(c, 3) for c in body.cues})
-    with _lock:
-        everything = _all_cues()
-        if cues:
-            everything[job_id] = cues
-        else:
-            everything.pop(job_id, None)
-        _write("cues.json", {"cues": everything})
-    return {"job_id": job_id, "cues": cues}
+
+    def save():
+        with _lock:
+            everything = _all_cues()
+            if cues:
+                everything[job_id] = cues
+            else:
+                everything.pop(job_id, None)
+            _write("cues.json", {"cues": everything})
+        return {"job_id": job_id, "cues": cues}
+
+    return await asyncio.to_thread(save)
 
 
 # --- the Queue ---------------------------------------------------------------
@@ -433,19 +459,23 @@ async def put_queue(request: Request):
     if len(set(body.songs)) != len(body.songs):
         return _refuse(422, "repeated_song", "A song is in the Queue once.")
     songs = [s for s in body.songs if _playable(s)]
-    with _lock:
-        stored, rev = _queue_state()
-        # Saved since this page last read it (another tab): refused, with
-        # what is there now, so the page puts its change on top of that
-        # rather than over it. Last write wins lost the other tab's change.
-        if body.rev is not None and body.rev != rev:
-            return JSONResponse(
-                {
-                    "detail": "The Queue was changed elsewhere.",
-                    "code": "queue_changed",
-                    **_queue_out(stored, rev),
-                },
-                status_code=409,
-            )
-        _write("queue.json", {"songs": songs, "rev": rev + 1})
-    return {"songs": songs, "rev": rev + 1}
+
+    def save():
+        with _lock:
+            stored, rev = _queue_state()
+            # Saved since this page last read it (another tab): refused, with
+            # what is there now, so the page puts its change on top of that
+            # rather than over it. Last write wins lost the other tab's change.
+            if body.rev is not None and body.rev != rev:
+                return JSONResponse(
+                    {
+                        "detail": "The Queue was changed elsewhere.",
+                        "code": "queue_changed",
+                        **_queue_out(stored, rev),
+                    },
+                    status_code=409,
+                )
+            _write("queue.json", {"songs": songs, "rev": rev + 1})
+        return {"songs": songs, "rev": rev + 1}
+
+    return await asyncio.to_thread(save)
