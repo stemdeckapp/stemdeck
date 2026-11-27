@@ -10,9 +10,10 @@ import {
   camelot, harmonicMatch, harmonicLevel, compatibleCodes, tempoJump, tempoLevel, transitionHint,
   suggestNext, moveItem, barsToSec, layoutSet, envValue, envMove, envAdd, envRemove,
   fmtClock, fmtPct, cueTime, cueSheet, trackList,
-  playingBpm, matchPct, beatStatus, crossfadeGains, eqDb, eqGain, tempoGap, tempoAligned, ALIGN_ON_BPM, ALIGN_OFF_BPM,
+  playingBpm, matchPct, beatStatus, beatMatch, LINE_ON_MS, LINE_OFF_MS, crossfadeGains, eqDb, eqGain, tempoGap, tempoAligned, ALIGN_ON_BPM, ALIGN_OFF_BPM,
   jogSeconds, platterAngle, fadeCountdown, fmtTenths, fmtRecClock, spinStep, SPIN_START_SEC, SPIN_STOP_SEC,
 } from '../../static/js/dj/djModel.js';
+import { PHASE_LINED_MS } from '../../static/js/dj/djDeckClock.js';
 
 let passed = 0;
 let failed = 0;
@@ -139,7 +140,64 @@ check('cueTime counts 75 frames a second', cueTime(61.5) === '01:01:38');
 check('playingBpm moves the BPM by the speed fader', near(playingBpm(120, 5), 126) && playingBpm(0, 5) === null);
 check('matchPct finds the speed that plays 123 at 124', near(playingBpm(123, matchPct(123, 124)), 124));
 check('matchPct holds the speed fader range', matchPct(100, 140) === 8 && matchPct(140, 100) === -8);
-check('beats line up at the same tenth of a BPM', beatStatus(124, 124.04).lined && !beatStatus(124, 124.2).lined && !beatStatus(124, null).lined);
+
+// ── The beats matched: the golden ring and the bar's "Beats lined up" ──
+{
+  // Both decks playing the same song at 101 BPM, both with a grid.
+  const base = { bpmA: 101, bpmB: 101, playingA: true, playingB: true, gridA: true, gridB: true };
+  check('the ring starts at the phase meter\'s green and goes past 15 ms', LINE_ON_MS === PHASE_LINED_MS && LINE_ON_MS === 10 && LINE_OFF_MS === 15);
+  check('in phase (4 ms) with the tempos matched: the ring', beatMatch({ ...base, phaseMs: 4 }).lined);
+  check('in phase the other way (-9 ms): the ring', beatMatch({ ...base, phaseMs: -9 }).lined);
+  const apart = beatMatch({ ...base, phaseMs: 140 });
+  check('tempo matched but 140 ms out of phase: no ring', !apart.lined && apart.tempo && apart.comparable);
+  // The maintainer's screenshot: the same song, deck B paused 6 s away.
+  const paused = beatMatch({ ...base, playingB: false, phaseMs: null });
+  check('one deck paused: no ring, and no phase to compare', !paused.lined && !paused.comparable && paused.tempo);
+  check('one deck paused never counts, even with a stale reading of 0 ms', !beatMatch({ ...base, playingA: false, phaseMs: 0 }).lined);
+  check('a deck without a grid: no ring', !beatMatch({ ...base, gridB: false, phaseMs: 0 }).lined);
+  check('in phase but the tempos 0.5 BPM apart: no ring', !beatMatch({ ...base, bpmB: 101.5, phaseMs: 0 }).lined);
+  check('half time counts: 70 against 140 in phase', beatMatch({ ...base, bpmA: 70, bpmB: 140, phaseMs: 2 }).lined);
+
+  // The hysteresis: on at 10 ms, off only past 15.
+  let was = beatMatch({ ...base, phaseMs: 12 });
+  check('12 ms from off does not turn it on', !was.lined);
+  was = beatMatch({ ...base, phaseMs: 10, was });
+  check('10 ms turns it on', was.lined);
+  was = beatMatch({ ...base, phaseMs: 14.9, was });
+  check('14.9 ms keeps it on once on', was.lined);
+  was = beatMatch({ ...base, phaseMs: -15, was });
+  check('15 ms keeps it on once on', was.lined);
+  was = beatMatch({ ...base, phaseMs: 15.2, was });
+  check('past 15 ms turns it off', !was.lined);
+  was = beatMatch({ ...base, phaseMs: 13, was });
+  check('13 ms after going off stays off', !was.lined);
+  // A reading wobbling between 8 and 14 ms once on never flips it; a deck
+  // paused in the middle of it turns it off, and back on only at 10 ms.
+  was = beatMatch({ ...base, phaseMs: 0 });
+  let flips = 0;
+  for (let i = 0; i < 200; i++) {
+    const next = beatMatch({ ...base, phaseMs: i % 2 ? 14 : 8, was });
+    if (next.lined !== was.lined) flips++;
+    was = next;
+  }
+  check('a reading wobbling between 8 and 14 ms never flips it', flips === 0 && was.lined);
+  was = beatMatch({ ...base, playingB: false, phaseMs: null, was });
+  check('a pause turns it off at once', !was.lined);
+  was = beatMatch({ ...base, phaseMs: 12, was });
+  check('playing again at 12 ms does not bring it back', !was.lined);
+
+  // What the bar says.
+  const lined = beatStatus(beatMatch({ ...base, phaseMs: 3 }), 101, 101);
+  check('the bar: lined up', lined.lined && lined.text === 'dj.dk.lined' && lined.sub === 'dj.dk.linedSub' && lined.subArgs.bpm === 101);
+  const off = beatStatus(apart, 101, 101);
+  check('the bar: the same tempo out of phase is not lined up', !off.lined && off.text === 'dj.dk.apart' && off.sub === 'dj.dk.linedSub');
+  const same = beatStatus(paused, 101, 101);
+  check('the bar with a deck paused: the tempos only, "Same tempo, 101 BPM", no verdict on the beats',
+    !same.lined && same.text === 'dj.dk.sameTempo' && same.textArgs.bpm === 101 && same.sub === 'dj.dk.apartSub');
+  const diff = beatStatus(beatMatch({ ...base, bpmB: 124, playingB: false, phaseMs: null }), 101, 124);
+  check('the bar with a deck paused at another tempo: "Different tempos"', diff.text === 'dj.dk.diffTempo' && diff.subArgs.b === '124.0');
+  check('the bar with one deck empty', beatStatus(beatMatch({ ...base, bpmB: null, phaseMs: null }), 101, null).text === 'dj.dk.apart');
+}
 
 // What a song goes with, and Auto-mix's queue: tests/js/dj-fit.test.mjs.
 

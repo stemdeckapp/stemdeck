@@ -696,8 +696,8 @@ const en = {
   "help.djSimple": "Shows only the controls a set needs.",
   "help.djPro": "Also shows the EQ knobs, loops, jump points and effects.",
   "help.djWaveform": "The deck's song around the playhead, with its beats and bars: one waveform per part in its colour, a part switched off shown faint. Drag it to move through the song; arrows step a beat, Shift a bar.",
-  "help.djBeatStatus": "Says whether the two decks play at the same tempo, and each deck's tempo.",
-  "help.djPhase": "While both decks play, shows how far apart their beats are, in milliseconds, and which deck is ahead. Green within 10 ms, where two beats are heard as one; amber up to 30 ms; red past that. A deck without a beat grid is named instead of a number.",
+  "help.djBeatStatus": "Says whether the two decks play at the same tempo, and each deck's tempo. While both decks play, it also says whether their beats are lined up, within 10 ms as on the phase meter; with a deck paused it compares the tempos only.",
+  "help.djPhase": "While both decks play, shows how far apart their beats are, in milliseconds, and which deck is ahead. Green within 10 ms, where two beats are heard as one; amber up to 30 ms; red past that. A deck without a beat grid is named instead of a number. Within 10 ms, with the tempos matched, the beat status says Beats lined up and both discs show the golden ring; past 15 ms both go out.",
   "help.djBpm": "The deck's tempo as it plays: the song's own tempo times its speed.",
   "help.djKeyFit": "Whether this song's key fits the other deck's, on the Camelot wheel.",
   "help.djPlatter": "Shows the time left at this speed on a disc that turns with the song. Drag round it to move the song by hand, forward or back; while it plays, the song waits under your hand and plays on when you let go.",
@@ -3272,6 +3272,8 @@ const en = {
   "dj.phase.even": "In step: 0 ms",
   "dj.phase.title": "How far apart the two decks' beats are",
   "dj.dk.apartSub": "A at {a} BPM, B at {b} BPM",
+  "dj.dk.sameTempo": "Same tempo, {bpm} BPM",
+  "dj.dk.diffTempo": "Different tempos",
   "dj.dk.keyFits": "Key fits {letter}",
   "dj.dk.keyClash": "Key clashes with {letter}",
   "dj.dk.keyUnknown": "Key unknown",
@@ -3395,7 +3397,7 @@ const en = {
   "help.djQueue": "The songs to play next, top first. Drag songs here from the library, or press the Queue button on a song's row. A song is in the Queue once: adding it again moves it. The Queue is still there after a reload.",
   "help.djLibQueue": "Adds this song to the end of the Queue under the decks. If it is in the Queue already, it moves to the end.",
   "help.djOnDeck": "This song is loaded on deck A, deck B, or both. The same song can play on both decks.",
-  "help.djPlatterAligned": "Shows the time left at this speed on a disc that turns with the song. Drag round it to move the song by hand, forward or back; while it plays, the song waits under your hand and plays on when you let go. The golden ring round both discs means the two decks play at the same tempo, or at half or double it.",
+  "help.djPlatterAligned": "Shows the time left at this speed on a disc that turns with the song. Drag round it to move the song by hand, forward or back; while it plays, the song waits under your hand and plays on when you let go. The golden ring round both discs means the beats are lined up: both decks playing, at the same tempo or half or double it, their beats within 10 ms of each other. It goes out past 15 ms, and while either deck is paused.",
 };
 
 const pl = {
@@ -6217,8 +6219,8 @@ const pl = {
   "help.djSimple": "Pokazuje tylko te elementy, których potrzebuje set.",
   "help.djPro": "Pokazuje też pokrętła EQ, pętle, punkty skoku i efekty.",
   "help.djWaveform": "Utwór decku wokół głowicy, z uderzeniami i taktami: jeden przebieg na każdą partię w jej kolorze, wyłączona partia jest blada. Przeciągnij, aby przesuwać się po utworze; strzałki przesuwają o uderzenie, Shift o takt.",
-  "help.djBeatStatus": "Mówi, czy oba decki grają w tym samym tempie, i podaje tempo każdego.",
-  "help.djPhase": "Gdy grają oba decki, pokazuje w milisekundach, jak daleko od siebie są ich bity i który deck jest przed. Zielony do 10 ms, gdzie dwa bity słychać jako jeden; bursztynowy do 30 ms; dalej czerwony. Deck bez siatki bitów jest wymieniony zamiast liczby.",
+  "help.djBeatStatus": "Mówi, czy oba decki grają w tym samym tempie, i podaje tempo każdego. Gdy grają oba, mówi też, czy ich bity są zgrane, z dokładnością do 10 ms jak na mierniku fazy; gdy któryś jest zatrzymany, porównuje tylko tempa.",
+  "help.djPhase": "Gdy grają oba decki, pokazuje w milisekundach, jak daleko od siebie są ich bity i który deck jest przed. Zielony do 10 ms, gdzie dwa bity słychać jako jeden; bursztynowy do 30 ms; dalej czerwony. Deck bez siatki bitów jest wymieniony zamiast liczby. Do 10 ms, przy zgranym tempie, status bitów mówi Uderzenia zgrane, a oba talerze mają złoty pierścień; powyżej 15 ms oba gasną.",
   "help.djBpm": "Tempo decku w trakcie gry: tempo utworu razy jego prędkość.",
   "help.djKeyFit": "Czy tonacja tego utworu pasuje do tonacji drugiego decku, według koła Camelot.",
   "help.djPlatter": "Pokazuje czas, który został przy tej prędkości, na płycie obracającej się z utworem. Przeciągaj wokół, aby przesuwać utwór ręką do przodu lub do tyłu; podczas grania utwór czeka pod ręką i gra dalej, gdy ją puścisz.",
@@ -6442,6 +6444,8 @@ const pl = {
   "dj.phase.even": "Równo: 0 ms",
   "dj.phase.title": "Jak daleko od siebie są bity obu decków",
   "dj.dk.apartSub": "A w {a} BPM, B w {b} BPM",
+  "dj.dk.sameTempo": "To samo tempo, {bpm} BPM",
+  "dj.dk.diffTempo": "Różne tempa",
   "dj.dk.keyFits": "Tonacja pasuje do {letter}",
   "dj.dk.keyClash": "Tonacja gryzie się z {letter}",
   "dj.dk.keyUnknown": "Nieznana tonacja",
@@ -6567,7 +6571,7 @@ const pl = {
   "help.djQueue": "Utwory do zagrania jako następne, od góry. Przeciągnij tu utwory z biblioteki albo naciśnij przycisk kolejki w wierszu utworu. Utwór jest w kolejce raz: dodanie go ponownie go przesuwa. Kolejka zostaje po przeładowaniu.",
   "help.djLibQueue": "Dodaje ten utwór na koniec kolejki pod deckami. Jeśli już jest w kolejce, przesuwa się na koniec.",
   "help.djOnDeck": "Ten utwór jest wczytany na deck A, deck B albo na oba. Ten sam utwór może grać na obu deckach.",
-  "help.djPlatterAligned": "Pokazuje czas, który został przy tej prędkości, na płycie obracającej się z utworem. Przeciągaj wokół, aby przesuwać utwór ręką do przodu lub do tyłu; podczas grania utwór czeka pod ręką i gra dalej, gdy ją puścisz. Złoty pierścień wokół obu talerzy oznacza, że oba decki grają w tym samym tempie albo w połowie lub dwukrotności tego tempa.",
+  "help.djPlatterAligned": "Pokazuje czas, który został przy tej prędkości, na płycie obracającej się z utworem. Przeciągaj wokół, aby przesuwać utwór ręką do przodu lub do tyłu; podczas grania utwór czeka pod ręką i gra dalej, gdy ją puścisz. Złoty pierścień wokół obu talerzy oznacza, że bity są zgrane: oba decki grają, w tym samym tempie albo w jego połowie lub dwukrotności, a ich bity dzieli najwyżej 10 ms. Gaśnie powyżej 15 ms i gdy któryś deck jest zatrzymany.",
 };
 
 const ja = {
@@ -9353,8 +9357,8 @@ const ja = {
   "help.djSimple": "セットに必要な操作だけを表示します。",
   "help.djPro": "EQ のつまみ、ループ、ジャンプポイント、エフェクトも表示します。",
   "help.djWaveform": "再生位置の周りのデッキの曲で、拍と小節が付いています。パートごとにその色の波形が 1 本ずつ表示され、オフにしたパートは薄く表示されます。ドラッグで曲の中を移動し、矢印キーで 1 拍、Shift で 1 小節進みます。",
-  "help.djBeatStatus": "2 台のデッキが同じテンポで鳴っているか、それぞれのテンポを示します。",
-  "help.djPhase": "両方のデッキが再生中のとき、ビートのずれをミリ秒で表示し、どちらのデッキが先行しているかを示します。10 ms 以内は緑(2 つのビートが 1 つに聞こえる範囲)、30 ms までは琥珀色、それを超えると赤です。ビートグリッドのないデッキは、数字の代わりにその名前を表示します。",
+  "help.djBeatStatus": "2 台のデッキが同じテンポで鳴っているか、それぞれのテンポを示します。両方が再生中のときは、位相メーターと同じく 10 ms 以内でビートがそろっているかも示します。どちらかが一時停止中はテンポだけを比べます。",
+  "help.djPhase": "両方のデッキが再生中のとき、ビートのずれをミリ秒で表示し、どちらのデッキが先行しているかを示します。10 ms 以内は緑(2 つのビートが 1 つに聞こえる範囲)、30 ms までは琥珀色、それを超えると赤です。ビートグリッドのないデッキは、数字の代わりにその名前を表示します。 テンポが合っていて 10 ms 以内なら、ビートの状態に「拍がそろっています」と表示され、両方のディスクに金色のリングが付きます。15 ms を超えるとどちらも消えます。",
   "help.djBpm": "再生中のデッキのテンポです。曲のテンポに速度を掛けたものです。",
   "help.djKeyFit": "この曲のキーがもう一方のデッキのキーに合うかを、Camelot ホイールで示します。",
   "help.djPlatter": "この速度での残り時間を、曲と一緒に回るディスクに表示します。周りをドラッグすると曲を手で前後に動かせます。再生中は押さえている間は止まり、離すとそこから再生を続けます。",
@@ -9575,6 +9579,8 @@ const ja = {
   "dj.phase.even": "一致: 0 ms",
   "dj.phase.title": "2 台のデッキのビートがどれだけずれているか",
   "dj.dk.apartSub": "A は {a} BPM, B は {b} BPM",
+  "dj.dk.sameTempo": "同じテンポ、{bpm} BPM",
+  "dj.dk.diffTempo": "テンポが違います",
   "dj.dk.keyFits": "キーが {letter} に合う",
   "dj.dk.keyClash": "キーが {letter} とぶつかる",
   "dj.dk.keyUnknown": "キー不明",
@@ -9697,7 +9703,7 @@ const ja = {
   "help.djQueue": "次に流す曲で、上から順に流れます。ライブラリから曲をここへドラッグするか、曲の行のキューボタンを押します。同じ曲はキューに一度だけ入り、もう一度追加すると移動します。キューは再読み込み後も残ります。",
   "help.djLibQueue": "この曲をデッキの下のキューの最後に追加します。すでにキューにあれば、最後へ移動します。",
   "help.djOnDeck": "この曲はデッキ A、デッキ B、またはその両方に読み込まれています。同じ曲を両方のデッキで流せます。",
-  "help.djPlatterAligned": "この速度での残り時間を、曲と一緒に回るディスクに表示します。周りをドラッグすると曲を手で前後に動かせます。再生中は押さえている間は止まり、離すとそこから再生を続けます。 両方のディスクを囲む金色のリングは、2 つのデッキが同じテンポ、またはその半分か倍のテンポで再生していることを示します。",
+  "help.djPlatterAligned": "この速度での残り時間を、曲と一緒に回るディスクに表示します。周りをドラッグすると曲を手で前後に動かせます。再生中は押さえている間は止まり、離すとそこから再生を続けます。 両方のディスクを囲む金色のリングは、ビートがそろっていることを示します。両方のデッキが再生中で、テンポが同じかその半分または 2 倍、ビートのずれが 10 ms 以内のときです。15 ms を超えるか、どちらかのデッキが一時停止すると消えます。",
 };
 
 const zhHans = {
@@ -12483,8 +12489,8 @@ const zhHans = {
   "help.djSimple": "只显示一套歌单需要的控件。",
   "help.djPro": "同时显示 EQ 旋钮、循环、跳转点和效果。",
   "help.djWaveform": "唱盘上歌曲在播放头附近的部分，带有拍和小节：每个声部一条波形，用它的颜色显示，关闭的声部显示为淡色。拖动可在歌曲中移动；方向键前进一拍，按住 Shift 前进一小节。",
-  "help.djBeatStatus": "显示两台唱盘是否以相同速度播放，以及各自的速度。",
-  "help.djPhase": "两台唱盘都在播放时，以毫秒显示它们的节拍相差多少，以及哪台领先。10 ms 以内为绿色，此时两拍听起来是一拍；30 ms 以内为琥珀色；超过则为红色。没有节拍网格的唱盘会被点名，而不是显示数字。",
+  "help.djBeatStatus": "显示两台唱盘是否以相同速度播放，以及各自的速度。两台都在播放时，还会显示节拍是否已对齐，与相位表一样以 10 ms 为限；任一唱盘暂停时只比较速度。",
+  "help.djPhase": "两台唱盘都在播放时，以毫秒显示它们的节拍相差多少，以及哪台领先。10 ms 以内为绿色，此时两拍听起来是一拍；30 ms 以内为琥珀色；超过则为红色。没有节拍网格的唱盘会被点名，而不是显示数字。 速度一致且在 10 ms 以内时，节拍状态显示“节拍已对齐”，两张唱片都显示金色光环；超过 15 ms 时两者都会消失。",
   "help.djBpm": "唱盘实际播放的速度：歌曲本身的速度乘以播放速率。",
   "help.djKeyFit": "按 Camelot 色轮，这首歌的调是否与另一台唱盘的调相配。",
   "help.djPlatter": "在随歌曲转动的唱盘上显示按当前速率剩余的时间。绕着它拖动可用手前后移动歌曲；播放时，按住期间歌曲停在手下，松开后从那里继续播放。",
@@ -12705,6 +12711,8 @@ const zhHans = {
   "dj.phase.even": "对齐：0 ms",
   "dj.phase.title": "两台唱盘的节拍相差多少",
   "dj.dk.apartSub": "A 为 {a} BPM，B 为 {b} BPM",
+  "dj.dk.sameTempo": "速度相同，{bpm} BPM",
+  "dj.dk.diffTempo": "速度不同",
   "dj.dk.keyFits": "调与 {letter} 相配",
   "dj.dk.keyClash": "调与 {letter} 冲突",
   "dj.dk.keyUnknown": "调未知",
@@ -12827,7 +12835,7 @@ const zhHans = {
   "help.djQueue": "接下来要播放的歌曲，从上往下。把歌曲从曲库拖到这里，或按歌曲那一行的队列按钮。一首歌在队列中只出现一次：再次添加会移动它。重新载入后队列仍在。",
   "help.djLibQueue": "把这首歌加到唱盘下方队列的末尾。如果它已在队列中，就移到末尾。",
   "help.djOnDeck": "这首歌已载入唱盘 A、唱盘 B，或两台都有。同一首歌可以在两台唱盘上播放。",
-  "help.djPlatterAligned": "在随歌曲转动的唱盘上显示按当前速率剩余的时间。绕着它拖动可用手前后移动歌曲；播放时，按住期间歌曲停在手下，松开后从那里继续播放。 两张唱片外的金色光环表示两台唱盘以相同的速度播放，或是其一半或两倍。",
+  "help.djPlatterAligned": "在随歌曲转动的唱盘上显示按当前速率剩余的时间。绕着它拖动可用手前后移动歌曲；播放时，按住期间歌曲停在手下，松开后从那里继续播放。 两张唱片外的金色光环表示节拍已对齐：两台唱盘都在播放，速度相同或为其一半或两倍，且节拍相差不超过 10 ms。超过 15 ms，或任一唱盘暂停时，光环熄灭。",
 };
 
 const de = {
@@ -15629,8 +15637,8 @@ const de = {
   "help.djSimple": "Zeigt nur die Bedienelemente, die ein Set braucht.",
   "help.djPro": "Zeigt zusätzlich EQ-Regler, Loops, Sprungpunkte und Effekte.",
   "help.djWaveform": "Der Song des Decks um den Abspielkopf, mit Schlägen und Takten: eine Wellenform je Teil in seiner Farbe, ein ausgeschalteter Teil blass. Ziehen bewegt durch den Song; die Pfeiltasten springen einen Schlag, mit Umschalt einen Takt.",
-  "help.djBeatStatus": "Sagt, ob beide Decks im selben Tempo spielen, und das Tempo jedes Decks.",
-  "help.djPhase": "Zeigt, während beide Decks spielen, wie weit ihre Beats auseinander liegen, in Millisekunden, und welches Deck voraus ist. Grün bis 10 ms, wo zwei Beats wie einer klingen; Bernstein bis 30 ms; darüber Rot. Ein Deck ohne Beatraster wird statt einer Zahl genannt.",
+  "help.djBeatStatus": "Sagt, ob beide Decks im selben Tempo spielen, und das Tempo jedes Decks. Spielen beide, sagt sie auch, ob ihre Beats übereinander liegen, auf 10 ms wie die Phasenanzeige; pausiert ein Deck, vergleicht sie nur die Tempi.",
+  "help.djPhase": "Zeigt, während beide Decks spielen, wie weit ihre Beats auseinander liegen, in Millisekunden, und welches Deck voraus ist. Grün bis 10 ms, wo zwei Beats wie einer klingen; Bernstein bis 30 ms; darüber Rot. Ein Deck ohne Beatraster wird statt einer Zahl genannt. Bis 10 ms, bei gleichem Tempo, sagt die Beat-Anzeige Schläge übereinander und beide Platten zeigen den goldenen Ring; über 15 ms erlischt beides.",
   "help.djBpm": "Das Tempo des Decks, wie es spielt: das Tempo des Songs mal seine Geschwindigkeit.",
   "help.djKeyFit": "Ob die Tonart dieses Songs zu der des anderen Decks passt, auf dem Camelot-Rad.",
   "help.djPlatter": "Zeigt die Restzeit bei dieser Geschwindigkeit auf einer Scheibe, die sich mit dem Song dreht. Rundherum ziehen bewegt den Song von Hand vor oder zurück; spielend wartet der Song unter der Hand und spielt beim Loslassen weiter.",
@@ -15852,6 +15860,8 @@ const de = {
   "dj.phase.even": "Im Takt: 0 ms",
   "dj.phase.title": "Wie weit die Beats der beiden Decks auseinander liegen",
   "dj.dk.apartSub": "A mit {a} BPM, B mit {b} BPM",
+  "dj.dk.sameTempo": "Gleiches Tempo, {bpm} BPM",
+  "dj.dk.diffTempo": "Unterschiedliche Tempi",
   "dj.dk.keyFits": "Tonart passt zu {letter}",
   "dj.dk.keyClash": "Tonart beißt sich mit {letter}",
   "dj.dk.keyUnknown": "Tonart unbekannt",
@@ -15975,7 +15985,7 @@ const de = {
   "help.djQueue": "Die Songs, die als Nächstes kommen, von oben nach unten. Zieh Songs aus der Bibliothek hierher oder drück die Warteschlangen-Taste in der Zeile eines Songs. Ein Song ist einmal in der Warteschlange: erneut hinzugefügt, wird er verschoben. Die Warteschlange bleibt nach einem Neuladen erhalten.",
   "help.djLibQueue": "Fügt diesen Song ans Ende der Warteschlange unter den Decks an. Ist er schon darin, rückt er ans Ende.",
   "help.djOnDeck": "Dieser Song ist auf Deck A, Deck B oder beiden geladen. Derselbe Song kann auf beiden Decks spielen.",
-  "help.djPlatterAligned": "Zeigt die Restzeit bei dieser Geschwindigkeit auf einer Scheibe, die sich mit dem Song dreht. Rundherum ziehen bewegt den Song von Hand vor oder zurück; spielend wartet der Song unter der Hand und spielt beim Loslassen weiter. Der goldene Ring um beide Platten bedeutet, dass die beiden Decks im selben Tempo spielen, oder im halben oder doppelten.",
+  "help.djPlatterAligned": "Zeigt die Restzeit bei dieser Geschwindigkeit auf einer Scheibe, die sich mit dem Song dreht. Rundherum ziehen bewegt den Song von Hand vor oder zurück; spielend wartet der Song unter der Hand und spielt beim Loslassen weiter. Der goldene Ring um beide Platten bedeutet, dass die Beats übereinander liegen: Beide Decks spielen, im selben Tempo oder im halben oder doppelten, und ihre Beats liegen höchstens 10 ms auseinander. Er erlischt über 15 ms und solange ein Deck pausiert.",
 };
 
 const pt = {
@@ -18779,8 +18789,8 @@ const pt = {
   "help.djSimple": "Mostra só os controles de que um set precisa.",
   "help.djPro": "Mostra também os botões de EQ, loops, pontos de salto e efeitos.",
   "help.djWaveform": "A música do deck em volta do cursor, com batidas e compassos: uma forma de onda por parte na sua cor, uma parte desligada aparece fraca. Arraste para percorrer a música; as setas avançam uma batida, Shift um compasso.",
-  "help.djBeatStatus": "Diz se os dois decks tocam no mesmo andamento, e o andamento de cada um.",
-  "help.djPhase": "Enquanto os dois decks tocam, mostra em milissegundos quanto as batidas estão separadas e qual deck está à frente. Verde até 10 ms, onde duas batidas soam como uma; âmbar até 30 ms; vermelho acima disso. Um deck sem grade de batidas é nomeado em vez de um número.",
+  "help.djBeatStatus": "Diz se os dois decks tocam no mesmo andamento, e o andamento de cada um. Com os dois tocando, diz também se as batidas estão alinhadas, a até 10 ms como no medidor de fase; com um deck pausado, compara só os andamentos.",
+  "help.djPhase": "Enquanto os dois decks tocam, mostra em milissegundos quanto as batidas estão separadas e qual deck está à frente. Verde até 10 ms, onde duas batidas soam como uma; âmbar até 30 ms; vermelho acima disso. Um deck sem grade de batidas é nomeado em vez de um número. Até 10 ms, com os andamentos iguais, o estado das batidas diz Batidas alinhadas e os dois discos mostram o anel dourado; acima de 15 ms os dois se apagam.",
   "help.djBpm": "O andamento do deck como ele toca: o andamento da música vezes sua velocidade.",
   "help.djKeyFit": "Se o tom desta música combina com o do outro deck, na roda de Camelot.",
   "help.djPlatter": "Mostra o tempo restante nesta velocidade em um disco que gira com a música. Gire para mover a música com a mão, para frente ou para trás; tocando, a música espera sob a mão e continua ao soltar.",
@@ -19002,6 +19012,8 @@ const pt = {
   "dj.phase.even": "Em sincronia: 0 ms",
   "dj.phase.title": "Quanto as batidas dos dois decks estão separadas",
   "dj.dk.apartSub": "A a {a} BPM, B a {b} BPM",
+  "dj.dk.sameTempo": "Mesmo andamento, {bpm} BPM",
+  "dj.dk.diffTempo": "Andamentos diferentes",
   "dj.dk.keyFits": "Tom combina com {letter}",
   "dj.dk.keyClash": "Tom se choca com {letter}",
   "dj.dk.keyUnknown": "Tom desconhecido",
@@ -19125,7 +19137,7 @@ const pt = {
   "help.djQueue": "As músicas a tocar em seguida, de cima para baixo. Arraste músicas da biblioteca para cá ou aperte o botão de fila na linha de uma música. Uma música fica na fila uma vez só: adicioná-la de novo a move. A fila continua lá depois de recarregar.",
   "help.djLibQueue": "Adiciona esta música ao fim da fila abaixo dos decks. Se ela já estiver na fila, vai para o fim.",
   "help.djOnDeck": "Esta música está carregada no deck A, no deck B ou nos dois. A mesma música pode tocar nos dois decks.",
-  "help.djPlatterAligned": "Mostra o tempo restante nesta velocidade em um disco que gira com a música. Gire para mover a música com a mão, para frente ou para trás; tocando, a música espera sob a mão e continua ao soltar. O anel dourado em volta dos dois discos indica que os dois decks tocam no mesmo andamento, ou na metade ou no dobro dele.",
+  "help.djPlatterAligned": "Mostra o tempo restante nesta velocidade em um disco que gira com a música. Gire para mover a música com a mão, para frente ou para trás; tocando, a música espera sob a mão e continua ao soltar. O anel dourado em volta dos dois discos indica que as batidas estão alinhadas: os dois decks tocando, no mesmo andamento ou na metade ou no dobro dele, com as batidas a até 10 ms uma da outra. Ele se apaga acima de 15 ms e enquanto um dos decks estiver pausado.",
 };
 
 const id = {
@@ -21911,8 +21923,8 @@ const id = {
   "help.djSimple": "Hanya menampilkan kontrol yang dibutuhkan sebuah set.",
   "help.djPro": "Juga menampilkan kenop EQ, loop, titik lompat, dan efek.",
   "help.djWaveform": "Lagu deck di sekitar playhead, dengan ketukan dan birama: satu gelombang per bagian dalam warnanya, bagian yang dimatikan tampak samar. Seret untuk bergerak di dalam lagu; panah melompat satu ketukan, Shift satu birama.",
-  "help.djBeatStatus": "Menunjukkan apakah kedua deck diputar pada tempo yang sama, dan tempo masing-masing.",
-  "help.djPhase": "Saat kedua deck diputar, menunjukkan seberapa jauh ketukannya terpisah dalam milidetik, dan deck mana yang lebih dulu. Hijau sampai 10 ms, saat dua ketukan terdengar sebagai satu; kuning sampai 30 ms; merah jika lebih. Deck tanpa grid ketukan disebut namanya, bukan angka.",
+  "help.djBeatStatus": "Menunjukkan apakah kedua deck diputar pada tempo yang sama, dan tempo masing-masing. Saat keduanya diputar, juga menunjukkan apakah ketukannya sejajar, dalam 10 ms seperti pada meter fase; saat salah satu dijeda, hanya temponya yang dibandingkan.",
+  "help.djPhase": "Saat kedua deck diputar, menunjukkan seberapa jauh ketukannya terpisah dalam milidetik, dan deck mana yang lebih dulu. Hijau sampai 10 ms, saat dua ketukan terdengar sebagai satu; kuning sampai 30 ms; merah jika lebih. Deck tanpa grid ketukan disebut namanya, bukan angka. Dalam 10 ms, dengan tempo yang sama, status ketukan berkata Ketukan sejajar dan kedua piringan menunjukkan cincin emas; di atas 15 ms keduanya padam.",
   "help.djBpm": "Tempo deck saat diputar: tempo lagu dikali kecepatannya.",
   "help.djKeyFit": "Apakah nada dasar lagu ini cocok dengan nada dasar deck lain, menurut roda Camelot.",
   "help.djPlatter": "Menunjukkan sisa waktu pada kecepatan ini di piringan yang berputar bersama lagu. Seret memutar untuk menggeser lagu dengan tangan, maju atau mundur; saat diputar, lagu menunggu di bawah tangan dan lanjut saat dilepas.",
@@ -22133,6 +22145,8 @@ const id = {
   "dj.phase.even": "Selaras: 0 ms",
   "dj.phase.title": "Seberapa jauh ketukan kedua deck terpisah",
   "dj.dk.apartSub": "A pada {a} BPM, B pada {b} BPM",
+  "dj.dk.sameTempo": "Tempo sama, {bpm} BPM",
+  "dj.dk.diffTempo": "Tempo berbeda",
   "dj.dk.keyFits": "Nada dasar cocok dengan {letter}",
   "dj.dk.keyClash": "Nada dasar bertabrakan dengan {letter}",
   "dj.dk.keyUnknown": "Nada dasar tidak diketahui",
@@ -22255,7 +22269,7 @@ const id = {
   "help.djQueue": "Lagu yang diputar berikutnya, dari atas. Seret lagu dari pustaka ke sini, atau tekan tombol antrean di baris lagu. Satu lagu hanya sekali di antrean: menambahkannya lagi akan memindahkannya. Antrean tetap ada setelah dimuat ulang.",
   "help.djLibQueue": "Menambahkan lagu ini ke akhir antrean di bawah deck. Jika sudah ada di antrean, lagunya pindah ke akhir.",
   "help.djOnDeck": "Lagu ini dimuat di deck A, deck B, atau keduanya. Lagu yang sama bisa diputar di kedua deck.",
-  "help.djPlatterAligned": "Menunjukkan sisa waktu pada kecepatan ini di piringan yang berputar bersama lagu. Seret memutar untuk menggeser lagu dengan tangan, maju atau mundur; saat diputar, lagu menunggu di bawah tangan dan lanjut saat dilepas. Cincin emas di sekeliling kedua piringan berarti kedua deck diputar dengan tempo yang sama, atau setengah atau dua kalinya.",
+  "help.djPlatterAligned": "Menunjukkan sisa waktu pada kecepatan ini di piringan yang berputar bersama lagu. Seret memutar untuk menggeser lagu dengan tangan, maju atau mundur; saat diputar, lagu menunggu di bawah tangan dan lanjut saat dilepas. Cincin emas di sekeliling kedua piringan berarti ketukannya sejajar: kedua deck diputar, dengan tempo yang sama atau setengah atau dua kalinya, dan ketukannya terpisah paling banyak 10 ms. Cincin padam di atas 15 ms dan selama salah satu deck dijeda.",
 };
 
 const fr = {
@@ -25059,8 +25073,8 @@ const fr = {
   "help.djSimple": "N'affiche que les commandes dont un set a besoin.",
   "help.djPro": "Affiche aussi les boutons d'égaliseur, les boucles, les points de saut et les effets.",
   "help.djWaveform": "Le morceau de la platine autour de la tête de lecture, avec ses temps et ses mesures : une forme d'onde par partie dans sa couleur, une partie coupée apparaît pâle. Faites glisser pour parcourir le morceau ; les flèches avancent d'un temps, Maj d'une mesure.",
-  "help.djBeatStatus": "Indique si les deux platines jouent au même tempo, et le tempo de chacune.",
-  "help.djPhase": "Pendant que les deux platines jouent, montre l'écart entre leurs temps, en millisecondes, et quelle platine est en avance. Vert jusqu'à 10 ms, où deux temps s'entendent comme un seul ; ambre jusqu'à 30 ms ; rouge au-delà. Une platine sans grille de temps est nommée à la place d'un nombre.",
+  "help.djBeatStatus": "Indique si les deux platines jouent au même tempo, et le tempo de chacune. Quand les deux jouent, indique aussi si leurs temps sont alignés, à 10 ms près comme sur l'indicateur de phase ; quand une platine est en pause, ne compare que les tempos.",
+  "help.djPhase": "Pendant que les deux platines jouent, montre l'écart entre leurs temps, en millisecondes, et quelle platine est en avance. Vert jusqu'à 10 ms, où deux temps s'entendent comme un seul ; ambre jusqu'à 30 ms ; rouge au-delà. Une platine sans grille de temps est nommée à la place d'un nombre. Jusqu'à 10 ms, tempos égaux, l'état des temps indique Temps alignés et les deux disques portent l'anneau doré ; au-delà de 15 ms, les deux s'éteignent.",
   "help.djBpm": "Le tempo de la platine tel qu'elle joue : le tempo du morceau multiplié par sa vitesse.",
   "help.djKeyFit": "Si la tonalité de ce morceau s'accorde avec celle de l'autre platine, sur la roue de Camelot.",
   "help.djPlatter": "Montre le temps restant à cette vitesse sur un disque qui tourne avec le morceau. Tourner autour déplace le morceau à la main, en avant ou en arrière ; en lecture, le morceau attend sous la main et repart au relâchement.",
@@ -25282,6 +25296,8 @@ const fr = {
   "dj.phase.even": "En phase : 0 ms",
   "dj.phase.title": "L'écart entre les temps des deux platines",
   "dj.dk.apartSub": "A à {a} BPM, B à {b} BPM",
+  "dj.dk.sameTempo": "Même tempo, {bpm} BPM",
+  "dj.dk.diffTempo": "Tempos différents",
   "dj.dk.keyFits": "Tonalité assortie à {letter}",
   "dj.dk.keyClash": "Tonalité qui jure avec {letter}",
   "dj.dk.keyUnknown": "Tonalité inconnue",
@@ -25405,7 +25421,7 @@ const fr = {
   "help.djQueue": "Les morceaux à jouer ensuite, en commençant par le haut. Faites glisser des morceaux de la bibliothèque ici, ou appuyez sur le bouton de file d'attente sur la ligne d'un morceau. Un morceau n'y est qu'une fois : l'ajouter à nouveau le déplace. La file d'attente reste après un rechargement.",
   "help.djLibQueue": "Ajoute ce morceau à la fin de la file d'attente sous les platines. S'il y est déjà, il passe à la fin.",
   "help.djOnDeck": "Ce morceau est chargé sur la platine A, la platine B, ou les deux. Le même morceau peut jouer sur les deux platines.",
-  "help.djPlatterAligned": "Montre le temps restant à cette vitesse sur un disque qui tourne avec le morceau. Tourner autour déplace le morceau à la main, en avant ou en arrière ; en lecture, le morceau attend sous la main et repart au relâchement. L'anneau doré autour des deux disques indique que les deux platines jouent au même tempo, ou à sa moitié ou à son double.",
+  "help.djPlatterAligned": "Montre le temps restant à cette vitesse sur un disque qui tourne avec le morceau. Tourner autour déplace le morceau à la main, en avant ou en arrière ; en lecture, le morceau attend sous la main et repart au relâchement. L'anneau doré autour des deux disques indique que les temps sont alignés : les deux platines jouent, au même tempo ou à sa moitié ou à son double, et leurs temps sont à 10 ms au plus l'un de l'autre. Il s'éteint au-delà de 15 ms et tant qu'une platine est en pause.",
 };
 
 // European Portuguese. Overrides only: anything not listed here resolves
@@ -26370,7 +26386,7 @@ const ptPT = {
   "dj.phase.ahead": "{deck} à frente por {ms} ms",
   "dj.phase.noGrid": "O deck {deck} não tem grelha de batidas",
   "dj.phase.noGrids": "Nenhum deck tem grelha de batidas",
-  "help.djPhase": "Enquanto os dois decks tocam, mostra em milissegundos quanto as batidas estão afastadas e qual deck está à frente. Verde até 10 ms, onde duas batidas soam como uma; âmbar até 30 ms; vermelho acima disso. Um deck sem grelha de batidas é nomeado em vez de um número.",
+  "help.djPhase": "Enquanto os dois decks tocam, mostra em milissegundos quanto as batidas estão afastadas e qual deck está à frente. Verde até 10 ms, onde duas batidas soam como uma; âmbar até 30 ms; vermelho acima disso. Um deck sem grelha de batidas é nomeado em vez de um número. Até 10 ms, com os andamentos iguais, o estado das batidas diz Batidas alinhadas e os dois discos mostram o anel dourado; acima de 15 ms apagam-se ambos.",
   "dj.dk.notReady": "Esta música ainda não pode ir para um deck: ainda está a ser importada ou não tem stems.",
   "library.deck.recentEmpty": "As músicas que tocar num deck aparecem aqui, as mais recentes primeiro.",
   "help.djSong": "No Modo DJ, um clique não abre a música. Carregue em A ou B para a pôr nesse deck, arraste-a para um deck ou carregue em Enter para a pôr no último deck usado (no início, o deck A).",
@@ -26384,7 +26400,7 @@ const ptPT = {
   "help.djQueue": "As músicas a tocar a seguir, de cima para baixo. Arraste músicas da biblioteca para aqui ou carregue no botão de fila na linha de uma música. Uma música fica na fila só uma vez: adicioná-la de novo muda-a de lugar. A fila continua lá depois de recarregar.",
   "help.djOnDeck": "Esta música está carregada no deck A, no deck B ou nos dois. A mesma música pode tocar nos dois decks.",
   "help.djGoesWith": "Como esta música combina com o que os decks tocam, pelo tom e pelo andamento. Uma música num deck diz qual: No A, No B ou No A e no B.",
-  "help.djPlatterAligned": "Mostra o tempo que falta a esta velocidade num disco que roda com a música. Rode-o para mover a música à mão, para a frente ou para trás; a tocar, a música espera debaixo da mão e continua ao largar. O anel dourado à volta dos dois discos indica que os dois decks tocam no mesmo andamento, ou em metade ou no dobro dele.",
+  "help.djPlatterAligned": "Mostra o tempo que falta a esta velocidade num disco que roda com a música. Rode-o para mover a música à mão, para a frente ou para trás; a tocar, a música espera debaixo da mão e continua ao largar. O anel dourado à volta dos dois discos indica que as batidas estão alinhadas: os dois decks a tocar, no mesmo andamento ou em metade ou no dobro dele, com as batidas a até 10 ms uma da outra. Apaga-se acima de 15 ms e enquanto um dos decks estiver em pausa.",
 };
 
 const es = {
@@ -29203,8 +29219,8 @@ const es = {
   "help.djSimple": "Muestra solo los controles que necesita un set.",
   "help.djPro": "Muestra también las perillas de EQ, los bucles, los puntos de salto y los efectos.",
   "help.djWaveform": "La canción del plato alrededor del cabezal, con sus pulsos y compases: una forma de onda por parte en su color, una parte apagada se ve tenue. Arrastra para moverte por la canción; las flechas avanzan un pulso, Mayús un compás.",
-  "help.djBeatStatus": "Indica si los dos platos suenan al mismo tempo, y el tempo de cada uno.",
-  "help.djPhase": "Mientras suenan los dos platos, muestra en milisegundos cuánto se separan sus pulsos y qué plato va adelantado. Verde hasta 10 ms, donde dos pulsos se oyen como uno; ámbar hasta 30 ms; rojo por encima. Un plato sin rejilla de pulsos se nombra en lugar de un número.",
+  "help.djBeatStatus": "Indica si los dos platos suenan al mismo tempo, y el tempo de cada uno. Con los dos sonando, indica también si sus pulsos están alineados, a 10 ms como en el medidor de fase; con un plato en pausa, compara solo los tempos.",
+  "help.djPhase": "Mientras suenan los dos platos, muestra en milisegundos cuánto se separan sus pulsos y qué plato va adelantado. Verde hasta 10 ms, donde dos pulsos se oyen como uno; ámbar hasta 30 ms; rojo por encima. Un plato sin rejilla de pulsos se nombra en lugar de un número. Hasta 10 ms, con los tempos iguales, el estado de los pulsos dice Pulsos alineados y los dos discos muestran el anillo dorado; por encima de 15 ms se apagan los dos.",
   "help.djBpm": "El tempo del plato tal como suena: el tempo de la canción por su velocidad.",
   "help.djKeyFit": "Si la tonalidad de esta canción encaja con la del otro plato, en la rueda de Camelot.",
   "help.djPlatter": "Muestra el tiempo que queda a esta velocidad en un disco que gira con la canción. Gíralo para mover la canción a mano, hacia delante o hacia atrás; sonando, la canción espera bajo la mano y sigue al soltarla.",
@@ -29426,6 +29442,8 @@ const es = {
   "dj.phase.even": "En fase: 0 ms",
   "dj.phase.title": "Cuánto se separan los pulsos de los dos platos",
   "dj.dk.apartSub": "A a {a} BPM, B a {b} BPM",
+  "dj.dk.sameTempo": "Mismo tempo, {bpm} BPM",
+  "dj.dk.diffTempo": "Tempos distintos",
   "dj.dk.keyFits": "La tonalidad encaja con {letter}",
   "dj.dk.keyClash": "La tonalidad choca con {letter}",
   "dj.dk.keyUnknown": "Tonalidad desconocida",
@@ -29549,7 +29567,7 @@ const es = {
   "help.djQueue": "Las canciones que sonarán a continuación, de arriba abajo. Arrastra canciones de la biblioteca aquí o pulsa el botón de cola en la fila de una canción. Una canción está en la cola una sola vez: añadirla de nuevo la mueve. La cola sigue ahí tras recargar.",
   "help.djLibQueue": "Añade esta canción al final de la cola bajo los platos. Si ya está en la cola, pasa al final.",
   "help.djOnDeck": "Esta canción está cargada en el plato A, el plato B o en los dos. La misma canción puede sonar en ambos platos.",
-  "help.djPlatterAligned": "Muestra el tiempo que queda a esta velocidad en un disco que gira con la canción. Gíralo para mover la canción a mano, hacia delante o hacia atrás; sonando, la canción espera bajo la mano y sigue al soltarla. El anillo dorado alrededor de ambos discos indica que los dos platos suenan al mismo tempo, o a la mitad o al doble.",
+  "help.djPlatterAligned": "Muestra el tiempo que queda a esta velocidad en un disco que gira con la canción. Gíralo para mover la canción a mano, hacia delante o hacia atrás; sonando, la canción espera bajo la mano y sigue al soltarla. El anillo dorado alrededor de ambos discos indica que los pulsos están alineados: los dos platos sonando, al mismo tempo o a la mitad o al doble, con sus pulsos a 10 ms como mucho uno del otro. Se apaga por encima de 15 ms y mientras un plato esté en pausa.",
 };
 
 // Korean. Like ja, zhHans and id, Korean does not inflect nouns for
@@ -32344,8 +32362,8 @@ const ko = {
   "help.djSimple": "세트에 필요한 컨트롤만 보여 줘요.",
   "help.djPro": "EQ 노브, 루프, 점프 포인트, 이펙트도 보여 줘요.",
   "help.djWaveform": "재생 위치 주변의 덱 곡이에요. 박과 마디가 표시되고, 파트마다 그 색의 파형이 하나씩 있으며 꺼 둔 파트는 흐리게 보여요. 끌어서 곡 안을 이동하고, 화살표는 한 박, Shift는 한 마디씩 움직여요.",
-  "help.djBeatStatus": "두 덱이 같은 템포로 재생되는지, 각 덱의 템포가 얼마인지 알려 줘요.",
-  "help.djPhase": "두 덱이 모두 재생 중일 때 비트가 몇 밀리초 어긋나 있는지와 어느 덱이 앞서는지 보여 줘요. 10 ms 이내는 초록색(두 비트가 하나로 들려요), 30 ms까지는 호박색, 그 이상은 빨간색이에요. 비트 그리드가 없는 덱은 숫자 대신 이름으로 알려 줘요.",
+  "help.djBeatStatus": "두 덱이 같은 템포로 재생되는지, 각 덱의 템포가 얼마인지 알려 줘요. 두 덱이 모두 재생 중이면 위상 미터처럼 10 ms 이내로 박이 맞는지도 알려 주고, 한 덱이 일시 정지되면 템포만 비교해요.",
+  "help.djPhase": "두 덱이 모두 재생 중일 때 비트가 몇 밀리초 어긋나 있는지와 어느 덱이 앞서는지 보여 줘요. 10 ms 이내는 초록색(두 비트가 하나로 들려요), 30 ms까지는 호박색, 그 이상은 빨간색이에요. 비트 그리드가 없는 덱은 숫자 대신 이름으로 알려 줘요. 템포가 같고 10 ms 이내이면 박 상태에 '박이 맞아요'가 표시되고 두 디스크에 금색 링이 생겨요. 15 ms를 넘으면 둘 다 꺼져요.",
   "help.djBpm": "덱이 실제로 재생되는 템포예요. 곡의 템포에 속도를 곱한 값이에요.",
   "help.djKeyFit": "이 곡의 키가 다른 덱의 키와 맞는지 캐멀롯 휠로 알려 줘요.",
   "help.djPlatter": "곡과 함께 도는 디스크에 이 속도에서 남은 시간을 보여 줘요. 둘레를 끌면 곡을 손으로 앞뒤로 옮겨요. 재생 중에는 손으로 잡고 있는 동안 곡이 멈춰 있다가, 놓으면 거기서부터 이어서 재생해요.",
@@ -32566,6 +32584,8 @@ const ko = {
   "dj.phase.even": "맞음: 0 ms",
   "dj.phase.title": "두 덱의 비트가 얼마나 어긋나 있는지",
   "dj.dk.apartSub": "A {a} BPM, B {b} BPM",
+  "dj.dk.sameTempo": "같은 템포, {bpm} BPM",
+  "dj.dk.diffTempo": "템포가 달라요",
   "dj.dk.keyFits": "키가 {letter}와 맞아요",
   "dj.dk.keyClash": "키가 {letter}와 부딪혀요",
   "dj.dk.keyUnknown": "키 모름",
@@ -32688,7 +32708,7 @@ const ko = {
   "help.djQueue": "다음에 재생할 곡들로, 위에서부터 재생돼요. 라이브러리에서 곡을 여기로 끌어다 놓거나, 곡 행의 대기열 버튼을 눌러요. 같은 곡은 대기열에 한 번만 들어가고, 다시 추가하면 위치만 옮겨져요. 새로 고쳐도 대기열은 그대로예요.",
   "help.djLibQueue": "이 곡을 덱 아래 대기열 끝에 추가해요. 이미 대기열에 있으면 끝으로 옮겨져요.",
   "help.djOnDeck": "이 곡은 덱 A, 덱 B 또는 두 덱 모두에 올라가 있어요. 같은 곡을 두 덱에서 재생할 수 있어요.",
-  "help.djPlatterAligned": "곡과 함께 도는 디스크에 이 속도에서 남은 시간을 보여 줘요. 둘레를 끌면 곡을 손으로 앞뒤로 옮겨요. 재생 중에는 손으로 잡고 있는 동안 곡이 멈춰 있다가, 놓으면 거기서부터 이어서 재생해요. 두 디스크를 둘러싼 금색 링은 두 덱이 같은 템포, 또는 그 절반이나 두 배 템포로 재생 중이라는 뜻이에요.",
+  "help.djPlatterAligned": "곡과 함께 도는 디스크에 이 속도에서 남은 시간을 보여 줘요. 둘레를 끌면 곡을 손으로 앞뒤로 옮겨요. 재생 중에는 손으로 잡고 있는 동안 곡이 멈춰 있다가, 놓으면 거기서부터 이어서 재생해요. 두 디스크를 둘러싼 금색 링은 박이 맞는다는 뜻이에요. 두 덱이 모두 재생 중이고, 템포가 같거나 그 절반이나 두 배이며, 비트 차이가 10 ms 이내일 때예요. 15 ms를 넘거나 어느 한 덱이 일시 정지되면 꺼져요.",
 };
 
 export const TRANSLATIONS = { en, pl, ja, ko, "zh-Hans": zhHans, de, fr, es, pt, "pt-PT": ptPT, id };

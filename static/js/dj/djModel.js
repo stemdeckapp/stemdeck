@@ -185,15 +185,67 @@ export function tempoAligned(bpmA, bpmB, was = false) {
   return Boolean(was);
 }
 
+// The beats are lined up within this many ms of each other on the phase
+// meter (the same 10 ms as its green, djDeckClock.PHASE_LINED_MS; the model
+// test checks the two agree), and stop being lined up only past the second,
+// so a reading that wobbles round 10 ms does not make the ring blink.
+export const LINE_ON_MS = 10;
+export const LINE_OFF_MS = 15;
+
 /**
- * Whether the two decks' beats line up: both tempos known and the same to
- * the tenth of a BPM shown on the decks.
- * @returns {{lined: boolean, a: number|null, b: number|null}}
+ * Whether the two decks' beats are matched, which the golden ring on both
+ * discs and the bar's "Beats lined up" both mean. All of:
+ *   - both decks playing (a paused deck is never lined up)
+ *   - both with a beat grid
+ *   - their tempos aligned (tempoAligned: 0.1 BPM on, 0.2 off, half and
+ *     double time counting)
+ *   - the phase meter's reading (smoothed, in ms) within LINE_ON_MS, until
+ *     it is past LINE_OFF_MS
+ * `was` is the last answer, for both hysteresis bands.
+ *
+ * `comparable` is whether a phase could be read at all (both playing, both
+ * grids, a reading); without it there is no verdict on the beats, only on
+ * the tempos.
+ * @returns {{tempo: boolean, comparable: boolean, phase: boolean, lined: boolean}}
  */
-export function beatStatus(bpmA, bpmB) {
+export function beatMatch({ bpmA, bpmB, playingA, playingB, gridA, gridB, phaseMs, was = null }) {
+  const tempo = tempoAligned(bpmA, bpmB, was?.tempo);
+  const comparable = !!playingA && !!playingB && !!gridA && !!gridB && Number.isFinite(phaseMs);
+  let phase = false;
+  if (comparable) {
+    const m = Math.abs(phaseMs);
+    if (m <= LINE_ON_MS + 1e-9) phase = true;
+    else if (m > LINE_OFF_MS + 1e-9) phase = false;
+    else phase = !!(was?.comparable && was.phase);
+  }
+  return { tempo, comparable, phase, lined: tempo && phase };
+}
+
+/**
+ * What the bar between the waveforms says, from beatMatch's answer and the
+ * two decks' playing tempos: i18n keys and their values.
+ *   - lined up: "Beats lined up", both at one tempo
+ *   - both playing, phase read, not lined up: "Beats not lined up", with
+ *     the tempos
+ *   - no phase to read (a deck paused, a grid missing): the tempos only,
+ *     "Same tempo, 101 BPM" or "Different tempos"; never a word on the beats
+ * @returns {{lined: boolean, text: string, textArgs: object, sub: string, subArgs: object, a: number|null, b: number|null}}
+ */
+export function beatStatus(match, bpmA, bpmB) {
   const a = Number(bpmA) > 0 ? Math.round(bpmA * 10) / 10 : null;
   const b = Number(bpmB) > 0 ? Math.round(bpmB * 10) / 10 : null;
-  return { lined: a != null && b != null && a === b, a, b };
+  const tempos = { a: a == null ? "-" : a.toFixed(1), b: b == null ? "-" : b.toFixed(1) };
+  const bpm = a == null ? null : Number(a.toFixed(1));
+  if (match?.lined) return { lined: true, text: "dj.dk.lined", textArgs: {}, sub: "dj.dk.linedSub", subArgs: { bpm }, a, b };
+  if (match?.comparable) {
+    return match.tempo
+      ? { lined: false, text: "dj.dk.apart", textArgs: {}, sub: "dj.dk.linedSub", subArgs: { bpm }, a, b }
+      : { lined: false, text: "dj.dk.apart", textArgs: {}, sub: "dj.dk.apartSub", subArgs: tempos, a, b };
+  }
+  if (a == null || b == null) return { lined: false, text: "dj.dk.apart", textArgs: {}, sub: "dj.dk.apartSub", subArgs: tempos, a, b };
+  return match?.tempo
+    ? { lined: false, text: "dj.dk.sameTempo", textArgs: { bpm }, sub: "dj.dk.apartSub", subArgs: tempos, a, b }
+    : { lined: false, text: "dj.dk.diffTempo", textArgs: {}, sub: "dj.dk.apartSub", subArgs: tempos, a, b };
 }
 
 // Which library songs fit the decks, and Auto-mix's queue: djFit.js.

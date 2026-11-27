@@ -814,6 +814,16 @@ test("every DJ Mode Guide entry points at a control that is there", async ({ pag
   await dj(page, ".dj-deck.dj-side-a .dj-jump.is-add").click();
   await expect.poll(async () => (await (await request.get(`/api/dj/cues/${JOB_ID}`)).json()).cues.length).toBe(1);
   await expect(page.locator('#catalogList .deck-collection[data-collection="list"]')).toBeVisible();
+  // The golden ring shows only while both decks play in step: both started
+  // from the same place on the same context time.
+  await ev(page, () => {
+    const d = window.__dj.decksDebug().decks;
+    d.A.engine.pause();
+    const at = d.A.engine.earliest() + 0.05;
+    d.A.engine.play({ from: 0.5, at });
+    d.B.engine.play({ from: 0.5, at });
+  });
+  await expect(dj(page, ".dj-platter.is-aligned").first()).toBeAttached();
   const missing = await ev(page, async () => {
     const src = await (await fetch("/js/helpMode.js")).text();
     // DJ Mode's own entries, and the ones on the side library while it is DJ Mode's crate.

@@ -261,22 +261,32 @@ export const PHASE_CLOSE_MS = 30;
  * grid (beatPhase) at the song second it is heard at, the fractions'
  * difference wrapped to within half a beat, in real time at the length of a
  * beat as each deck plays it (its grid's beat there over its rate), the two
- * averaged. Positive: A's beat comes first, A is ahead.
+ * averaged. A deck in half time against the other is read in half beats.
+ * Positive: A's beat comes first, A is ahead.
  * @returns {{beats: number, ms: number, beatMs: number} | null} null without
  *   both grids; `beatMs` is the beat's length in real ms the reading used
  */
 export function phaseOffset({ aBeats, aPos, aRate = 1, bBeats, bPos, bRate = 1 }) {
   if (!(aBeats?.length > 1) || !(bBeats?.length > 1) || !(aRate > 0) || !(bRate > 0)) return null;
-  const pa = beatPhase(aBeats, aPos);
-  const pb = beatPhase(bBeats, bPos);
-  const d = (pa - Math.floor(pa)) - (pb - Math.floor(pb));
-  // Within half a beat either way: [-0.5, 0.5).
-  const beats = d - Math.round(d);
+  let pa = beatPhase(aBeats, aPos);
+  let pb = beatPhase(bBeats, bPos);
   const ibi = (b, p) => {
     const i = Math.floor(p);
     return beatTime(b, i + 1) - beatTime(b, i);
   };
-  const beatMs = ((ibi(aBeats, pa) / aRate + ibi(bBeats, pb) / bRate) / 2) * 1000;
+  // Each deck's beat in real seconds. A deck in half time against the other
+  // (its beat twice as long, as tempoGap counts it) is read in half beats,
+  // so its every beat lands on one of the other deck's: compared beat for
+  // beat, 70 against 140 BPM agreed only once a second and the golden ring
+  // went on and off with it.
+  let la = ibi(aBeats, pa) / aRate;
+  let lb = ibi(bBeats, pb) / bRate;
+  if (lb > la * 1.5) { pb *= 2; lb /= 2; }
+  else if (la > lb * 1.5) { pa *= 2; la /= 2; }
+  const d = (pa - Math.floor(pa)) - (pb - Math.floor(pb));
+  // Within half a beat either way: [-0.5, 0.5).
+  const beats = d - Math.round(d);
+  const beatMs = ((la + lb) / 2) * 1000;
   return { beats, ms: beats * beatMs, beatMs };
 }
 

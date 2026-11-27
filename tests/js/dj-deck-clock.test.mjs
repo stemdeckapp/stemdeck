@@ -141,6 +141,17 @@ const grid = Array.from({ length: 400 }, (_, i) => 0.25 + i * 0.5);
   check('different BPMs: 0.1 beat at 0.5 s real beats is 50 ms', near(mixed.ms, 50, 1e-6), JSON.stringify(mixed));
   const faster = phaseOffset({ aBeats: grid, aPos: at(10, 0.1), aRate: 1.08, bBeats: grid, bPos: at(3, 0), bRate: 1.08 });
   check('at 1.08x a beat is shorter in real time, so the same phase is fewer ms', near(faster.ms, 50 / 1.08, 1e-6));
+  // Half and double time: 120 BPM against the same grid at 0.5x (60 BPM).
+  // B's every beat lands on one of A's, so in step is 0 ms on every beat of
+  // A's, not only every other one; out of step reads against A's beat.
+  {
+    const inStep = [0, 0.25, 0.5, 0.75, 1, 1.5].map((x) => phaseOffset({ aBeats: grid, aPos: 0.25 + 2 * x, aRate: 1, bBeats: grid, bPos: 0.25 + x, bRate: 0.5 }));
+    check('half time in step reads 0 ms all through the beat', inStep.every((r) => near(r.ms, 0, 1e-6)), JSON.stringify(inStep.map((r) => r.ms)));
+    const swapped = phaseOffset({ aBeats: grid, aPos: 0.25 + 3.3, aRate: 0.5, bBeats: grid, bPos: 0.25 + 6.6, bRate: 1 });
+    check('double time the other way round too', near(swapped.ms, 0, 1e-6));
+    const late = phaseOffset({ aBeats: grid, aPos: 0.25 + 2 * 1.3 + 0.02, aRate: 1, bBeats: grid, bPos: 0.25 + 1.3, bRate: 0.5 });
+    check('half time 20 ms apart reads 20 ms, A ahead', near(late.ms, 20, 1e-6) && near(late.beatMs, 500, 1e-6), JSON.stringify(late));
+  }
   check('without a grid on either deck there is no reading', phaseOffset({ aBeats: null, aPos: 1, bBeats: grid, bPos: 1 }) === null && phaseOffset({ aBeats: grid, aPos: 1, bBeats: [], bPos: 1 }) === null);
   check('the states: 10 ms lined, 30 ms close, past it off', phaseState(-10) === 'lined' && phaseState(10.5) === 'close' && phaseState(-30) === 'close' && phaseState(31) === 'off');
   // Smoothing on the circle: from +0.49 a reading of -0.49 stays near half a

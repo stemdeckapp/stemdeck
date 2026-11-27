@@ -19,7 +19,7 @@ import { el, button, pressButton, tx, icon, svg } from "./djUi.js";
 import { dj, onChange, change, setPro } from "./djStore.js";
 import { peaksOf, loadPeaks } from "./djData.js";
 import {
-  harmonicMatch, harmonicLevel, playingBpm, beatStatus, tempoAligned,
+  harmonicMatch, harmonicLevel, playingBpm, beatStatus, beatMatch,
   eqDb, jogSeconds, spinStep, fmtTenths, fmtClock, fmtPct, barsToSec,
 } from "./djModel.js";
 import {
@@ -1195,24 +1195,40 @@ export function createDecksView() {
     paintAligned();
   }
 
-  // The golden ring on both platters while the decks' tempos are aligned:
-  // both have a song with a beat grid, and the tempos their decks show
-  // (playingBpm of the song's tempo and the speed fader, as paintDeck writes
-  // it) are within djModel.ALIGN_ON_BPM, half and double time counting,
-  // until they are more than ALIGN_OFF_BPM apart. paintDeck runs on every
-  // change of tempo (a speed fader, Match beat, the lock, a reset, a load),
-  // so this runs with it; the classes change only when the answer does, and
-  // dj.css fades the ring's opacity, nothing else.
+  // The golden ring on both platters, and the bar's "Beats lined up", while
+  // the beats are really matched (djModel.beatMatch): both decks playing,
+  // both with a beat grid, their playing tempos aligned and the phase
+  // meter's smoothed reading within 10 ms, until it is past 15 ms. It used
+  // to be the tempo alone, so the same song on both decks, one of them
+  // paused seconds away, wore the ring. paintDeck runs it on every change
+  // of tempo and of playing, the frame loop on every new phase reading; the
+  // classes and the bar change only when the answer does, and dj.css fades
+  // the ring's opacity, nothing else.
+  let match = { tempo: false, comparable: false, phase: false, lined: false };
   let aligned = false;
+  // The phase meter's last smoothed reading in ms, null while it has none.
+  let phaseMs = null;
   function paintAligned() {
     const a = decks.A;
     const b = decks.B;
-    const both = ready(a) && ready(b) && !!a.grid && !!b.grid;
-    const next = both && tempoAligned(playingBpm(songBpm(a), a.pct), playingBpm(songBpm(b), b.pct), aligned);
-    if (next === aligned) return;
-    aligned = next;
-    ui.A.platter?.classList.toggle("is-aligned", aligned);
-    ui.B.platter?.classList.toggle("is-aligned", aligned);
+    const next = beatMatch({
+      bpmA: ready(a) ? playingBpm(songBpm(a), a.pct) : null,
+      bpmB: ready(b) ? playingBpm(songBpm(b), b.pct) : null,
+      playingA: isPlaying(a),
+      playingB: isPlaying(b),
+      gridA: a.grid?.beats?.length > 1,
+      gridB: b.grid?.beats?.length > 1,
+      phaseMs,
+      was: match,
+    });
+    const changed = next.tempo !== match.tempo || next.comparable !== match.comparable || next.lined !== match.lined;
+    match = next;
+    if (next.lined !== aligned) {
+      aligned = next.lined;
+      ui.A.platter?.classList.toggle("is-aligned", aligned);
+      ui.B.platter?.classList.toggle("is-aligned", aligned);
+    }
+    if (changed) paintStatus();
   }
 
   function paintPoints(d) {
@@ -1268,16 +1284,22 @@ export function createDecksView() {
     drawWave(d, pos);
   }
 
-  /** The beat status between the waveforms, and the library's ratings. */
-  function paintShared() {
+  // The bar between the waveforms (djModel.beatStatus): a verdict on the
+  // beats only while the phase meter has a reading; with a deck paused, the
+  // tempos alone.
+  function paintStatus() {
     const a = decks.A;
     const b = decks.B;
-    const s = beatStatus(playingBpm(songBpm(a), a.pct), playingBpm(songBpm(b), b.pct));
+    const s = beatStatus(match, playingBpm(songBpm(a), a.pct), playingBpm(songBpm(b), b.pct));
     status.classList.toggle("is-lined", s.lined);
-    statusText.textContent = t(s.lined ? "dj.dk.lined" : "dj.dk.apart");
-    statusSub.textContent = s.lined
-      ? t("dj.dk.linedSub", { bpm: Number(s.a.toFixed(1)) })
-      : t("dj.dk.apartSub", { a: s.a == null ? "-" : s.a.toFixed(1), b: s.b == null ? "-" : s.b.toFixed(1) });
+    statusText.textContent = t(s.text, s.textArgs);
+    statusSub.textContent = t(s.sub, s.subArgs);
+  }
+
+  /** The beat status between the waveforms, and the library's ratings. */
+  function paintShared() {
+    paintAligned();
+    paintStatus();
     ui.paintXf();
     queue.paint();
     link.refresh();
@@ -1390,6 +1412,7 @@ export function createDecksView() {
     const both = isPlaying(a) && isPlaying(b);
     let state = "";
     let text = "";
+    let reading = null;
     if (both) {
       const ga = a.grid?.beats?.length > 1;
       const gb = b.grid?.beats?.length > 1;
@@ -1401,10 +1424,16 @@ export function createDecksView() {
         const r = phaseOffset({ aBeats: a.grid.beats, aPos: at.A, aRate: a.engine.getRate(), bBeats: b.grid.beats, bPos: at.B, bRate: b.engine.getRate() });
         phaseSmooth = smoothPhase(phaseSmooth, r.beats, dt);
         const ms = Math.round(phaseSmooth.beats * r.beatMs);
+        reading = phaseSmooth.beats * r.beatMs;
         state = phaseState(ms);
         text = ms === 0 ? t("dj.phase.even") : t("dj.phase.ahead", { deck: ms > 0 ? "A" : "B", ms: Math.abs(ms) });
       }
     } else phaseSmooth = null;
+    // The ring and the bar go by the same reading the meter shows.
+    if (reading !== phaseMs) {
+      phaseMs = reading;
+      paintAligned();
+    }
     const sig = `${both}|${state}|${text}`;
     if (sig === phaseShown) return;
     phaseShown = sig;
