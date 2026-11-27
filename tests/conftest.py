@@ -296,6 +296,18 @@ def _isolate_network_settings(tmp_path, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _isolate_controllers(tmp_path, monkeypatch):
+    """No test reads or writes the real controller mappings (#1150): the
+    store's path is DATA_DIR/controllers.json, which is the repo root in a
+    source checkout. Its "recovered" flag is module state, so it is reset too."""
+    from app.core import controllers as _controllers
+
+    monkeypatch.setattr(_controllers, "_CONTROLLERS_PATH", tmp_path / "data" / "controllers.json")
+    monkeypatch.setattr(_controllers, "_recovered", False)
+    yield
+
+
+@pytest.fixture(autouse=True)
 def _isolate_user_models(tmp_path, monkeypatch):
     """No test reads or writes the real models folder's user models (My
     models, app/core/user_models.py). Every use of their folder goes through
