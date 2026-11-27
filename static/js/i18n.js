@@ -3048,6 +3048,22 @@ const en = {
   "release.needsLibrary": "This version needs {libs}, which this computer does not have, so it would not start here.",
   "release.needsLibraryInstall": "Install {packages} first, then open this window again to update.",
   "release.needsLibraryReadme": "Install the package that provides it first (README-LINUX.txt lists them), then open this window again to update.",
+  // MIDI controllers: the footer indicator and what a controller can drive (static/js/controller/, #1152).
+  "controllers.indicator.title": "MIDI controllers",
+  "controllers.indicator.connected": "Connected",
+  "controllers.indicator.notConnected": "Not connected",
+  "controllers.indicator.inUse": "In use by another app",
+  "controllers.clickToAllowSound": "Click anywhere in StemDeck once to allow sound.",
+  "controllers.target.laneVolume": "{name} volume",
+  "controllers.target.laneMute": "{name} mute",
+  "controllers.target.laneSolo": "{name} solo",
+  "controllers.target.play": "Play or pause",
+  "controllers.target.stop": "Stop",
+  "controllers.target.back": "Jump back 5 s",
+  "controllers.target.forward": "Jump forward 5 s",
+  "controllers.target.seek": "Move through the song",
+  "controllers.target.loop": "Loop",
+  "help.ctl.indicator": "Your MIDI controllers. It is lit while one is connected and turns red when one is in use by another app. Click it to choose what a control on your controller does; right-click it for Controllers settings.",
 };
 
 const pl = {
@@ -5870,6 +5886,22 @@ const pl = {
   "release.needsLibrary": "Ta wersja potrzebuje biblioteki {libs}, której nie ma na tym komputerze, więc nie uruchomiłaby się tutaj.",
   "release.needsLibraryInstall": "Najpierw zainstaluj {packages}, a potem otwórz to okno ponownie, aby zaktualizować.",
   "release.needsLibraryReadme": "Najpierw zainstaluj pakiet, który ją dostarcza (lista jest w README-LINUX.txt), a potem otwórz to okno ponownie, aby zaktualizować.",
+  // MIDI controllers: the footer indicator and what a controller can drive (static/js/controller/, #1152).
+  "controllers.indicator.title": "Kontrolery MIDI",
+  "controllers.indicator.connected": "Podłączony",
+  "controllers.indicator.notConnected": "Niepodłączony",
+  "controllers.indicator.inUse": "Używany przez inną aplikację",
+  "controllers.clickToAllowSound": "Kliknij raz w dowolnym miejscu StemDeck, aby zezwolić na dźwięk.",
+  "controllers.target.laneVolume": "Głośność: {name}",
+  "controllers.target.laneMute": "Wyciszenie: {name}",
+  "controllers.target.laneSolo": "Solo: {name}",
+  "controllers.target.play": "Odtwórz lub wstrzymaj",
+  "controllers.target.stop": "Stop",
+  "controllers.target.back": "Cofnij o 5 s",
+  "controllers.target.forward": "Przewiń o 5 s",
+  "controllers.target.seek": "Przesuwanie po utworze",
+  "controllers.target.loop": "Pętla",
+  "help.ctl.indicator": "Twoje kontrolery MIDI. Świeci, gdy któryś jest podłączony, i robi się czerwona, gdy używa go inna aplikacja. Kliknij, aby wybrać, co robi element kontrolera; kliknij prawym przyciskiem, aby otworzyć ustawienia kontrolerów.",
 };
 
 const ja = {
@@ -8656,6 +8688,22 @@ const ja = {
   "release.needsLibrary": "このバージョンには {libs} が必要ですが、このコンピューターには入っていないため、ここでは起動しません。",
   "release.needsLibraryInstall": "先に {packages} をインストールしてから、もう一度この画面を開いてアップデートしてください。",
   "release.needsLibraryReadme": "先にそれを含むパッケージをインストールしてから (一覧は README-LINUX.txt にあります)、もう一度この画面を開いてアップデートしてください。",
+  // MIDI controllers: the footer indicator and what a controller can drive (static/js/controller/, #1152).
+  "controllers.indicator.title": "MIDI コントローラー",
+  "controllers.indicator.connected": "接続中",
+  "controllers.indicator.notConnected": "未接続",
+  "controllers.indicator.inUse": "別のアプリが使用中",
+  "controllers.clickToAllowSound": "音を出せるように、StemDeck のどこかを一度クリックしてください。",
+  "controllers.target.laneVolume": "{name}の音量",
+  "controllers.target.laneMute": "{name}のミュート",
+  "controllers.target.laneSolo": "{name}のソロ",
+  "controllers.target.play": "再生または一時停止",
+  "controllers.target.stop": "停止",
+  "controllers.target.back": "5 秒戻る",
+  "controllers.target.forward": "5 秒進む",
+  "controllers.target.seek": "曲の中を移動",
+  "controllers.target.loop": "ループ",
+  "help.ctl.indicator": "MIDI コントローラーです。接続中は点灯し、別のアプリが使用中だと赤くなります。クリックするとコントローラーの操作に割り当てる機能を選べます。右クリックでコントローラーの設定を開きます。",
 };
 
 const zhHans = {
@@ -11442,6 +11490,22 @@ const zhHans = {
   "release.needsLibrary": "此版本需要 {libs}，但这台电脑上没有，所以它无法在这里启动。",
   "release.needsLibraryInstall": "请先安装 {packages}，然后重新打开此窗口进行更新。",
   "release.needsLibraryReadme": "请先安装提供它的软件包（README-LINUX.txt 中有列表），然后重新打开此窗口进行更新。",
+  // MIDI controllers: the footer indicator and what a controller can drive (static/js/controller/, #1152).
+  "controllers.indicator.title": "MIDI 控制器",
+  "controllers.indicator.connected": "已连接",
+  "controllers.indicator.notConnected": "未连接",
+  "controllers.indicator.inUse": "正被其他应用使用",
+  "controllers.clickToAllowSound": "请在 StemDeck 中任意位置点击一次以允许播放声音。",
+  "controllers.target.laneVolume": "{name}音量",
+  "controllers.target.laneMute": "{name}静音",
+  "controllers.target.laneSolo": "{name}独奏",
+  "controllers.target.play": "播放或暂停",
+  "controllers.target.stop": "停止",
+  "controllers.target.back": "后退 5 秒",
+  "controllers.target.forward": "前进 5 秒",
+  "controllers.target.seek": "在歌曲中移动",
+  "controllers.target.loop": "循环",
+  "help.ctl.indicator": "你的 MIDI 控制器。有控制器连接时亮起，被其他应用占用时变红。点击可选择控制器上的某个控件做什么；右键点击可打开控制器设置。",
 };
 
 const de = {
@@ -14244,6 +14308,22 @@ const de = {
   "release.needsLibrary": "Diese Version braucht die Bibliothek {libs}, die auf diesem Computer fehlt, deshalb würde sie hier nicht starten.",
   "release.needsLibraryInstall": "Installiere zuerst {packages} und öffne dieses Fenster dann erneut, um zu aktualisieren.",
   "release.needsLibraryReadme": "Installiere zuerst das Paket, das sie mitbringt (README-LINUX.txt listet sie auf), und öffne dieses Fenster dann erneut, um zu aktualisieren.",
+  // MIDI controllers: the footer indicator and what a controller can drive (static/js/controller/, #1152).
+  "controllers.indicator.title": "MIDI-Controller",
+  "controllers.indicator.connected": "Verbunden",
+  "controllers.indicator.notConnected": "Nicht verbunden",
+  "controllers.indicator.inUse": "Von einer anderen App belegt",
+  "controllers.clickToAllowSound": "Klicke einmal irgendwo in StemDeck, damit Ton erlaubt ist.",
+  "controllers.target.laneVolume": "Lautstärke von {name}",
+  "controllers.target.laneMute": "Stummschaltung von {name}",
+  "controllers.target.laneSolo": "Solo von {name}",
+  "controllers.target.play": "Wiedergabe oder Pause",
+  "controllers.target.stop": "Stopp",
+  "controllers.target.back": "5 s zurück",
+  "controllers.target.forward": "5 s vor",
+  "controllers.target.seek": "Im Song bewegen",
+  "controllers.target.loop": "Loop",
+  "help.ctl.indicator": "Deine MIDI-Controller. Leuchtet, solange einer verbunden ist, und wird rot, wenn eine andere App ihn belegt. Klick darauf, um festzulegen, was ein Regler oder Taster deines Controllers tut; ein Rechtsklick öffnet die Controller-Einstellungen.",
 };
 
 const pt = {
@@ -17048,6 +17128,22 @@ const pt = {
   "release.needsLibrary": "Esta versão precisa da biblioteca {libs}, que este computador não tem, então ela não iniciaria aqui.",
   "release.needsLibraryInstall": "Instale {packages} primeiro e depois abra esta janela de novo para atualizar.",
   "release.needsLibraryReadme": "Instale primeiro o pacote que a fornece (o README-LINUX.txt lista os pacotes) e depois abra esta janela de novo para atualizar.",
+  // MIDI controllers: the footer indicator and what a controller can drive (static/js/controller/, #1152).
+  "controllers.indicator.title": "Controladores MIDI",
+  "controllers.indicator.connected": "Conectado",
+  "controllers.indicator.notConnected": "Não conectado",
+  "controllers.indicator.inUse": "Em uso por outro aplicativo",
+  "controllers.clickToAllowSound": "Clique uma vez em qualquer lugar do StemDeck para permitir o som.",
+  "controllers.target.laneVolume": "Volume de {name}",
+  "controllers.target.laneMute": "Mudo de {name}",
+  "controllers.target.laneSolo": "Solo de {name}",
+  "controllers.target.play": "Reproduzir ou pausar",
+  "controllers.target.stop": "Parar",
+  "controllers.target.back": "Voltar 5 s",
+  "controllers.target.forward": "Avançar 5 s",
+  "controllers.target.seek": "Mover pela música",
+  "controllers.target.loop": "Loop",
+  "help.ctl.indicator": "Seus controladores MIDI. Fica aceso enquanto um está conectado e fica vermelho quando outro aplicativo o está usando. Clique para escolher o que um controle do seu controlador faz; clique com o botão direito para as configurações de controladores.",
 };
 
 const id = {
@@ -19834,6 +19930,22 @@ const id = {
   "release.needsLibrary": "Versi ini membutuhkan {libs}, yang tidak ada di komputer ini, jadi versi ini tidak akan bisa berjalan di sini.",
   "release.needsLibraryInstall": "Pasang {packages} terlebih dahulu, lalu buka jendela ini lagi untuk memperbarui.",
   "release.needsLibraryReadme": "Pasang dulu paket yang menyediakannya (README-LINUX.txt mencantumkannya), lalu buka jendela ini lagi untuk memperbarui.",
+  // MIDI controllers: the footer indicator and what a controller can drive (static/js/controller/, #1152).
+  "controllers.indicator.title": "Kontroler MIDI",
+  "controllers.indicator.connected": "Terhubung",
+  "controllers.indicator.notConnected": "Tidak terhubung",
+  "controllers.indicator.inUse": "Sedang dipakai aplikasi lain",
+  "controllers.clickToAllowSound": "Klik sekali di mana saja di StemDeck untuk mengizinkan suara.",
+  "controllers.target.laneVolume": "Volume {name}",
+  "controllers.target.laneMute": "Bisukan {name}",
+  "controllers.target.laneSolo": "Solo {name}",
+  "controllers.target.play": "Putar atau jeda",
+  "controllers.target.stop": "Berhenti",
+  "controllers.target.back": "Mundur 5 dtk",
+  "controllers.target.forward": "Maju 5 dtk",
+  "controllers.target.seek": "Bergerak di dalam lagu",
+  "controllers.target.loop": "Loop",
+  "help.ctl.indicator": "Kontroler MIDI Anda. Menyala selama ada yang terhubung dan menjadi merah saat dipakai aplikasi lain. Klik untuk memilih fungsi sebuah kontrol pada kontroler Anda; klik kanan untuk pengaturan Kontroler.",
 };
 
 const fr = {
@@ -22638,6 +22750,22 @@ const fr = {
   "release.needsLibrary": "Cette version a besoin de la bibliothèque {libs}, absente de cet ordinateur, elle ne démarrerait donc pas ici.",
   "release.needsLibraryInstall": "Installez d'abord {packages}, puis rouvrez cette fenêtre pour mettre à jour.",
   "release.needsLibraryReadme": "Installez d'abord le paquet qui la fournit (README-LINUX.txt les liste), puis rouvrez cette fenêtre pour mettre à jour.",
+  // MIDI controllers: the footer indicator and what a controller can drive (static/js/controller/, #1152).
+  "controllers.indicator.title": "Contrôleurs MIDI",
+  "controllers.indicator.connected": "Connecté",
+  "controllers.indicator.notConnected": "Non connecté",
+  "controllers.indicator.inUse": "Utilisé par une autre application",
+  "controllers.clickToAllowSound": "Cliquez une fois n'importe où dans StemDeck pour autoriser le son.",
+  "controllers.target.laneVolume": "Volume {name}",
+  "controllers.target.laneMute": "Coupure {name}",
+  "controllers.target.laneSolo": "Solo {name}",
+  "controllers.target.play": "Lecture ou pause",
+  "controllers.target.stop": "Arrêter",
+  "controllers.target.back": "Reculer de 5 s",
+  "controllers.target.forward": "Avancer de 5 s",
+  "controllers.target.seek": "Se déplacer dans le morceau",
+  "controllers.target.loop": "Boucle",
+  "help.ctl.indicator": "Vos contrôleurs MIDI. Allumé tant qu'un contrôleur est connecté, rouge quand une autre application l'utilise. Cliquez pour choisir ce que fait une commande de votre contrôleur ; clic droit pour les paramètres des contrôleurs.",
 };
 
 // European Portuguese. Overrides only: anything not listed here resolves
@@ -23532,6 +23660,11 @@ const ptPT = {
   "help.set.modelsDownload": "Transfere um modelo agora, em vez de na primeira música que precisar dele, e mostra o progresso. As músicas que adicionar entretanto, e o MIDI feito com esse modelo, esperam até terminar.",
   "help.set.modelsDownloadCancel": "Para a transferência. Nada dela é guardado: o modelo é transferido novamente quando premir Transferir ou quando uma música precisar dele.",
   "laneMidi.refusal.model_downloading": "O modelo de que o motor desta faixa precisa está a ser transferido em Definições, Modelos. Tente novamente quando terminar.",
+  // MIDI controllers: the footer indicator and what a controller can drive (static/js/controller/, #1152).
+  "controllers.indicator.connected": "Ligado",
+  "controllers.indicator.notConnected": "Não ligado",
+  "controllers.indicator.inUse": "Em uso por outra aplicação",
+  "help.ctl.indicator": "Os seus controladores MIDI. Fica aceso enquanto um está ligado e fica vermelho quando outra aplicação o está a usar. Clique para escolher o que um controlo do seu controlador faz; clique com o botão direito para as definições de controladores.",
 };
 
 const es = {
@@ -26351,6 +26484,22 @@ const es = {
   "release.needsLibrary": "Esta versión necesita la biblioteca {libs}, que este equipo no tiene, así que no se iniciaría aquí.",
   "release.needsLibraryInstall": "Instala primero {packages} y luego vuelve a abrir esta ventana para actualizar.",
   "release.needsLibraryReadme": "Instala primero el paquete que la incluye (README-LINUX.txt los enumera) y luego vuelve a abrir esta ventana para actualizar.",
+  // MIDI controllers: the footer indicator and what a controller can drive (static/js/controller/, #1152).
+  "controllers.indicator.title": "Controladores MIDI",
+  "controllers.indicator.connected": "Conectado",
+  "controllers.indicator.notConnected": "No conectado",
+  "controllers.indicator.inUse": "En uso por otra aplicación",
+  "controllers.clickToAllowSound": "Haz clic una vez en cualquier parte de StemDeck para permitir el sonido.",
+  "controllers.target.laneVolume": "Volumen de {name}",
+  "controllers.target.laneMute": "Silencio de {name}",
+  "controllers.target.laneSolo": "Solo de {name}",
+  "controllers.target.play": "Reproducir o pausar",
+  "controllers.target.stop": "Detener",
+  "controllers.target.back": "Retroceder 5 s",
+  "controllers.target.forward": "Avanzar 5 s",
+  "controllers.target.seek": "Moverse por la canción",
+  "controllers.target.loop": "Bucle",
+  "help.ctl.indicator": "Tus controladores MIDI. Se enciende mientras hay uno conectado y se pone rojo cuando otra aplicación lo está usando. Haz clic para elegir qué hace un control de tu controlador; clic derecho para los ajustes de controladores.",
 };
 
 // Korean. Like ja, zhHans and id, Korean does not inflect nouns for
@@ -29146,6 +29295,22 @@ const ko = {
   "release.needsLibrary": "이번 버전에는 {libs}이(가) 필요한데 이 컴퓨터에는 없어서 여기서는 실행되지 않아요.",
   "release.needsLibraryInstall": "먼저 {packages}을(를) 설치한 다음 이 창을 다시 열어 업데이트하세요.",
   "release.needsLibraryReadme": "먼저 이를 제공하는 패키지를 설치한 다음(README-LINUX.txt에 목록이 있어요) 이 창을 다시 열어 업데이트하세요.",
+  // MIDI controllers: the footer indicator and what a controller can drive (static/js/controller/, #1152).
+  "controllers.indicator.title": "MIDI 컨트롤러",
+  "controllers.indicator.connected": "연결됨",
+  "controllers.indicator.notConnected": "연결 안 됨",
+  "controllers.indicator.inUse": "다른 앱에서 사용 중",
+  "controllers.clickToAllowSound": "소리를 내려면 StemDeck 아무 곳이나 한 번 클릭하세요.",
+  "controllers.target.laneVolume": "{name} 볼륨",
+  "controllers.target.laneMute": "{name} 음소거",
+  "controllers.target.laneSolo": "{name} 솔로",
+  "controllers.target.play": "재생 또는 일시정지",
+  "controllers.target.stop": "정지",
+  "controllers.target.back": "5초 뒤로",
+  "controllers.target.forward": "5초 앞으로",
+  "controllers.target.seek": "곡 안에서 이동",
+  "controllers.target.loop": "반복",
+  "help.ctl.indicator": "MIDI 컨트롤러예요. 연결되어 있는 동안 켜지고, 다른 앱이 쓰고 있으면 빨갛게 바뀌어요. 클릭하면 컨트롤러의 조작에 맡길 기능을 고를 수 있고, 오른쪽 클릭하면 컨트롤러 설정이 열려요.",
 };
 
 export const TRANSLATIONS = { en, pl, ja, ko, "zh-Hans": zhHans, de, fr, es, pt, "pt-PT": ptPT, id };

@@ -206,6 +206,7 @@ const HELP = [
   [".stems-pop-vdelete", "help.versionDelete"],
   ["#t-rec", "help.record"],
   ["#t-rec-opts", "help.recOptions"],
+  ["#ctl-indicator", "help.ctl.indicator"],
   // The recording panel opened by the arrow beside Record (recordUi.js), and
   // its video part (video/videoTake.js).
   ["#recSettingsLink", "help.recSettingsLink"],

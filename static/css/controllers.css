@@ -1,0 +1,40 @@
+/* MIDI controllers (#1147): the footer indicator, pickup's ghost marker on a
+   lane fader, MIDI Learn and the Settings pane. Colours come from
+   variables.css only. */
+
+/* ── Footer indicator (controller/indicator.js) ── */
+.ctl-indicator { position: relative; color: var(--muted); }
+.ctl-indicator.hidden { display: none; }
+.ctl-indicator.connected { color: var(--fg); }
+.ctl-indicator.connected::after {
+  content: ""; position: absolute; right: 3px; top: 3px; width: 5px; height: 5px;
+  border-radius: 50%; background: var(--guitar);
+}
+.ctl-indicator.error { color: var(--danger); }
+.ctl-indicator.error::after { background: var(--danger); }
+.ctl-indicator.activity::after { background: var(--accent); }
+.ctl-note {
+  position: absolute; bottom: calc(100% + 6px); left: 0; z-index: 30; margin: 0;
+  max-width: 280px; padding: 6px 10px; border: 1px solid var(--border-strong);
+  border-radius: 6px; background: var(--panel-2); color: var(--fg); font-size: 12px; line-height: 1.4;
+}
+.ctl-note.hidden { display: none; }
+.footer-group-transport .footer-group-body { position: relative; }
+
+/* ── Pickup: where the hardware is, until it picks the value up ── */
+.lane-knob.ctl-ghost { position: relative; }
+.lane-knob.ctl-ghost::before {
+  content: ""; position: absolute; top: -2px; bottom: -2px; width: 2px; pointer-events: none;
+  left: calc(var(--ctl-ghost, 0) * 100%); transform: translateX(-1px);
+  background: var(--accent); opacity: 0.85; border-radius: 1px;
+}
+.lane-knob.ctl-ghost::after {
+  position: absolute; top: 50%; transform: translateY(-50%); pointer-events: none;
+  font-size: 9px; line-height: 1; color: var(--accent);
+}
+.lane-knob.ctl-ghost-up::after { content: "\25B8"; left: calc(var(--ctl-ghost, 0) * 100% + 3px); }
+.lane-knob.ctl-ghost-down::after { content: "\25C2"; left: calc(var(--ctl-ghost, 0) * 100% - 9px); }
+
+@media (prefers-reduced-motion: no-preference) {
+  .ctl-indicator::after { transition: background-color 0.12s; }
+}

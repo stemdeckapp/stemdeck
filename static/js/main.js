@@ -38,7 +38,9 @@ import { initKaraoke, isKaraokeOpen } from "./karaoke/karaoke.js";
 import { initStreamer, isStreamerOpen, isStreamerTakeOpen } from "./streamer/streamer.js";
 import { isRecording } from "./capture/recordUi.js";
 import { configureAppFocus, focusState, studioMayAct } from "./controller/appFocus.js";
-import { initControllers } from "./controller/controllerHub.js";
+import { getHub, initControllers } from "./controller/controllerHub.js";
+import { paintGhosts, registerStudioTargets, studioGhosts } from "./controller/studioTargets.js";
+import { initControllerIndicator } from "./controller/indicator.js";
 import { initMixMode } from "./mixMode.js";
 import { initModeStems } from "./modeStems.js";
 import { initStemsControl } from "./stemsControl.js";
@@ -583,6 +585,14 @@ wireCatalogControls({ languageReady: i18nReady });
   await initCatalog();
   // MIDI controllers (#1147): reads the mappings and starts MIDI only when a
   // saved controller is switched on. A failure here must not stop the studio.
+  try {
+    registerStudioTargets();
+    const controllers = getHub();
+    controllers.onTick(() => paintGhosts(studioGhosts(controllers)));
+    initControllerIndicator(controllers);
+  } catch (err) {
+    console.warn("[controllers] setup failed:", err);
+  }
   initControllers().catch((err) => console.warn("[controllers] init failed:", err));
 })().catch(console.error);
 

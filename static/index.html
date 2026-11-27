@@ -18,6 +18,7 @@
     <link rel="stylesheet" href="/css/karaoke.css" />
     <link rel="stylesheet" href="/css/streamer.css" />
     <link rel="stylesheet" href="/css/settings.css" />
+    <link rel="stylesheet" href="/css/controllers.css" />
   </head>
   <body>
 
@@ -930,12 +931,12 @@
           <div class="footer-group footer-group-transport">
             <span class="footer-group-label" data-i18n="transport.group">Transport</span>
             <div class="footer-group-body">
-              <button class="daw-iconbtn btn-transport" id="t-stop" type="button" title="Stop" aria-label="Stop" data-i18n-title="transport.stop" data-i18n-aria-label="transport.stop">
+              <button class="daw-iconbtn btn-transport" id="t-stop" type="button" title="Stop" aria-label="Stop" data-i18n-title="transport.stop" data-i18n-aria-label="transport.stop" data-ctl-target="studio.transport.stop">
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
                   <rect x="6" y="6" width="12" height="12"/>
                 </svg>
               </button>
-              <button class="daw-play-btn btn-transport" id="t-play" type="button" aria-label="Play / Pause" data-i18n-aria-label="transport.playPause">
+              <button class="daw-play-btn btn-transport" id="t-play" type="button" aria-label="Play / Pause" data-i18n-aria-label="transport.playPause" data-ctl-target="studio.transport.play">
                 <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true" style="margin-left:2px">
                   <path d="M6 4l14 8L6 20z"/>
                 </svg>
@@ -955,6 +956,17 @@
                   <path d="M6 15l6-6 6 6"/>
                 </svg>
               </button>
+              <!-- MIDI controllers (controller/indicator.js): shown only once a
+                   controller is switched on (decision D5). Click: MIDI Learn;
+                   right-click: Settings, Controllers. -->
+              <button class="daw-iconbtn ctl-indicator hidden" id="ctl-indicator" type="button" title="MIDI controllers" aria-label="MIDI controllers" data-i18n-title="controllers.indicator.title" data-i18n-aria-label="controllers.indicator.title">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+                  <rect x="3" y="5" width="18" height="14" rx="2"/>
+                  <path d="M7 9v6 M12 9v6 M17 9v6"/>
+                  <circle cx="7" cy="11" r="1.2" fill="currentColor"/><circle cx="12" cy="13.5" r="1.2" fill="currentColor"/><circle cx="17" cy="10" r="1.2" fill="currentColor"/>
+                </svg>
+              </button>
+              <p class="ctl-note hidden" id="ctl-note" role="status" aria-live="polite"></p>
             </div>
           </div>
 
@@ -965,14 +977,14 @@
           <div class="footer-group footer-group-position">
             <span class="footer-group-label" data-i18n="position.group">Position</span>
             <div class="footer-group-body">
-              <span class="num footer-elapsed" id="footer-time-elapsed">0:00</span>
+              <span class="num footer-elapsed" id="footer-time-elapsed" data-ctl-target="studio.transport.seek">0:00</span>
               <span class="footer-time-sep">/</span>
               <span class="num footer-total" id="footer-time-total">0:00</span>
               <!-- Loop stands beside the two bounds rather than over them. As a
                    row of its own it stretched the footer bar to three lines for
                    one button; as a column it fills the height the fields and
                    their hint already take. -->
-              <button class="daw-iconbtn btn-transport loop" id="t-loop" type="button" title="Loop the selected position (L)" aria-label="Loop" data-i18n-title="position.loopTitle">
+              <button class="daw-iconbtn btn-transport loop" id="t-loop" type="button" title="Loop the selected position (L)" aria-label="Loop" data-i18n-title="position.loopTitle" data-ctl-target="studio.transport.loop">
                 <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
                   <path d="M17 2l4 4-4 4 M3 12V8a2 2 0 0 1 2-2h16 M7 22l-4-4 4-4 M21 12v4a2 2 0 0 1-2 2H3"/>
                 </svg>
