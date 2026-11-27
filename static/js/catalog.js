@@ -1860,14 +1860,18 @@ function wireTrackDragAndLoad(el, trackId) {
 // exactly what it is in Practice, Advanced and Karaoke.
 //
 // With them, each finished song's row gets an A and a B button that load it
-// on that deck, Enter on the row loads it on the deck used last, a click
-// never opens the studio, a "Fits" tag marks the songs that fit what the
-// decks play (dj/djFit.js has the rule), a sort puts those first, and DJ
-// Mode's Recently played and the lists made in DJ Mode before it used the
-// library show as folders of their own above the library's.
+// on that deck and a Queue button that adds it to DJ Mode's Queue (queue),
+// Enter on the row loads it on the deck used last, a click never opens the
+// studio, a tag says when the song is on a deck ("On A", "On B", "On A and
+// B", from deckOf), a "Fits" tag marks the songs that fit what the decks
+// play (dj/djFit.js has the rule), a sort puts those first, and DJ Mode's
+// Recently played and the lists made in DJ Mode before it used the library
+// show as folders of their own above the library's.
 //
 //   load(letter, id)   put the song on deck "A" or "B"
+//   queue(id)          add it to the Queue
 //   lastDeck()         the deck Enter loads on
+//   deckOf(id)         "A", "B", "AB" or null: where the song is loaded
 //   fit(id)            { fits, rank } against the decks, or null (no deck loaded)
 //   collections()      [{ id, kind: "recent" | "list", name, ids }]
 //   changed()          the library or what is open in it changed (Auto-mix)
@@ -1961,6 +1965,14 @@ function paintDeckFits(root) {
     const id = tag.closest(".cat-item")?.dataset.id;
     tag.hidden = !(id && _deckMode.fit(id)?.fits);
   }
+  for (const tag of root.querySelectorAll(".cat-ondeck")) paintOnDeck(tag, tag.closest(".cat-item")?.dataset.id);
+}
+
+/** "On A", "On B" or "On A and B" while the song is loaded; hidden otherwise. */
+function paintOnDeck(tag, id) {
+  const where = id ? _deckMode?.deckOf?.(id) : null;
+  tag.hidden = !where;
+  if (where) tag.textContent = i18nT(`dj.on.${where}`);
 }
 
 /**
@@ -1978,7 +1990,10 @@ function decorateForDecks(el, trackId, track) {
     tag.textContent = i18nT("library.deck.fits");
     tag.title = i18nT("library.deck.fitsTitle");
     tag.hidden = !_deckMode.fit(trackId)?.fits;
-    sub.append(tag);
+    const on = document.createElement("span");
+    on.className = "cat-ondeck";
+    paintOnDeck(on, trackId);
+    sub.append(on, tag);
   }
   let actions = el.querySelector(".cat-actions");
   if (!actions) {
@@ -2003,6 +2018,18 @@ function decorateForDecks(el, trackId, track) {
     });
     loads.append(b);
   }
+  const q = document.createElement("button");
+  q.type = "button";
+  q.className = "cat-deck-queue";
+  const qLabel = i18nT("library.deck.queueAdd", { title });
+  q.title = qLabel;
+  q.setAttribute("aria-label", qLabel);
+  q.innerHTML = '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 6h11M4 11h11M4 16h7M18 13v7M14.5 16.5h7"/></svg>';
+  q.addEventListener("click", (e) => {
+    e.stopPropagation();
+    _deckMode?.queue?.(trackId);
+  });
+  loads.append(q);
   actions.prepend(loads);
   el.addEventListener("keydown", (e) => {
     if (e.target !== el || e.key !== "Enter" || !_deckMode) return;

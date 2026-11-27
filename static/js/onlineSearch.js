@@ -1,6 +1,6 @@
 // The one client of POST /api/search (#1089): the topbar search (search.js)
-// and DJ Mode's song search (dj/djCrate.js) both ask through it, so a refusal
-// is read the same way everywhere.
+// asks through it, so a refusal is read the same way wherever a search is
+// added. DJ Mode searches through the side library and the topbar.
 //
 // It never asks while online sources are off: the caller gets {off: true}
 // without a request, and a 403 refusal from the server (turned off in another

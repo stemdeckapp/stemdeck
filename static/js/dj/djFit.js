@@ -1,10 +1,11 @@
-// DJ Mode: which songs fit what the decks play, and what Auto-mix plays next.
+// DJ Mode: which songs fit what the decks play, and which deck plays out.
 //
 // The rules the library's "Fits" tag, its "Fits the decks" sort and the
-// Auto-mix queue share (djLibrary.js, djAuto.js). They were djCrate.js's
-// "Goes with", "Fits now" and Auto-mix queue, and are the same rules: a song
+// Queue's "Goes with" column share (djLibrary.js, djQueue.js). They were
+// djCrate.js's "Goes with" and "Fits now", and are the same rules: a song
 // fits a deck when its key and tempo both do (djModel.transitionHint: the
 // Camelot wheel, and at most 8% of tempo, half and double time included).
+// Auto-mix plays the Queue in its own order, so no sort of its own is here.
 //
 // No DOM, no fetch: tests/js/dj-fit.test.mjs runs it in node.
 
@@ -77,16 +78,13 @@ export function outgoingDeck(decks) {
   return now[0] || null;
 }
 
+
 /**
- * What Auto-mix blends in next, best first: the songs of `list` (the folder
- * open in the library, in its own order) less those in `skip` (on a deck,
- * played this visit, being blended in), by how they fit `ref` (the outgoing
- * deck's {bpm, key}, or null), the list's order breaking ties.
+ * Where a song is loaded, for its row's tag: "A", "B", "AB" (the same song
+ * on both decks) or null. Each deck is {track: {id}} or null.
  */
-export function autoMixQueue(list, { skip = new Set(), ref = null } = {}) {
-  return list
-    .filter((tr) => tr && !skip.has(tr.id))
-    .map((tr, i) => ({ tr, i, g: goesWith(tr, ref, null) }))
-    .sort((x, y) => GOES_RANK[x.g.kind] - GOES_RANK[y.g.kind] || x.i - y.i)
-    .map((x) => x.tr);
+export function deckOf(id, deckA, deckB) {
+  const a = !!id && deckA?.track?.id === id;
+  const b = !!id && deckB?.track?.id === id;
+  return a && b ? "AB" : a ? "A" : b ? "B" : null;
 }

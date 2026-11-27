@@ -8,7 +8,9 @@
 // Karaoke:
 //
 // - A and B on each finished song load it on that deck; Enter on a row loads
-//   it on the deck used last (deck A until one is).
+//   it on the deck used last (deck A until one is). The same song may go on
+//   both decks, and its row says where it is: "On A", "On B", "On A and B".
+// - Queue on each finished song adds it to the Queue under the decks.
 // - The "Fits" tag and the "Fits the decks" sort, by djFit.js.
 // - Recently played and the lists made in DJ Mode, from the server
 //   (GET /api/dj/crates, app/api/dj.py), as folders of their own.
@@ -25,15 +27,16 @@ import { t } from "../i18n.js";
 import { setLibraryDeckMode, refreshLibraryDecks, libraryOpenCollection } from "../catalog.js";
 import { dj, addSong } from "./djStore.js";
 import { loadSong } from "./djData.js";
-import { fitOf } from "./djFit.js";
+import { fitOf, deckOf } from "./djFit.js";
 import { fetchCrates } from "./djApi.js";
 
 /**
  * `decks()` gives {A, B}: each the {track, bpm, key} a deck plays, or null.
- * `load(letter, id)` puts the library song `id` on a deck.
- * `onChange()` is told when the library, or what is open in it, changed.
+ * `load(letter, id)` puts the library song `id` on a deck; `queue(id)`
+ * adds it to the Queue. `onChange()` is told when the library, or what is
+ * open in it, changed, and `onSong()` when a song became readable.
  */
-export function createLibraryLink({ decks, load, onChange }) {
+export function createLibraryLink({ decks, load, queue, onChange, onSong }) {
   let on = false;
   let last = "A";
   let lists = [];
@@ -57,7 +60,7 @@ export function createLibraryLink({ decks, load, onChange }) {
       if (!song) return;
       addSong(song);
       if (on) refreshLibraryDecks({ rebuild: true });
-      onChange?.();
+      onSong?.();
     });
     return null;
   }
@@ -81,6 +84,11 @@ export function createLibraryLink({ decks, load, onChange }) {
 
   const hooks = {
     load: (letter, id) => load(letter === "B" ? "B" : "A", id),
+    queue: (id) => queue?.(id),
+    deckOf(id) {
+      const now = decks();
+      return deckOf(id, now.A, now.B);
+    },
     lastDeck: () => last,
     fit,
     collections: () => [
@@ -100,6 +108,8 @@ export function createLibraryLink({ decks, load, onChange }) {
 
   return {
     resolve,
+    /** The deck copy of a library song now, or null (asked for in the background). */
+    track: trackOf,
     /** The decks show: the library is their crate. */
     open() {
       if (on) return;
@@ -126,7 +136,8 @@ export function createLibraryLink({ decks, load, onChange }) {
      */
     refresh() {
       if (!on) return;
-      const sig = dj.library.filter((tr) => tr.real).map((tr) => `${tr.id}:${fit(tr.id)?.rank ?? "-"}`).join(",");
+      const now = decks();
+      const sig = `${now.A?.track?.id}|${now.B?.track?.id}|` + dj.library.filter((tr) => tr.real).map((tr) => `${tr.id}:${fit(tr.id)?.rank ?? "-"}`).join(",");
       if (sig === shownSig) return;
       shownSig = sig;
       refreshLibraryDecks();

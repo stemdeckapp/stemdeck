@@ -1079,48 +1079,27 @@
 .dj-xf-input::-webkit-slider-thumb { -webkit-appearance: none; width: 30px; height: 24px; margin-top: 2px; border: 0; border-radius: 5px; background: var(--fg-2); box-shadow: 0 2px 4px rgba(0, 0, 0, 0.5); }
 .dj-xf-input::-moz-range-thumb { width: 30px; height: 24px; border: 0; border-radius: 5px; background: var(--fg-2); box-shadow: 0 2px 4px rgba(0, 0, 0, 0.5); }
 
-/* Library, songs and Auto-mix */
-.dj-crate { display: flex; flex-wrap: wrap; align-items: stretch; gap: 12px; padding: 0 16px 16px; }
-.dj-crates, .dj-songs, .dj-auto { border-radius: 12px; background: var(--panel); }
-.dj-crates { flex: 0 1 200px; min-width: 180px; display: flex; flex-direction: column; gap: 2px; padding: 12px 8px; }
-.dj-crates-head { padding: 0 0 6px 10px; }
-.dj-crate-btn {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  height: 32px;
-  padding: 0 10px;
-  border: 0;
-  border-radius: 7px;
-  background: transparent;
-  color: var(--muted);
-  font: 500 13px/1 var(--font-sans);
-  text-align: left;
-  white-space: nowrap;
-  cursor: pointer;
-}
-.dj-crate-btn > span { overflow: hidden; text-overflow: ellipsis; }
-.dj-crate-btn:hover { color: var(--fg); }
-.dj-crate-btn[aria-current="true"] { background: var(--panel-2); color: var(--fg); }
-.dj-songs { flex: 999 1 560px; min-width: 0; display: flex; flex-direction: column; gap: 8px; padding: 12px; }
-.dj-songs-bar { display: flex; align-items: center; gap: 10px; }
-.dj-search {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  height: 34px;
-  padding: 0 12px;
-  border-radius: var(--radius-sm);
-  background: var(--bg);
-  box-shadow: inset 0 0 0 1px var(--border);
-  color: var(--muted);
-}
-.dj-search:focus-within { box-shadow: inset 0 0 0 1px var(--border-strong), 0 0 0 2px var(--focus-ring); }
-.dj-search-input { flex: 1; min-width: 0; height: 100%; border: 0; background: transparent; color: var(--fg); font: 400 13px/1 var(--font-sans); outline: none; }
-.dj-search-input::placeholder { color: var(--muted); }
-.dj .dj-search-input:focus-visible { outline: none; }
+/* The Queue (djQueue.js): rows in the song table below. */
+.dj-qbox { display: flex; flex-direction: column; gap: 8px; margin: 0 16px 16px; padding: 12px; border-radius: 12px; background: var(--panel); box-shadow: inset 0 0 0 1px transparent; }
+.dj-qbox.is-drop { box-shadow: inset 0 0 0 2px var(--accent); }
+.dj-qbox-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; padding: 0 4px; }
+.dj-qbox-titles { display: flex; align-items: baseline; gap: 8px; }
+.dj-qbox-title { margin: 0; color: var(--fg); font: 600 15px/1 var(--font-sans); }
+.dj-qbox-count { color: var(--muted); font: 500 12px/1 var(--font-sans); font-variant-numeric: tabular-nums; }
+.dj-qbox-next { flex: 1 1 240px; min-width: 0; margin: 0; color: var(--muted); font: 400 12px/1.3 var(--font-sans); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dj-qbox.is-auto .dj-qbox-next { color: var(--fg-2); }
+.dj-qbox-leftwrap { display: inline-flex; gap: 6px; color: var(--muted); font: 400 12px/1 var(--font-sans); white-space: nowrap; }
+.dj-qbox-left { color: var(--fg); font-variant-numeric: tabular-nums; }
+.dj-qbox-table tbody tr { cursor: grab; }
+.dj-qbox-table tbody tr.is-dragging { opacity: 0.4; }
+.dj-qbox-table tbody tr:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
+/* Where a dragged song lands: a line above the row it goes before, or under the last. */
+.dj-qbox-table tbody tr.is-before td { box-shadow: inset 0 2px 0 var(--accent); }
+.dj-qbox.is-drop-end .dj-qbox-table tbody tr:last-child td { box-shadow: inset 0 -2px 0 var(--accent); }
+.dj-qbox-remove { display: inline-flex; align-items: center; padding: 0 8px; box-shadow: none; color: var(--muted); }
+.dj-qbox-remove:hover { color: var(--danger); }
+.dj-qbox-empty { padding: 18px 10px; color: var(--muted); }
+.dj-qbox-empty[hidden] { display: none; }
 .dj-songs-table { width: 100%; border-collapse: separate; border-spacing: 0; table-layout: fixed; }
 .dj-songs-table[hidden] { display: none; }
 .dj-songs-table th { padding: 4px 6px; color: var(--muted); font: 500 11px/1 var(--font-sans); letter-spacing: 0.06em; text-align: left; text-transform: uppercase; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -1172,39 +1151,11 @@
 }
 .dj-load-btn:hover { background: var(--panel-3); }
 .dj-songs-table tbody tr:hover .dj-load-btn { background: var(--panel-3); }
-/* The song search's groups: the library, online results, imports. */
-.dj-songs-table tr.dj-songs-group th { padding: 14px 10px 6px; color: var(--muted); font: 600 11px/1 var(--font-sans); letter-spacing: 0.06em; text-transform: uppercase; }
-.dj-songs-table tr.dj-songs-group:hover th { background: none; }
-.dj-songs-online-status td { color: var(--muted); }
-.dj-import-btn { display: inline-flex; align-items: center; gap: 6px; box-shadow: inset 0 -2px 0 var(--accent); }
-.dj-import-btn:disabled { opacity: 0.4; cursor: default; }
-.dj-import { display: inline-flex; flex-direction: column; gap: 5px; min-width: 0; max-width: 100%; color: var(--muted); font: 500 12px/1.2 var(--font-sans); white-space: normal; }
-.dj-import.is-failed { color: var(--dj-bad); }
-.dj-import-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.dj-import-bar { display: block; width: 120px; max-width: 100%; height: 3px; border-radius: 2px; background: linear-gradient(var(--accent), var(--accent)) 0 0 / var(--p, 0%) 100% no-repeat, var(--panel-3); }
-.dj-songs-empty { padding: 18px 10px; color: var(--muted); }
-.dj-songs-empty[hidden] { display: none; }
 
-.dj-auto { flex: 0 1 320px; min-width: 260px; display: flex; flex-direction: column; gap: 10px; padding: 14px; }
-.dj-auto-head { display: flex; align-items: center; gap: 10px; }
-.dj-auto-titles { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 5px; }
-.dj-auto-title { color: var(--fg); font: 600 15px/1 var(--font-sans); }
-.dj-auto-sub { color: var(--muted); font: 400 12px/1.25 var(--font-sans); }
 .dj-auto-switch { padding: 0; min-height: 20px; }
 .dj-auto-switch .dj-switch { --sw-w: 36px; --sw-h: 20px; }
 .dj-auto-switch .dj-knob { top: 2px; left: 2px; width: 16px; height: 16px; }
 .dj-auto-switch[aria-checked="true"] .dj-knob { left: 18px; }
-.dj-queue { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; transition: opacity var(--t-base) var(--easing); }
-.dj-auto.is-off .dj-queue { opacity: 0.5; }
-.dj-queue-row { display: flex; align-items: center; gap: 10px; padding: 8px; border-radius: var(--radius-sm); }
-.dj-queue-row:first-child { background: var(--panel-2); }
-.dj-queue-num { flex: none; width: 18px; color: var(--muted); font: 600 12px/1 var(--font-sans); }
-.dj-queue-names { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 5px; }
-.dj-queue-title { color: var(--fg); font: 500 13px/1 var(--font-sans); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.dj-queue-how { color: var(--muted); font: 400 11px/1 var(--font-sans); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.dj-queue-len { flex: none; color: var(--muted); font: 400 12px/1 var(--font-sans); font-variant-numeric: tabular-nums; }
-.dj-auto-foot { margin-top: auto; display: flex; justify-content: space-between; gap: 10px; padding-top: 10px; border-top: 1px solid var(--border); color: var(--muted); font: 400 12px/1 var(--font-sans); }
-.dj-auto-left { color: var(--fg); font-variant-numeric: tabular-nums; }
 
 /* A deck narrower than its platter and controls need: a smaller platter,
    then the controls under the platter and speed fader. */
@@ -1269,32 +1220,10 @@
 .dj-jump-dot.is-section { --jump: var(--dj-jump-1); }
 .dj-jump-dot.is-cue { --jump: var(--dj-jump-3); }
 
-/* The lists, a list's menu and a new list's name. */
-.dj-crate-list { display: flex; flex-direction: column; gap: 2px; min-height: 0; overflow: auto; }
-.dj-crate-row { position: relative; display: flex; align-items: center; }
-.dj-crate-row > .dj-crate-btn { flex: 1; min-width: 0; }
-.dj-crate-more { width: 26px; height: 26px; flex: none; opacity: 0; }
-.dj-crate-row:hover .dj-crate-more, .dj-crate-more:focus-visible, .dj-crate-more[aria-expanded="true"] { opacity: 1; }
-.dj-crate-new { margin-top: 4px; color: var(--accent); }
-.dj-crate-input {
-  height: 30px;
-  margin: 1px 4px;
-  padding: 0 8px;
-  border: 1px solid var(--accent);
-  border-radius: 7px;
-  background: var(--dj-field);
-  color: var(--fg);
-  font: 500 13px/1 var(--font-sans);
-}
-.dj-crate-menu, .dj-song-menu { top: calc(100% + 2px); right: 0; left: auto; }
 .dj-load { position: relative; }
-.dj-add-btn { display: inline-flex; align-items: center; padding: 0 8px; box-shadow: none; }
-.dj-menu-check { width: 14px; flex: none; color: var(--accent); }
 .dj-menu-note { max-width: 280px; margin: 0; padding: 8px 10px; color: var(--muted); font: 400 12px/1.4 var(--font-sans); }
 .dj-menu-note[hidden], .dj-rec-save[hidden] { display: none; }
 .dj-rec-save { text-decoration: none; }
-.dj-auto-empty { padding: 4px 2px; color: var(--muted); font-size: 12px; }
-.dj-auto-empty[hidden] { display: none; }
 
 /* ── The side library as the decks' crate (catalog.js, djLibrary.js) ──
    Outside the DJ layer, so in the app's own tokens. Each of these exists
@@ -1329,6 +1258,25 @@
 .cat-deck-load[data-deck="B"] { --side: var(--deck-b); }
 .cat-deck-load:hover { background: var(--border-strong); }
 .cat-deck-load:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
+/* Queue: adds the song to the Queue under the decks. */
+.cat-deck-queue {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: var(--panel-3);
+  color: var(--fg-2);
+  cursor: pointer;
+}
+.cat-deck-queue:hover { background: var(--border-strong); color: var(--fg); }
+.cat-deck-queue:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
+/* On A, On B, On A and B: the song is loaded there. */
+.cat-ondeck { flex: none; margin-left: 2px; padding: 0 5px; border-radius: 4px; background: var(--panel-3); color: var(--fg-2); font-weight: 600; line-height: 15px; }
+.cat-ondeck[hidden] { display: none; }
 /* Fits: the song fits what the decks play, by its key and tempo. */
 .cat-fits {
   flex: none;
@@ -1403,9 +1351,6 @@
   .dj-mx-name { flex: 1 1 100%; text-align: center; }
   .dj-mx-knobs { flex-direction: row; }
   .dj-xf { flex: 0 1 280px; margin: 0; }
-  .dj-crates { flex: 1 1 100%; flex-direction: row; flex-wrap: wrap; align-items: center; padding: 8px; }
-  .dj-crates-head { padding: 0 6px 0 10px; }
-  .dj-auto { max-width: none; }
 }
 @container dj (max-width: 1050px) {
   .dj-playlist { grid-template-columns: minmax(0, 1fr); height: auto; }
@@ -1425,7 +1370,6 @@
   .dj-dk-main > .dj-deck { flex: 1 1 100%; }
   .dj-mixer { flex-direction: column; align-items: stretch; }
   .dj-xf { flex: none; }
-  .dj-auto { flex: 1 1 100%; min-width: 0; }
   .dj-songs-table .is-artist { display: none; }
   .dj-songs-artist-sub { display: block; }
 }

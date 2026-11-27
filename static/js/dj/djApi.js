@@ -1,15 +1,14 @@
 // DJ Mode's calls to the server: a song's beat grid, its cue points, the
-// saved lists in the library sidebar, and favourites. Every call resolves
+// lists made in DJ Mode and Recently played (shown in the side library),
+// and the Queue. Every call resolves
 // (never throws): a failure is logged and handed back as a value the view
 // can show, so a server that is restarting never breaks a set.
 //
 //   GET    /api/jobs/{id}/beats                   the beat grid (app/api/jobs.py)
-//   PUT    /api/jobs/{id}/favorite                a favourite (app/api/jobs.py)
 //   GET    /api/dj/cues/{id}, PUT                  a song's cue points (app/api/dj.py)
-//   GET    /api/dj/crates, POST                    the lists, a new list
-//   PATCH  /api/dj/crates/{crate}, DELETE          rename, delete a list
-//   POST   /api/dj/crates/{crate}/songs            add a song
-//   DELETE /api/dj/crates/{crate}/songs/{id}       take a song out
+//   GET    /api/dj/crates                          the lists and Recently played
+//   POST   /api/dj/crates/recent/songs             a song played on a deck
+//   GET    /api/dj/queue, PUT                      the Queue
 
 const JSON_HEADERS = { "Content-Type": "application/json" };
 const enc = encodeURIComponent;
@@ -58,34 +57,18 @@ export async function fetchCrates() {
   return r.ok && Array.isArray(r.data?.crates) ? r.data.crates : null;
 }
 
-/** A new list; resolves the list, or {error} with the server's code. */
-export async function createCrate(name) {
-  const r = await call("POST", "/api/dj/crates", { name });
-  return r.ok ? r.data : { error: r.data?.detail?.code || "failed" };
-}
-
-export async function renameCrate(id, name) {
-  const r = await call("PATCH", `/api/dj/crates/${enc(id)}`, { name });
-  return r.ok ? r.data : { error: r.data?.detail?.code || "failed" };
-}
-
-export async function deleteCrate(id) {
-  return (await call("DELETE", `/api/dj/crates/${enc(id)}`)).ok;
-}
-
-export async function addToCrate(id, jobId) {
-  return (await call("POST", `/api/dj/crates/${enc(id)}/songs`, { job_id: jobId })).ok;
-}
-
-export async function removeFromCrate(id, jobId) {
-  return (await call("DELETE", `/api/dj/crates/${enc(id)}/songs/${enc(jobId)}`)).ok;
-}
-
 /** A song started on a deck: first in Recently played. */
 export async function notePlayed(jobId) {
-  return addToCrate("recent", jobId);
+  return (await call("POST", "/api/dj/crates/recent/songs", { job_id: jobId })).ok;
 }
 
-export async function setFavorite(jobId, favorite) {
-  return (await call("PUT", `/api/jobs/${enc(jobId)}/favorite`, { favorite: !!favorite })).ok;
+/** The Queue: the song ids in order, or null when it could not be read. */
+export async function fetchQueue() {
+  const r = await call("GET", "/api/dj/queue");
+  return r.ok && Array.isArray(r.data?.songs) ? r.data.songs.filter((id) => typeof id === "string") : null;
+}
+
+/** Keep the Queue as it is now: the whole list, in order. */
+export async function saveQueue(ids) {
+  return (await call("PUT", "/api/dj/queue", { songs: ids })).ok;
 }

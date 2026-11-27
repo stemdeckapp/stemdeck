@@ -1,9 +1,10 @@
 // DJ Mode, Decks: two decks and a mixer playing the library's songs, with
-// the library under them.
+// the Queue under them.
 //
 // Top to bottom: both songs' waveforms around one shared playhead, and
-// whether their beats line up; deck A, the mixer and deck B; the library,
-// its songs rated against what the decks play, and Auto-mix (djCrate.js).
+// whether their beats line up; deck A, the mixer and deck B; the Queue and
+// Auto-mix (djQueue.js). Songs come from the side library beside DJ Mode
+// (djLibrary.js): its A and B buttons, Enter, a drop on a deck.
 //
 // Each deck plays a song's stems (djDeckEngine.js) through the mixer
 // (djMixer.js). A deck has a platter (drag it to move the song by hand), Play, Cue
@@ -28,7 +29,7 @@ import {
 import { createDeckEngine, PARTS } from "./djDeckEngine.js";
 import { getMixer, mixerIfMade, EQ_BANDS, EFFECTS } from "./djMixer.js";
 import { fetchBeats, fetchCues, saveCues, notePlayed } from "./djApi.js";
-import { createCrate } from "./djCrate.js";
+import { createQueue } from "./djQueue.js";
 import { createLibraryLink } from "./djLibrary.js";
 import { TRACK_DRAG_TYPE } from "../catalog.js";
 import { bindReset } from "../controlReset.js";
@@ -118,8 +119,6 @@ export function createDecksView() {
   let shown = false;
   let colours = null;
   const ui = { A: {}, B: {} };
-  // Songs played in this visit, which Auto-mix does not play again.
-  const playedIds = new Set();
 
   // ── Deck state ──
 
@@ -243,17 +242,22 @@ export function createDecksView() {
   const link = createLibraryLink({
     decks: () => ({ A: deckNow("A"), B: deckNow("B") }),
     load: (L, id) => loadFromLibrary(decks[L], id),
+    queue: (id) => queue.add(id),
+    onSong: () => queue.invalidate(),
   });
 
-  const crate = createCrate({
+  // The Queue under the decks, which Auto-mix plays from the top (djQueue.js).
+  const queue = createQueue({
     deck: deckNow,
-    load: (L, tr) => loadTrack(decks[L], tr),
-    played: () => playedIds,
+    track: (id) => link.track(id),
+    load: (L, id) => loadFromLibrary(decks[L], id),
+    lastDeck: () => link.lastDeck(),
     autoState: () => mix.auto,
     onAuto: (on) => { if (!on) cancelAuto(); },
+    fadeBars: AUTO_FADE_BARS,
   });
 
-  root.append(over, main, crate.el);
+  root.append(over, main, queue.el);
 
   // ── Deck ──
 
@@ -844,8 +848,7 @@ export function createDecksView() {
       d.syncOnPlay = false;
       if (!d.played) {
         d.played = true;
-        playedIds.add(d.track.id);
-        notePlayed(d.track.id).then((ok) => { if (ok) { crate.refreshCrates(); link.refreshLists(); } });
+        notePlayed(d.track.id).then((ok) => { if (ok) link.refreshLists(); });
       }
     }
     paintDeck(d);
@@ -1027,7 +1030,7 @@ export function createDecksView() {
   }
 
   function autoTick() {
-    if (!crate.autoOn()) { mix.auto = null; return; }
+    if (!queue.autoOn()) { mix.auto = null; return; }
     const a = mix.auto;
     if (a?.phase === "blend") {
       const mixer = mixerIfMade();
@@ -1056,7 +1059,7 @@ export function createDecksView() {
     // The next song goes on the idle deck in good time.
     if (!a || a.from !== out.letter) {
       if (left > fadeSec + AUTO_LOAD_AHEAD_SEC) return;
-      const next = crate.autoQueue()[0];
+      const next = queue.next();
       if (!next) return;
       mix.auto = { phase: "loading", from: out.letter, into: into.letter, track: next };
       loadTrack(into, next).then((ok) => {
@@ -1100,8 +1103,9 @@ export function createDecksView() {
     engine.play({ from, at });
     if (inStep) lockTo(into, out, at + engine.getLatency(), from);
     into.played = true;
-    playedIds.add(into.track.id);
-    notePlayed(into.track.id).then((ok) => { if (ok) { crate.refreshCrates(); link.refreshLists(); } });
+    // Its blend has started: it leaves the Queue, and the next one is up.
+    queue.take(into.track.id);
+    notePlayed(into.track.id).then((ok) => { if (ok) link.refreshLists(); });
     mix.auto = {
       phase: "blend", from: out.letter, into: into.letter, track: into.track,
       startC: at + engine.getLatency(), fadeSec, x0: mix.x, x1: into.letter === "A" ? -1 : 1,
@@ -1250,7 +1254,7 @@ export function createDecksView() {
       ? t("dj.dk.linedSub", { bpm: Number(s.a.toFixed(1)) })
       : t("dj.dk.apartSub", { a: s.a == null ? "-" : s.a.toFixed(1), b: s.b == null ? "-" : s.b.toFixed(1) });
     ui.paintXf();
-    crate.paint();
+    queue.paint();
     link.refresh();
   }
 
@@ -1342,7 +1346,7 @@ export function createDecksView() {
     }
     paintPhase(at, dt);
     paintMeters();
-    crate.tick();
+    queue.tick();
     raf = requestAnimationFrame(frame);
   }
 
@@ -1462,7 +1466,7 @@ export function createDecksView() {
         for (const d of [decks.A, decks.B]) buildPoints(d);
       }
       paintAll();
-      if (what === "language") crate.relabel();
+      if (what === "language") queue.relabel();
     },
     /** For the tests and measurements: the decks and the mixer. */
     _debug: () => ({ decks, mix, mixer: mixerIfMade(), change, drawnAt: (L) => ui[L].strip.drawnAt(), lastDeck: link.lastDeck }),
