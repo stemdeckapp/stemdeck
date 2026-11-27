@@ -26,6 +26,12 @@
   --other:  #9ca3af;
   /* Recorded takes (constants.js TAKE_COLOR must match) */
   --take:   #5ec8c0;
+  /* DJ Mode's two decks, here because the library's A and B load buttons
+     (dj.css, outside the DJ layer) wear them too. */
+  --deck-a: #e8b848;
+  --deck-b: #e89048;
+  /* A song that fits what the DJ decks play (the library's Fits tag). */
+  --fits:   #22c55e;
 
   /* Width shared by the composer's two end segments (Song structure and
      Extract stems) so they match. See .daw-process-btn / .structure-toggle. */

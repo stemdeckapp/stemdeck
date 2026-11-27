@@ -20,7 +20,7 @@
   --dj-text-2: #c3c9d1;
   --dj-faint: #59636e;
   --dj-on-accent: #1a1205;
-  --dj-good: #22c55e;
+  --dj-good: var(--fits);
   --dj-ok: var(--bass);
   --dj-bad: var(--danger);
   --dj-row-a: rgba(94, 200, 192, 0.10);
@@ -35,8 +35,8 @@
   --dj-hot-3: var(--eq-band-3);
   --dj-hot-4: var(--eq-band-5);
   /* Decks (the reference design's values) */
-  --dj-a: #e8b848;
-  --dj-b: #e89048;
+  --dj-a: var(--deck-a);
+  --dj-b: var(--deck-b);
   --dj-played: #3a3a3a;
   --dj-strip: var(--eq-graph-bg);
   --dj-groove: #070a0d;
@@ -1289,6 +1289,67 @@
 .dj-rec-save { text-decoration: none; }
 .dj-auto-empty { padding: 4px 2px; color: var(--muted); font-size: 12px; }
 .dj-auto-empty[hidden] { display: none; }
+
+/* ── The side library as the decks' crate (catalog.js, djLibrary.js) ──
+   Outside the DJ layer, so in the app's own tokens. Each of these exists
+   only while DJ Mode shows its decks: catalog.js adds the classes then. */
+/* A row can take the keyboard: Enter loads it on the deck used last. */
+.cat-item.deck-row:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
+/* A and B stay in sight at rest: loading a deck is what a row is for in DJ
+   Mode. The row's Trash button still waits for hover or focus, as in every
+   other mode. */
+.cat-item.deck-row .cat-actions { opacity: 1; pointer-events: auto; background: none; }
+.cat-item.deck-row:hover .cat-actions, .cat-item.deck-row:focus-within .cat-actions {
+  background: linear-gradient(to right, transparent, var(--panel-2) 14px);
+}
+.cat-item.deck-row .cat-actions .cat-del { opacity: 0; pointer-events: none; }
+.cat-item.deck-row:hover .cat-actions .cat-del,
+.cat-item.deck-row:focus-within .cat-actions .cat-del { opacity: 1; pointer-events: auto; }
+/* A and B, in the decks' own colours, before the row's Trash button. */
+.cat-deck-load {
+  min-width: 22px;
+  height: 20px;
+  padding: 0 5px;
+  border: 0;
+  border-radius: 5px;
+  background: var(--panel-3);
+  box-shadow: inset 0 -2px 0 var(--side);
+  color: var(--fg);
+  font: 700 11px/20px var(--font-sans);
+  cursor: pointer;
+  transition: background var(--t-fast);
+}
+.cat-deck-load[data-deck="A"] { --side: var(--deck-a); }
+.cat-deck-load[data-deck="B"] { --side: var(--deck-b); }
+.cat-deck-load:hover { background: var(--border-strong); }
+.cat-deck-load:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
+/* Fits: the song fits what the decks play, by its key and tempo. */
+.cat-fits {
+  flex: none;
+  margin-left: 2px;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--fits) 14%, transparent);
+  color: var(--fits);
+  font-weight: 600;
+  line-height: 15px;
+}
+.cat-fits[hidden] { display: none; }
+/* The sort, under the search box. */
+.cat-deck-sort { display: flex; flex-shrink: 0; align-items: center; gap: 8px; color: var(--muted); font-size: 11px; }
+.cat-deck-sort[hidden] { display: none; }
+.cat-deck-sort select {
+  flex: 1;
+  min-width: 0;
+  height: 26px;
+  padding: 0 6px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xs);
+  background: var(--panel);
+  color: var(--fg);
+  font: 500 12px/1 var(--font-sans);
+}
+.cat-deck-sort select:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
 
 /* ── Export ── */
 .dj-export { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); gap: 10px; align-items: start; }

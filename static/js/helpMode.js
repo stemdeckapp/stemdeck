@@ -129,6 +129,15 @@ const HELP = [
   [".net-restart-cancel", "help.netRestartCancel"],
   [".net-restart-retry", "help.netRestartRetry"],
   ["#catalogSearch, #catalogToggle", "help.searchLibrary"],
+  // The library as DJ Mode's crate (catalog.js, dj/djLibrary.js): these
+  // exist only while DJ Mode shows its decks, so they come before the
+  // library's own rows and folders they sit on.
+  ["#catalogDeckSort", "help.djSort", null, "library.deck.sort"],
+  ["#catalogList .cat-deck-load", "help.djLoad"],
+  ["#catalogList .cat-fits", "help.djFits", null, "library.deck.fits"],
+  ['#catalogList .deck-collection[data-collection="recent"] .folder-head', "help.djRecent"],
+  ['#catalogList .deck-collection[data-collection="list"] .folder-head', "help.djList"],
+  ["#catalogList .cat-item.deck-row", "help.djSong"],
   ["#newFolderBtn", "help.newFolder"],
   ["#clearBinBtn", "help.emptyTrash"],
   ["#catalogList .folder-head .f-subfolder", "help.folderSub"],

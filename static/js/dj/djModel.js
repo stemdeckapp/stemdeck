@@ -164,41 +164,7 @@ export function beatStatus(bpmA, bpmB) {
   return { lined: a != null && b != null && a === b, a, b };
 }
 
-/**
- * What a library song goes with, given what the decks are playing: "both",
- * "afterA", "afterB" (key and tempo fit that deck), else why not: "faster",
- * "slower" (more than the speed fader reaches), "clash" (the keys), or
- * "unknown" (a key or tempo is missing). Each deck is {bpm, key} as it plays,
- * or null when empty. The reason given is the one against the deck closest
- * in tempo. The level colours it: "good" for both decks or a close fit,
- * "ok" for a fit that needs a bigger tempo or key step, "bad" for a reason
- * against, "unknown".
- * @returns {{kind: string, level: "good"|"ok"|"bad"|"unknown"}}
- */
-export function goesWith(track, deckA, deckB) {
-  const judge = (deck) => {
-    if (!deck) return null;
-    const hint = transitionHint(deck, track);
-    let reason = "fits";
-    if (hint.tempo === "bad") reason = hint.jump.pct > 0 ? "faster" : "slower";
-    else if (hint.harmonic === "bad") reason = "clash";
-    else if (hint.tempo === "unknown" || hint.harmonic === "unknown") reason = "unknown";
-    return { reason, level: hint.overall, far: hint.jump ? Math.abs(hint.jump.pct) : Infinity };
-  };
-  const a = judge(deckA);
-  const b = judge(deckB);
-  if (!a && !b) return { kind: "unknown", level: "unknown" };
-  const fitsA = a?.reason === "fits";
-  const fitsB = b?.reason === "fits";
-  if (fitsA && fitsB) return { kind: "both", level: "good" };
-  if (fitsA) return { kind: "afterA", level: a.level };
-  if (fitsB) return { kind: "afterB", level: b.level };
-  const near = !a ? b : !b ? a : a.far <= b.far ? a : b;
-  return { kind: near.reason, level: near.reason === "unknown" ? "unknown" : "bad" };
-}
-
-/** Sort order for "Fits now": songs that fit first, clashes last. */
-export const GOES_RANK = Object.freeze({ both: 0, afterA: 1, afterB: 1, slower: 2, faster: 2, clash: 3, unknown: 4 });
+// Which library songs fit the decks, and Auto-mix's queue: djFit.js.
 
 /**
  * Equal-power crossfader gains: x from -1 (all A) to 1 (all B).

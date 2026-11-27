@@ -29,6 +29,7 @@ import { createDeckEngine, PARTS } from "./djDeckEngine.js";
 import { getMixer, mixerIfMade, EQ_BANDS, EFFECTS } from "./djMixer.js";
 import { fetchBeats, fetchCues, saveCues, notePlayed } from "./djApi.js";
 import { createCrate } from "./djCrate.js";
+import { createLibraryLink } from "./djLibrary.js";
 import { partsOf } from "./djWave.js";
 import { createStrip } from "./djStrip.js";
 import { STEM_COLORS } from "../constants.js";
@@ -223,12 +224,21 @@ export function createDecksView() {
   const main = el("div", "dj-dk-main");
   main.append(buildDeck(decks.A), buildMixer(), buildDeck(decks.B));
 
+  // What a deck plays, for the library's fits and Auto-mix: null when empty.
+  const deckNow = (L) => {
+    const d = decks[L];
+    if (!d.track) return null;
+    return { track: d.track, bpm: playingBpm(songBpm(d), d.pct), key: d.track.key, pos: posOf(d), pct: d.pct, playing: isPlaying(d), rate: rateOf(d) };
+  };
+
+  // The side library is the decks' crate while they show (djLibrary.js).
+  const link = createLibraryLink({
+    decks: () => ({ A: deckNow("A"), B: deckNow("B") }),
+    load: (L, id) => loadFromLibrary(decks[L], id),
+  });
+
   const crate = createCrate({
-    deck: (L) => {
-      const d = decks[L];
-      if (!d.track) return null;
-      return { track: d.track, bpm: playingBpm(songBpm(d), d.pct), key: d.track.key, pos: posOf(d), pct: d.pct, playing: isPlaying(d), rate: rateOf(d) };
-    },
+    deck: deckNow,
     load: (L, tr) => loadTrack(decks[L], tr),
     played: () => playedIds,
     autoState: () => mix.auto,
@@ -244,6 +254,9 @@ export function createDecksView() {
     const u = ui[L];
     const card = el("section", `dj-deck dj-side-${lower(L)}`);
     tx(card, "dj.deck.aria", "aria-label", { letter: L });
+    // The deck last used is the one Enter on a library row loads on.
+    card.addEventListener("pointerdown", () => link.useDeck(L), true);
+    card.addEventListener("focusin", () => link.useDeck(L));
 
     // Head: letter, title, artist and key fit; the tempo at the right.
     const head = el("div", "dj-deck-head");
@@ -576,6 +589,8 @@ export function createDecksView() {
     const u = ui[L];
     const col = el("div", `dj-mx-col dj-side-${lower(L)}`);
     col.append(tx(el("span", "dj-mx-name"), "dj.deck.aria", "text", { letter: L }));
+    col.addEventListener("pointerdown", () => link.useDeck(L), true);
+    col.addEventListener("focusin", () => link.useDeck(L));
 
     const knobs = el("div", "dj-mx-knobs dj-pro-only");
     u.knobs = EQ_BANDS.map((band) => {
@@ -714,6 +729,21 @@ export function createDecksView() {
     return d.engine;
   }
 
+  /**
+   * Put the library song `id` on a deck, from its row's A or B, Enter or a
+   * drop. One that cannot play yet (still importing, failed, unreadable)
+   * says so on the deck, and the deck keeps what it had.
+   */
+  async function loadFromLibrary(d, id) {
+    const tr = await link.resolve(id);
+    if (!tr?.real || !tr.files?.length) {
+      d.note = t("dj.dk.notReady");
+      paintDeck(d);
+      return false;
+    }
+    return loadTrack(d, tr);
+  }
+
   /** Put a library song on a deck. A deck that is playing stops first. */
   async function loadTrack(d, tr) {
     if (!tr?.real || !tr.files?.length) return false;
@@ -777,7 +807,7 @@ export function createDecksView() {
       if (!d.played) {
         d.played = true;
         playedIds.add(d.track.id);
-        notePlayed(d.track.id).then((ok) => { if (ok) crate.refreshCrates(); });
+        notePlayed(d.track.id).then((ok) => { if (ok) { crate.refreshCrates(); link.refreshLists(); } });
       }
     }
     paintDeck(d);
@@ -1033,7 +1063,7 @@ export function createDecksView() {
     if (inStep) lockTo(into, out, at + engine.getLatency(), from);
     into.played = true;
     playedIds.add(into.track.id);
-    notePlayed(into.track.id).then((ok) => { if (ok) crate.refreshCrates(); });
+    notePlayed(into.track.id).then((ok) => { if (ok) { crate.refreshCrates(); link.refreshLists(); } });
     mix.auto = {
       phase: "blend", from: out.letter, into: into.letter, track: into.track,
       startC: at + engine.getLatency(), fadeSec, x0: mix.x, x1: into.letter === "A" ? -1 : 1,
@@ -1183,6 +1213,7 @@ export function createDecksView() {
       : t("dj.dk.apartSub", { a: s.a == null ? "-" : s.a.toFixed(1), b: s.b == null ? "-" : s.b.toFixed(1) });
     ui.paintXf();
     crate.paint();
+    link.refresh();
   }
 
   function paintAll() {
@@ -1366,6 +1397,7 @@ export function createDecksView() {
     show() {
       shown = true;
       colours = null;
+      link.open();
       paintAll();
       ro?.observe(ui.A.ovCanvas);
       ro?.observe(ui.B.ovCanvas);
@@ -1373,6 +1405,7 @@ export function createDecksView() {
     },
     hide() {
       shown = false;
+      link.close();
       cancelAnimationFrame(raf);
       raf = 0;
       lastFrame = 0;
@@ -1394,6 +1427,6 @@ export function createDecksView() {
       if (what === "language") crate.relabel();
     },
     /** For the tests and measurements: the decks and the mixer. */
-    _debug: () => ({ decks, mix, mixer: mixerIfMade(), change, drawnAt: (L) => ui[L].strip.drawnAt() }),
+    _debug: () => ({ decks, mix, mixer: mixerIfMade(), change, drawnAt: (L) => ui[L].strip.drawnAt(), lastDeck: link.lastDeck }),
   };
 }

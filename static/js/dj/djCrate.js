@@ -20,7 +20,8 @@
 import { t } from "../i18n.js";
 import { el, button, tx, icon, makeSwitch } from "./djUi.js";
 import { dj, addSong } from "./djStore.js";
-import { goesWith, GOES_RANK, fadeCountdown, fmtClock, songSearchGroups } from "./djModel.js";
+import { fadeCountdown, fmtClock, songSearchGroups } from "./djModel.js";
+import { goesWith, GOES_RANK } from "./djFit.js";
 import { loadSong, loadPeaks } from "./djData.js";
 import { looksLikeLink, onlineSourcesOn, onOnlineSourcesChange, setOnlineSourcesState } from "../onlineSources.js";
 import { searchOnline } from "../onlineSearch.js";

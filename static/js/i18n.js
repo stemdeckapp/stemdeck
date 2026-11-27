@@ -3414,6 +3414,19 @@ const en = {
   "dj.lib.rename": "Rename",
   "dj.view.previewTag": "Preview",
   "dj.view.previewTitle": "A preview: the set, transitions and envelopes shown here are invented, and nothing in this view plays.",
+  "library.deck.fits": "Fits",
+  "library.deck.fitsTitle": "Fits the key and tempo of what the decks play",
+  "library.deck.sort": "Sort",
+  "library.deck.sortLibrary": "Library order",
+  "library.deck.sortFits": "Fits the decks",
+  "library.deck.section": "DJ Mode",
+  "library.deck.recentEmpty": "The songs you play on a deck show here, newest first.",
+  "dj.dk.notReady": "This song cannot go on a deck yet: it is still importing, or it has no stems.",
+  "help.djSong": "In DJ Mode a click does not open the song. Press A or B to load it on that deck, drag it onto a deck, or press Enter to load it on the deck you used last (deck A at first).",
+  "help.djFits": "This song fits what the decks play: its key on the Camelot wheel, and its tempo within reach of the speed fader.",
+  "help.djSort": "Library order keeps the library's own order. Fits the decks lists first the songs that fit what the decks play, then the rest, and the songs on a deck last.",
+  "help.djRecent": "The songs last played on a deck, newest first. Shown only in DJ Mode.",
+  "help.djList": "A list made in DJ Mode, kept as it was. Its songs also stay in their own folders. Shown only in DJ Mode.",
 };
 
 const pl = {
@@ -6604,6 +6617,19 @@ const pl = {
   "dj.lib.rename": "Zmień nazwę",
   "dj.view.previewTag": "Podgląd",
   "dj.view.previewTitle": "Podgląd: set, przejścia i obwiednie pokazane tutaj są wymyślone i w tym widoku nic nie gra.",
+  "library.deck.fits": "Pasuje",
+  "library.deck.fitsTitle": "Pasuje tonacją i tempem do tego, co grają decki",
+  "library.deck.sort": "Sortuj",
+  "library.deck.sortLibrary": "Kolejność biblioteki",
+  "library.deck.sortFits": "Pasujące do decków",
+  "library.deck.section": "Tryb DJ",
+  "library.deck.recentEmpty": "Tu pojawiają się utwory grane na decku, najnowsze najpierw.",
+  "dj.dk.notReady": "Tego utworu nie można jeszcze położyć na decku: wciąż się importuje albo nie ma stemów.",
+  "help.djSong": "W trybie DJ kliknięcie nie otwiera utworu. Naciśnij A lub B, aby wczytać go na ten deck, przeciągnij go na deck albo naciśnij Enter, aby wczytać go na ostatnio używany deck (na początku deck A).",
+  "help.djFits": "Ten utwór pasuje do tego, co grają decki: tonacją na kole Camelot i tempem w zasięgu suwaka prędkości.",
+  "help.djSort": "Kolejność biblioteki zachowuje własną kolejność biblioteki. Pasujące do decków pokazuje najpierw utwory pasujące do tego, co grają decki, potem resztę, a utwory na deckach na końcu.",
+  "help.djRecent": "Utwory ostatnio grane na decku, najnowsze najpierw. Widoczne tylko w trybie DJ.",
+  "help.djList": "Lista utworzona w trybie DJ, zachowana bez zmian. Jej utwory zostają też w swoich folderach. Widoczna tylko w trybie DJ.",
 };
 
 const ja = {
@@ -9752,6 +9778,19 @@ const ja = {
   "dj.lib.rename": "名前を変更",
   "dj.view.previewTag": "プレビュー",
   "dj.view.previewTitle": "プレビューです。ここに表示されるセット、つなぎ、エンベロープは架空のもので、この画面では何も再生されません。",
+  "library.deck.fits": "合う",
+  "library.deck.fitsTitle": "デッキで再生中の曲のキーとテンポに合います",
+  "library.deck.sort": "並べ替え",
+  "library.deck.sortLibrary": "ライブラリの順",
+  "library.deck.sortFits": "デッキに合う順",
+  "library.deck.section": "DJ モード",
+  "library.deck.recentEmpty": "デッキで再生した曲がここに新しい順で表示されます。",
+  "dj.dk.notReady": "この曲はまだデッキに載せられません。インポート中か、ステムがありません。",
+  "help.djSong": "DJ モードでは、クリックしても曲は開きません。A か B でそのデッキに読み込むか、デッキへドラッグするか、Enter で最後に使ったデッキ（最初はデッキ A）に読み込みます。",
+  "help.djFits": "この曲はデッキで再生中の曲に合います。キーはキャメロット・ホイールで合い、テンポはスピードフェーダーの届く範囲です。",
+  "help.djSort": "ライブラリの順は、ライブラリ自身の順のままです。デッキに合う順は、デッキで再生中の曲に合う曲を先に、残りをその後に、デッキに載っている曲を最後に並べます。",
+  "help.djRecent": "最近デッキで再生した曲を新しい順に表示します。DJ モードでだけ表示されます。",
+  "help.djList": "DJ モードで作ったリストを、そのまま残しています。その曲はそれぞれのフォルダーにも残ります。DJ モードでだけ表示されます。",
 };
 
 const zhHans = {
@@ -12900,6 +12939,19 @@ const zhHans = {
   "dj.lib.rename": "重命名",
   "dj.view.previewTag": "预览",
   "dj.view.previewTitle": "这是预览：这里显示的歌单、过渡和包络都是虚构的，此视图中不会播放任何内容。",
+  "library.deck.fits": "相配",
+  "library.deck.fitsTitle": "调性和速度与唱盘正在播放的歌曲相配",
+  "library.deck.sort": "排序",
+  "library.deck.sortLibrary": "曲库顺序",
+  "library.deck.sortFits": "与唱盘相配",
+  "library.deck.section": "DJ 模式",
+  "library.deck.recentEmpty": "在唱盘上播放的歌曲会显示在这里，最新的在前。",
+  "dj.dk.notReady": "这首歌还不能放上唱盘：它仍在导入，或者没有分轨。",
+  "help.djSong": "在 DJ 模式中，点击不会打开歌曲。按 A 或 B 把它载入那台唱盘，把它拖到唱盘上，或按 Enter 载入上次使用的唱盘（起初是唱盘 A）。",
+  "help.djFits": "这首歌与唱盘正在播放的相配：调性在 Camelot 轮上相合，速度在速度推子的范围内。",
+  "help.djSort": "曲库顺序保持曲库自己的顺序。与唱盘相配先列出与唱盘正在播放的相配的歌曲，然后是其余的，唱盘上的歌曲排在最后。",
+  "help.djRecent": "最近在唱盘上播放过的歌曲，最新的在前。只在 DJ 模式中显示。",
+  "help.djList": "在 DJ 模式中建立的列表，原样保留。其中的歌曲也留在各自的文件夹里。只在 DJ 模式中显示。",
 };
 
 const de = {
@@ -16066,6 +16118,19 @@ const de = {
   "dj.lib.rename": "Umbenennen",
   "dj.view.previewTag": "Vorschau",
   "dj.view.previewTitle": "Eine Vorschau: Set, Übergänge und Hüllkurven hier sind erfunden, und in dieser Ansicht spielt nichts.",
+  "library.deck.fits": "Passt",
+  "library.deck.fitsTitle": "Passt in Tonart und Tempo zu dem, was die Decks spielen",
+  "library.deck.sort": "Sortieren",
+  "library.deck.sortLibrary": "Reihenfolge der Bibliothek",
+  "library.deck.sortFits": "Passt zu den Decks",
+  "library.deck.section": "DJ-Modus",
+  "library.deck.recentEmpty": "Hier erscheinen die Songs, die du auf einem Deck spielst, die neuesten zuerst.",
+  "dj.dk.notReady": "Dieser Song kann noch nicht auf ein Deck: Er wird noch importiert oder hat keine Stems.",
+  "help.djSong": "Im DJ-Modus öffnet ein Klick den Song nicht. Drück A oder B, um ihn auf dieses Deck zu laden, zieh ihn auf ein Deck, oder drück Enter, um ihn auf das zuletzt benutzte Deck zu laden (anfangs Deck A).",
+  "help.djFits": "Dieser Song passt zu dem, was die Decks spielen: seine Tonart auf dem Camelot-Rad und sein Tempo in Reichweite des Tempo-Faders.",
+  "help.djSort": "Reihenfolge der Bibliothek behält die eigene Reihenfolge der Bibliothek. Passt zu den Decks zeigt zuerst die Songs, die zu dem passen, was die Decks spielen, dann den Rest und die Songs auf einem Deck zuletzt.",
+  "help.djRecent": "Die zuletzt auf einem Deck gespielten Songs, die neuesten zuerst. Nur im DJ-Modus zu sehen.",
+  "help.djList": "Eine im DJ-Modus angelegte Liste, so behalten, wie sie war. Ihre Songs bleiben auch in ihren eigenen Ordnern. Nur im DJ-Modus zu sehen.",
 };
 
 const pt = {
@@ -19234,6 +19299,19 @@ const pt = {
   "dj.lib.rename": "Renomear",
   "dj.view.previewTag": "Prévia",
   "dj.view.previewTitle": "Uma prévia: o set, as transições e os envelopes mostrados aqui são inventados, e nada toca nesta tela.",
+  "library.deck.fits": "Combina",
+  "library.deck.fitsTitle": "Combina no tom e no andamento com o que os decks tocam",
+  "library.deck.sort": "Ordenar",
+  "library.deck.sortLibrary": "Ordem da biblioteca",
+  "library.deck.sortFits": "Combina com os decks",
+  "library.deck.section": "Modo DJ",
+  "library.deck.recentEmpty": "As músicas que você toca em um deck aparecem aqui, as mais recentes primeiro.",
+  "dj.dk.notReady": "Esta música ainda não pode ir para um deck: ainda está sendo importada ou não tem stems.",
+  "help.djSong": "No Modo DJ, um clique não abre a música. Aperte A ou B para carregá-la nesse deck, arraste-a para um deck ou aperte Enter para carregá-la no último deck usado (no início, o deck A).",
+  "help.djFits": "Esta música combina com o que os decks tocam: o tom na roda Camelot e o andamento ao alcance do fader de velocidade.",
+  "help.djSort": "Ordem da biblioteca mantém a ordem da própria biblioteca. Combina com os decks lista primeiro as músicas que combinam com o que os decks tocam, depois o resto, e por último as músicas que estão em um deck.",
+  "help.djRecent": "As últimas músicas tocadas em um deck, as mais recentes primeiro. Aparece só no Modo DJ.",
+  "help.djList": "Uma lista criada no Modo DJ, mantida como estava. As músicas dela também continuam nas próprias pastas. Aparece só no Modo DJ.",
 };
 
 const id = {
@@ -22382,6 +22460,19 @@ const id = {
   "dj.lib.rename": "Ganti nama",
   "dj.view.previewTag": "Pratinjau",
   "dj.view.previewTitle": "Pratinjau: set, transisi, dan envelope yang ditampilkan di sini karangan, dan tidak ada yang diputar di tampilan ini.",
+  "library.deck.fits": "Cocok",
+  "library.deck.fitsTitle": "Cocok kunci dan temponya dengan yang diputar deck",
+  "library.deck.sort": "Urutkan",
+  "library.deck.sortLibrary": "Urutan pustaka",
+  "library.deck.sortFits": "Cocok dengan deck",
+  "library.deck.section": "Mode DJ",
+  "library.deck.recentEmpty": "Lagu yang kamu putar di deck muncul di sini, yang terbaru lebih dulu.",
+  "dj.dk.notReady": "Lagu ini belum bisa ditaruh di deck: masih diimpor, atau tidak punya stem.",
+  "help.djSong": "Di Mode DJ, klik tidak membuka lagu. Tekan A atau B untuk memuatnya ke deck itu, seret ke deck, atau tekan Enter untuk memuatnya ke deck yang terakhir dipakai (awalnya deck A).",
+  "help.djFits": "Lagu ini cocok dengan yang diputar deck: kuncinya di roda Camelot, dan temponya dalam jangkauan fader kecepatan.",
+  "help.djSort": "Urutan pustaka mempertahankan urutan pustaka sendiri. Cocok dengan deck menampilkan dulu lagu yang cocok dengan yang diputar deck, lalu sisanya, dan lagu yang ada di deck paling akhir.",
+  "help.djRecent": "Lagu yang terakhir diputar di deck, yang terbaru lebih dulu. Hanya tampil di Mode DJ.",
+  "help.djList": "Daftar yang dibuat di Mode DJ, disimpan seperti semula. Lagu-lagunya juga tetap di foldernya sendiri. Hanya tampil di Mode DJ.",
 };
 
 const fr = {
@@ -25550,6 +25641,19 @@ const fr = {
   "dj.lib.rename": "Renommer",
   "dj.view.previewTag": "Aperçu",
   "dj.view.previewTitle": "Un aperçu : le set, les transitions et les enveloppes affichés ici sont inventés, et rien ne joue dans cette vue.",
+  "library.deck.fits": "Assorti",
+  "library.deck.fitsTitle": "S'accorde en tonalité et en tempo avec ce que jouent les platines",
+  "library.deck.sort": "Trier",
+  "library.deck.sortLibrary": "Ordre de la bibliothèque",
+  "library.deck.sortFits": "Assorti aux platines",
+  "library.deck.section": "Mode DJ",
+  "library.deck.recentEmpty": "Les morceaux joués sur une platine s'affichent ici, les plus récents d'abord.",
+  "dj.dk.notReady": "Ce morceau ne peut pas encore aller sur une platine : il est encore en import, ou il n'a pas de stems.",
+  "help.djSong": "En Mode DJ, un clic n'ouvre pas le morceau. Appuyez sur A ou B pour le charger sur cette platine, faites-le glisser sur une platine, ou appuyez sur Entrée pour le charger sur la dernière platine utilisée (la platine A au début).",
+  "help.djFits": "Ce morceau s'accorde avec ce que jouent les platines : sa tonalité sur la roue Camelot, et son tempo à portée du fader de vitesse.",
+  "help.djSort": "Ordre de la bibliothèque garde l'ordre de la bibliothèque. Assorti aux platines liste d'abord les morceaux qui s'accordent avec ce que jouent les platines, puis les autres, et en dernier ceux qui sont sur une platine.",
+  "help.djRecent": "Les morceaux joués en dernier sur une platine, les plus récents d'abord. Visible seulement en Mode DJ.",
+  "help.djList": "Une liste faite en Mode DJ, gardée telle quelle. Ses morceaux restent aussi dans leurs propres dossiers. Visible seulement en Mode DJ.",
 };
 
 // European Portuguese. Overrides only: anything not listed here resolves
@@ -26527,6 +26631,10 @@ const ptPT = {
   "dj.phase.noGrid": "O deck {deck} não tem grelha de batidas",
   "dj.phase.noGrids": "Nenhum deck tem grelha de batidas",
   "help.djPhase": "Enquanto os dois decks tocam, mostra em milissegundos quanto as batidas estão afastadas e qual deck está à frente. Verde até 10 ms, onde duas batidas soam como uma; âmbar até 30 ms; vermelho acima disso. Um deck sem grelha de batidas é nomeado em vez de um número.",
+  "dj.dk.notReady": "Esta música ainda não pode ir para um deck: ainda está a ser importada ou não tem stems.",
+  "library.deck.recentEmpty": "As músicas que tocar num deck aparecem aqui, as mais recentes primeiro.",
+  "help.djSong": "No Modo DJ, um clique não abre a música. Carregue em A ou B para a pôr nesse deck, arraste-a para um deck ou carregue em Enter para a pôr no último deck usado (no início, o deck A).",
+  "help.djRecent": "As últimas músicas tocadas num deck, as mais recentes primeiro. Aparece só no Modo DJ.",
 };
 
 const es = {
@@ -29710,6 +29818,19 @@ const es = {
   "dj.lib.rename": "Cambiar nombre",
   "dj.view.previewTag": "Vista previa",
   "dj.view.previewTitle": "Una vista previa: el set, las transiciones y las envolventes que se ven aquí son inventados, y en esta vista no suena nada.",
+  "library.deck.fits": "Encaja",
+  "library.deck.fitsTitle": "Encaja en tonalidad y tempo con lo que suena en los platos",
+  "library.deck.sort": "Ordenar",
+  "library.deck.sortLibrary": "Orden de la biblioteca",
+  "library.deck.sortFits": "Encaja con los platos",
+  "library.deck.section": "Modo DJ",
+  "library.deck.recentEmpty": "Las canciones que suenan en un plato aparecen aquí, las más recientes primero.",
+  "dj.dk.notReady": "Esta canción aún no puede ir a un plato: todavía se está importando o no tiene stems.",
+  "help.djSong": "En el Modo DJ, un clic no abre la canción. Pulsa A o B para cargarla en ese plato, arrástrala a un plato o pulsa Intro para cargarla en el último plato usado (al principio, el plato A).",
+  "help.djFits": "Esta canción encaja con lo que suena en los platos: su tonalidad en la rueda Camelot y su tempo al alcance del fader de velocidad.",
+  "help.djSort": "Orden de la biblioteca mantiene el orden propio de la biblioteca. Encaja con los platos muestra primero las canciones que encajan con lo que suena en los platos, luego el resto y al final las que están en un plato.",
+  "help.djRecent": "Las últimas canciones que sonaron en un plato, las más recientes primero. Solo se muestra en el Modo DJ.",
+  "help.djList": "Una lista creada en el Modo DJ, guardada tal como estaba. Sus canciones también siguen en sus propias carpetas. Solo se muestra en el Modo DJ.",
 };
 
 // Korean. Like ja, zhHans and id, Korean does not inflect nouns for
@@ -32867,6 +32988,19 @@ const ko = {
   "dj.lib.rename": "이름 바꾸기",
   "dj.view.previewTag": "미리 보기",
   "dj.view.previewTitle": "미리 보기예요. 여기 보이는 세트, 전환, 엔벨로프는 만들어 낸 것이고 이 화면에서는 아무것도 재생되지 않아요.",
+  "library.deck.fits": "맞음",
+  "library.deck.fitsTitle": "덱에서 재생 중인 곡과 키와 템포가 맞아요",
+  "library.deck.sort": "정렬",
+  "library.deck.sortLibrary": "라이브러리 순서",
+  "library.deck.sortFits": "덱에 맞는 순",
+  "library.deck.section": "DJ 모드",
+  "library.deck.recentEmpty": "덱에서 재생한 곡이 최신 순으로 여기에 나와요.",
+  "dj.dk.notReady": "이 곡은 아직 덱에 올릴 수 없어요. 아직 가져오는 중이거나 스템이 없어요.",
+  "help.djSong": "DJ 모드에서는 클릭해도 곡이 열리지 않아요. A나 B를 누르면 그 덱에 불러오고, 덱으로 끌어다 놓거나, Enter를 누르면 마지막으로 쓴 덱(처음에는 덱 A)에 불러와요.",
+  "help.djFits": "이 곡은 덱에서 재생 중인 곡과 맞아요. 키는 캐멀롯 휠에서 맞고, 템포는 속도 페이더로 맞출 수 있는 범위예요.",
+  "help.djSort": "라이브러리 순서는 라이브러리 자체 순서를 그대로 둬요. 덱에 맞는 순은 덱에서 재생 중인 곡과 맞는 곡을 먼저, 그다음 나머지를, 덱에 올라간 곡을 마지막에 보여 줘요.",
+  "help.djRecent": "덱에서 최근에 재생한 곡을 최신 순으로 보여 줘요. DJ 모드에서만 보여요.",
+  "help.djList": "DJ 모드에서 만든 목록을 그대로 두었어요. 그 곡들은 각자의 폴더에도 그대로 있어요. DJ 모드에서만 보여요.",
 };
 
 export const TRANSLATIONS = { en, pl, ja, ko, "zh-Hans": zhHans, de, fr, es, pt, "pt-PT": ptPT, id };
