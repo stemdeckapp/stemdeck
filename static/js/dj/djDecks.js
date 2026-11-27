@@ -807,7 +807,10 @@ export function createDecksView() {
   function lockTo(d, o, T, heard) {
     if (o.lock?.leader === d.letter) o.lock = null;
     const offset = Math.round(beatPhase(d.grid.beats, heard) - beatPhase(o.grid.beats, o.engine.heardAt(T)));
-    d.lock = { leader: o.letter, offset };
+    // Until T the deck is still heard where it was before the jump: no
+    // correction from that, or the lock would chase a phase that is already
+    // fixed (measured: it ran to its 3% limit).
+    d.lock = { leader: o.letter, offset, from: T };
   }
 
   // Every tick: each deck in step with the other takes the rate lockRate
@@ -820,6 +823,7 @@ export function createDecksView() {
       const o = decks[d.lock.leader];
       if (!isPlaying(d) || !isPlaying(o) || !d.grid || !o.grid) { d.lock = null; continue; }
       const T = mixer.ctx.currentTime;
+      if (T < d.lock.from) continue;
       const hA = o.engine.heardAt(T);
       const hB = d.engine.heardAt(T);
       const r = lockRate({
@@ -1066,7 +1070,7 @@ export function createDecksView() {
     const dur = durOf(d);
     if (d.track && dur > 0) {
       d.points.forEach((p) => {
-        u.jumpDots.append(svg("circle", { class: `dj-jump-dot dj-jump-${p.kind}`, cx: 104, cy: 13.5, r: 2.4, transform: `rotate(${((p.sec / dur) * 360).toFixed(2)} 104 104)` }));
+        u.jumpDots.append(svg("circle", { class: `dj-jump-dot is-${p.kind}`, cx: 104, cy: 13.5, r: 2.4, transform: `rotate(${((p.sec / dur) * 360).toFixed(2)} 104 104)` }));
       });
     }
   }

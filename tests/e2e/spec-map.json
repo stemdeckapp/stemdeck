@@ -67,6 +67,11 @@
 
   "rules": [
     {
+      "why": "DJ Mode: the decks, their engine and clock, the mixer, the lists and cue points (app/api/dj.py), its styles and its Guide entries; the WAV reading it shares with the chunked engine",
+      "paths": ["static/js/dj/**", "static/css/dj.css", "app/api/dj.py", "static/js/chunkedAudioEngine.js", "static/js/capture/captureDevices.js", "static/js/fx/delayPedal.js", "static/js/fx/reverbPedal.js"],
+      "specs": ["dj-decks", "help-mode", "modes", "playback-memory"]
+    },
+    {
       "why": "REAPER export (#1071): the .rpp the zip endpoint adds (?reaper=1), the two export rows and their desktop-only branch, and the External editors setting",
       "paths": ["app/pipeline/reaper_project.py", "static/js/player.js", "static/js/main.js", "static/js/catalog.js", "static/js/helpMode.js"],
       "specs": ["reaper-export", "export-menu", "help-mode"]
@@ -109,7 +114,7 @@
         "static/js/modeUi.js", "static/js/mixMode.js", "static/js/modeStems.js", "static/js/partChoice.js",
         "static/js/stemChoice.js", "static/js/stemsControl.js", "static/js/playbackStems.js"
       ],
-      "specs": ["modes", "help-mode", "mode-stems", "partial-stems", "extract-row", "stem-chip-overflow", "karaoke", "streamer", "streamer-media", "panel-toggles", "transpose-switch-song"]
+      "specs": ["modes", "help-mode", "mode-stems", "partial-stems", "extract-row", "stem-chip-overflow", "karaoke", "streamer", "streamer-media", "panel-toggles", "transpose-switch-song", "dj-decks"]
     },
     {
       "why": "Lead + Backing: whether this install can make it (/api/health vocal_split), and what a split that did not work says and offers (#832). The e2e fixture never runs a real split, so the worker files only reach these specs through the state they report.",
@@ -233,7 +238,7 @@
         "static/js/pitchBus.js", "static/js/tempoStage.js", "static/js/tickLoop.js", "static/js/keyLabel.js", "static/js/speedParse.js",
         "static/vendor/signalsmith-stretch.js", "static/vendor/soundtouch-processor.js"
       ],
-      "specs": ["tempo-stage", "speed-control", "performance-speed", "transpose", "transpose-switch-song", "mobile-transpose", "network-transpose-warning", "click-track", "count-in-replay", "key-card", "help-mode"]
+      "specs": ["tempo-stage", "speed-control", "performance-speed", "transpose", "transpose-switch-song", "mobile-transpose", "network-transpose-warning", "click-track", "count-in-replay", "key-card", "help-mode", "dj-decks"]
     },
     {
       "why": "The one speed and its box (setSpeed, stepSpeed, getSpeed, wireSpeedBox): the footer's fader and box, and Performance Mode's steps and box",
