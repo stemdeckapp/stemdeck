@@ -577,6 +577,23 @@ const SETTINGS = [
     ["settings.rec.latency.title", "help.set.recLatency"],
     ["settings.rec.camera.title", "help.set.recCamera"],
   ]],
+  // MIDI controllers (controller/controllersSettings.js, #1153), in the
+  // pane's own order: status, the device card, its bindings, the actions.
+  ["settings.tab.controllers", [
+    ["controllers.status.title", "help.set.ctlStatus"],
+    ["controllers.allow.title", "help.set.ctlAllow"],
+    ["controllers.device.use", "help.set.ctlUse"],
+    ["controllers.identify.title", "help.set.ctlIdentify"],
+    ["controllers.device.lights", "help.set.ctlLights"],
+    ["controllers.device.activity", "help.set.ctlActivity"],
+    ["controllers.bindings.title", "help.set.ctlBindings"],
+    ["controllers.takeover.title", "help.set.ctlTakeover"],
+    ["controllers.encoding.title", "help.set.ctlEncoder"],
+    ["controllers.actions.learn", "help.set.ctlLearn"],
+    ["controllers.actions.exportTitle", "help.set.ctlExport"],
+    ["controllers.actions.importTitle", "help.set.ctlImport"],
+    ["controllers.actions.removeAllTitle", "help.set.ctlRemoveAll"],
+  ]],
   ["settings.tab.network", [
     ["settings.network.allowTitle", "help.set.network"],
     ["settings.network.port.title", "help.set.port"],
