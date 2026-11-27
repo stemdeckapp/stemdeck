@@ -19,7 +19,7 @@ import { el, button, tx, icon, svg } from "./djUi.js";
 import { dj, onChange, change, setPro } from "./djStore.js";
 import { peaksOf, loadPeaks } from "./djData.js";
 import {
-  harmonicMatch, harmonicLevel, playingBpm, beatStatus,
+  harmonicMatch, harmonicLevel, playingBpm, beatStatus, tempoAligned,
   eqDb, jogSeconds, spinStep, fmtTenths, fmtClock, fmtPct, barsToSec,
 } from "./djModel.js";
 import {
@@ -298,7 +298,10 @@ export function createDecksView() {
     platter.tabIndex = 0;
     platter.setAttribute("role", "slider");
     tx(platter, "dj.dk.platter", "aria-label", { letter: L });
-    platter.append(el("span", "dj-platter-rim"), el("span", "dj-platter-groove"), el("span", "dj-platter-face"));
+    // The golden ring round the rim while the two decks' tempos are aligned
+    // (paintAligned): a layer of its own whose opacity alone changes.
+    const ring = el("span", "dj-platter-ring");
+    platter.append(ring, el("span", "dj-platter-rim"), el("span", "dj-platter-groove"), el("span", "dj-platter-face"));
     // The disc that turns: the song's cover, or the StemDeck logo when the
     // song has none (no picture, or one that fails to load or is empty), and
     // a strobe ring, on a layer of its own that the frame loop only rotates
@@ -1188,6 +1191,27 @@ export function createDecksView() {
     for (const k of u.knobs) k.paint();
     u.ovStrip.setAttribute("aria-label", tr ? t("dj.dk.overAria", { letter: d.letter, title: tr.title }) : t("dj.deck.empty"));
     paintMotion(d);
+    paintAligned();
+  }
+
+  // The golden ring on both platters while the decks' tempos are aligned:
+  // both have a song with a beat grid, and the tempos their decks show
+  // (playingBpm of the song's tempo and the speed fader, as paintDeck writes
+  // it) are within djModel.ALIGN_ON_BPM, half and double time counting,
+  // until they are more than ALIGN_OFF_BPM apart. paintDeck runs on every
+  // change of tempo (a speed fader, Match beat, the lock, a reset, a load),
+  // so this runs with it; the classes change only when the answer does, and
+  // dj.css fades the ring's opacity, nothing else.
+  let aligned = false;
+  function paintAligned() {
+    const a = decks.A;
+    const b = decks.B;
+    const both = ready(a) && ready(b) && !!a.grid && !!b.grid;
+    const next = both && tempoAligned(playingBpm(songBpm(a), a.pct), playingBpm(songBpm(b), b.pct), aligned);
+    if (next === aligned) return;
+    aligned = next;
+    ui.A.platter?.classList.toggle("is-aligned", aligned);
+    ui.B.platter?.classList.toggle("is-aligned", aligned);
   }
 
   function paintPoints(d) {
@@ -1469,6 +1493,6 @@ export function createDecksView() {
       if (what === "language") queue.relabel();
     },
     /** For the tests and measurements: the decks and the mixer. */
-    _debug: () => ({ decks, mix, mixer: mixerIfMade(), change, drawnAt: (L) => ui[L].strip.drawnAt(), lastDeck: link.lastDeck }),
+    _debug: () => ({ decks, mix, mixer: mixerIfMade(), change, drawnAt: (L) => ui[L].strip.drawnAt(), lastDeck: link.lastDeck, aligned: () => aligned }),
   };
 }

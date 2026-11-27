@@ -10,7 +10,7 @@ import {
   camelot, harmonicMatch, harmonicLevel, compatibleCodes, tempoJump, tempoLevel, transitionHint,
   suggestNext, moveItem, barsToSec, layoutSet, envValue, envMove, envAdd, envRemove,
   fmtClock, fmtPct, cueTime, cueSheet, trackList,
-  playingBpm, matchPct, beatStatus, crossfadeGains, eqDb, eqGain,
+  playingBpm, matchPct, beatStatus, crossfadeGains, eqDb, eqGain, tempoGap, tempoAligned, ALIGN_ON_BPM, ALIGN_OFF_BPM,
   jogSeconds, platterAngle, fadeCountdown, fmtTenths, fmtRecClock, spinStep, SPIN_START_SEC, SPIN_STOP_SEC,
 } from '../../static/js/dj/djModel.js';
 
@@ -142,6 +142,47 @@ check('matchPct holds the speed fader range', matchPct(100, 140) === 8 && matchP
 check('beats line up at the same tenth of a BPM', beatStatus(124, 124.04).lined && !beatStatus(124, 124.2).lined && !beatStatus(124, null).lined);
 
 // What a song goes with, and Auto-mix's queue: tests/js/dj-fit.test.mjs.
+
+// ── The golden ring: the decks' tempos aligned ──
+{
+  check('the thresholds are 0.1 on and 0.2 off', ALIGN_ON_BPM === 0.1 && ALIGN_OFF_BPM === 0.2);
+  check('the same tempo is no gap', tempoGap(124, 124) === 0);
+  check('half and double time are no gap', tempoGap(70, 140) === 0 && tempoGap(140, 70) === 0);
+  check('the gap is the closest of the three readings', near(tempoGap(70, 140.3), 0.3) && near(tempoGap(140.3, 70), 0.3) && near(tempoGap(120, 120.25), 0.25));
+  check('no tempo, no gap', tempoGap(null, 120) === null && tempoGap(120, 0) === null);
+
+  check('0.1 BPM apart turns it on', tempoAligned(124, 124.1, false));
+  check('a speed fader float (124 x 1.008 against 124.992) counts as on', tempoAligned(124 * 1.008, 124.992 + 0.1, false));
+  check('0.15 apart does not turn it on', !tempoAligned(124, 124.15, false));
+  check('0.15 apart keeps it on once on', tempoAligned(124, 124.15, true));
+  check('0.2 apart keeps it on once on', tempoAligned(124, 124.2, true));
+  check('past 0.2 turns it off', !tempoAligned(124, 124.21, true));
+  check('70 against 140.05 is aligned (double time)', tempoAligned(70, 140.05, false));
+  check('a deck with no tempo is never aligned', !tempoAligned(null, 124, true) && !tempoAligned(124, undefined, true));
+
+  // A speed fader dragged through the match, 0.01 BPM a step, both ways:
+  // the ring turns on once and off once, never blinking on the way.
+  let on = false;
+  let flips = 0;
+  const path = [];
+  for (let x = 123.6; x <= 124.4 + 1e-9; x += 0.01) path.push(x);
+  for (let x = 124.4; x >= 123.6 - 1e-9; x -= 0.01) path.push(x);
+  for (const x of path) {
+    const next = tempoAligned(x, 124, on);
+    if (next !== on) flips++;
+    on = next;
+  }
+  check('dragged through the match and back it turns on and off four times, never more', flips === 4, `${flips} flips`);
+  // Jitter of 0.05 BPM round the edge of the window does not flip it.
+  on = true;
+  flips = 0;
+  for (let i = 0; i < 200; i++) {
+    const next = tempoAligned(124 + 0.15 + (i % 2 ? 0.04 : -0.04), 124, on);
+    if (next !== on) flips++;
+    on = next;
+  }
+  check('jitter between 0.11 and 0.19 apart never flips it', flips === 0 && on);
+}
 
 {
   const mid = crossfadeGains(0);

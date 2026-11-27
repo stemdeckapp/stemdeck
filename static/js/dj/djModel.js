@@ -153,6 +153,38 @@ export function matchPct(bpm, target, range = 8) {
   return clamp((t / b - 1) * 100, -range, range);
 }
 
+// The decks' tempos are aligned within this many BPM (the golden ring on
+// both platters, djDecks.js), and stop being aligned only past the second:
+// a speed fader dragged through the match does not make the ring blink.
+export const ALIGN_ON_BPM = 0.1;
+export const ALIGN_OFF_BPM = 0.2;
+
+/**
+ * How far apart two playing tempos are, in BPM, half and double time
+ * counting as the same tempo (70 against 140 is 0): the smallest of
+ * |a - b|, |2a - b| and |a - 2b|. Null when either is not known.
+ */
+export function tempoGap(bpmA, bpmB) {
+  const a = Number(bpmA);
+  const b = Number(bpmB);
+  if (!(a > 0) || !(b > 0)) return null;
+  return Math.min(Math.abs(a - b), Math.abs(2 * a - b), Math.abs(a - 2 * b));
+}
+
+/**
+ * Whether two playing tempos are aligned, given whether they were: on at
+ * ALIGN_ON_BPM or closer, off only past ALIGN_OFF_BPM, and in between it
+ * stays as it was. Not aligned when either tempo is not known.
+ */
+export function tempoAligned(bpmA, bpmB, was = false) {
+  const gap = tempoGap(bpmA, bpmB);
+  if (gap === null) return false;
+  // A hair of float error from the speed fader's percent is not a gap.
+  if (gap <= ALIGN_ON_BPM + 1e-9) return true;
+  if (gap > ALIGN_OFF_BPM + 1e-9) return false;
+  return Boolean(was);
+}
+
 /**
  * Whether the two decks' beats line up: both tempos known and the same to
  * the tenth of a BPM shown on the decks.

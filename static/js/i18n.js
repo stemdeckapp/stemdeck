@@ -3395,6 +3395,7 @@ const en = {
   "help.djQueue": "The songs to play next, top first. Drag songs here from the library, or press the Queue button on a song's row. A song is in the Queue once: adding it again moves it. The Queue is still there after a reload.",
   "help.djLibQueue": "Adds this song to the end of the Queue under the decks. If it is in the Queue already, it moves to the end.",
   "help.djOnDeck": "This song is loaded on deck A, deck B, or both. The same song can play on both decks.",
+  "help.djPlatterAligned": "Shows the time left at this speed on a disc that turns with the song. Drag round it to move the song by hand, forward or back; while it plays, the song waits under your hand and plays on when you let go. The golden ring round both discs means the two decks play at the same tempo, or at half or double it.",
 };
 
 const pl = {
@@ -6566,6 +6567,7 @@ const pl = {
   "help.djQueue": "Utwory do zagrania jako następne, od góry. Przeciągnij tu utwory z biblioteki albo naciśnij przycisk kolejki w wierszu utworu. Utwór jest w kolejce raz: dodanie go ponownie go przesuwa. Kolejka zostaje po przeładowaniu.",
   "help.djLibQueue": "Dodaje ten utwór na koniec kolejki pod deckami. Jeśli już jest w kolejce, przesuwa się na koniec.",
   "help.djOnDeck": "Ten utwór jest wczytany na deck A, deck B albo na oba. Ten sam utwór może grać na obu deckach.",
+  "help.djPlatterAligned": "Pokazuje czas, który został przy tej prędkości, na płycie obracającej się z utworem. Przeciągaj wokół, aby przesuwać utwór ręką do przodu lub do tyłu; podczas grania utwór czeka pod ręką i gra dalej, gdy ją puścisz. Złoty pierścień wokół obu talerzy oznacza, że oba decki grają w tym samym tempie albo w połowie lub dwukrotności tego tempa.",
 };
 
 const ja = {
@@ -9695,6 +9697,7 @@ const ja = {
   "help.djQueue": "次に流す曲で、上から順に流れます。ライブラリから曲をここへドラッグするか、曲の行のキューボタンを押します。同じ曲はキューに一度だけ入り、もう一度追加すると移動します。キューは再読み込み後も残ります。",
   "help.djLibQueue": "この曲をデッキの下のキューの最後に追加します。すでにキューにあれば、最後へ移動します。",
   "help.djOnDeck": "この曲はデッキ A、デッキ B、またはその両方に読み込まれています。同じ曲を両方のデッキで流せます。",
+  "help.djPlatterAligned": "この速度での残り時間を、曲と一緒に回るディスクに表示します。周りをドラッグすると曲を手で前後に動かせます。再生中は押さえている間は止まり、離すとそこから再生を続けます。 両方のディスクを囲む金色のリングは、2 つのデッキが同じテンポ、またはその半分か倍のテンポで再生していることを示します。",
 };
 
 const zhHans = {
@@ -12824,6 +12827,7 @@ const zhHans = {
   "help.djQueue": "接下来要播放的歌曲，从上往下。把歌曲从曲库拖到这里，或按歌曲那一行的队列按钮。一首歌在队列中只出现一次：再次添加会移动它。重新载入后队列仍在。",
   "help.djLibQueue": "把这首歌加到唱盘下方队列的末尾。如果它已在队列中，就移到末尾。",
   "help.djOnDeck": "这首歌已载入唱盘 A、唱盘 B，或两台都有。同一首歌可以在两台唱盘上播放。",
+  "help.djPlatterAligned": "在随歌曲转动的唱盘上显示按当前速率剩余的时间。绕着它拖动可用手前后移动歌曲；播放时，按住期间歌曲停在手下，松开后从那里继续播放。 两张唱片外的金色光环表示两台唱盘以相同的速度播放，或是其一半或两倍。",
 };
 
 const de = {
@@ -15971,6 +15975,7 @@ const de = {
   "help.djQueue": "Die Songs, die als Nächstes kommen, von oben nach unten. Zieh Songs aus der Bibliothek hierher oder drück die Warteschlangen-Taste in der Zeile eines Songs. Ein Song ist einmal in der Warteschlange: erneut hinzugefügt, wird er verschoben. Die Warteschlange bleibt nach einem Neuladen erhalten.",
   "help.djLibQueue": "Fügt diesen Song ans Ende der Warteschlange unter den Decks an. Ist er schon darin, rückt er ans Ende.",
   "help.djOnDeck": "Dieser Song ist auf Deck A, Deck B oder beiden geladen. Derselbe Song kann auf beiden Decks spielen.",
+  "help.djPlatterAligned": "Zeigt die Restzeit bei dieser Geschwindigkeit auf einer Scheibe, die sich mit dem Song dreht. Rundherum ziehen bewegt den Song von Hand vor oder zurück; spielend wartet der Song unter der Hand und spielt beim Loslassen weiter. Der goldene Ring um beide Platten bedeutet, dass die beiden Decks im selben Tempo spielen, oder im halben oder doppelten.",
 };
 
 const pt = {
@@ -19120,6 +19125,7 @@ const pt = {
   "help.djQueue": "As músicas a tocar em seguida, de cima para baixo. Arraste músicas da biblioteca para cá ou aperte o botão de fila na linha de uma música. Uma música fica na fila uma vez só: adicioná-la de novo a move. A fila continua lá depois de recarregar.",
   "help.djLibQueue": "Adiciona esta música ao fim da fila abaixo dos decks. Se ela já estiver na fila, vai para o fim.",
   "help.djOnDeck": "Esta música está carregada no deck A, no deck B ou nos dois. A mesma música pode tocar nos dois decks.",
+  "help.djPlatterAligned": "Mostra o tempo restante nesta velocidade em um disco que gira com a música. Gire para mover a música com a mão, para frente ou para trás; tocando, a música espera sob a mão e continua ao soltar. O anel dourado em volta dos dois discos indica que os dois decks tocam no mesmo andamento, ou na metade ou no dobro dele.",
 };
 
 const id = {
@@ -22249,6 +22255,7 @@ const id = {
   "help.djQueue": "Lagu yang diputar berikutnya, dari atas. Seret lagu dari pustaka ke sini, atau tekan tombol antrean di baris lagu. Satu lagu hanya sekali di antrean: menambahkannya lagi akan memindahkannya. Antrean tetap ada setelah dimuat ulang.",
   "help.djLibQueue": "Menambahkan lagu ini ke akhir antrean di bawah deck. Jika sudah ada di antrean, lagunya pindah ke akhir.",
   "help.djOnDeck": "Lagu ini dimuat di deck A, deck B, atau keduanya. Lagu yang sama bisa diputar di kedua deck.",
+  "help.djPlatterAligned": "Menunjukkan sisa waktu pada kecepatan ini di piringan yang berputar bersama lagu. Seret memutar untuk menggeser lagu dengan tangan, maju atau mundur; saat diputar, lagu menunggu di bawah tangan dan lanjut saat dilepas. Cincin emas di sekeliling kedua piringan berarti kedua deck diputar dengan tempo yang sama, atau setengah atau dua kalinya.",
 };
 
 const fr = {
@@ -25398,6 +25405,7 @@ const fr = {
   "help.djQueue": "Les morceaux à jouer ensuite, en commençant par le haut. Faites glisser des morceaux de la bibliothèque ici, ou appuyez sur le bouton de file d'attente sur la ligne d'un morceau. Un morceau n'y est qu'une fois : l'ajouter à nouveau le déplace. La file d'attente reste après un rechargement.",
   "help.djLibQueue": "Ajoute ce morceau à la fin de la file d'attente sous les platines. S'il y est déjà, il passe à la fin.",
   "help.djOnDeck": "Ce morceau est chargé sur la platine A, la platine B, ou les deux. Le même morceau peut jouer sur les deux platines.",
+  "help.djPlatterAligned": "Montre le temps restant à cette vitesse sur un disque qui tourne avec le morceau. Tourner autour déplace le morceau à la main, en avant ou en arrière ; en lecture, le morceau attend sous la main et repart au relâchement. L'anneau doré autour des deux disques indique que les deux platines jouent au même tempo, ou à sa moitié ou à son double.",
 };
 
 // European Portuguese. Overrides only: anything not listed here resolves
@@ -26376,6 +26384,7 @@ const ptPT = {
   "help.djQueue": "As músicas a tocar a seguir, de cima para baixo. Arraste músicas da biblioteca para aqui ou carregue no botão de fila na linha de uma música. Uma música fica na fila só uma vez: adicioná-la de novo muda-a de lugar. A fila continua lá depois de recarregar.",
   "help.djOnDeck": "Esta música está carregada no deck A, no deck B ou nos dois. A mesma música pode tocar nos dois decks.",
   "help.djGoesWith": "Como esta música combina com o que os decks tocam, pelo tom e pelo andamento. Uma música num deck diz qual: No A, No B ou No A e no B.",
+  "help.djPlatterAligned": "Mostra o tempo que falta a esta velocidade num disco que roda com a música. Rode-o para mover a música à mão, para a frente ou para trás; a tocar, a música espera debaixo da mão e continua ao largar. O anel dourado à volta dos dois discos indica que os dois decks tocam no mesmo andamento, ou em metade ou no dobro dele.",
 };
 
 const es = {
@@ -29540,6 +29549,7 @@ const es = {
   "help.djQueue": "Las canciones que sonarán a continuación, de arriba abajo. Arrastra canciones de la biblioteca aquí o pulsa el botón de cola en la fila de una canción. Una canción está en la cola una sola vez: añadirla de nuevo la mueve. La cola sigue ahí tras recargar.",
   "help.djLibQueue": "Añade esta canción al final de la cola bajo los platos. Si ya está en la cola, pasa al final.",
   "help.djOnDeck": "Esta canción está cargada en el plato A, el plato B o en los dos. La misma canción puede sonar en ambos platos.",
+  "help.djPlatterAligned": "Muestra el tiempo que queda a esta velocidad en un disco que gira con la canción. Gíralo para mover la canción a mano, hacia delante o hacia atrás; sonando, la canción espera bajo la mano y sigue al soltarla. El anillo dorado alrededor de ambos discos indica que los dos platos suenan al mismo tempo, o a la mitad o al doble.",
 };
 
 // Korean. Like ja, zhHans and id, Korean does not inflect nouns for
@@ -32678,6 +32688,7 @@ const ko = {
   "help.djQueue": "다음에 재생할 곡들로, 위에서부터 재생돼요. 라이브러리에서 곡을 여기로 끌어다 놓거나, 곡 행의 대기열 버튼을 눌러요. 같은 곡은 대기열에 한 번만 들어가고, 다시 추가하면 위치만 옮겨져요. 새로 고쳐도 대기열은 그대로예요.",
   "help.djLibQueue": "이 곡을 덱 아래 대기열 끝에 추가해요. 이미 대기열에 있으면 끝으로 옮겨져요.",
   "help.djOnDeck": "이 곡은 덱 A, 덱 B 또는 두 덱 모두에 올라가 있어요. 같은 곡을 두 덱에서 재생할 수 있어요.",
+  "help.djPlatterAligned": "곡과 함께 도는 디스크에 이 속도에서 남은 시간을 보여 줘요. 둘레를 끌면 곡을 손으로 앞뒤로 옮겨요. 재생 중에는 손으로 잡고 있는 동안 곡이 멈춰 있다가, 놓으면 거기서부터 이어서 재생해요. 두 디스크를 둘러싼 금색 링은 두 덱이 같은 템포, 또는 그 절반이나 두 배 템포로 재생 중이라는 뜻이에요.",
 };
 
 export const TRANSLATIONS = { en, pl, ja, ko, "zh-Hans": zhHans, de, fr, es, pt, "pt-PT": ptPT, id };

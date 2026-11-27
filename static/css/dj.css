@@ -37,6 +37,10 @@
   /* Decks (the reference design's values) */
   --dj-a: var(--deck-a);
   --dj-b: var(--deck-b);
+  /* The ring round both platters while the decks' tempos are aligned: a pale
+     gold, lighter than deck A's amber and deck B's orange (and the accent),
+     so it reads as neither deck. 16.1:1 on --dj-ws, 14.7:1 on --panel. */
+  --dj-aligned: #ffeb99;
   --dj-played: #3a3a3a;
   --dj-strip: var(--eq-graph-bg);
   --dj-groove: #070a0d;
@@ -841,6 +845,18 @@
 .dj-platter.is-held { cursor: grabbing; }
 .dj-platter:focus-visible { outline-offset: 4px; }
 .dj-platter > span { position: absolute; border-radius: 50%; pointer-events: none; }
+/* The golden ring: both decks' tempos aligned (djDecks.js paintAligned).
+   Drawn once, outside the rim; only its opacity changes, on a layer of its
+   own, so a fade is the compositor's work and lays nothing out. Reduced
+   motion takes the fade away with every other transition (variables.css). */
+.dj-platter > .dj-platter-ring {
+  inset: -7px;
+  box-shadow: 0 0 0 2px var(--dj-aligned), 0 0 16px 4px color-mix(in srgb, var(--dj-aligned) 45%, transparent);
+  opacity: 0;
+  transition: opacity 300ms ease-in-out;
+  will-change: opacity;
+}
+.dj-platter.is-aligned > .dj-platter-ring { opacity: 1; }
 .dj-platter-rim {
   inset: 0;
   background: conic-gradient(from 200deg, #2b333b, #1a2026 18%, #39424b 32%, #1c2329 50%, #2d353d 66%, #171d22 82%, #2b333b);
