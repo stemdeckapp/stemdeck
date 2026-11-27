@@ -532,6 +532,7 @@ const HELP = [
   ['#djMode .dj-crate-new', "help.djNewList"],
   ['#djMode .dj-crate-input', "help.djListName"],
   ['#djMode .dj-search-input', "help.djSearch"],
+  ['#djMode .dj-import-btn', "help.djImport"],
   ['#djMode .dj-show-fits', "help.djShowFits"],
   ['#djMode .dj-show-all', "help.djShowAll"],
   ['#djMode .dj-goes', "help.djGoesWith"],

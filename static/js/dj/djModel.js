@@ -484,3 +484,39 @@ export function trackList({ tracks, layout }) {
   const marks = markTimes(layout);
   return tracks.map((tr, i) => `${fmtClock(marks[i])} ${tr.artist ? `${tr.artist} - ` : ""}${tr.title}`).join("\n") + "\n";
 }
+
+/**
+ * The song search's groups, in the order shown: the library's songs that
+ * match first, then the online results (only while online search is on), and
+ * last the imports started from an earlier search that are no longer among
+ * the online results, so their progress stays in sight.
+ *
+ * An online result the library already has (its link is a song's source) is
+ * left out: it is among the library's songs. A result being imported carries
+ * its import. An import that has finished is a library song, not an import.
+ * @param {{local: object[], online: object[]|null, imports: Map<string, object>, librarySources: Set<string>}} s
+ *   `online` is null while online search is off or has nothing to show;
+ *   `imports` maps a result's link to its import ({phase, ...}).
+ * @returns {{kind: "local"|"online"|"importing", rows: object[]}[]} only the groups with rows
+ */
+export function songSearchGroups({ local, online, imports, librarySources }) {
+  const groups = [{ kind: "local", rows: local || [] }];
+  const shown = new Set();
+  if (online) {
+    const rows = [];
+    for (const item of online) {
+      const url = item?.url;
+      if (!url || shown.has(url) || librarySources?.has(url)) continue;
+      shown.add(url);
+      rows.push({ item, import: imports?.get(url) || null });
+    }
+    groups.push({ kind: "online", rows });
+  }
+  const waiting = [];
+  for (const [url, imp] of imports || []) {
+    if (shown.has(url) || imp.phase === "done") continue;
+    waiting.push({ item: imp.item, import: imp });
+  }
+  groups.push({ kind: "importing", rows: waiting });
+  return groups.filter((g) => g.rows.length);
+}

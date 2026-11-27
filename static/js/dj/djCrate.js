@@ -9,11 +9,24 @@
 //
 // Auto-mix plays from the list on screen: the songs not on a deck and not
 // played in this visit, best fit first. djDecks.js runs the blend.
+//
+// The search also asks online, with Practice's own client and import
+// (onlineSearch.js, job.js queueLinkImport), only while online search is on
+// (Settings, Experimental, #1089); off, it asks nothing. Online results come
+// after the library's songs under Practice's label for them. One cannot go on
+// a deck: Import queues it as Practice does, its row follows the shared
+// queue (queue.js), and once separated it is a library song like any other.
 
 import { t } from "../i18n.js";
 import { el, button, tx, icon, makeSwitch } from "./djUi.js";
-import { dj } from "./djStore.js";
-import { goesWith, GOES_RANK, fadeCountdown, fmtClock } from "./djModel.js";
+import { dj, addSong } from "./djStore.js";
+import { goesWith, GOES_RANK, fadeCountdown, fmtClock, songSearchGroups } from "./djModel.js";
+import { loadSong, loadPeaks } from "./djData.js";
+import { looksLikeLink, onlineSourcesOn, onOnlineSourcesChange, setOnlineSourcesState } from "../onlineSources.js";
+import { searchOnline } from "../onlineSearch.js";
+import { queueLinkImport } from "../job.js";
+import { getQueueSnapshot, onJobSettled, onQueueChange, queueRowStates } from "../queue.js";
+import { importFailure, stoppedForOnlineSources } from "../errorReason.js";
 import { fetchCrates, createCrate as apiCreate, renameCrate, deleteCrate, addToCrate, removeFromCrate, setFavorite } from "./djApi.js";
 
 const FIXED = ["all", "favorites", "unsorted"];
@@ -22,6 +35,12 @@ const CRATE_ICON = { all: "music", favorites: "heart", unsorted: "folder", list:
 const FADE_BARS = 16;
 const QUEUE_SHOWN = 3;
 const NAME_MAX = 60;
+// Online search: as the topbar's (search.js), a finished word asks sooner
+// than a pause, and a query this short asks nothing.
+const ONLINE_IDLE_MS = 450;
+const ONLINE_WORD_MS = 120;
+const ONLINE_MIN = 2;
+const ONLINE_LIMIT = 8;
 
 // A cover's tint from its title, for songs with no picture: the reference's
 // dark tints, one per song.
@@ -58,6 +77,10 @@ export function createCrate({ deck, load, played, autoState, onAuto }) {
   const root = el("div", "dj-crate");
   const state = { crate: "all", query: "", fits: true, auto: false, lists: [], editing: null, confirmDelete: null, menu: null };
   let shownSig = "";
+  // Online search: the results for `query` (null: none to show), whether a
+  // search runs or failed, and the imports started from it, by link.
+  const online = { query: "", items: null, status: "", controller: null, timer: 0, rev: 0 };
+  const imports = new Map();
 
   const real = () => dj.library.filter((tr) => tr.real);
   const byId = (id) => dj.library.find((tr) => tr.id === id && tr.real) || null;
@@ -220,7 +243,7 @@ export function createCrate({ deck, load, played, autoState, onAuto }) {
   input.type = "search";
   tx(input, "dj.lib.search", "placeholder");
   tx(input, "dj.lib.search", "aria-label");
-  input.addEventListener("input", () => { state.query = input.value; paint(); });
+  input.addEventListener("input", () => { state.query = input.value; askOnline(); paint(); });
   search.append(icon("search", 16, 1.5), input);
   const show = el("div", "dj-seg-group");
   show.setAttribute("role", "group");
@@ -331,15 +354,197 @@ export function createCrate({ deck, load, played, autoState, onAuto }) {
     openMenu(menu, anchor);
   }
 
+  // ── Online search ──
+
+  function clearOnline() {
+    clearTimeout(online.timer);
+    online.timer = 0;
+    online.controller?.abort();
+    online.controller = null;
+    online.items = null;
+    online.status = "";
+    online.query = "";
+    online.rev++;
+  }
+
+  /** Ask online for what the box holds, after a pause or a finished word; off, nothing. */
+  function askOnline(force = false) {
+    const raw = input.value;
+    const q = raw.trim();
+    if (!onlineSourcesOn() || q.length < ONLINE_MIN || looksLikeLink(raw)) {
+      if (online.items || online.status || online.controller || online.timer) { clearOnline(); paint(); }
+      return;
+    }
+    if (!force && q === online.query) return;
+    clearTimeout(online.timer);
+    online.timer = setTimeout(() => runOnline(q), force ? 0 : /\s$/.test(raw) ? ONLINE_WORD_MS : ONLINE_IDLE_MS);
+  }
+
+  async function runOnline(q) {
+    online.timer = 0;
+    online.controller?.abort();
+    const mine = new AbortController();
+    online.controller = mine;
+    online.query = q;
+    online.status = "searching";
+    online.rev++;
+    paint();
+    try {
+      const res = await searchOnline({ query: q, limit: ONLINE_LIMIT, signal: mine.signal });
+      if (mine !== online.controller) return;
+      online.controller = null;
+      if (res.off) { clearOnline(); paint(); return; }
+      online.items = res.items;
+      online.status = "";
+    } catch (err) {
+      if (err?.name === "AbortError" || mine !== online.controller) return;
+      online.controller = null;
+      online.items = null;
+      online.status = "failed";
+      // The same query may be asked again.
+      online.query = "";
+    }
+    online.rev++;
+    paint();
+  }
+
+  // Turned on or off in Settings while DJ Mode is open: off drops the
+  // results at once, on asks for what the box holds.
+  onOnlineSourcesChange((on) => {
+    if (!on) clearOnline();
+    else askOnline(true);
+    paint();
+  });
+
+  // ── Imports ──
+
+  const setImport = (url, patch) => {
+    const imp = imports.get(url);
+    if (!imp) return;
+    Object.assign(imp, patch);
+    online.rev++;
+  };
+
+  async function startImport(item) {
+    if (imports.has(item.url) && imports.get(item.url).phase !== "failed") return;
+    imports.set(item.url, { item, jobId: null, phase: "starting", label: t("queue.starting"), progress: 0 });
+    online.rev++;
+    paint();
+    const res = await queueLinkImport(item.url, { title: item.title });
+    if (res.off) {
+      setImport(item.url, { phase: "failed", label: t("onlineSources.off") });
+      setOnlineSourcesState(false);
+    } else if (res.error !== undefined) {
+      setImport(item.url, { phase: "failed", label: res.error ? t("job.startFailed", { message: res.error }) : t("job.startFailedNoReason") });
+    } else {
+      setImport(item.url, { jobId: res.jobId, phase: "waiting", label: t("queue.starting") });
+      followQueue(getQueueSnapshot());
+    }
+    paint();
+  }
+
+  // Where each import is in the shared queue: its place in line, or its
+  // stage and percentage while it runs.
+  function followQueue(snap) {
+    const states = queueRowStates(snap);
+    let changed = false;
+    for (const imp of imports.values()) {
+      const q = imp.jobId ? states.get(imp.jobId) : null;
+      if (!q) continue;
+      const phase = q.state === "running" ? "running" : "waiting";
+      if (imp.phase !== phase || imp.label !== q.label || imp.progress !== q.progress) {
+        Object.assign(imp, { phase, label: q.label, progress: q.progress });
+        changed = true;
+      }
+    }
+    if (changed) { online.rev++; paint(); }
+  }
+  onQueueChange(followQueue);
+
+  // An import left the queue: done, it joins the library (and leaves this
+  // list); failed, stopped or cancelled, its row says so, in Practice's words.
+  onJobSettled(async (jobId) => {
+    const url = [...imports.entries()].find(([, imp]) => imp.jobId === jobId)?.[0];
+    if (!url) return;
+    let state = null;
+    try {
+      const r = await fetch(`/api/jobs/${encodeURIComponent(jobId)}`, { cache: "no-store" });
+      if (r.ok) state = await r.json();
+    } catch { /* read as cancelled below */ }
+    if (state?.status === "done") {
+      const tr = await loadSong(jobId);
+      if (tr) {
+        addSong(tr);
+        loadPeaks(tr);
+        setImport(url, { phase: "done" });
+      } else setImport(url, { phase: "failed", label: t("dj.lib.importUnreadable") });
+    } else if (state?.status === "error" || stoppedForOnlineSources(state)) {
+      setImport(url, { phase: "failed", label: importFailure(state).message });
+    } else {
+      setImport(url, { phase: "failed", label: t("dj.lib.importCancelled") });
+    }
+    paint();
+  });
+
+  function groupRow(key) {
+    const r = el("tr", "dj-songs-group");
+    const th = el("th", "", t(key));
+    th.colSpan = 7;
+    th.scope = "colgroup";
+    r.append(th);
+    return r;
+  }
+
+  /** An online result's row: what it is, and Import or how far its import is. */
+  function onlineRow({ item, import: imp }) {
+    const r = el("tr", "dj-songs-online");
+    r.dataset.onlineUrl = item.url;
+    const coverCell = el("td", "is-cover");
+    coverCell.append(cover({ thumb: item.thumbnail || null, title: item.title || item.url }, 30));
+    const songCell = el("td", "is-song");
+    songCell.append(el("span", "dj-songs-title", item.title || item.url), el("span", "dj-songs-artist-sub", item.uploader || ""));
+    const how = el("td", "is-goes");
+    const loadCell = el("td", "is-load");
+    if (imp && imp.phase !== "failed") {
+      const prog = el("span", `dj-import is-${imp.phase}`);
+      prog.setAttribute("role", "status");
+      const bar = el("span", "dj-import-bar");
+      bar.style.setProperty("--p", `${Math.round((imp.progress || 0) * 100)}%`);
+      prog.append(el("span", "dj-import-label", imp.label), bar);
+      how.append(prog);
+    } else {
+      if (imp) {
+        const why = el("span", "dj-import is-failed", imp.label);
+        why.setAttribute("role", "status");
+        how.append(why);
+      }
+      const b = button("dj-load-btn dj-import-btn", () => startImport(item));
+      b.append(icon("plus", 13, 1.6), tx(el("span"), "dj.lib.import"));
+      b.setAttribute("aria-label", t("dj.lib.importTitle", { title: item.title || item.url }));
+      b.title = t("dj.lib.importTitle", { title: item.title || item.url });
+      // Over the length limit the server refuses it, as in Practice.
+      if (item.too_long) b.disabled = true;
+      loadCell.append(b);
+    }
+    r.append(coverCell, songCell, el("td", "is-artist", item.uploader || ""), el("td", "is-bpm", "-"), how,
+      el("td", "is-len", Number.isFinite(item.duration) ? fmtClock(item.duration) : ""), loadCell);
+    return r;
+  }
+
   function paintRows() {
     const list = rows();
     const now = decksNow();
     const sig = [state.crate, state.query, state.fits, now.A?.track.id, now.A?.bpm?.toFixed(1), now.B?.track.id, now.B?.bpm?.toFixed(1),
-      JSON.stringify(state.lists.map((l) => [l.id, l.name, l.songs.length])), real().filter((tr) => tr.favorite).length]
+      JSON.stringify(state.lists.map((l) => [l.id, l.name, l.songs.length])), real().filter((tr) => tr.favorite).length, online.rev, onlineSourcesOn()]
       .join("|") + list.map((r) => r.tr.id).join(",");
     if (sig === shownSig) return;
     shownSig = sig;
     tbody.replaceChildren();
+    const librarySources = new Set(real().map((tr) => tr.source).filter(Boolean));
+    const groups = songSearchGroups({ local: list, online: online.items, imports, librarySources });
+    const extra = groups.filter((g) => g.kind !== "local");
+    // The library's songs get a heading only when other groups follow them.
+    if (extra.length && list.length) tbody.append(groupRow("dj.lib.groupLibrary"));
     for (const { tr, goes, on } of list) {
       const r = el("tr");
       r.dataset.id = tr.id;
@@ -379,9 +584,29 @@ export function createCrate({ deck, load, played, autoState, onAuto }) {
       );
       tbody.append(r);
     }
+    for (const g of extra) {
+      tbody.append(groupRow(g.kind === "online" ? "search.tab.ytSongs" : "dj.lib.groupImporting"));
+      for (const row of g.rows) tbody.append(onlineRow(row));
+    }
+    // A search under way, failed or with nothing found says so under its
+    // heading.
+    const note = !onlineSourcesOn() ? ""
+      : online.status === "searching" ? "search.searching"
+      : online.status === "failed" ? "search.failed"
+      : online.items && !online.items.length ? "search.noResults" : "";
+    if (note) {
+      if (!groups.some((g) => g.kind === "online")) tbody.append(groupRow("search.tab.ytSongs"));
+      const r = el("tr", "dj-songs-online-status");
+      const td = el("td", "", t(note));
+      td.colSpan = 7;
+      td.setAttribute("role", "status");
+      r.append(td);
+      tbody.append(r);
+    }
+    const anything = tbody.children.length > 0;
     empty.textContent = t(real().length ? "dj.lib.empty" : "dj.lib.noSongs");
-    empty.hidden = list.length > 0;
-    table.hidden = list.length === 0;
+    empty.hidden = anything;
+    table.hidden = !anything;
     fitsBtn.setAttribute("aria-pressed", String(state.fits));
     allBtn.setAttribute("aria-pressed", String(!state.fits));
   }

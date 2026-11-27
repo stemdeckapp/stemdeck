@@ -11,7 +11,7 @@ import {
   suggestNext, moveItem, barsToSec, layoutSet, envValue, envMove, envAdd, envRemove,
   fmtClock, fmtPct, cueTime, cueSheet, trackList,
   playingBpm, matchPct, beatStatus, goesWith, GOES_RANK, crossfadeGains, eqDb, eqGain,
-  jogSeconds, platterAngle, fadeCountdown, fmtTenths, fmtRecClock, spinStep, SPIN_START_SEC, SPIN_STOP_SEC,
+  jogSeconds, platterAngle, fadeCountdown, fmtTenths, fmtRecClock, spinStep, SPIN_START_SEC, SPIN_STOP_SEC, songSearchGroups,
 } from '../../static/js/dj/djModel.js';
 
 let passed = 0;
@@ -226,6 +226,32 @@ check('fmtRecClock counts minutes and seconds', fmtRecClock(0) === '00:00' && fm
   check('stopped, a drag turns it with the hand', near(((dragged.angle - stopped.s.angle) + 360) % 360, 20, 1e-6));
   check('the angle stays between 0 and 360', [one, fast, stopped].every((x) => x.s.angle >= 0 && x.s.angle < 360));
   check('a long frame (a hidden tab) counts as at most 0.1 s', spinStep(rest, { dt: 30, pos: 0, playing: true, rate: 1 }).ease < 0.5);
+}
+
+// ── The song search: the library first, then online, then other imports ──
+{
+  const local = [{ id: 'a' }, { id: 'b' }];
+  const item = (url, title = url) => ({ url, title });
+  const online = [item('u1'), item('u2'), item('u-lib'), item('u1'), item('u3')];
+  const imports = new Map([
+    ['u2', { phase: 'running', item: item('u2') }],
+    ['u9', { phase: 'waiting', item: item('u9') }],
+    ['u8', { phase: 'done', item: item('u8') }],
+  ]);
+  const librarySources = new Set(['u-lib']);
+  const g = songSearchGroups({ local, online, imports, librarySources });
+  check('the groups come in order: library, online, importing', g.map((x) => x.kind).join() === 'local,online,importing', JSON.stringify(g.map((x) => x.kind)));
+  check('the library songs come first, as they are', g[0].rows === local);
+  check('a result the library has, or one listed twice, is shown once or not at all', g[1].rows.map((r) => r.item.url).join() === 'u1,u2,u3');
+  check('a result being imported carries its import', g[1].rows[1].import?.phase === 'running' && g[1].rows[0].import === null);
+  check('an import no longer among the results keeps a row of its own', g[2].rows.length === 1 && g[2].rows[0].item.url === 'u9');
+  check('a finished import is a library song, not an import', !g.some((x) => x.rows.some((r) => r.item?.url === 'u8')));
+  const off = songSearchGroups({ local, online: null, imports: new Map(), librarySources });
+  check('with online search off there is only the library', off.length === 1 && off[0].kind === 'local');
+  const none = songSearchGroups({ local: [], online: [], imports: new Map(), librarySources });
+  check('empty groups are left out', none.length === 0);
+  const offImporting = songSearchGroups({ local: [], online: null, imports: new Map([['u9', { phase: 'waiting', item: item('u9') }]]), librarySources });
+  check('turned off, an import under way still shows', offImporting.length === 1 && offImporting[0].kind === 'importing');
 }
 
 console.log(`\n${passed}/${passed + failed} checks passed`);

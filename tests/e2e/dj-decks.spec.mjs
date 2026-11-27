@@ -740,9 +740,10 @@ test("every DJ Mode Guide entry points at a control that is there", async ({ pag
     for (const s of sels) if (!seen.has(s)) out.push(s);
     return out;
   });
-  // The fixture songs have no sections, and the saved recording is checked
-  // by the Record mix test; nothing else may be missing.
-  expect(missing.filter((s) => !s.includes("dj-jump-section") && !s.includes("dj-rec-save"))).toEqual([]);
+  // The fixture songs have no sections, the saved recording is checked
+  // by the Record mix test, and Import of an online result by the online
+  // search spec (dj-online-search.spec.mjs); nothing else may be missing.
+  expect(missing.filter((s) => !s.includes("dj-jump-section") && !s.includes("dj-rec-save") && !s.includes("dj-import-btn"))).toEqual([]);
   await request.delete(`/api/dj/crates/${made.id}`);
   await request.put(`/api/dj/cues/${JOB_ID}`, { data: { cues: [] } });
 });

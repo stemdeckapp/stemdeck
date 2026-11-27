@@ -19,13 +19,8 @@
 // backspacing does constantly) mostly does not hit the network at all.
 
 import { t, applyTranslations, onLanguageChange } from "./i18n.js";
-import {
-  LOOKS_LIKE_URL,
-  isOnlineSourcesRefusal,
-  onOnlineSourcesChange,
-  onlineSourcesOn,
-  setOnlineSourcesState,
-} from "./onlineSources.js";
+import { LOOKS_LIKE_URL, onOnlineSourcesChange, onlineSourcesOn } from "./onlineSources.js";
+import { searchOnline } from "./onlineSearch.js";
 
 // A pause long enough to mean "stopped typing".
 const IDLE_MS = 450;
@@ -397,31 +392,15 @@ async function run(query) {
   setStatus(t("search.searching"));
   open();
   try {
-    const r = await fetch("/api/search", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ query, source: tab.source, kind: tab.kind, limit: LIMIT }),
-      signal: mine.signal,
-    });
+    const res = await searchOnline({ query, source: tab.source, kind: tab.kind, limit: LIMIT, signal: mine.signal });
     // A newer search started while this was in flight. Its result is the only
     // one that should reach the DOM.
     if (mine.signal.aborted || mine !== controller) return;
-    if (r.status === 403) {
-      // Turned off since the page read the setting (another tab, a phone):
-      // believe the server.
-      const body = await r.json().catch(() => null);
-      if (mine !== controller) return;
-      if (isOnlineSourcesRefusal(body)) {
-        setOnlineSourcesState(false);
-        showOff();
-        return;
-      }
-    }
-    if (!r.ok) { items = []; setStatus(t("search.failed")); lastQuery = ""; return; }
-    const data = await r.json();
-    if (mine !== controller) return;
-    items = Array.isArray(data.items) ? data.items : [];
-    render(data.max_duration_sec);
+    // Turned off since the page read the setting (another tab, a phone):
+    // searchOnline believed the server and recorded it.
+    if (res.off) { showOff(); return; }
+    items = res.items;
+    render(res.maxDurationSec);
   } catch (e) {
     if (e?.name === "AbortError") return;
     items = [];

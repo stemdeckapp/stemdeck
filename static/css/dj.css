@@ -1158,6 +1158,16 @@
 }
 .dj-load-btn:hover { background: var(--panel-3); }
 .dj-songs-table tbody tr:hover .dj-load-btn { background: var(--panel-3); }
+/* The song search's groups: the library, online results, imports. */
+.dj-songs-table tr.dj-songs-group th { padding: 14px 10px 6px; color: var(--muted); font: 600 11px/1 var(--font-sans); letter-spacing: 0.06em; text-transform: uppercase; }
+.dj-songs-table tr.dj-songs-group:hover th { background: none; }
+.dj-songs-online-status td { color: var(--muted); }
+.dj-import-btn { display: inline-flex; align-items: center; gap: 6px; box-shadow: inset 0 -2px 0 var(--accent); }
+.dj-import-btn:disabled { opacity: 0.4; cursor: default; }
+.dj-import { display: inline-flex; flex-direction: column; gap: 5px; min-width: 0; max-width: 100%; color: var(--muted); font: 500 12px/1.2 var(--font-sans); white-space: normal; }
+.dj-import.is-failed { color: var(--dj-bad); }
+.dj-import-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dj-import-bar { display: block; width: 120px; max-width: 100%; height: 3px; border-radius: 2px; background: linear-gradient(var(--accent), var(--accent)) 0 0 / var(--p, 0%) 100% no-repeat, var(--panel-3); }
 .dj-songs-empty { padding: 18px 10px; color: var(--muted); }
 .dj-songs-empty[hidden] { display: none; }
 

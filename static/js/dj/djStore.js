@@ -77,6 +77,14 @@ export function seed(library) {
   layoutCache = null;
 }
 
+/** A song new to the library (an import finished while DJ Mode was open). */
+export function addSong(tr) {
+  if (!tr || dj.library.some((x) => x.id === tr.id)) return;
+  dj.library.unshift(tr);
+  ensureEnvelopes(tr);
+  change("library");
+}
+
 function ensureEnvelopes(tr) {
   if (!dj.volume.has(tr.id)) dj.volume.set(tr.id, defaultVolume());
   if (!dj.stemEnv.has(tr.id)) dj.stemEnv.set(tr.id, defaultStemEnvelopes());

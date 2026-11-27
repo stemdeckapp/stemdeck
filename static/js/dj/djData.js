@@ -47,6 +47,9 @@ function realTrack(job) {
     files: (job.stems || []).filter((s) => s && typeof s === "object" && s.name && s.url).map((s) => ({ name: s.name, url: s.url })),
     sections: Array.isArray(job.sections) ? job.sections.filter((s) => Number.isFinite(s?.start)) : [],
     thumb: job.thumbnail || null,
+    // The link it was imported from, so an online search result the library
+    // already has is not offered again (djModel.songSearchGroups).
+    source: job.source_url || "",
     favorite: Boolean(job.favorite),
     peaks: null,
   };
@@ -62,6 +65,19 @@ function fakeTrack(song, i) {
     favorite: false,
     peaks: null,
   };
+}
+
+/** One finished song of the library by its job id, or null (not there, not done, or unreadable). */
+export async function loadSong(id) {
+  try {
+    const job = (await fetchJobs()).find((j) => j.job_id === id);
+    if (!job || job.status !== "done" || job.trashed_at) return null;
+    const tr = realTrack(job);
+    return tr.duration > 0 ? tr : null;
+  } catch (err) {
+    console.warn("[dj] reading a song failed:", err);
+    return null;
+  }
 }
 
 /** The library: real songs first, then the invented ones. Never throws. */

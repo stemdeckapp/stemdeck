@@ -69,7 +69,7 @@
     {
       "why": "DJ Mode: the decks, their engine and clock, the mixer, the lists and cue points (app/api/dj.py), its styles and its Guide entries; the WAV reading it shares with the chunked engine",
       "paths": ["static/js/dj/**", "static/css/dj.css", "app/api/dj.py", "static/js/chunkedAudioEngine.js", "static/js/capture/captureDevices.js", "static/js/fx/delayPedal.js", "static/js/fx/reverbPedal.js"],
-      "specs": ["dj-decks", "help-mode", "modes", "playback-memory"]
+      "specs": ["dj-decks", "dj-online-search", "help-mode", "modes", "playback-memory"]
     },
     {
       "why": "REAPER export (#1071): the .rpp the zip endpoint adds (?reaper=1), the two export rows and their desktop-only branch, and the External editors setting",
@@ -126,13 +126,13 @@
     },
     {
       "why": "The import form: URL box, search, file drop, playlist import, and the stem choice submitted with it",
-      "paths": ["static/js/search.js", "static/js/playlist.js", "static/js/stemChoice.js", "app/api/search.py", "app/api/playlist.py", "app/pipeline/search.py", "app/pipeline/preview.py", "app/_vendor/**"],
-      "specs": ["search", "file-drop", "native-file-drop", "error-box-narrow", "import-background", "job-form-submit", "composer-arming", "boot-failure", "work-info", "artist-from-server", "about-reach", "online-sources"]
+      "paths": ["static/js/search.js", "static/js/onlineSearch.js", "static/js/playlist.js", "static/js/stemChoice.js", "app/api/search.py", "app/api/playlist.py", "app/pipeline/search.py", "app/pipeline/preview.py", "app/_vendor/**"],
+      "specs": ["search", "file-drop", "native-file-drop", "error-box-narrow", "import-background", "job-form-submit", "composer-arming", "boot-failure", "work-info", "artist-from-server", "about-reach", "online-sources", "dj-online-search"]
     },
     {
       "why": "Online search and link import are opt-in (#1089): the page's copy of the setting, the search box and composer that follow it, the Experimental settings tab, and the phone page's link field",
       "paths": ["static/js/onlineSources.js", "static/js/catalog.js", "static/js/job.js", "static/js/errorReason.js", "static/js/main.js", "static/js/versions.js", "app/core/online_sources.py", "app/pipeline/download.py", "app/pipeline/errors.py", "app/pipeline/runner.py"],
-      "specs": ["online-sources", "search", "help-mode", "settings-nav", "settings-storage", "submit-error", "composer-arming", "import-failure", "mobile-vocal-mode", "my-models"]
+      "specs": ["online-sources", "search", "help-mode", "settings-nav", "settings-storage", "submit-error", "composer-arming", "import-failure", "mobile-vocal-mode", "my-models", "dj-online-search"]
     },
     {
       "why": "Crash reports are opt-in and desktop only: the page's forwarding guard, and the Privacy settings tab with its switch and Last report view",
