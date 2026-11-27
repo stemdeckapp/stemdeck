@@ -52,6 +52,7 @@ from pydantic import BaseModel, Field, StrictStr, field_validator
 from app.core import config
 from app.core.config import JOB_ID_RE
 from app.core.registry import get as registry_get
+from app.core.settings import quarantine_corrupt
 from app.core.takes import write_json_atomic
 
 logger = logging.getLogger("stemdeck.api")
@@ -93,15 +94,28 @@ def _not_found() -> JSONResponse:
 
 
 def _read(name: str) -> dict[str, Any]:
+    """A file's object, or {} when there is none or it cannot be used.
+
+    One that cannot be used (truncated, not JSON, not an object) is moved
+    aside to <name>.corrupt-<time> first, as settings.json and the registry
+    are: the next write would otherwise put an empty store over the only
+    copy of the person's lists, Queue or cue points."""
     path = _dir() / name
     if not path.is_file():
         return {}
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        logger.warning("dj: could not read %s, starting it empty", name, exc_info=True)
+        data = json.loads(path.read_bytes().decode("utf-8"))
+    except FileNotFoundError:
         return {}
-    return data if isinstance(data, dict) else {}
+    except (OSError, RecursionError, ValueError):
+        logger.warning("dj: could not read %s, starting it empty", name, exc_info=True)
+        quarantine_corrupt(path, f"DJ Mode's {name}")
+        return {}
+    if not isinstance(data, dict):
+        logger.warning("dj: %s is not a JSON object, starting it empty", name)
+        quarantine_corrupt(path, f"DJ Mode's {name}")
+        return {}
+    return data
 
 
 def _write(name: str, data: dict[str, Any]) -> None:

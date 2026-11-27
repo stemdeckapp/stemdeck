@@ -256,6 +256,32 @@ def test_an_unreadable_file_starts_empty(client, songs):
     assert _store("crates.json")["version"] == dj_mod.STORE_VERSION
 
 
+@pytest.mark.parametrize(
+    "name, raw, read",
+    [
+        ("crates.json", b'{"crates": [{"id": "c0123456789ab", "na', "/api/dj/crates"),
+        ("queue.json", b"\xff\xfe not utf-8", "/api/dj/queue"),
+        ("cues.json", b"[1, 2, 3]", f"/api/dj/cues/{JOB}"),
+    ],
+)
+def test_an_unreadable_file_is_kept_aside_not_written_over(client, songs, name, raw, read):
+    """A torn or foreign file was read as empty and the next save wrote an
+    empty store over it: the only copy of the person's lists, Queue or cue
+    points, gone. It is moved aside first, as settings.json and the registry
+    are."""
+    dj_mod._DJ_DIR.mkdir(parents=True, exist_ok=True)
+    (dj_mod._DJ_DIR / name).write_bytes(raw)
+    assert client.get(read).status_code == 200
+    kept = list(dj_mod._DJ_DIR.glob(f"{name}.corrupt-*"))
+    assert len(kept) == 1
+    assert kept[0].read_bytes() == raw
+    # The next save starts a new file beside it.
+    client.put("/api/dj/queue", json={"songs": [JOB]})
+    client.put(f"/api/dj/cues/{JOB}", json={"cues": [1.0]})
+    client.post("/api/dj/crates", json={"name": "New"})
+    assert kept[0].read_bytes() == raw
+
+
 def test_the_store_is_written_under_the_isolated_folder(client, tmp_path):
     client.post("/api/dj/crates", json={"name": "A"})
     assert (tmp_path / "dj-store" / "crates.json").is_file()
