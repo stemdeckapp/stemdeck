@@ -1285,7 +1285,6 @@ export function createDecksView() {
   function paintDeck(d) {
     const u = ui[d.letter];
     const tr = d.track;
-    const o = decks[other(d.letter)];
     const playing = isPlaying(d);
     u.card.classList.toggle("is-loading", d.loading);
     u.title.textContent = tr ? tr.title : t("dj.deck.empty");
@@ -1300,10 +1299,6 @@ export function createDecksView() {
       else u.artImg.removeAttribute("src");
     }
     u.artist.textContent = tr?.artist || "";
-    const lvl = tr && o.track ? harmonicLevel(harmonicMatch(tr.key, o.track.key)) : "unknown";
-    u.fit.hidden = !tr || !o.track;
-    u.fit.className = `dj-fit is-${lvl === "ok" ? "good" : lvl}`;
-    u.fitText.textContent = lvl === "bad" ? t("dj.dk.keyClash", { letter: o.letter }) : lvl === "unknown" ? t("dj.dk.keyUnknown") : t("dj.dk.keyFits", { letter: o.letter });
     let note = d.note;
     if (d.loading) note = t("dj.dk.loadingSong", { title: tr?.title || "" });
     else if (d.error) note = t(d.error);
@@ -1320,7 +1315,6 @@ export function createDecksView() {
     u.play.setAttribute("aria-pressed", String(playing));
     const can = ready(d);
     for (const b of [u.play, u.cue]) b.disabled = !can;
-    u.sync.disabled = !can || !ready(o);
     u.speed.value = String(Math.round(d.pct * 10) / 10);
     fill(u.speed, (d.pct + SPEED_RANGE) / (2 * SPEED_RANGE));
     u.speed.setAttribute("aria-valuetext", t("dj.deck.tempoText", { pct: fmtPct(d.pct), bpm: play ? play.toFixed(1) : "-" }));
@@ -1349,7 +1343,27 @@ export function createDecksView() {
     for (const k of u.knobs) k.paint();
     u.ovStrip.setAttribute("aria-label", tr ? t("dj.dk.overAria", { letter: d.letter, title: tr.title }) : t("dj.deck.empty"));
     paintMotion(d);
+    paintPair();
     paintAligned();
+  }
+
+  // What each deck shows of the other: its key fit tag ("Key fits B") and
+  // whether Match beat can be pressed (both decks ready). Painted for both
+  // decks whenever either is, so a song loaded, failed or taken off one
+  // deck shows on the other at once: it was painted with the deck alone,
+  // and deck A's Match beat stayed disabled after B loaded until A itself
+  // was touched.
+  function paintPair() {
+    for (const d of [decks.A, decks.B]) {
+      const u = ui[d.letter];
+      const o = decks[other(d.letter)];
+      const tr = d.track;
+      const lvl = tr && o.track ? harmonicLevel(harmonicMatch(tr.key, o.track.key)) : "unknown";
+      u.fit.hidden = !tr || !o.track;
+      u.fit.className = `dj-fit is-${lvl === "ok" ? "good" : lvl}`;
+      u.fitText.textContent = lvl === "bad" ? t("dj.dk.keyClash", { letter: o.letter }) : lvl === "unknown" ? t("dj.dk.keyUnknown") : t("dj.dk.keyFits", { letter: o.letter });
+      u.sync.disabled = !ready(d) || !ready(o);
+    }
   }
 
   // The golden ring on both platters, and the bar's "Beats lined up", while

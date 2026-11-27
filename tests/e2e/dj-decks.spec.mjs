@@ -656,6 +656,19 @@ test.describe("DJ Mode decks", () => {
     for (const s of off) expect(Math.abs(s) * 1000).toBeLessThan(5);
   });
 
+  test("a song loaded on one deck shows on the other at once: its Match beat and its key tag", async ({ page }) => {
+    // Each deck was painted alone: after B loaded, A's Match beat stayed
+    // disabled and A had no key tag until A itself was touched.
+    await openDj(page);
+    await load(page, "A", JOB_ID);
+    await expect(dj(page, ".dj-deck.dj-side-a .dj-pad-sync")).toBeDisabled();
+    await expect(dj(page, ".dj-deck.dj-side-a .dj-fit")).toBeHidden();
+    await load(page, "B", SIBLING_JOB_ID);
+    await expect(dj(page, ".dj-deck.dj-side-a .dj-pad-sync")).toBeEnabled();
+    await expect(dj(page, ".dj-deck.dj-side-a .dj-fit")).toBeVisible();
+    await expect(dj(page, ".dj-deck.dj-side-b .dj-pad-sync")).toBeEnabled();
+  });
+
   test("Match beat at half time locks the decks one beat on every other, at 1x", async ({ page }) => {
     // The MP3 song's grid as a 60 BPM song: a beat every second. Matched to
     // the 120 BPM song it plays at 1x, one of its beats on every other one
