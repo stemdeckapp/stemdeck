@@ -1,9 +1,11 @@
-/* DJ Mode (static/js/dj/dj.js): a full-screen workspace
-   right of the sidebar rail, so the rail's Mode button stays reachable.
+/* DJ Mode (static/js/dj/dj.js): a workspace over the studio, under the top
+   bar and right of the library sidebar, which stays usable as DJ Mode's
+   crate. dj.js measures both edges (placeLayer); the values here are only
+   where it starts before the first measure.
    Colours are the app's tokens where it has one (--accent, --fg, --muted,
    the stem colours); the surfaces are Performance Mode's (streamer.css),
-   named once below. The layer's width depends on the rail, not the window,
-   so the narrow layouts are container queries on the layer itself. */
+   named once below. The layer's width depends on the sidebar, not the
+   window, so the narrow layouts are container queries on the layer itself. */
 
 .dj {
   --dj-ws: #0b0f14;
@@ -59,8 +61,8 @@
   --dj-tl-stem-h: 54px;
 
   position: fixed;
-  left: var(--rail-w, 66px);
-  top: 0;
+  left: var(--sidebar-w, 390px);
+  top: 77px;
   right: 0;
   bottom: 0;
   z-index: 26; /* over the studio and its footer, under every menu (70) and dialog */

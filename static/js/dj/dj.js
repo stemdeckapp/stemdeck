@@ -3,14 +3,16 @@
 // already split into stems, so a deck can drop its vocals or its bass.
 //
 // Entered from the Mode menu (modeUi.js), like Karaoke and Performance, and
-// one of them at a time. It covers everything right of the sidebar rail, so
-// the Mode button stays where it is: choosing another mode there closes it,
-// and so does Escape. Opening it pauses the Studio's song; closing it stops
-// the decks.
+// one of them at a time. It covers the studio under the top bar and right of
+// the library sidebar (placeLayer), as Karaoke does: the side library is DJ
+// Mode's crate (djLibrary.js), with its search, folders, favourites and
+// import, and the top bar keeps its link box and online search. Choosing
+// another mode in the Mode menu closes it, and so does Escape. Opening it
+// pauses the Studio's song; closing it stops the decks.
 //
 // The tabs:
 //   Decks       djDecks.js       two decks playing the library's songs, the
-//                                mixer, the library and Auto-mix (djCrate.js)
+//                                mixer and Auto-mix (djAuto.js)
 //   Playlist    djPlaylist.js    PREVIEW: order, BPM, key, Camelot, hints
 //   Timeline    djTimeline.js    PREVIEW: the mix laid out, tempo, envelopes
 // The previews' set, transitions and envelopes are invented (djData.js marks
@@ -24,6 +26,7 @@ import { loadLibrary, loadPeaks } from "./djData.js";
 import { fmtClock, fmtRecClock } from "./djModel.js";
 import { getMixer, mixerIfMade, cueOutputs } from "./djMixer.js";
 import { transport, togglePlayPause } from "../transport.js";
+import { inLibraryList } from "../libraryDeleteKey.js";
 import { createPlaylistView } from "./djPlaylist.js";
 import { createTimelineView } from "./djTimeline.js";
 import { createDecksView } from "./djDecks.js";
@@ -452,23 +455,23 @@ function onRootKey(e) {
   e.stopPropagation();
 }
 
-// Delete and Backspace from anywhere else (the rail, the Mode menu) never
-// reach the studio's "trash the open song" while DJ Mode covers it.
+// Delete and Backspace from anywhere else (the rail, the Mode menu, the page)
+// never reach the studio's "trash the open song" while DJ Mode covers it. On
+// a library row they still move that row's own song to the Trash, as they do
+// in every mode (libraryDeleteKey.js).
 function onWindowKey(e) {
   if (!open || !(e.key === "Delete" || e.key === "Backspace")) return;
-  if (root.contains(e.target) || isTyping(e.target)) return;
+  if (root.contains(e.target) || isTyping(e.target) || inLibraryList(e.target)) return;
   e.preventDefault();
   e.stopPropagation();
 }
 
 // ── Open / close ──
 
+// Only what DJ Mode covers: the studio's column and the master drawer. The
+// library sidebar and the top bar stay usable beside it.
 function setInert() {
-  const targets = [
-    ...document.querySelectorAll(".daw-topbar > :not(.daw-brand)"),
-    ...document.querySelectorAll("#catalogPanel > :not(.sidebar-rail)"),
-    ...document.querySelectorAll(".daw-main-col, #master-drawer"),
-  ];
+  const targets = [...document.querySelectorAll(".daw-main-col, #master-drawer")];
   madeInert = targets.filter((n) => !n.hasAttribute("inert"));
   for (const n of madeInert) n.setAttribute("inert", "");
 }
@@ -476,6 +479,35 @@ function setInert() {
 function clearInert() {
   for (const n of madeInert) n.removeAttribute("inert");
   madeInert = [];
+}
+
+// The layer covers the studio body: from the bottom of the top bar to the
+// bottom of the window, from the library sidebar's right edge to the right
+// of the window. Both edges move (the sidebar folds to its rail, a long
+// translation wraps the top bar), so they are measured, as Karaoke measures
+// its own (karaoke.js placeLayer), and measured again when either resizes.
+const layerObserver = typeof ResizeObserver === "function" ? new ResizeObserver(() => placeLayer()) : null;
+
+function placeLayer() {
+  if (!open || !root) return;
+  const side = document.getElementById("catalogPanel");
+  const body = side?.closest(".daw-body");
+  if (!side || !body) return;
+  root.style.left = `${Math.round(side.getBoundingClientRect().right)}px`;
+  root.style.top = `${Math.round(body.getBoundingClientRect().top)}px`;
+}
+
+function watchLayer(on) {
+  if (on) {
+    window.addEventListener("resize", placeLayer);
+    for (const sel of ["#catalogPanel", ".daw-topbar"]) {
+      const n = document.querySelector(sel);
+      if (n) layerObserver?.observe(n);
+    }
+  } else {
+    window.removeEventListener("resize", placeLayer);
+    layerObserver?.disconnect();
+  }
 }
 
 /** Open DJ Mode. The Mode menu closes Karaoke and Performance first. */
@@ -486,6 +518,8 @@ export function openDj() {
   root.hidden = false;
   document.documentElement.classList.add("dj-open");
   setInert();
+  placeLayer();
+  watchLayer(true);
   window.addEventListener("keydown", onWindowKey, true);
   opener = document.activeElement instanceof HTMLElement && !root.contains(document.activeElement) ? document.activeElement : null;
   root.focus({ preventScroll: true });
@@ -518,6 +552,7 @@ export function closeDj() {
   root.hidden = true;
   document.documentElement.classList.remove("dj-open");
   clearInert();
+  watchLayer(false);
   window.removeEventListener("keydown", onWindowKey, true);
   notify();
   // Back to what opened it, or the Mode button when that was the menu (its

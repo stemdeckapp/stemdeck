@@ -1214,6 +1214,10 @@ function wireAppShellControls() {
 
 document.addEventListener("keydown", (e) => {
   if (!transport()) return;
+  // DJ Mode covers the studio: its keys are DJ Mode's own (dj.js), and a key
+  // pressed on the library or the top bar beside it must not play, seek or
+  // loop the studio's song under it.
+  if (document.documentElement.classList.contains("dj-open")) return;
   // Ctrl, Cmd and Alt chords are the browser's, and a focused field or select
   // keeps its keys: Space there used to play the song instead.
   if (ignoredByShortcuts(e)) return;
