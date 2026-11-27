@@ -25,7 +25,7 @@
 // other) -> the deck's input -> worklet -> `output`.
 
 import { fetchWavHeader, pcmToAudioBuffer, CHUNK_SEC } from "../chunkedAudioEngine.js";
-import { loadStretchWorklet, deckLatencySeconds, disposeStretchNode } from "../tempoStage.js";
+import { loadStretchWorklet, deckLatencySeconds, deckPrefeedFrames, deckWarmFrames, disposeStretchNode } from "../tempoStage.js";
 import { INPUT_COUNT, ZERO_INPUT } from "../pitchBus.js";
 import { createTickLoop } from "../tickLoop.js";
 import { hasCompressedStems } from "../playbackStems.js";
@@ -51,6 +51,11 @@ const FETCH_AHEAD = 12;
 const leadOf = (ctx) => Math.max(2 * 128 / ctx.sampleRate, ctx.baseLatency || 0) + 2 * 128 / ctx.sampleRate;
 // A part switched on or off fades over this time constant, so it does not click.
 const PART_FADE = 0.008;
+// How long a new deck waits for its worklet to settle its tempo stage. The
+// Signalsmith core instantiates in tens of milliseconds; a context that is
+// not running yet renders nothing, so nothing settles, and the deck then
+// starts on what it has.
+const STAGE_WAIT_MS = 2000;
 
 /**
  * Which stems feed each part. "other" is everything the separation made
@@ -102,24 +107,37 @@ export function createDeckEngine(ctx, { output, onEnded } = {}) {
   let latencyFrames = 0;
   let stage = null;
   let destroyed = false;
+  let lateRestarts = 0;
+  // Resolves once the worklet's tempo stage is settled (see prefed): load()
+  // waits for it, so a song never starts on a stage about to change.
   const worklet = (ctx.audioWorklet
-    ? loadStretchWorklet(ctx.audioWorklet).then(() => {
-        if (destroyed) return;
+    ? loadStretchWorklet(ctx.audioWorklet).then(() => new Promise((resolve) => {
+        if (destroyed) { resolve(); return; }
         stNode = new AudioWorkletNode(ctx, "soundtouch-processor", {
           numberOfInputs: INPUT_COUNT,
           numberOfOutputs: 1,
           outputChannelCount: [2],
         });
+        let timer = 0;
+        const settle = () => { clearTimeout(timer); resolve(); };
+        timer = setTimeout(settle, STAGE_WAIT_MS);
         stNode.port.onmessage = (event) => {
           const d = event?.data;
           if (d?.type === "latency") latencyFrames = d.frames || 0;
-          else if (d?.type === "tempoStage") stage = d;
+          else if (d?.type === "tempoStage") {
+            stage = d;
+            if (d.settled) settle();
+          } else if (d?.type === "tempoStageFailed") settle();
+          else if (d?.type === "restartLate") {
+            lateRestarts++;
+            console.warn(`[dj] a deck's restart reached the worklet ${d.frames} frames late`);
+          }
         };
         stNode.port.postMessage({ type: "hold", on: true });
         setRateParams(rate, ctx.currentTime);
         input.connect(stNode, 0, ZERO_INPUT);
         stNode.connect(output);
-      }).catch((err) => {
+      })).catch((err) => {
         console.warn("[dj] the stretch worklet did not load; the deck's key follows its speed:", err);
         input.connect(output);
       })
@@ -188,6 +206,7 @@ export function createDeckEngine(ctx, { output, onEnded } = {}) {
     // what it holds of it, so a song on both decks plays on there.
     releaseAll();
     playing = false;
+    pendingStart = null;
     paused = 0;
     held = null;
     loop = null;
@@ -425,6 +444,124 @@ export function createDeckEngine(ctx, { output, onEnded } = {}) {
   // far enough ahead, else now + LEAD.
   const startAt = (at) => Math.max(ctx.currentTime + LEAD, Number(at) || 0);
 
+  // ── Starting ──
+  //
+  // A deck on the Signalsmith stage starts pre-fed (soundtouch-processor.js
+  // _restartDeck): the song is heard from the first render quantum its
+  // sources start in, not one pipeline later. Its sources' anchor is put
+  // one latency back, as if the deck had been playing all along, so every
+  // sum on the clock (heardAt, a jump, a speed change, the end) is the one
+  // a deck that never stopped uses; the song its sources would have read in
+  // that latency is mixed here and handed over instead.
+  const prefed = () => !!stNode && stage?.stage === "signalsmith";
+  let restartAt = null; // context time of the last pre-fed start
+  let pendingStart = null; // a start waiting for its audio: {from}
+
+  /** Seconds between a play() at `at` and `from` being heard. */
+  const playDelay = () => (prefed() ? 0 : latency());
+
+  // The song the sources would read from context time c0 for `frames`
+  // frames on anchor `a` (carried back before it, as if it had started
+  // earlier), mixed as the parts are heard; {missing: chunk} while a chunk
+  // it needs is not here. Before the song's start it is silence.
+  function renderSources(a, c0, frames) {
+    const sr = ctx.sampleRate;
+    const l = new Float32Array(frames);
+    const r = new Float32Array(frames);
+    let c = c0;
+    let p = a.p + (c0 - a.c) * rate;
+    if (p < 0) { c -= p / rate; p = 0; }
+    else if (c0 >= a.c) p = sourceAt(a, c0);
+    const out = planPieces({
+      c, p, untilC: c0 + frames / sr,
+      rate, loop, chunkSec, duration, has: (k) => !!chunkAt(k),
+    });
+    if (out.waitingFor !== null) return { missing: out.waitingFor };
+    for (const piece of out.pieces) {
+      const buffers = chunkAt(piece.chunk);
+      // Frames of this piece, as the sources would play them: the frame at
+      // context time t reads `rate * (t - when)` song seconds past `offset`,
+      // between the buffer's samples as a buffer source does.
+      const f0 = (piece.when - c0) * sr;
+      const f1 = Math.min(frames, f0 + (piece.dur / rate) * sr);
+      for (const s of stems) {
+        if (!partOn[s.part]) continue;
+        const buf = buffers?.get(s.name);
+        if (!buf) continue;
+        const br = buf.sampleRate;
+        const chL = buf.getChannelData(0);
+        const chR = buf.numberOfChannels > 1 ? buf.getChannelData(1) : chL;
+        const last = buf.length - 1;
+        for (let j = Math.max(0, Math.ceil(f0 - 1e-9)); j < f1; j++) {
+          const x = (piece.offset + ((j - f0) / sr) * rate) * br;
+          const i = Math.floor(x);
+          if (i < 0 || i > last) continue;
+          const f = x - i;
+          const i1 = Math.min(last, i + 1);
+          l[j] += chL[i] + (chL[i1] - chL[i]) * f;
+          r[j] += chR[i] + (chR[i1] - chR[i]) * f;
+        }
+      }
+    }
+    return { l, r };
+  }
+
+  // Heard from song second `from` at context time `at` (or as soon as can
+  // be), the deck playing: Play, and a hand letting go of the disc.
+  function startHeard(from, at) {
+    pendingStart = null;
+    anchors = [];
+    sched = null;
+    endsAt = Infinity;
+    paused = from;
+    const t0 = startAt(at);
+    if (!prefed()) {
+      // WSOLA, or no worklet: heard one latency after the sources start.
+      try { stNode?.port.postMessage({ type: "reset" }); } catch { /* gone */ }
+      setRateParams(rate, t0);
+      anchor(t0, from);
+      plan();
+      return;
+    }
+    const sr = ctx.sampleRate;
+    // The restart lands on a render quantum, the first at or after t0. A
+    // start asked for at a time (in step with the other deck) is heard where
+    // the song is at that time, up to a quantum in; one asked for as soon as
+    // can be starts on the quantum, at `from` itself.
+    const frame = Math.ceil((t0 * sr) / 128 - 1e-6) * 128;
+    const c = frame / sr;
+    const heardFrom = Number.isFinite(Number(at)) && at !== null ? t0 : c;
+    const n = deckPrefeedFrames({ stage, rate });
+    const warm = deckWarmFrames(sr);
+    const L = n / sr;
+    const a = { c: heardFrom - L, p: from, rate, loop };
+    const pre = renderSources(a, c - L - warm / sr, warm + n);
+    if (pre.missing !== undefined) {
+      // Silent until the audio is here, then started from where it was asked.
+      try { stNode.port.postMessage({ type: "reset" }); } catch { /* gone */ }
+      const k = pre.missing;
+      pendingStart = { from };
+      fetchChunk(k).then(() => {
+        if (!playing || held !== null || pendingStart?.from !== from) return;
+        if (chunkAt(k)) startHeard(from);
+        else pendingStart = null;
+      });
+      return;
+    }
+    setRateParams(rate, c);
+    try {
+      stNode.port.postMessage({ type: "restart", frame, warm, l: pre.l, r: pre.r }, [pre.l.buffer, pre.r.buffer]);
+    } catch (err) {
+      console.warn("[dj] the deck's restart could not reach the worklet:", err);
+    }
+    anchors.push(a);
+    sched = { c, p: sourceAt(a, c) };
+    endsAt = Infinity;
+    waiting = null;
+    restartAt = c;
+    plan();
+  }
+
   // Re-anchor at `at` (or now + LEAD) at song second `p` (or where the
   // sources are then).
   function reanchor(p, at) {
@@ -439,8 +576,9 @@ export function createDeckEngine(ctx, { output, onEnded } = {}) {
   // ── Transport ──
 
   /**
-   * Start reading at song second `from` (default: where it stopped) at
-   * context time `at` (default: now). Heard one latency later.
+   * Play from song second `from` (default: where it stopped), heard from
+   * context time `at` (default: as soon as can be) on the Signalsmith
+   * stage, playDelay() later on WSOLA.
    */
   function play({ from, at } = {}) {
     if (playing || destroyed || !duration) return false;
@@ -449,13 +587,7 @@ export function createDeckEngine(ctx, { output, onEnded } = {}) {
     if (Number.isFinite(from)) paused = Math.max(0, Math.min(duration, from));
     if (paused >= duration - 0.05) paused = 0;
     playing = true;
-    // Start clean: nothing of the last stop is still in the worklet.
-    try { stNode?.port.postMessage({ type: "reset" }); } catch { /* gone */ }
-    anchors = [];
-    const c = startAt(at);
-    setRateParams(rate, c);
-    anchor(c, paused);
-    plan();
+    startHeard(paused, at);
     tick.schedule();
     return true;
   }
@@ -478,6 +610,8 @@ export function createDeckEngine(ctx, { output, onEnded } = {}) {
   function seek(sec, { at } = {}) {
     const t = Math.max(0, Math.min(duration || 0, Number(sec) || 0));
     if (!playing) { paused = t; return; }
+    // Still waiting to start: start from here instead.
+    if (pendingStart) { startHeard(t, at); return; }
     if (held !== null) {
       held = t;
       // Ready where the hand lets go.
@@ -509,18 +643,14 @@ export function createDeckEngine(ctx, { output, onEnded } = {}) {
     if (held === null) return;
     const from = held >= duration - 0.05 ? Math.max(0, duration - 0.05) : held;
     held = null;
-    try { stNode?.port.postMessage({ type: "reset" }); } catch { /* gone */ }
-    const c = startAt();
-    setRateParams(rate, c);
-    anchor(c, from);
-    plan();
+    startHeard(from);
   }
 
   /** The deck's speed, as a rate (0.92 to 1.08 on the fader). A glide. */
   function setRate(r) {
     const next = Math.max(0.5, Math.min(1.5, Number(r) || 1));
     if (next === rate) return;
-    if (!playing || held !== null) {
+    if (!playing || held !== null || pendingStart) {
       rate = next;
       setRateParams(rate, ctx.currentTime);
       return;
@@ -538,7 +668,7 @@ export function createDeckEngine(ctx, { output, onEnded } = {}) {
   /** Loop song seconds start to end (null: no loop, carry on from here). */
   function setLoop(next) {
     loop = next && next.end > next.start ? { start: next.start, end: next.end } : null;
-    if (playing && held === null) reanchor();
+    if (playing && held === null && !pendingStart) reanchor();
   }
 
   /** Keep the audio at these song seconds ready for a jump. */
@@ -587,6 +717,8 @@ export function createDeckEngine(ctx, { output, onEnded } = {}) {
     heardAt,
     getLoop: () => loop,
     getLatency: latency,
+    /** Seconds between a play() at `at` and its `from` being heard (0 pre-fed). */
+    playDelay,
     /** The earliest context time a play, seek or speed change can start at. */
     earliest: () => ctx.currentTime + LEAD,
     getLoadError: () => loadError,
@@ -604,6 +736,9 @@ export function createDeckEngine(ctx, { output, onEnded } = {}) {
     /** What both decks keep decoded together (djAudioShare.js): {entries, decoded, bytes}. */
     sharedAudio: () => deckAudio.stats(),
     /** For measurement: the anchors and the sources queued. */
-    debug: () => ({ anchors: anchors.map((a) => ({ ...a })), queued: nodes.size, latency: latency(), stage: stage?.stage || null }),
+    debug: () => ({
+      anchors: anchors.map((a) => ({ ...a })), queued: nodes.size, latency: latency(), stage: stage?.stage || null,
+      prefed: prefed(), restartAt, lateRestarts, pending: !!pendingStart,
+    }),
   };
 }

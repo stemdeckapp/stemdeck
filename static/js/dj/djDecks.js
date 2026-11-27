@@ -925,7 +925,8 @@ export function createDecksView() {
 
   function startInStep(d, o) {
     const at = d.engine.earliest() + 0.02;
-    const T = at + d.engine.getLatency();
+    // A Play is heard from `at` itself on the Signalsmith stage (pre-fed).
+    const T = at + d.engine.playDelay();
     const target = stepTarget(d, o, T, posOf(d));
     d.engine.play(target !== null ? { from: target, at } : {});
     if (target !== null) lockTo(d, o, T, target);
@@ -1095,7 +1096,7 @@ export function createDecksView() {
     const from = firstDownbeat(into);
     const inStep = a.inReach && out.grid && into.grid;
     if (inStep) {
-      const T0 = at + engine.getLatency();
+      const T0 = at + engine.playDelay();
       const hA = out.engine.heardAt(T0);
       let i = Math.max(0, beatIndexAt(out.grid.beats, hA));
       let guard = 0;
@@ -1104,14 +1105,14 @@ export function createDecksView() {
       at += wait;
     }
     engine.play({ from, at });
-    if (inStep) lockTo(into, out, at + engine.getLatency(), from);
+    if (inStep) lockTo(into, out, at + engine.playDelay(), from);
     into.played = true;
     // Its blend has started: it leaves the Queue, and the next one is up.
     queue.take(into.track.id);
     notePlayed(into.track.id).then((ok) => { if (ok) link.refreshLists(); });
     mix.auto = {
       phase: "blend", from: out.letter, into: into.letter, track: into.track,
-      startC: at + engine.getLatency(), fadeSec, x0: mix.x, x1: into.letter === "A" ? -1 : 1,
+      startC: at + engine.playDelay(), fadeSec, x0: mix.x, x1: into.letter === "A" ? -1 : 1,
     };
     paintDeck(into);
     paintShared();

@@ -1,28 +1,65 @@
-// A DJ deck answers at once: Play acts on the press, its sources start one
-// render callback later, and the first sound reaches the master after the
-// deck's own pipeline only (static/js/dj/djUi.js pressButton,
-// djDeckEngine.js leadOf, soundtouch-processor.js _primeFrames).
+// A DJ deck answers at once: Play acts on the press, the deck starts on the
+// render quantum one callback later, and that quantum is already the song at
+// the play position: nothing waits for the stretch core (static/js/dj/djUi.js
+// pressButton, djDeckEngine.js leadOf and startHeard, soundtouch-processor.js
+// _restartDeck).
 //
-// Measured in Chromium on the e2e fixture, an 80 ms press (headless, 44.1 kHz,
-// baseLatency 10 ms):
+// Measured in Chromium on the e2e fixture, an 80 ms press (headless,
+// 44.1 kHz, baseLatency 10 ms), each a median of WAV and MP3, first Play, a
+// fresh deck and a paused deck:
 //
-//                          before    after
-//   press to handler        ~95 ms    ~2 ms   (it waited for the release)
-//   handler to clock         30 ms    15.8 ms (baseLatency + 2 quanta)
-//   clock to the master     197 ms    51.6 ms (the deck's pipeline)
+//                          first     then    now
+//   press to handler        ~95 ms    ~2 ms   ~2 ms   (it waited for the release)
+//   handler to the start     30 ms    15.8    17.4 ms (baseLatency + 2 quanta,
+//                                                      then the next quantum)
+//   start to the master     197 ms    42.9    0.1 to 0.3 ms
 //
-// The bounds below are the measured values plus 10 ms, a ScriptProcessor
-// block (5.8 ms) and a quantum of slack for a loaded CI machine, and they
-// are read from the context itself (its baseLatency) and the deck's own
-// latency, so a device with a longer callback is judged against itself. The
-// device's output latency (74 to 82 ms here) is after the master and not
-// the code's: it is not part of these bounds.
+// The middle column's 42.9 ms was the stretch core filling up: about 20 ms
+// of input before its first output and 20 ms more inside it. A deck now
+// starts its sources that far into the song and hands the worklet what they
+// would have read before (the restart), so the core is already full.
+//
+// The bounds, read from the context itself so a device with a longer
+// callback is judged against itself:
+//   - press to handler: 20 ms, a frame at 60 Hz and slack.
+//   - press to the start: the lead (one callback and two quanta), the one
+//     quantum the start is rounded up to, and 10 ms of slack for a loaded
+//     CI machine.
+//   - the start to the first sound at the master: one render quantum (2.9 ms
+//     at 44.1 kHz) and 1 ms. The first quantum fades in over 2 ms, so its
+//     first samples are quiet but not silent; the 40 ms of the old start
+//     would fail this by 37 ms.
+// The device's output latency (58 to 82 ms here) comes after the master and
+// is not the code's: it is not part of these bounds.
+//
+// The probe is an AudioWorklet that stamps every sample with the context
+// frame. A ScriptProcessor, used before, reads a block late (5.8 ms at 256
+// frames) and moves by a quantum from one run to the next. The app's content
+// policy refuses a module from a blob, so this spec turns the policy off for
+// its own page (bypassCSP): it measures the audio, not the policy.
 
 import { test, expect } from "@playwright/test";
 import { JOB_ID, seedLibrary, stubUpdateCheck, chooseMode } from "./helpers.mjs";
 
+test.use({ bypassCSP: true });
+
 const MP3_JOB_ID = "e2e0f00dface";
 const row = (page, id) => page.locator(`#catalogList .cat-item.deck-row[data-id="${id}"] >> visible=true`).first();
+
+const PROBE = `
+class FirstSound extends AudioWorkletProcessor {
+  constructor() { super(); this.armed = false; this.port.onmessage = (e) => { this.armed = e.data === "arm"; }; }
+  process(inputs) {
+    const ch = inputs[0] && inputs[0][0];
+    if (this.armed && ch) {
+      for (let i = 0; i < ch.length; i++) {
+        if (Math.abs(ch[i]) > 1e-4) { this.armed = false; this.port.postMessage((currentFrame + i) / sampleRate); break; }
+      }
+    }
+    return true;
+  }
+}
+registerProcessor("dj-first-sound", FirstSound);`;
 
 async function openAndLoad(page, id) {
   await seedLibrary(page);
@@ -41,67 +78,120 @@ async function openAndLoad(page, id) {
     const d = window.__dj.decksDebug()?.decks.A;
     return !!d && d.track?.id === job && !d.loading && !d.error && d.engine.getDuration() > 0;
   }, id, { timeout: 20000 });
-  // The first non-silent sample on the master, to a ScriptProcessor block.
-  await page.evaluate(() => {
-    const { mixer, decks } = window.__dj.decksDebug();
+  // The first non-silent sample on the master, to the frame.
+  await page.evaluate(async (src) => {
+    const { mixer } = window.__dj.decksDebug();
     const c = mixer.ctx;
-    const sp = c.createScriptProcessor(256, 2, 1);
-    const out = {};
-    window.__lat = out;
-    let armed = true;
-    sp.onaudioprocess = (e) => {
-      if (!armed) return;
-      const ch = e.inputBuffer.getChannelData(0);
-      for (let i = 0; i < ch.length; i++) {
-        if (Math.abs(ch[i]) > 1e-4) { armed = false; out.master = e.playbackTime - (ch.length - i) / c.sampleRate; break; }
-      }
-    };
-    mixer.masterNode().connect(sp);
+    await c.audioWorklet.addModule(URL.createObjectURL(new Blob([src], { type: "text/javascript" })));
+    const probe = new AudioWorkletNode(c, "dj-first-sound", { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1] });
+    mixer.masterNode().connect(probe);
     const sink = c.createGain();
     sink.gain.value = 0;
-    sp.connect(sink).connect(c.destination);
-    const btn = document.querySelector("#djMode .dj-deck.dj-side-a .dj-pad-play");
+    probe.connect(sink).connect(c.destination);
+    window.__probe = probe;
+  }, PROBE);
+}
+
+// Arm the probe and note the press, then press `sel` for 80 ms.
+async function press(page, sel, { arm = true } = {}) {
+  await page.evaluate(([s, armed]) => {
+    const { decks, mixer } = window.__dj.decksDebug();
+    const c = mixer.ctx;
+    const out = {};
+    window.__lat = out;
+    window.__probe.port.onmessage = (e) => { out.master = e.data; };
+    if (armed) window.__probe.port.postMessage("arm");
+    const btn = document.querySelector(s);
     btn.addEventListener("pointerdown", (e) => { out.press = e.timeStamp; out.ctxAtPress = c.currentTime; }, { capture: true, once: true });
     const eng = decks.A.engine;
     const play = eng.play;
     eng.play = function (...args) { out.handler = performance.now(); eng.play = play; return play.apply(this, args); };
     out.lead = Math.max(2 * 128 / c.sampleRate, c.baseLatency || 0) + 2 * 128 / c.sampleRate;
-  });
-}
-
-async function pressPlay(page) {
-  const box = await page.locator("#djMode .dj-deck.dj-side-a .dj-pad-play").boundingBox();
+    out.quantum = 128 / c.sampleRate;
+  }, [sel, arm]);
+  const box = await page.locator(sel).boundingBox();
   await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
   await page.mouse.down();
   // The button says Pause while the pointer is still down: same press.
-  await expect(page.locator("#djMode .dj-deck.dj-side-a .dj-pad-play")).toHaveAttribute("aria-pressed", "true");
+  if (sel.endsWith(".dj-pad-play")) await expect(page.locator(sel)).toHaveAttribute("aria-pressed", "true");
   await page.waitForTimeout(80);
   await page.mouse.up();
+}
+
+async function result(page) {
   await page.waitForFunction(() => window.__lat.master !== undefined, null, { timeout: 5000 });
   return page.evaluate(() => {
     const o = window.__lat;
     const e = window.__dj.decksDebug().decks.A.engine;
-    const a = e.debug().anchors[0];
-    return { handler: o.handler - o.press, clock: (a.c - o.ctxAtPress) * 1000, pipe: (o.master - a.c) * 1000, lead: o.lead * 1000, deck: e.getLatency() * 1000, playing: e.isPlaying() };
+    const d = e.debug();
+    return {
+      handler: o.handler - o.press,
+      start: (d.restartAt - o.ctxAtPress) * 1000,
+      pipe: (o.master - d.restartAt) * 1000,
+      lead: o.lead * 1000,
+      quantum: o.quantum * 1000,
+      deck: e.getLatency() * 1000,
+      prefed: d.prefed,
+      late: d.lateRestarts,
+      playing: e.isPlaying(),
+    };
   });
 }
 
 for (const [fmt, id] of [["WAV", JOB_ID], ["MP3", MP3_JOB_ID]]) {
-  test(`Play on a ${fmt} song: on the press, the clock one callback later, sound after the deck's pipeline only`, async ({ page }) => {
+  test(`Play on a ${fmt} song: on the press, the start one callback later, and the song is heard on that quantum`, async ({ page }) => {
     await openAndLoad(page, id);
-    const r = await pressPlay(page);
-    expect(r.playing).toBe(true);
-    // Acted on the press, not the release 80 ms later.
-    expect(r.handler).toBeLessThan(20);
-    // The deck's clock starts within its lead (one render callback and two quanta), plus slack.
-    expect(r.clock).toBeLessThan(r.lead + 10);
-    // The first sound reaches the master after the deck's pipeline, plus slack.
-    expect(r.pipe).toBeLessThan(r.deck + 10);
-    // The pipeline is the stretch core's 40 ms and two quanta: never the 134 ms
-    // of silence it was primed with before.
-    expect(r.deck).toBeLessThan(60);
+    const sel = "#djMode .dj-deck.dj-side-a .dj-pad-play";
+    for (const when of ["first Play", "paused mid-song"]) {
+      if (when === "paused mid-song") {
+        await page.waitForTimeout(600);
+        await page.locator(sel).click();
+        await page.waitForTimeout(200);
+      }
+      await press(page, sel);
+      const r = await result(page);
+      expect(r.playing, when).toBe(true);
+      expect(r.prefed, when).toBe(true);
+      expect(r.late, when).toBe(0);
+      // Acted on the press, not the release 80 ms later.
+      expect(r.handler, when).toBeLessThan(20);
+      // The deck starts within its lead and the quantum it rounds up to, plus slack.
+      expect(r.start, when).toBeLessThan(r.lead + r.quantum + 10);
+      // And it is heard on that quantum: nothing waits for the stretch core.
+      expect(r.pipe, when).toBeGreaterThanOrEqual(0);
+      expect(r.pipe, when).toBeLessThan(r.quantum + 1);
+    }
+    // What the pipeline holds while it plays (a jump is heard this much
+    // later): the stretch core's 40 ms and a cushion of 16 frames.
+    expect((await result(page)).deck).toBeLessThan(45);
   });
 }
+
+test("A hand letting go of the disc is heard on the quantum it lets go on", async ({ page }) => {
+  await openAndLoad(page, JOB_ID);
+  await page.evaluate(() => window.__dj.decksDebug().decks.A.engine.play());
+  await page.waitForTimeout(500);
+  await page.evaluate(() => {
+    const e = window.__dj.decksDebug().decks.A.engine;
+    e.hold(true);
+    e.seek(2);
+  });
+  await page.waitForTimeout(300);
+  const r = await page.evaluate(async () => {
+    const e = window.__dj.decksDebug().decks.A.engine;
+    const c = window.__dj.decksDebug().mixer.ctx;
+    const master = new Promise((res) => { window.__probe.port.onmessage = (ev) => res(ev.data); });
+    window.__probe.port.postMessage("arm");
+    const asked = c.currentTime;
+    e.hold(false);
+    const start = e.debug().restartAt;
+    return { start: (start - asked) * 1000, pipe: ((await master) - start) * 1000, quantum: 128000 / c.sampleRate, position: e.heardAt(start) };
+  });
+  expect(r.pipe).toBeGreaterThanOrEqual(0);
+  expect(r.pipe).toBeLessThan(r.quantum + 1);
+  // Heard from where the hand left it, to the millisecond.
+  expect(Math.abs(r.position - 2)).toBeLessThan(0.001);
+});
 
 test("Cue, Match beat, a loop and a jump act on the press too", async ({ page }) => {
   await openAndLoad(page, JOB_ID);
