@@ -27,7 +27,8 @@ import {
   beatPhase, lockRate, phaseOffset, smoothPhase, phaseState,
 } from "./djDeckClock.js";
 import { createDeckEngine, PARTS } from "./djDeckEngine.js";
-import { getMixer, mixerIfMade, EQ_BANDS, EFFECTS } from "./djMixer.js";
+import { getMixer, mixerIfMade, EQ_BANDS } from "./djMixer.js";
+import { FX_EFFECTS, FX_BEATS, FX_PARTS, FX_DEFAULTS, beatLabel, filterSetting, onAfterRelease } from "./djFx.js";
 import { fetchBeats, fetchCues, saveCues, notePlayed } from "./djApi.js";
 import { createQueue } from "./djQueue.js";
 import { createLibraryLink } from "./djLibrary.js";
@@ -66,7 +67,7 @@ const AUTO_LOAD_AHEAD_SEC = 20;
 // Where a deck's controls start, and where a double-click or Home puts them
 // back (controlReset.js): the speed fader at 0% (1x), the volume fader, an
 // EQ knob flat. The crossfader starts, and resets, in the centre.
-const DECK_DEFAULTS = Object.freeze({ pct: 0, vol: 0.8, eq: 0 });
+const DECK_DEFAULTS = Object.freeze({ pct: 0, vol: 0.8, eq: 0, filter: 0, amount: FX_DEFAULTS.amount });
 const MIX_DEFAULT_X = 0;
 
 function newDeck(letter) {
@@ -82,6 +83,10 @@ function newDeck(letter) {
     parts: Object.fromEntries(PARTS.map((p) => [p, true])),
     eq: Object.fromEntries(EQ_BANDS.map((b) => [b, DECK_DEFAULTS.eq])),
     vol: DECK_DEFAULTS.vol,
+    // The filter knob, -1 to 1, and the effect strip (djFx.js).
+    filter: DECK_DEFAULTS.filter,
+    fx: { effect: FX_DEFAULTS.effect, amount: FX_DEFAULTS.amount, beats: FX_DEFAULTS.beats, on: false, parts: Object.fromEntries(FX_PARTS.map((p) => [p, true])) },
+    fxBpm: 0,
     phones: false,
     level: 0,
     loading: false,
@@ -432,30 +437,74 @@ export function createDecksView() {
       partBtns[p] = b;
     }
     parts.append(partBox);
+    // The effect strip: which effect, how much, its timing in beats, On (a
+    // press) or held (a hold), and which parts it is on (djFx.js).
     const fx = el("div", "dj-deck-group dj-deck-fx dj-pro-only");
-    fx.append(tx(el("span", "dj-cap"), "dj.dk.effects"));
-    const fxBox = el("div", "dj-chips");
-    const fxBtns = {};
-    for (const f of EFFECTS) {
-      const b = button("dj-chip");
+    fx.append(tx(el("span", "dj-cap"), "dj.dk.effect"));
+    const fxRow = el("div", "dj-fx-row");
+    const pickBox = el("div", "dj-chips dj-fx-picks");
+    tx(pickBox, "dj.dk.fxPickAria", "aria-label", { letter: L });
+    pickBox.setAttribute("role", "group");
+    const fxPicks = {};
+    for (const f of FX_EFFECTS) {
+      const b = button("dj-chip dj-fx-pick", () => { d.fx.effect = f; applyFx(d); });
       b.dataset.fx = f;
       tx(b, `dj.dk.fx.${f}`);
-      tx(b, "dj.dk.fxTitle", "title");
-      b.setAttribute("aria-pressed", "false");
-      bindHold(b, (on) => {
-        b.setAttribute("aria-pressed", String(on));
-        mixerIfMade()?.hold(L, f, on, playingBpm(songBpm(d), d.pct));
-      });
-      fxBox.append(b);
-      fxBtns[f] = b;
+      pickBox.append(b);
+      fxPicks[f] = b;
     }
-    fx.append(fxBox);
-    foot.append(parts, fx);
+    const beatBox = el("div", "dj-chips dj-fx-beats");
+    tx(beatBox, "dj.dk.fxBeatsAria", "aria-label", { letter: L });
+    beatBox.setAttribute("role", "group");
+    const fxBeats = new Map();
+    for (const n of FX_BEATS) {
+      const b = button("dj-chip dj-fx-beat", () => { d.fx.beats = n; applyFx(d); });
+      b.dataset.fxBeats = String(n);
+      b.textContent = beatLabel(n);
+      tx(b, "dj.dk.fxBeatAria", "aria-label", { n: beatLabel(n) });
+      beatBox.append(b);
+      fxBeats.set(n, b);
+    }
+    const amount = makeKnob({
+      labelKey: "dj.dk.fxAmount",
+      cls: "dj-fx-amount",
+      data: { fxAmount: "" },
+      aria: () => t("dj.dk.fxAmountAria", { letter: L }),
+      get: () => d.fx.amount,
+      set: (v) => { d.fx.amount = v; applyFx(d); },
+      min: 0,
+      def: DECK_DEFAULTS.amount,
+      valueText: (v) => `${Math.round(v * 100)}%`,
+    });
+    const fxOn = button("dj-chip dj-fx-on");
+    tx(fxOn, "dj.dk.fxOn");
+    tx(fxOn, "dj.dk.fxOnTitle", "title");
+    bindPressOrHold(fxOn, () => d.fx.on, (on) => { d.fx.on = on; applyFx(d); });
+    const partPick = el("div", "dj-chips dj-fx-parts");
+    tx(partPick, "dj.dk.fxPartsAria", "aria-label", { letter: L });
+    partPick.setAttribute("role", "group");
+    partPick.append(tx(el("span", "dj-fx-cap"), "dj.dk.fxPartsCap"));
+    const fxParts = {};
+    for (const p of FX_PARTS) {
+      const b = button("dj-chip dj-part dj-fx-part", () => {
+        d.fx.parts[p] = !d.fx.parts[p];
+        d.engine?.setFxParts(d.fx.parts);
+        paintDeck(d);
+      });
+      b.dataset.fxPart = p;
+      b.append(el("span", "dj-part-mark"), tx(el("span"), `stem.${p}`));
+      tx(b, "dj.dk.fxPartAria", "aria-label", () => ({ part: t(`stem.${p}`), letter: L }));
+      partPick.append(b);
+      fxParts[p] = b;
+    }
+    fxRow.append(pickBox, amount.wrap, beatBox, fxOn, partPick);
+    fx.append(fxRow);
+    foot.append(parts);
 
-    card.append(head, stage, foot);
+    card.append(head, stage, foot, fx);
     Object.assign(u, {
       card, title, artist, fit, fitText, note, bpm, bpmSub, platter, disc, art, artImg, jumpDots, remMain, remTenth, pitchBpm, pitchPct,
-      play, playIcon, playText, cue, sync, speed, loopBtns, jumpBox, addBtn, partBtns, fxBtns,
+      play, playIcon, playText, cue, sync, speed, loopBtns, jumpBox, addBtn, partBtns, fxPicks, fxBeats, fxOn, fxParts, fxAmount: amount,
     });
     return card;
   }
@@ -554,22 +603,59 @@ export function createDecksView() {
     });
   }
 
-  // A button that is on only while held: pointer, Space or Enter.
-  function bindHold(b, set) {
-    let on = false;
-    const put = (v) => { if (v !== on) { on = v; set(v); } };
+  // The effect's On: a press switches it on, or off, and leaves it so; a
+  // press held past djFx.HOLD_MS is a hold, on until it is let go
+  // (djFx.onAfterRelease). Pointer, Space or Enter.
+  function bindPressOrHold(b, get, set) {
+    let down = null; // {wasOn, at}
+    const press = () => {
+      if (down) return;
+      down = { wasOn: get(), at: performance.now() };
+      set(!down.wasOn);
+    };
+    const release = () => {
+      if (!down) return;
+      const next = onAfterRelease(down.wasOn, performance.now() - down.at);
+      down = null;
+      if (next !== get()) set(next);
+    };
     b.addEventListener("pointerdown", (e) => {
       if (e.button !== 0) return;
       b.setPointerCapture(e.pointerId);
-      put(true);
+      press();
     });
-    b.addEventListener("pointerup", () => put(false));
-    b.addEventListener("pointercancel", () => put(false));
+    b.addEventListener("pointerup", release);
+    b.addEventListener("pointercancel", release);
     b.addEventListener("keydown", (e) => {
-      if ((e.key === " " || e.key === "Enter") && !e.repeat) { e.preventDefault(); put(true); }
+      if ((e.key === " " || e.key === "Enter") && !e.repeat) { e.preventDefault(); press(); }
     });
-    b.addEventListener("keyup", (e) => { if (e.key === " " || e.key === "Enter") put(false); });
-    b.addEventListener("blur", () => put(false));
+    b.addEventListener("keyup", (e) => { if (e.key === " " || e.key === "Enter") release(); });
+    b.addEventListener("blur", release);
+  }
+
+  // The strip's settings to the mixer, with the deck's playing tempo.
+  function applyFx(d) {
+    const mixer = mixerIfMade();
+    if (mixer) {
+      d.fxBpm = playingBpm(songBpm(d), d.pct) || 120;
+      mixer.setFx(d.letter, { effect: d.fx.effect, amount: d.fx.amount, beats: d.fx.beats, on: d.fx.on, bpm: d.fxBpm });
+    }
+    paintDeck(d);
+  }
+
+  // The echo follows the deck's playing tempo as it moves (the speed fader,
+  // Match beat, the lock, Auto-mix): every tick, a change of more than a
+  // hundredth of a BPM goes to the mixer.
+  function fxTempoTick() {
+    const mixer = mixerIfMade();
+    if (!mixer) return;
+    for (const d of [decks.A, decks.B]) {
+      if (!d.engine) continue;
+      const bpm = playingBpm(songBpm(d), d.pct) || 120;
+      if (Math.abs(bpm - d.fxBpm) < 0.01) continue;
+      d.fxBpm = bpm;
+      mixer.setFx(d.letter, { bpm });
+    }
   }
 
   // ── Mixer ──
@@ -640,14 +726,39 @@ export function createDecksView() {
     u.knobs = EQ_BANDS.map((band) => {
       const k = makeKnob({
         labelKey: `dj.dk.eq.${band}`,
-        band,
+        data: { band },
         aria: () => t("dj.dk.eqAria", { band: t(`dj.dk.eq.${band}`), letter: L }),
         get: () => d.eq[band],
         set: (v) => { d.eq[band] = v; mixerIfMade()?.setEq(L, band, v); },
+        def: DECK_DEFAULTS.eq,
+        valueText: (v) => {
+          const db = eqDb(v);
+          return db === -Infinity ? t("dj.dk.eqKill") : t("dj.ex.db", { db: `${db > 0 ? "+" : db < 0 ? "\u2212" : ""}${Math.abs(db).toFixed(1)}` });
+        },
       });
       knobs.append(k.wrap);
       return k;
     });
+    // The filter: the whole deck, a low-pass to the left, a high-pass to the
+    // right, off in the middle (djFx.filterSetting).
+    const filter = makeKnob({
+      labelKey: "dj.dk.filter",
+      cls: "dj-filter",
+      data: { filter: "" },
+      aria: () => t("dj.dk.filterAria", { letter: L }),
+      get: () => d.filter,
+      set: (v) => { d.filter = v; mixerIfMade()?.setFilter(L, v); },
+      def: DECK_DEFAULTS.filter,
+      centred: true,
+      valueText: (v) => {
+        const f = filterSetting(v);
+        if (f.type === "off") return t("dj.dk.filterOff");
+        const hz = f.hz >= 1000 ? `${(f.hz / 1000).toFixed(1)} kHz` : `${Math.round(f.hz)} Hz`;
+        return t(f.type === "lowpass" ? "dj.dk.filterLow" : "dj.dk.filterHigh", { hz });
+      },
+    });
+    knobs.append(filter.wrap);
+    u.knobs.push(filter);
 
     const phones = button("dj-phones", () => {
       if (!dj.cue.ok || !dj.cue.device) return;
@@ -684,15 +795,18 @@ export function createDecksView() {
     return col;
   }
 
-  // A rotary knob: drag up or down, arrows step it (all the way down kills
-  // the band), End is full boost, double-click, Home or 0 sets it flat.
-  function makeKnob({ labelKey, band, aria, get, set }) {
-    const wrap = el("div", "dj-eq");
+  // A rotary knob: drag up or down, arrows step it, End is its maximum,
+  // double-click, Home or 0 puts it at its default (controlReset.js).
+  // `min` to 1 over 270 degrees; its arc is drawn from the bottom of the
+  // travel, or from the top (`centred`) for a knob whose middle is off.
+  // `valueText(v)` says the value to a screen reader.
+  function makeKnob({ labelKey, cls = "", data = {}, aria, get, set, min = -1, def = 0, centred = false, valueText }) {
+    const wrap = el("div", `dj-eq ${cls}`.trim());
     const k = el("div", "dj-eq-ctl");
     k.tabIndex = 0;
-    k.dataset.band = band;
+    for (const [key, v] of Object.entries(data)) k.dataset[key] = v;
     k.setAttribute("role", "slider");
-    k.setAttribute("aria-valuemin", "-1");
+    k.setAttribute("aria-valuemin", String(min));
     k.setAttribute("aria-valuemax", "1");
     const s = svg("svg", { viewBox: "0 0 40 40", "aria-hidden": "true" });
     const trackArc = svg("path", { class: "dj-eq-track", d: arc(-135, 135) });
@@ -702,19 +816,22 @@ export function createDecksView() {
     s.append(trackArc, valArc, cap, ptr);
     k.append(s);
     wrap.append(k, tx(el("span", "dj-eq-name"), labelKey));
-    const clampV = (v) => Math.max(-1, Math.min(1, Math.round(v * 100) / 100));
+    const span = 1 - min;
+    const clampV = (v) => Math.max(min, Math.min(1, Math.round(v * 100) / 100));
     const paint = () => {
       const v = get();
-      const a = v * 135;
-      valArc.setAttribute("d", arc(-135, a));
+      const a = ((v - min) / span) * 270 - 135;
+      valArc.setAttribute("d", centred ? arc(Math.min(0, a), Math.max(0, a)) : arc(-135, a));
       const rad = (a * Math.PI) / 180;
       ptr.setAttribute("d", `M20 20L${(20 + 10 * Math.sin(rad)).toFixed(2)} ${(20 - 10 * Math.cos(rad)).toFixed(2)}`);
       k.setAttribute("aria-valuenow", String(v));
-      const db = eqDb(v);
-      k.setAttribute("aria-valuetext", db === -Infinity ? t("dj.dk.eqKill") : t("dj.ex.db", { db: `${db > 0 ? "+" : db < 0 ? "−" : ""}${Math.abs(db).toFixed(1)}` }));
+      k.setAttribute("aria-valuetext", valueText(v));
       k.setAttribute("aria-label", aria());
     };
     const put = (v) => { set(clampV(v)); paint(); };
+    // A full drag of 110 px moves an EQ knob from the middle to an end: the
+    // same feel on every knob, whatever its range.
+    const perPx = span / 220;
     k.addEventListener("pointerdown", (e) => {
       if (e.button !== 0) return;
       e.preventDefault();
@@ -722,7 +839,7 @@ export function createDecksView() {
       k.setPointerCapture(e.pointerId);
       const y0 = e.clientY;
       const v0 = get();
-      const move = (ev) => put(v0 + (y0 - ev.clientY) / 110);
+      const move = (ev) => put(v0 + (y0 - ev.clientY) * perPx);
       const up = () => {
         k.removeEventListener("pointermove", move);
         k.removeEventListener("pointerup", up);
@@ -732,21 +849,21 @@ export function createDecksView() {
       k.addEventListener("pointerup", up);
       k.addEventListener("pointercancel", up);
     });
-    bindReset(k, () => put(DECK_DEFAULTS.eq));
+    bindReset(k, () => put(def));
     k.addEventListener("keydown", (e) => {
       const v = get();
-      const step = e.shiftKey ? 0.2 : 0.05;
+      const step = (e.shiftKey ? 0.1 : 0.025) * span;
       if (e.key === "ArrowUp" || e.key === "ArrowRight") put(v + step);
       else if (e.key === "ArrowDown" || e.key === "ArrowLeft") put(v - step);
-      else if (e.key === "PageUp") put(v + 0.2);
-      else if (e.key === "PageDown") put(v - 0.2);
+      else if (e.key === "PageUp") put(v + 0.1 * span);
+      else if (e.key === "PageDown") put(v - 0.1 * span);
       else if (e.key === "End") put(1);
-      else if (e.key === "0") put(DECK_DEFAULTS.eq);
+      else if (e.key === "0") put(def);
       else return;
       e.preventDefault();
     });
     paint();
-    return { wrap, paint };
+    return { wrap, paint, el: k };
   }
 
   // An arc of the knob's ring from a0 to a1 degrees (0 is straight up).
@@ -765,9 +882,17 @@ export function createDecksView() {
   function engineFor(d) {
     if (d.engine) return d.engine;
     const mixer = getMixer();
-    d.engine = createDeckEngine(mixer.ctx, { output: mixer.deckOutput(d.letter), onEnded: () => { paintDeck(d); paintShared(); } });
+    d.engine = createDeckEngine(mixer.ctx, {
+      output: mixer.deckOutput(d.letter),
+      fxOutput: mixer.deckFxOutput(d.letter),
+      onEnded: () => { paintDeck(d); paintShared(); },
+    });
+    d.engine.setFxParts(d.fx.parts);
     mixer.setVolume(d.letter, d.vol);
     for (const b of EQ_BANDS) mixer.setEq(d.letter, b, d.eq[b]);
+    mixer.setFilter(d.letter, d.filter);
+    d.fxBpm = 0;
+    applyFx(d);
     mixer.setCrossfader(mix.x);
     mixer.setMaster(dj.master);
     mixer.setPhones(dj.phones);
@@ -1180,6 +1305,11 @@ export function createDecksView() {
     }
     paintPoints(d);
     for (const p of PARTS) u.partBtns[p].setAttribute("aria-pressed", String(d.parts[p]));
+    for (const f of FX_EFFECTS) u.fxPicks[f].setAttribute("aria-pressed", String(d.fx.effect === f));
+    for (const [n, b] of u.fxBeats) b.setAttribute("aria-pressed", String(d.fx.beats === n));
+    u.fxOn.setAttribute("aria-pressed", String(d.fx.on));
+    for (const p of FX_PARTS) u.fxParts[p].setAttribute("aria-pressed", String(d.fx.parts[p] !== false));
+    u.fxAmount.paint();
     const cueReady = dj.cue.ok && !!dj.cue.device;
     if (!cueReady && d.phones) { d.phones = false; mixerIfMade()?.setCue(d.letter, false); }
     u.phones.disabled = !cueReady;
@@ -1461,6 +1591,7 @@ export function createDecksView() {
   const timer = setInterval(() => {
     lockTick();
     autoTick();
+    fxTempoTick();
     // A deck that stopped by itself (its song ended): repaint its button.
     const now = `${isPlaying(decks.A)}|${isPlaying(decks.B)}`;
     if (now !== playState) {

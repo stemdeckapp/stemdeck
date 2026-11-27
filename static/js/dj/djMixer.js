@@ -1,12 +1,17 @@
 // DJ Mode: the mixer. One AudioContext for both decks and everything after
-// them: per deck the effects held on the deck, a three band EQ that can kill
+// them: per deck its effect, its filter knob, a three band EQ that can kill
 // a band, the channel fader and its meter; the crossfader; the master volume,
 // its meter and the recorder; and the headphone cue on a second output.
 //
-//   deck A ─ effects ─ EQ ─┬─ fader ─ meter ─ crossfader A ─┐
-//                          └─ cue A ─┐                       ├─ master ─ meter ─ speakers
-//   deck B ─ effects ─ EQ ─┬─ fader ─ meter ─ crossfader B ─┘          └─ recorder
-//                          └─ cue B ─┴─ phones ─ stream ─ <audio> on the headphone output
+//   deck A dry bus ────────┐
+//   deck A fx bus ─ effect ─┴─ filter ─ EQ ─┬─ fader ─ meter ─ crossfader A ─┐
+//                                           └─ cue A ─┐                       ├─ master ─ meter ─ speakers
+//   deck B, the same ... ─ EQ ─┬─ fader ─ meter ─ crossfader B ──────────────┘          └─ recorder
+//                              └─ cue B ─┴─ phones ─ stream ─ <audio> on the headphone output
+//
+// A deck plays the parts its effect is on into its fx bus and the rest into
+// its dry bus (djDeckEngine.setFxParts), each stretched on the same clock, so
+// the effect can be on the vocals and leave the drums dry.
 //
 // The EQ splits the deck into three bands with Linkwitz-Riley crossovers at
 // 250 Hz and 4 kHz (two Butterworth sections each side), so a band at its
@@ -16,21 +21,21 @@
 import { createPlaybackContext } from "../audioContext.js";
 import { createDelayPedal } from "../fx/delayPedal.js";
 import { createReverbPedal } from "../fx/reverbPedal.js";
+import { createChorusPedal } from "../fx/chorusPedal.js";
 import { addPedal, emptyChain } from "../fx/chainModel.js";
 import { BUTTERWORTH_Q_DB } from "../fx/dspBlocks.js";
 import { listNamedDevices, isDesktopApp } from "../capture/captureDevices.js";
 import { requestMedia } from "../capture/capturePermission.js";
 import { crossfadeGains, eqGain } from "./djModel.js";
+import { FX_DEFAULTS, fxParams, filterSetting } from "./djFx.js";
 
 const LOW_HZ = 250;
 const HIGH_HZ = 4000;
 const RAMP = 0.012;
 export const EQ_BANDS = Object.freeze(["treble", "mid", "bass"]);
-export const EFFECTS = Object.freeze(["echo", "filter", "reverb"]);
-// The filter sweeps down to here over its sweep, from the top of the band.
-const FILTER_TOP_HZ = 18000;
-const FILTER_LOW_HZ = 450;
-const FILTER_SWEEP_SEC = 1.6;
+// A filter knob's move is followed over this time constant: a drag is a
+// sweep, never a step.
+const FILTER_TAU = 0.015;
 
 /** A fader's 0 to 1 as a gain: squared, so the travel follows loudness. */
 export function faderGain(v) {
@@ -105,79 +110,200 @@ function createKillEq(ctx) {
   };
 }
 
-// ── Effects held on a deck ──
+// ── The filter knob ──
 
-function makePedal(type, inst, p) {
-  const desc = addPedal(emptyChain(), type, inst, { rand: () => 0.5 });
+// The whole deck, after its effect: off at the middle (round it), a low-pass
+// to the left, a high-pass to the right (djFx.filterSetting).
+function createDeckFilter(ctx) {
+  const input = ctx.createGain();
+  const output = ctx.createGain();
+  const dry = ctx.createGain();
+  const wet = ctx.createGain();
+  wet.gain.value = 0;
+  const nyq = ctx.sampleRate / 2;
+  const lp = ctx.createBiquadFilter();
+  lp.type = "lowpass";
+  lp.frequency.value = nyq * 0.95;
+  lp.Q.value = BUTTERWORTH_Q_DB;
+  const hp = ctx.createBiquadFilter();
+  hp.type = "highpass";
+  hp.frequency.value = 10;
+  hp.Q.value = BUTTERWORTH_Q_DB;
+  input.connect(dry).connect(output);
+  input.connect(lp).connect(hp).connect(wet).connect(output);
+  const glide = (param, v) => {
+    param.cancelScheduledValues(ctx.currentTime);
+    param.setTargetAtTime(v, ctx.currentTime, FILTER_TAU);
+  };
+  let active = false;
+  return {
+    input,
+    output,
+    /** The knob, -1 (low-pass at its lowest) to 1 (high-pass at its highest). */
+    set(v) {
+      const f = filterSetting(v);
+      if (f.type === "off") {
+        if (active) { rampTo(dry.gain, 1, ctx); rampTo(wet.gain, 0, ctx); active = false; }
+        return;
+      }
+      glide(lp.frequency, f.type === "lowpass" ? Math.min(f.hz, nyq * 0.95) : nyq * 0.95);
+      glide(lp.Q, f.type === "lowpass" ? f.qDb : BUTTERWORTH_Q_DB);
+      glide(hp.frequency, f.type === "highpass" ? f.hz : 10);
+      glide(hp.Q, f.type === "highpass" ? f.qDb : BUTTERWORTH_Q_DB);
+      if (!active) { rampTo(dry.gain, 0, ctx); rampTo(wet.gain, 1, ctx); active = true; }
+    },
+    dispose() {
+      for (const n of [input, output, dry, wet, lp, hp]) { try { n.disconnect(); } catch { /* gone */ } }
+    },
+  };
+}
+
+// ── The effect ──
+
+function makePedal(type, inst, p, presetId = null) {
+  const desc = addPedal(emptyChain(), type, inst, { presetId, rand: () => 0.5 });
   const pedal = desc.pedals[0];
   return { ...pedal, on: false, p: { ...pedal.p, ...p } };
 }
 
-function createDeckFx(ctx) {
+// The Studio's pedals, set as djFx.fxParams says. Echo: the delay, analog
+// (a time change glides, so the echo follows the tempo as it moves).
+// Reverb: a hall. Flanger: the chorus in its flanger preset, lows kept dry.
+const PEDALS = {
+  echo: { type: "delay", inst: "guitar", make: createDelayPedal, base: { char: "analog", stereo: "mono", mod: 0, lowcut: 150, highcut: 6000 } },
+  reverb: { type: "reverb", inst: "guitar", make: createReverbPedal, base: { type: "hall", drip: 0, lowcut: 120 } },
+  flanger: { type: "chorus", inst: "bass", preset: "bass.chorus.flanger", make: createChorusPedal, base: {} },
+};
+// How long a replaced reverb or flanger keeps ringing before it is taken
+// out: past the longest tail the strip sets (the reverb's 10 s), so a tail
+// always decays on its own.
+const RETIRE_SEC = 10.5;
+
+/**
+ * One effect slot of a deck: its pedal in series between `input` and
+ * `output`, off (a plain pass-through) until switched on. A change the pedal
+ * cannot make on a running graph (the reverb's length, the flanger's sweep)
+ * builds a new one after it in the series and switches the old one off, so
+ * its tail rings out, as the Studio's pedals do when they are bypassed; the
+ * old one is taken out once it is silent.
+ */
+function createSlot(ctx, name) {
+  const spec = PEDALS[name];
   const input = ctx.createGain();
   const output = ctx.createGain();
-  // Filter: a dry path and a low-pass that sweeps down while held.
-  const dry = ctx.createGain();
-  const wet = ctx.createGain();
-  wet.gain.value = 0;
-  const lp = biquad(ctx, "lowpass", FILTER_TOP_HZ);
-  // A little resonance, in dB, so the sweep is heard.
-  lp.Q.value = 6;
-  input.connect(dry);
-  input.connect(lp).connect(wet);
-  const afterFilter = ctx.createGain();
-  dry.connect(afterFilter);
-  wet.connect(afterFilter);
-  // Echo and reverb: the Studio's pedals, off until held. Their tails ring
-  // out after the hold, as they do on a lane.
-  let bpm = 120;
-  const echoPedal = makePedal("delay", "guitar", { sync: "1/4", fb: 0.45, mix: 0.4, mod: 0, lowcut: 150, highcut: 6000 });
-  const env = () => ({ inst: "guitar", bpm, loopExtra: { mono: 0, pingpong: 0 }, songTime: 0, when: ctx.currentTime });
-  let echo = createDelayPedal(ctx, echoPedal, env());
-  const reverbPedal = makePedal("reverb", "guitar", { mix: 0.45 });
-  const reverb = createReverbPedal(ctx, reverbPedal, env());
-  afterFilter.connect(echo.input);
-  echo.output.connect(reverb.input);
-  reverb.output.connect(output);
-  const held = { echo: false, filter: false, reverb: false };
+  const live = []; // [{pedal, node, retireAt}], in series order
+  let on = false;
+  let p = null;
+  let pruneTimer = 0;
+  const env = () => ({ inst: spec.inst, bpm: 120, loopExtra: { mono: 0, pingpong: 0 }, songTime: 0, when: ctx.currentTime });
+  // Wired in one task, so the render sees the old series or the new, never half.
+  const wire = () => {
+    try { input.disconnect(); } catch { /* none */ }
+    for (const x of live) { try { x.node.output.disconnect(); } catch { /* none */ } }
+    let at = input;
+    for (const x of live) { at.connect(x.node.input); at = x.node.output; }
+    at.connect(output);
+  };
+  const prune = () => {
+    pruneTimer = 0;
+    const now = ctx.currentTime;
+    const gone = live.filter((x) => x.retireAt <= now);
+    if (gone.length) {
+      for (const x of gone) live.splice(live.indexOf(x), 1);
+      wire();
+      for (const x of gone) x.node.dispose();
+    }
+    if (live.some((x) => x.retireAt < Infinity)) pruneTimer = setTimeout(prune, 1000);
+  };
+  const build = () => {
+    const pedal = makePedal(spec.type, spec.inst, { ...spec.base, ...p }, spec.preset);
+    pedal.on = on;
+    const node = spec.make(ctx, pedal, env());
+    node.setOn(on, true);
+    live.push({ pedal, node, retireAt: Infinity });
+    wire();
+  };
+  // No pedal until it is first switched on: a plain pass-through.
+  wire();
   return {
     input,
     output,
-    /** Hold one effect on (true) or let it go. `beatsPerMin` times the echo. */
-    hold(name, on, beatsPerMin) {
-      held[name] = !!on;
-      if (name === "filter") {
-        const f = lp.frequency;
-        f.cancelScheduledValues(ctx.currentTime);
-        f.setValueAtTime(f.value, ctx.currentTime);
-        if (on) {
-          rampTo(dry.gain, 0, ctx);
-          rampTo(wet.gain, 1, ctx);
-          f.exponentialRampToValueAtTime(FILTER_LOW_HZ, ctx.currentTime + FILTER_SWEEP_SEC);
-        } else {
-          f.exponentialRampToValueAtTime(FILTER_TOP_HZ, ctx.currentTime + 0.15);
-          setTimeout(() => {
-            if (held.filter) return;
-            rampTo(dry.gain, 1, ctx);
-            rampTo(wet.gain, 0, ctx);
-          }, 160);
+    /** New settings (djFx.fxParams) and on or off. */
+    set(next, nextOn) {
+      const cur = live.at(-1);
+      on = !!nextOn;
+      const structural = !cur
+        || (spec.type === "reverb" && Math.abs((next.decay ?? 0) - (p?.decay ?? 0)) > 1e-6)
+        || (spec.type === "chorus" && Math.abs((next.rate ?? 0) - (p?.rate ?? 0)) > 1e-6);
+      p = { ...next };
+      if (structural) {
+        if (cur) {
+          cur.node.setOn(false);
+          cur.retireAt = ctx.currentTime + RETIRE_SEC;
+          if (!pruneTimer) pruneTimer = setTimeout(prune, 1000);
         }
-      } else if (name === "echo") {
-        if (on && beatsPerMin > 0 && Math.abs(beatsPerMin - bpm) > 0.05) {
-          bpm = beatsPerMin;
-          echo.update({ ...echoPedal, on: true }, env(), true);
-        }
-        echo.setOn(on);
-      } else if (name === "reverb") {
-        reverb.setOn(on);
+        build();
+        return;
       }
+      cur.pedal = { ...cur.pedal, on, p: { ...cur.pedal.p, ...p } };
+      cur.node.update(cur.pedal, env(), false);
     },
-    isHeld: (name) => held[name],
+    /** Pedals in the series now (one, or more while a replaced one rings out). */
+    count: () => live.length,
     dispose() {
-      echo.dispose();
-      reverb.dispose();
-      echo = null;
+      clearTimeout(pruneTimer);
+      for (const x of live) x.node.dispose();
+      live.length = 0;
     },
+  };
+}
+
+/**
+ * A deck's effect: echo, reverb and flanger slots in series, the one chosen
+ * on while the strip says so, the others off and passing through. Switching
+ * the effect or switching it off leaves its tail to ring out.
+ */
+function createDeckEffect(ctx) {
+  const input = ctx.createGain();
+  const output = ctx.createGain();
+  const slots = { echo: createSlot(ctx, "echo"), reverb: createSlot(ctx, "reverb"), flanger: createSlot(ctx, "flanger") };
+  input.connect(slots.echo.input);
+  slots.echo.output.connect(slots.reverb.input);
+  slots.reverb.output.connect(slots.flanger.input);
+  slots.flanger.output.connect(output);
+  const state = { ...FX_DEFAULTS, bpm: 120 };
+  // What each slot was last given, so a change goes only where it is needed.
+  const sent = {};
+  function apply() {
+    for (const name of Object.keys(slots)) {
+      const on = state.on && state.effect === name;
+      const prev = sent[name];
+      // Off and staying off: nothing to change; a slot never switched on has
+      // no pedal yet (createSlot), so nothing is built until it is needed.
+      if (!on && !prev?.on) continue;
+      const params = fxParams({ effect: name, amount: state.amount, beats: state.beats, bpm: state.bpm });
+      // The echo follows the tempo as it moves. The reverb's length and the
+      // flanger's sweep are set from it when the effect is switched on or its
+      // beats change while on: each new value is a new pedal (createSlot).
+      const fixed = name === "reverb" ? "decay" : name === "flanger" ? "rate" : null;
+      if (fixed && prev && !(on && (!prev.on || prev.beats !== state.beats))) params[fixed] = prev.params[fixed];
+      const key = JSON.stringify([on, params]);
+      if (prev?.key === key) continue;
+      sent[name] = { key, on, beats: state.beats, params };
+      slots[name].set(params, on);
+    }
+  }
+  apply();
+  return {
+    input,
+    output,
+    /** Any of {effect, amount, beats, on, bpm}: the strip and the deck's playing tempo. */
+    set(next) {
+      Object.assign(state, next);
+      apply();
+    },
+    state: () => ({ ...state, pedals: Object.fromEntries(Object.entries(slots).map(([k, s]) => [k, s.count()])) }),
+    dispose() { for (const s of Object.values(slots)) s.dispose(); },
   };
 }
 
@@ -238,8 +364,11 @@ export function createMixer() {
   let xf = 0;
 
   function channel() {
+    // The deck's dry bus, and its fx bus through the effect, then the filter.
     const input = ctx.createGain();
-    const fx = createDeckFx(ctx);
+    const fxIn = ctx.createGain();
+    const fx = createDeckEffect(ctx);
+    const filter = createDeckFilter(ctx);
     const eq = createKillEq(ctx);
     const fader = ctx.createGain();
     const meter = ctx.createAnalyser();
@@ -247,15 +376,17 @@ export function createMixer() {
     const cross = ctx.createGain();
     const cue = ctx.createGain();
     cue.gain.value = 0;
-    input.connect(fx.input);
-    fx.output.connect(eq.input);
+    fxIn.connect(fx.input);
+    fx.output.connect(filter.input);
+    input.connect(filter.input);
+    filter.output.connect(eq.input);
     eq.output.connect(fader);
     fader.connect(meter);
     meter.connect(cross);
     cross.connect(master);
     eq.output.connect(cue);
     cue.connect(phones);
-    return { input, fx, eq, fader, meter, cross, cue, vol: 0.8, cueOn: false };
+    return { input, fxIn, fx, filter, eq, fader, meter, cross, cue, vol: 0.8, cueOn: false };
   }
   const ch = { A: channel(), B: channel() };
 
@@ -310,15 +441,21 @@ export function createMixer() {
 
   return {
     ctx,
-    /** Where deck `L`'s engine plays into. */
+    /** Where deck `L`'s engine plays the parts its effect is not on. */
     deckOutput: (L) => ch[L].input,
+    /** Where deck `L`'s engine plays the parts its effect is on. */
+    deckFxOutput: (L) => ch[L].fxIn,
     setMaster(v) { rampTo(master.gain, faderGain(v), ctx); },
     setPhones(v) { rampTo(phones.gain, faderGain(v), ctx); },
     setVolume(L, v) { ch[L].vol = v; rampTo(ch[L].fader.gain, faderGain(v), ctx); },
     setEq(L, band, v) { ch[L].eq.set(band, v); },
     setCrossfader(x) { xf = Math.max(-1, Math.min(1, Number(x) || 0)); paintCross(); },
     getCrossfader: () => xf,
-    hold(L, name, on, bpm) { ch[L].fx.hold(name, on, bpm); },
+    /** Deck `L`'s effect: any of {effect, amount, beats, on, bpm} (bpm: its playing tempo). */
+    setFx(L, next) { ch[L].fx.set(next); },
+    fxState: (L) => ch[L].fx.state(),
+    /** Deck `L`'s filter knob, -1 to 1 (djFx.filterSetting). */
+    setFilter(L, v) { ch[L].filter.set(v); },
     setCue(L, on) { ch[L].cueOn = !!on; rampTo(ch[L].cue.gain, on ? 1 : 0, ctx); },
     setCueOutput,
     getCueOutput: () => cueDevice,
@@ -362,8 +499,7 @@ export function createMixer() {
       });
     },
     dispose() {
-      ch.A.fx.dispose();
-      ch.B.fx.dispose();
+      for (const c of [ch.A, ch.B]) { c.fx.dispose(); c.filter.dispose(); }
       cueEl?.pause();
       try { ctx.close(); } catch { /* closed */ }
     },

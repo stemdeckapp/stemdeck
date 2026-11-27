@@ -22,7 +22,8 @@
 // on the grid and two decks at matched rates stay in phase.
 //
 // Graph: per stem, buffer sources -> its part's gain (vocals, drums, bass,
-// other) -> the deck's input -> worklet -> `output`.
+// other) -> the dry or the fx bus (setFxParts) -> that bus's worklet ->
+// `output` or `fxOutput` (the mixer's effect).
 
 import { fetchWavHeader, pcmToAudioBuffer, CHUNK_SEC } from "../chunkedAudioEngine.js";
 import { loadStretchWorklet, deckLatencySeconds, deckPrefeedFrames, deckWarmFrames, disposeStretchNode } from "../tempoStage.js";
@@ -91,41 +92,72 @@ export function decodedBytes(seconds, stemCount, sampleRate, channels = 2) {
 
 /**
  * @param {AudioContext} ctx  shared by both decks
- * @param {{output: AudioNode, onEnded?: () => void}} opts
+ * @param {{output: AudioNode, fxOutput?: AudioNode, onEnded?: () => void}} opts
+ *   `fxOutput`, when given, is where the parts chosen for the deck's effect
+ *   play (setFxParts); the rest play into `output`.
  */
-export function createDeckEngine(ctx, { output, onEnded } = {}) {
+export function createDeckEngine(ctx, { output, fxOutput = null, onEnded } = {}) {
   const LEAD = leadOf(ctx);
-  const input = ctx.createGain();
-  const parts = Object.fromEntries(PARTS.map((p) => {
-    const g = ctx.createGain();
-    g.connect(input);
-    return [p, g];
+  // Two buses, each through its own stretch worklet: "dry" into `output`,
+  // "fx" into `fxOutput`, where the mixer puts the deck's effect. A part
+  // plays into one of them (setFxParts), so an effect can be on the vocals
+  // and not the drums although the stretch comes after the parts are summed.
+  // The two worklets get the same tempo, the same feed and the same restart
+  // on the same frame, so they run on one clock: a part moved from one to
+  // the other at a source time is heard moved at that time plus the same
+  // latency, with nothing lost or doubled. A bus with nothing on it costs
+  // next to nothing: the core skips silence (measured in node, 0.08% of real
+  // time against 2.1% for music).
+  const buses = { dry: { input: ctx.createGain(), node: null, out: output } };
+  if (fxOutput) buses.fx = { input: ctx.createGain(), node: null, out: fxOutput };
+  const busNames = Object.keys(buses);
+  // Each part: on or off (setPart), then a gain into each bus (setFxParts).
+  const parts = Object.fromEntries(PARTS.map((p) => [p, ctx.createGain()]));
+  const route = Object.fromEntries(PARTS.map((p) => {
+    const to = {};
+    for (const b of busNames) {
+      const g = ctx.createGain();
+      g.gain.value = b === (fxOutput ? "fx" : "dry") ? 1 : 0;
+      parts[p].connect(g).connect(buses[b].input);
+      to[b] = g;
+    }
+    return [p, to];
   }));
   const partOn = Object.fromEntries(PARTS.map((p) => [p, true]));
+  // The bus each part plays into.
+  const partBus = Object.fromEntries(PARTS.map((p) => [p, fxOutput ? "fx" : "dry"]));
+  const nodesOf = () => busNames.map((b) => buses[b].node).filter(Boolean);
 
-  let stNode = null;
+  let stNode = null; // the dry bus's worklet: its messages speak for both
   let latencyFrames = 0;
   let stage = null;
   let destroyed = false;
   let lateRestarts = 0;
-  // Resolves once the worklet's tempo stage is settled (see prefed): load()
+  const post = (msg, transfer) => {
+    for (const n of nodesOf()) {
+      try { n.port.postMessage(msg, transfer || []); } catch { /* gone */ }
+    }
+  };
+  // Resolves once every bus's tempo stage is settled (see prefed): load()
   // waits for it, so a song never starts on a stage about to change.
   const worklet = (ctx.audioWorklet
-    ? loadStretchWorklet(ctx.audioWorklet).then(() => new Promise((resolve) => {
+    ? loadStretchWorklet(ctx.audioWorklet).then(() => Promise.all(busNames.map((b) => new Promise((resolve) => {
         if (destroyed) { resolve(); return; }
-        stNode = new AudioWorkletNode(ctx, "soundtouch-processor", {
+        const node = new AudioWorkletNode(ctx, "soundtouch-processor", {
           numberOfInputs: INPUT_COUNT,
           numberOfOutputs: 1,
           outputChannelCount: [2],
         });
+        buses[b].node = node;
+        if (b === "dry") stNode = node;
         let timer = 0;
         const settle = () => { clearTimeout(timer); resolve(); };
         timer = setTimeout(settle, STAGE_WAIT_MS);
-        stNode.port.onmessage = (event) => {
+        node.port.onmessage = (event) => {
           const d = event?.data;
-          if (d?.type === "latency") latencyFrames = d.frames || 0;
+          if (d?.type === "latency") { if (b === "dry") latencyFrames = d.frames || 0; }
           else if (d?.type === "tempoStage") {
-            stage = d;
+            if (b === "dry") stage = d;
             if (d.settled) settle();
           } else if (d?.type === "tempoStageFailed") settle();
           else if (d?.type === "restartLate") {
@@ -133,15 +165,16 @@ export function createDeckEngine(ctx, { output, onEnded } = {}) {
             console.warn(`[dj] a deck's restart reached the worklet ${d.frames} frames late`);
           }
         };
-        stNode.port.postMessage({ type: "hold", on: true });
-        setRateParams(rate, ctx.currentTime);
-        input.connect(stNode, 0, ZERO_INPUT);
-        stNode.connect(output);
-      })).catch((err) => {
+        node.port.postMessage({ type: "hold", on: true });
+        node.parameters.get("tempo").setValueAtTime(rate, ctx.currentTime);
+        node.parameters.get("feed").setValueAtTime(rate, ctx.currentTime);
+        buses[b].input.connect(node, 0, ZERO_INPUT);
+        node.connect(buses[b].out);
+      })))).catch((err) => {
         console.warn("[dj] the stretch worklet did not load; the deck's key follows its speed:", err);
-        input.connect(output);
+        for (const b of busNames) buses[b].input.connect(buses[b].out);
       })
-    : Promise.resolve().then(() => { input.connect(output); }));
+    : Promise.resolve().then(() => { for (const b of busNames) buses[b].input.connect(buses[b].out); }));
 
   // ── The song ──
   let stems = [];
@@ -186,9 +219,10 @@ export function createDeckEngine(ctx, { output, onEnded } = {}) {
   const srcRate = () => rate; // sources are read at the deck's rate, worklet or not
 
   function setRateParams(r, at) {
-    if (!stNode) return;
-    stNode.parameters.get("tempo").setValueAtTime(r, at);
-    stNode.parameters.get("feed").setValueAtTime(r, at);
+    for (const n of nodesOf()) {
+      n.parameters.get("tempo").setValueAtTime(r, at);
+      n.parameters.get("feed").setValueAtTime(r, at);
+    }
   }
 
   // ── Loading ──
@@ -462,12 +496,12 @@ export function createDeckEngine(ctx, { output, onEnded } = {}) {
 
   // The song the sources would read from context time c0 for `frames`
   // frames on anchor `a` (carried back before it, as if it had started
-  // earlier), mixed as the parts are heard; {missing: chunk} while a chunk
-  // it needs is not here. Before the song's start it is silence.
+  // earlier), mixed as the parts are heard, one mix per bus ({dry: {l, r},
+  // fx: {l, r}}); {missing: chunk} while a chunk it needs is not here.
+  // Before the song's start it is silence.
   function renderSources(a, c0, frames) {
     const sr = ctx.sampleRate;
-    const l = new Float32Array(frames);
-    const r = new Float32Array(frames);
+    const mixes = Object.fromEntries(busNames.map((b) => [b, { l: new Float32Array(frames), r: new Float32Array(frames) }]));
     let c = c0;
     let p = a.p + (c0 - a.c) * rate;
     if (p < 0) { c -= p / rate; p = 0; }
@@ -488,6 +522,7 @@ export function createDeckEngine(ctx, { output, onEnded } = {}) {
         if (!partOn[s.part]) continue;
         const buf = buffers?.get(s.name);
         if (!buf) continue;
+        const { l, r } = mixes[partBus[s.part]];
         const br = buf.sampleRate;
         const chL = buf.getChannelData(0);
         const chR = buf.numberOfChannels > 1 ? buf.getChannelData(1) : chL;
@@ -503,7 +538,7 @@ export function createDeckEngine(ctx, { output, onEnded } = {}) {
         }
       }
     }
-    return { l, r };
+    return { mixes };
   }
 
   // Heard from song second `from` at context time `at` (or as soon as can
@@ -517,7 +552,7 @@ export function createDeckEngine(ctx, { output, onEnded } = {}) {
     const t0 = startAt(at);
     if (!prefed()) {
       // WSOLA, or no worklet: heard one latency after the sources start.
-      try { stNode?.port.postMessage({ type: "reset" }); } catch { /* gone */ }
+      post({ type: "reset" });
       setRateParams(rate, t0);
       anchor(t0, from);
       plan();
@@ -538,7 +573,7 @@ export function createDeckEngine(ctx, { output, onEnded } = {}) {
     const pre = renderSources(a, c - L - warm / sr, warm + n);
     if (pre.missing !== undefined) {
       // Silent until the audio is here, then started from where it was asked.
-      try { stNode.port.postMessage({ type: "reset" }); } catch { /* gone */ }
+      post({ type: "reset" });
       const k = pre.missing;
       pendingStart = { from };
       fetchChunk(k).then(() => {
@@ -549,10 +584,15 @@ export function createDeckEngine(ctx, { output, onEnded } = {}) {
       return;
     }
     setRateParams(rate, c);
-    try {
-      stNode.port.postMessage({ type: "restart", frame, warm, l: pre.l, r: pre.r }, [pre.l.buffer, pre.r.buffer]);
-    } catch (err) {
-      console.warn("[dj] the deck's restart could not reach the worklet:", err);
+    // Every bus restarts on the same frame, each with its own parts.
+    for (const b of busNames) {
+      const node = buses[b].node;
+      const { l, r } = pre.mixes[b];
+      try {
+        node?.port.postMessage({ type: "restart", frame, warm, l, r }, [l.buffer, r.buffer]);
+      } catch (err) {
+        console.warn("[dj] the deck's restart could not reach the worklet:", err);
+      }
     }
     anchors.push(a);
     sched = { c, p: sourceAt(a, c) };
@@ -599,7 +639,7 @@ export function createDeckEngine(ctx, { output, onEnded } = {}) {
     playing = false;
     tick.cancel();
     stopNodes(0);
-    try { stNode?.port.postMessage({ type: "reset" }); } catch { /* gone */ }
+    post({ type: "reset" });
   }
 
   /**
@@ -633,7 +673,7 @@ export function createDeckEngine(ctx, { output, onEnded } = {}) {
       if (held !== null) return;
       held = position();
       stopNodes(0);
-      try { stNode?.port.postMessage({ type: "reset" }); } catch { /* gone */ }
+      post({ type: "reset" });
       anchors = [];
       sched = null;
       endsAt = Infinity;
@@ -683,6 +723,22 @@ export function createDeckEngine(ctx, { output, onEnded } = {}) {
     parts[part].gain.setTargetAtTime(on ? 1 : 0, ctx.currentTime, PART_FADE);
   }
 
+  /**
+   * The parts the deck's effect is on (`on`: {vocals: true, ...}, a part
+   * missing counts as on): they play into the fx bus, the rest into the dry
+   * one, each moved over PART_FADE so it does not click. Both buses keep the
+   * same clock, so the move is heard one latency later, in time.
+   */
+  function setFxParts(on) {
+    if (!buses.fx) return;
+    for (const p of PARTS) {
+      const bus = on?.[p] === false ? "dry" : "fx";
+      if (partBus[p] === bus) continue;
+      partBus[p] = bus;
+      for (const b of busNames) route[p][b].gain.setTargetAtTime(b === bus ? 1 : 0, ctx.currentTime, PART_FADE);
+    }
+  }
+
   function destroy() {
     destroyed = true;
     playing = false;
@@ -691,10 +747,14 @@ export function createDeckEngine(ctx, { output, onEnded } = {}) {
     stopNodes(0);
     releaseAll();
     for (const g of Object.values(parts)) { try { g.disconnect(); } catch { /* gone */ } }
-    try { input.disconnect(); } catch { /* gone */ }
-    const node = stNode;
+    for (const to of Object.values(route)) for (const g of Object.values(to)) { try { g.disconnect(); } catch { /* gone */ } }
     stNode = null;
-    disposeStretchNode(node, ctx, false);
+    for (const b of busNames) {
+      try { buses[b].input.disconnect(); } catch { /* gone */ }
+      const node = buses[b].node;
+      buses[b].node = null;
+      disposeStretchNode(node, ctx, false);
+    }
   }
 
   return {
@@ -705,6 +765,9 @@ export function createDeckEngine(ctx, { output, onEnded } = {}) {
     setRate,
     setLoop,
     setPart,
+    setFxParts,
+    /** The bus each part plays into now: {vocals: "fx", ...}. */
+    fxParts: () => ({ ...partBus }),
     pin,
     destroy,
     hold,
