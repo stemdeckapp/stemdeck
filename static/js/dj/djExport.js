@@ -25,20 +25,20 @@ export function createExportView() {
   const render = el("div", "dj-card dj-ex-render");
   const rHead = el("div", "dj-card-head");
   rHead.append(tx(el("h3", "dj-card-title"), "dj.ex.renderTitle"), tx(el("p", "dj-card-hint"), "dj.ex.renderHint"));
-  const nameBox = el("label", "dj-field");
+  const nameBox = el("label", "dj-field dj-ex-name");
   nameBox.append(tx(el("span", "dj-select-label"), "dj.ex.fileName"));
   const name = el("input", "dj-input");
   name.type = "text";
   name.value = opts.name;
   name.addEventListener("input", () => { opts.name = name.value; paintSheet(); });
   nameBox.append(name);
-  const format = makeSelect("", "dj.ex.format", [["wav", "dj.ex.fmt.wav"], ["flac", "dj.ex.fmt.flac"], ["mp3", "dj.ex.fmt.mp3"]], opts.format, (v) => { opts.format = v; paintSheet(); });
-  const rate = makeSelect("", "dj.ex.rate", [["44100", "dj.ex.rate44"], ["48000", "dj.ex.rate48"]], opts.rate, (v) => { opts.rate = v; });
+  const format = makeSelect("dj-ex-format", "dj.ex.format", [["wav", "dj.ex.fmt.wav"], ["flac", "dj.ex.fmt.flac"], ["mp3", "dj.ex.fmt.mp3"]], opts.format, (v) => { opts.format = v; paintSheet(); });
+  const rate = makeSelect("dj-ex-rate", "dj.ex.rate", [["44100", "dj.ex.rate44"], ["48000", "dj.ex.rate48"]], opts.rate, (v) => { opts.rate = v; });
   const row = el("div", "dj-ex-row");
   row.append(format.wrap, rate.wrap);
-  const match = makeSwitch("", "dj.ex.match", opts.match, (on) => { opts.match = on; paintGains(); });
-  const normalise = makeSwitch("", "dj.ex.normalise", opts.normalise, (on) => { opts.normalise = on; });
-  const stems = makeSwitch("", "dj.ex.stems", opts.stems, (on) => { opts.stems = on; });
+  const match = makeSwitch("dj-ex-match", "dj.ex.match", opts.match, (on) => { opts.match = on; paintGains(); });
+  const normalise = makeSwitch("dj-ex-normalise", "dj.ex.normalise", opts.normalise, (on) => { opts.normalise = on; });
+  const stems = makeSwitch("dj-ex-stems", "dj.ex.stems", opts.stems, (on) => { opts.stems = on; });
   const switches = el("div", "dj-ex-switches");
   switches.append(match.b, normalise.b, stems.b);
 
@@ -64,12 +64,12 @@ export function createExportView() {
   const sheet = el("div", "dj-card dj-ex-sheet");
   const sHead = el("div", "dj-card-head");
   sHead.append(tx(el("h3", "dj-card-title"), "dj.ex.sheetTitle"), tx(el("p", "dj-card-hint"), "dj.ex.sheetHint"));
-  const kind = makeSelect("", "dj.ex.sheetKind", [["cue", "dj.ex.kind.cue"], ["list", "dj.ex.kind.list"]], opts.sheet, (v) => { opts.sheet = v; paintSheet(); });
+  const kind = makeSelect("dj-ex-kind", "dj.ex.sheetKind", [["cue", "dj.ex.kind.cue"], ["list", "dj.ex.kind.list"]], opts.sheet, (v) => { opts.sheet = v; paintSheet(); });
   const text = el("textarea", "dj-ex-text");
   text.readOnly = true;
   text.spellcheck = false;
   tx(text, "dj.ex.sheetAria", "aria-label");
-  const copy = button("dj-btn dj-btn-quiet", async () => {
+  const copy = button("dj-btn dj-btn-quiet dj-ex-copy", async () => {
     try {
       await navigator.clipboard.writeText(text.value);
       sheetStatus.textContent = t("dj.ex.copied");
@@ -80,7 +80,7 @@ export function createExportView() {
     }
   });
   copy.append(icon("copy", 15), tx(el("span"), "dj.ex.copy"));
-  const download = button("dj-btn dj-btn-quiet", () => {
+  const download = button("dj-btn dj-btn-quiet dj-ex-download", () => {
     const blob = new Blob([text.value], { type: "text/plain" });
     const a = el("a");
     a.href = URL.createObjectURL(blob);

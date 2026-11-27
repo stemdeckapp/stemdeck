@@ -128,15 +128,15 @@ export function createPlaylistView() {
       stems.append(d);
     }
     const acts = el("span", "dj-pl-acts");
-    const up = button("dj-icon-btn dj-icon-sm", (e) => { e.stopPropagation(); move(i, i - 1); });
+    const up = button("dj-icon-btn dj-icon-sm dj-pl-up", (e) => { e.stopPropagation(); move(i, i - 1); });
     up.append(icon("up", 14));
     tx(up, "dj.pl.moveUp", "label");
     up.disabled = i === 0;
-    const down = button("dj-icon-btn dj-icon-sm", (e) => { e.stopPropagation(); move(i, i + 1); });
+    const down = button("dj-icon-btn dj-icon-sm dj-pl-down", (e) => { e.stopPropagation(); move(i, i + 1); });
     down.append(icon("down", 14));
     tx(down, "dj.pl.moveDown", "label");
     down.disabled = i === dj.set.length - 1;
-    const rm = button("dj-icon-btn dj-icon-sm", (e) => {
+    const rm = button("dj-icon-btn dj-icon-sm dj-pl-remove", (e) => {
       e.stopPropagation();
       removeTrack(i);
     });

@@ -87,7 +87,7 @@ function build() {
   recMenu.id = "djRecMenu";
   recMenu.setAttribute("role", "menu");
   recMenu.hidden = true;
-  const recToggle = button("dj-menu-item", () => { closeRecMenu(true); setRecording(!rec.on); });
+  const recToggle = button("dj-menu-item dj-rec-toggle", () => { closeRecMenu(true); setRecording(!rec.on); });
   recToggle.setAttribute("role", "menuitem");
   const recToggleText = el("span");
   const recToggleDot = el("span", "dj-rec-dot");
@@ -102,7 +102,7 @@ function build() {
   recSave.addEventListener("click", () => closeRecMenu(true));
   const recNote = el("p", "dj-menu-note");
   recNote.hidden = true;
-  const exportItem = button("dj-menu-item", () => { closeRecMenu(); openExport(); });
+  const exportItem = button("dj-menu-item dj-rec-export", () => { closeRecMenu(); openExport(); });
   exportItem.setAttribute("role", "menuitem");
   exportItem.append(icon("export", 14, 1.5), tx(el("span"), "dj.head.export"));
   recMenu.append(recToggle, recSave, recNote, exportItem);
@@ -136,6 +136,7 @@ function build() {
   const vol = (key, ariaKey, prop) => {
     const wrap = el("label", "dj-head-vol");
     const input = el("input", "dj-hslider");
+    input.dataset.vol = prop;
     input.type = "range";
     input.min = "0";
     input.max = "100";
@@ -179,10 +180,10 @@ function build() {
   const level = el("div", "dj-seg-group");
   level.setAttribute("role", "group");
   tx(level, "dj.head.levelAria", "aria-label");
-  const simple = button("dj-seg-btn dj-seg-sm", () => setPro(false));
+  const simple = button("dj-seg-btn dj-seg-sm dj-level-simple", () => setPro(false));
   tx(simple, "dj.head.simple");
   tx(simple, "dj.head.simpleTitle", "title");
-  const pro = button("dj-seg-btn dj-seg-sm", () => setPro(true));
+  const pro = button("dj-seg-btn dj-seg-sm dj-level-pro", () => setPro(true));
   tx(pro, "dj.head.pro");
   tx(pro, "dj.head.proTitle", "title");
   level.append(simple, pro);

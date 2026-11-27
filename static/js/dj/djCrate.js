@@ -225,9 +225,9 @@ export function createCrate({ deck, load, played, autoState, onAuto }) {
   const show = el("div", "dj-seg-group");
   show.setAttribute("role", "group");
   tx(show, "dj.lib.showAria", "aria-label");
-  const fitsBtn = button("dj-seg-btn", () => { state.fits = true; paint(); });
+  const fitsBtn = button("dj-seg-btn dj-show-fits", () => { state.fits = true; paint(); });
   tx(fitsBtn, "dj.lib.fits");
-  const allBtn = button("dj-seg-btn", () => { state.fits = false; paint(); });
+  const allBtn = button("dj-seg-btn dj-show-all", () => { state.fits = false; paint(); });
   tx(allBtn, "dj.lib.all");
   show.append(fitsBtn, allBtn);
   bar.append(search, show);

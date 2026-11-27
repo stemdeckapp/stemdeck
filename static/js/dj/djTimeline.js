@@ -32,7 +32,7 @@ export function createTimelineView() {
 
   // ── Toolbar ──
   const bar = el("div", "dj-card dj-tl-bar");
-  const zoomOut = button("dj-icon-btn", () => zoomTo(dj.pps / 1.5));
+  const zoomOut = button("dj-icon-btn dj-tl-zoomout", () => zoomTo(dj.pps / 1.5));
   zoomOut.append(icon("minus", 16));
   tx(zoomOut, "dj.tl.zoomOut", "label");
   const zoom = el("input", "dj-range dj-tl-zoom");
@@ -41,10 +41,10 @@ export function createTimelineView() {
   zoom.max = "1000";
   tx(zoom, "dj.tl.zoom", "aria-label");
   zoom.addEventListener("input", () => zoomTo(fromSlider(Number(zoom.value))));
-  const zoomIn = button("dj-icon-btn", () => zoomTo(dj.pps * 1.5));
+  const zoomIn = button("dj-icon-btn dj-tl-zoomin", () => zoomTo(dj.pps * 1.5));
   zoomIn.append(icon("plus", 16));
   tx(zoomIn, "dj.tl.zoomIn", "label");
-  const fitBtn = button("dj-btn dj-btn-quiet", () => zoomTo(fit));
+  const fitBtn = button("dj-btn dj-btn-quiet dj-tl-fit", () => zoomTo(fit));
   fitBtn.append(icon("fit", 15), tx(el("span"), "dj.tl.fit"));
   const snapSw = makeSwitch("dj-tl-snap", "dj.tl.snap", snap, (on) => { snap = on; });
   const help = tx(el("span", "dj-tl-help"), "dj.tl.help");
