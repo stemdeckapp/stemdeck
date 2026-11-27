@@ -121,7 +121,20 @@ export function createQueue({ deck, track, load, lastDeck, autoState, onAuto, fa
 
   function changed() {
     shownSig = "";
-    saveQueue(ids);
+    const sent = ids;
+    saveQueue(sent).then((kept) => {
+      if (!kept) return;
+      // The server leaves out a song that cannot play any more (deleted or
+      // put in the Trash, here or elsewhere); so does the Queue here, or
+      // every later save would name it again. Only what it left out of this
+      // save goes: a change made since is kept.
+      const keep = new Set(kept);
+      const dropped = new Set(sent.filter((id) => !keep.has(id)));
+      if (!dropped.size) return;
+      ids = ids.filter((id) => !dropped.has(id));
+      shownSig = "";
+      paint();
+    });
     paint();
   }
 

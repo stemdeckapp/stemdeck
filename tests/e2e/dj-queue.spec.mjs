@@ -86,4 +86,23 @@ test.describe("DJ Mode's Queue", () => {
     // Every song in the Queue is on a deck: Auto-mix says it has none to blend in.
     await expect(dj(page, ".dj-qbox-next")).not.toHaveText("");
   });
+
+  test("a song put in the Trash elsewhere does not stop the Queue being saved", async ({ page, request }) => {
+    // The page holds a song another tab (or the phone) has since put in the
+    // Trash. Every save naming it was refused whole, so the server kept the
+    // old Queue and the rest of the visit's changes were lost.
+    await request.put("/api/dj/queue", { data: { songs: [SIBLING_JOB_ID, MP3_JOB_ID, JOB_ID] } });
+    await openDj(page);
+    await expect.poll(() => queued(page)).toEqual([SIBLING_JOB_ID, MP3_JOB_ID, JOB_ID]);
+    try {
+      expect((await request.post(`/api/jobs/${MP3_JOB_ID}/trash`)).ok()).toBe(true);
+      await dj(page, `.dj-qbox-table tbody tr[data-id="${SIBLING_JOB_ID}"] .dj-qbox-remove`).click();
+      await expect.poll(() => stored(request)).toEqual([JOB_ID]);
+      // And the next save no longer names it.
+      await row(page, SIBLING_JOB_ID).locator(".cat-deck-queue").click();
+      await expect.poll(() => stored(request)).toEqual([JOB_ID, SIBLING_JOB_ID]);
+    } finally {
+      await request.post(`/api/jobs/${MP3_JOB_ID}/restore`);
+    }
+  });
 });

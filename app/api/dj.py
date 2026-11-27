@@ -24,13 +24,14 @@ Routes, under ``/api/dj``::
     GET    /cues/{job_id}                  a song's cue points
     PUT    /cues/{job_id}   {cues}         replace them
     GET    /queue                          the Queue
-    PUT    /queue           {songs}        replace it (finished songs only, each once)
+    PUT    /queue           {songs}        replace it (each once; the ones that cannot
+                                           play are left out, and the answer says so)
 
 Checked in this order, before any I/O: the list id against ``CRATE_ID_RE``
 (or ``recent``), the job id against ``JOB_ID_RE``, the body, then the job in
 the registry. Every refusal is ``{"detail": <fixed sentence>, "code": <code>}``,
-never the submitted value back. Both files are written whole and atomically
-under one lock, so two tabs cannot interleave a read and a write.
+never the submitted value back. The three files are written whole and
+atomically under one lock, so two tabs cannot interleave a read and a write.
 """
 
 from __future__ import annotations
@@ -371,20 +372,31 @@ def _queue_state() -> list[str]:
 
 
 def _playable(job_id: str) -> bool:
+    """A song the decks can play: in the library, finished, not in the Trash."""
     job = registry_get(job_id)
-    return job is not None and job.status == "done"
+    return job is not None and job.status == "done" and job.trashed_at is None
 
 
 @router.get("/queue")
 def get_queue() -> dict[str, Any]:
     with _lock:
         songs = _queue_state()
-    # A song deleted from the library, or not finished, is not offered.
+    # A song deleted from the library, put in the Trash, or not finished, is
+    # not offered.
     return {"songs": [s for s in songs if _playable(s)]}
 
 
 @router.put("/queue")
 async def put_queue(request: Request):
+    """Replace the Queue with the songs of the body that can be played.
+
+    A song that cannot (deleted, in the Trash, not finished) is left out and
+    the rest kept, rather than the whole list refused: the page holds the
+    Queue it had, and a song taken out of the library from another tab or the
+    phone is still in it. Refusing every save that named it left the server
+    on the old list for the rest of the visit, every add, move and remove
+    lost. The answer is the list kept, so the page drops what was left out.
+    """
     body = await _body(request, QueueBody)
     if isinstance(body, JSONResponse):
         return body
@@ -392,8 +404,7 @@ async def put_queue(request: Request):
         return _not_found()
     if len(set(body.songs)) != len(body.songs):
         return _refuse(422, "repeated_song", "A song is in the Queue once.")
-    if any(not _playable(s) for s in body.songs):
-        return _not_found()
+    songs = [s for s in body.songs if _playable(s)]
     with _lock:
-        _write("queue.json", {"songs": list(body.songs)})
-    return {"songs": list(body.songs)}
+        _write("queue.json", {"songs": songs})
+    return {"songs": songs}

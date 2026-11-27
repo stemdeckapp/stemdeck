@@ -68,7 +68,12 @@ export async function fetchQueue() {
   return r.ok && Array.isArray(r.data?.songs) ? r.data.songs.filter((id) => typeof id === "string") : null;
 }
 
-/** Keep the Queue as it is now: the whole list, in order. */
+/**
+ * Keep the Queue as it is now: the whole list, in order. Resolves the list
+ * the server kept (it leaves out a song that cannot play any more: deleted,
+ * in the Trash), or null when it could not be saved.
+ */
 export async function saveQueue(ids) {
-  return (await call("PUT", "/api/dj/queue", { songs: ids })).ok;
+  const r = await call("PUT", "/api/dj/queue", { songs: ids });
+  return r.ok && Array.isArray(r.data?.songs) ? r.data.songs.filter((id) => typeof id === "string") : null;
 }

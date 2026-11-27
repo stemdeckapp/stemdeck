@@ -315,20 +315,42 @@ def test_a_song_is_in_the_queue_once(client, songs):
     assert not (dj_mod._DJ_DIR / "queue.json").exists()
 
 
-def test_the_queue_takes_finished_songs_only(client):
+def test_the_queue_keeps_finished_songs_only(client):
     _done(JOB)
     job = Job(id=OTHER)
     job.status = "separating"
     _jobs[job.id] = job
-    assert client.put("/api/dj/queue", json={"songs": [OTHER]}).status_code == 404
-    assert client.put("/api/dj/queue", json={"songs": ["fedcba987654"]}).status_code == 404
-    assert client.put("/api/dj/queue", json={"songs": [JOB]}).status_code == 200
+    r = client.put("/api/dj/queue", json={"songs": [OTHER, "fedcba987654", JOB]})
+    assert r.status_code == 200
+    assert r.json() == {"songs": [JOB]}
+    assert _store("queue.json")["songs"] == [JOB]
 
 
 def test_a_deleted_song_drops_out_of_the_queue(client, songs):
     client.put("/api/dj/queue", json={"songs": [JOB, OTHER]})
     del _jobs[JOB]
     assert client.get("/api/dj/queue").json() == {"songs": [OTHER]}
+
+
+def test_a_save_naming_a_deleted_song_still_saves_the_rest(client, songs):
+    """The page still holds a song deleted from another tab. Every save that
+    named it was refused whole (404), so the server kept the old Queue and
+    each add, move and remove of the visit was lost."""
+    third = _done("aaaaaaaaaaaa").id
+    client.put("/api/dj/queue", json={"songs": [JOB, OTHER, third]})
+    del _jobs[OTHER]
+    # The page takes JOB out; it does not know OTHER is gone.
+    r = client.put("/api/dj/queue", json={"songs": [OTHER, third]})
+    assert r.status_code == 200
+    assert r.json() == {"songs": [third]}
+    assert client.get("/api/dj/queue").json() == {"songs": [third]}
+
+
+def test_a_song_in_the_trash_is_not_in_the_queue(client, songs):
+    client.put("/api/dj/queue", json={"songs": [JOB, OTHER]})
+    _jobs[JOB].trashed_at = 1.0
+    assert client.get("/api/dj/queue").json() == {"songs": [OTHER]}
+    assert client.put("/api/dj/queue", json={"songs": [JOB, OTHER]}).json() == {"songs": [OTHER]}
 
 
 @pytest.mark.parametrize(
