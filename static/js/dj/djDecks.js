@@ -956,7 +956,10 @@ export function createDecksView() {
       return false;
     }
     if (grid?.beats?.length) d.grid = { ...grid, down: downbeatSet(grid.beats, grid.bars) };
-    d.cues = cues;
+    // The song already on the other deck: its list there is the one in use
+    // (a cue added a moment ago may still be on its way to the server).
+    const twin = decks[other(d.letter)];
+    d.cues = twin.track?.id === tr.id && !twin.loading ? twin.cues : cues;
     buildPoints(d);
     paintDeck(d);
     paintShared();
@@ -1144,10 +1147,7 @@ export function createDecksView() {
     if (!ready(d)) return;
     if (!(point.kind === "cue" && e?.shiftKey)) unlockFrom(d.letter);
     if (point.kind === "cue" && e?.shiftKey) {
-      d.cues = d.cues.filter((_, i) => i !== point.i);
-      buildPoints(d);
-      saveCues(d.track.id, d.cues);
-      paintDeck(d);
+      setCues(d, d.cues.filter((_, i) => i !== point.i));
       return;
     }
     // Jumping out of a loop ends it.
@@ -1165,10 +1165,21 @@ export function createDecksView() {
     const pos = posOf(d);
     const sec = d.grid?.beats?.length ? nearestBeat(d.grid.beats, pos) : pos;
     if (d.cues.some((c) => Math.abs(c - sec) < 0.05)) return;
-    d.cues = [...d.cues, Math.round(sec * 1000) / 1000].sort((a, b) => a - b);
-    buildPoints(d);
-    saveCues(d.track.id, d.cues);
-    paintDeck(d);
+    setCues(d, [...d.cues, Math.round(sec * 1000) / 1000].sort((a, b) => a - b));
+  }
+
+  // A song's cue points are the song's, not a deck's: the same song on both
+  // decks shows one list, changed on either, and the whole list is saved.
+  // Each deck kept its own copy, so a cue added on one deck was lost on the
+  // server at the next one added on the other (each saved its own list).
+  function setCues(d, cues) {
+    for (const x of [decks.A, decks.B]) {
+      if (x !== d && x.track?.id !== d.track.id) continue;
+      x.cues = cues;
+      buildPoints(x);
+      paintDeck(x);
+    }
+    saveCues(d.track.id, cues);
   }
 
   // ── Auto-mix ──

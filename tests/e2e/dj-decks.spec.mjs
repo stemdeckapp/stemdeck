@@ -802,6 +802,31 @@ test.describe("DJ Mode decks", () => {
     await request.delete(`/api/dj/crates/recent/songs/${JOB_ID}`);
   });
 
+  test("the same song on both decks keeps one list of cue points, saved whole", async ({ page, request }) => {
+    // Each deck kept its own copy and saved it: a cue added on A was lost
+    // on the server when one was added on B (B's list did not have it).
+    await openDj(page);
+    await load(page, "A", JOB_ID);
+    await load(page, "B", JOB_ID);
+    await dj(page, ".dj-level-pro").click();
+    try {
+      await seekDeck(page, "A", 2.1);
+      await dj(page, ".dj-deck.dj-side-a .dj-jump.is-add").click();
+      await seekDeck(page, "B", 4.1);
+      await dj(page, ".dj-deck.dj-side-b .dj-jump.is-add").click();
+      await expect.poll(async () => (await (await request.get(`/api/dj/cues/${JOB_ID}`)).json()).cues).toEqual([2, 4]);
+      expect((await deckState(page, "A")).cues).toEqual([2, 4]);
+      expect((await deckState(page, "B")).cues).toEqual([2, 4]);
+      await expect(dj(page, ".dj-deck.dj-side-a .dj-jumps .dj-jump-cue")).toHaveCount(2);
+      // Taken off on B: gone from A too.
+      await dj(page, ".dj-deck.dj-side-b .dj-jumps .dj-jump-cue").first().click({ modifiers: ["Shift"] });
+      await expect(dj(page, ".dj-deck.dj-side-a .dj-jumps .dj-jump-cue")).toHaveCount(1);
+      await expect.poll(async () => (await (await request.get(`/api/dj/cues/${JOB_ID}`)).json()).cues).toEqual([4]);
+    } finally {
+      await request.put(`/api/dj/cues/${JOB_ID}`, { data: { cues: [] } });
+    }
+  });
+
   test("+ Add keeps a cue point on the nearest beat with the song", async ({ page, request }) => {
     await openDj(page);
     await load(page, "A", JOB_ID);
