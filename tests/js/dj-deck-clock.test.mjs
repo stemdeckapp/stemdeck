@@ -4,7 +4,7 @@
 
 import {
   foldLoop, sourceAt, anchorAt, planPieces, beatIndexAt, beatTime, downbeatSet,
-  localBpm, matchRate, alignTarget, beatLoop, nearestBeat, beatPhase, lockRate,
+  localBpm, matchRate, alignTarget, beatLoop, nearestBeat, beatPhase, beatScale, lockRate,
   phaseOffset, smoothPhase, phaseState,
 } from '../../static/js/dj/djDeckClock.js';
 
@@ -114,6 +114,51 @@ const grid = Array.from({ length: 400 }, (_, i) => 0.25 + i * 0.5);
   check('the correction is held to 3%', near(far, 0.97));
   const fast = lockRate({ aPhase: 0, bPhase: 0, offset: 0, aRate: 1.08, aIbi: 0.5, bIbi: 0.6 });
   check('the rate is held to the fader reach', near(fast, 1.08));
+}
+
+// ─── Staying in step at half and double time ───
+// The lock counts beats as the phase meter does (beatScale): a deck in half
+// time against the other is counted in half beats. It compared raw beat
+// phases, so a 70 BPM deck matched at 1x to a 140 BPM one was fed a rate of
+// 2 (held to the fader's 1.08) and its error grew a beat every beat.
+{
+  check('beatScale: the same beat length counts 1 to 1', JSON.stringify(beatScale(0.5, 0.52)) === '{"a":1,"b":1}');
+  check('beatScale: B twice as long is counted in half beats', JSON.stringify(beatScale(0.43, 0.86)) === '{"a":1,"b":2}');
+  check('beatScale: A twice as long is counted in half beats', JSON.stringify(beatScale(1, 0.5)) === '{"a":2,"b":1}');
+  const fast = Array.from({ length: 400 }, (_, i) => i * (60 / 140));
+  const slow = Array.from({ length: 200 }, (_, i) => i * (60 / 70));
+  const k = beatScale(60 / 140, 60 / 70);
+  const held = lockRate({ aPhase: 20, bPhase: 10, offset: 0, aRate: 1, aIbi: 60 / 140, bIbi: 60 / 70, aScale: k.a, bScale: k.b });
+  check('70 BPM in step with 140 BPM keeps 1x', near(held, 1, 1e-12), String(held));
+  // Run the loop as djDecks.lockTick does, every 50 ms for 20 s, the
+  // follower (70 BPM) starting in step and 1% fast.
+  const run = (aBeats, bBeats, rA, rB0) => {
+    let pa = 1;
+    let pb = 0.5;
+    let rB = rB0;
+    const la = 60 / localBpm(aBeats, pa) / rA;
+    const lb = 60 / localBpm(bBeats, pb) / rB;
+    const s = beatScale(la, lb);
+    const offset = Math.round(s.b * beatPhase(bBeats, pb) - s.a * beatPhase(aBeats, pa));
+    let worst = 0;
+    for (let i = 0; i < 400; i++) {
+      pa += 0.05 * rA;
+      pb += 0.05 * rB;
+      const r = lockRate({
+        aPhase: beatPhase(aBeats, pa), bPhase: beatPhase(bBeats, pb), offset, aRate: rA,
+        aIbi: 60 / localBpm(aBeats, pa), bIbi: 60 / localBpm(bBeats, pb), aScale: s.a, bScale: s.b,
+      });
+      rB = r;
+      const ph = phaseOffset({ aBeats, aPos: pa, aRate: rA, bBeats, bPos: pb, bRate: rB });
+      if (i > 200) worst = Math.max(worst, Math.abs(ph.ms));
+    }
+    return { rB, worst };
+  };
+  const half = run(fast, slow, 1, 1.01);
+  check('a 70 BPM deck locked to 140 BPM settles at 1x', near(half.rB, 1, 2e-3), JSON.stringify(half));
+  check('and its beats stay on the leader\'s, within 5 ms on the meter', half.worst < 5, JSON.stringify(half));
+  const dbl = run(slow, fast, 1, 1.01);
+  check('a 140 BPM deck locked to 70 BPM settles at 1x too', near(dbl.rB, 1, 2e-3) && dbl.worst < 5, JSON.stringify(dbl));
 }
 
 // ── The phase meter ──

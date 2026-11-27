@@ -24,7 +24,7 @@ import {
 } from "./djModel.js";
 import {
   beatLoop, beatIndexAt, beatTime, downbeatSet, localBpm, matchRate, alignTarget, nearestBeat,
-  beatPhase, lockRate, phaseOffset, smoothPhase, phaseState,
+  beatPhase, beatScale, lockRate, phaseOffset, smoothPhase, phaseState,
 } from "./djDeckClock.js";
 import { createDeckEngine, PARTS } from "./djDeckEngine.js";
 import { getMixer, mixerIfMade, EQ_BANDS } from "./djMixer.js";
@@ -1061,11 +1061,20 @@ export function createDecksView() {
   // T, when the two are on the beat together.
   function lockTo(d, o, T, heard) {
     if (o.lock?.leader === d.letter) o.lock = null;
-    const offset = Math.round(beatPhase(d.grid.beats, heard) - beatPhase(o.grid.beats, o.engine.heardAt(T)));
+    const oHeard = o.engine.heardAt(T);
+    // Half or double time is counted as the phase meter counts it
+    // (djDeckClock.beatScale): 70 BPM against 140 is one beat on every other
+    // one, not a deck a beat behind every beat. Fixed for the lock's life,
+    // so its offset and every tick's error are in the same counted beats.
+    const scale = beatScale(
+      60 / (localBpm(o.grid.beats, oHeard) || 120) / o.engine.getRate(),
+      60 / (localBpm(d.grid.beats, heard) || 120) / d.engine.getRate(),
+    );
+    const offset = Math.round(scale.b * beatPhase(d.grid.beats, heard) - scale.a * beatPhase(o.grid.beats, oHeard));
     // Until T the deck is still heard where it was before the jump: no
     // correction from that, or the lock would chase a phase that is already
     // fixed (measured: it ran to its 3% limit).
-    d.lock = { leader: o.letter, offset, from: T };
+    d.lock = { leader: o.letter, offset, from: T, scale };
   }
 
   // Every tick: each deck in step with the other takes the rate lockRate
@@ -1088,6 +1097,8 @@ export function createDecksView() {
         aRate: o.engine.getRate(),
         aIbi: 60 / (localBpm(o.grid.beats, hA) || 120),
         bIbi: 60 / (localBpm(d.grid.beats, hB) || 120),
+        aScale: d.lock.scale.a,
+        bScale: d.lock.scale.b,
         range: SPEED_RANGE,
       });
       if (r === null || Math.abs(r - d.engine.getRate()) < 2e-4) continue;

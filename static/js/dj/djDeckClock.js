@@ -225,22 +225,42 @@ export function beatPhase(beats, t) {
 }
 
 /**
+ * Half and double time: how each deck's beats are counted when the two are
+ * compared, so that every beat counted on one lands on one of the other's.
+ * `la` and `lb` are a beat's length in real seconds on each deck (its grid's
+ * beat over its rate). A deck whose beat is more than 1.5 times the other's
+ * is in half time against it (as djModel.tempoGap counts it) and is counted
+ * in half beats: 2. Otherwise 1. The phase meter (phaseOffset) and the lock
+ * (lockRate) both count by this, so they agree on what "in step" is.
+ * @returns {{a: 1|2, b: 1|2}}
+ */
+export function beatScale(la, lb) {
+  if (lb > la * 1.5) return { a: 1, b: 2 };
+  if (la > lb * 1.5) return { a: 2, b: 1 };
+  return { a: 1, b: 1 };
+}
+
+/**
  * The rate that keeps deck B in step with deck A (a phase-locked loop on
  * the two grids). A song played by a drummer moves its tempo from bar to
  * bar, so one Match beat drifts apart within seconds; this follows A.
  *
- * - Feed-forward: B's rate so its beats per second, where it plays, are A's
- *   (`aIbi`, `bIbi`: the length of a beat around each, in song seconds).
- * - Correction: B is `(bPhase - aPhase) - offset` beats off (offset is the
- *   whole number of beats between them when they were matched); each beat
- *   off changes the rate by `gain`, held to ±maxCorr, so a jittery grid
- *   cannot swing the speed.
+ * - Counted beats: each deck's beats as beatScale counts them (`aScale`,
+ *   `bScale`, 1 or 2), so B at 70 BPM follows A at 140 BPM at 1x, one of
+ *   its beats on every other one of A's.
+ * - Feed-forward: B's rate so its counted beats per second, where it plays,
+ *   are A's (`aIbi`, `bIbi`: the length of a beat around each, in song
+ *   seconds).
+ * - Correction: B is `(bScale * bPhase - aScale * aPhase) - offset` counted
+ *   beats off (offset is the whole number of them between the decks when
+ *   they were matched); each one off changes the rate by `gain`, held to
+ *   ±maxCorr, so a jittery grid cannot swing the speed.
  * - Held to ±range of 1 (the speed fader's reach).
  */
-export function lockRate({ aPhase, bPhase, offset, aRate, aIbi, bIbi, gain = 0.25, maxCorr = 0.03, range = 8 }) {
-  if (!(aIbi > 0) || !(bIbi > 0) || !(aRate > 0)) return null;
-  const feed = (aRate / aIbi) * bIbi;
-  const err = bPhase - aPhase - offset;
+export function lockRate({ aPhase, bPhase, offset, aRate, aIbi, bIbi, aScale = 1, bScale = 1, gain = 0.25, maxCorr = 0.03, range = 8 }) {
+  if (!(aIbi > 0) || !(bIbi > 0) || !(aRate > 0) || !(aScale > 0) || !(bScale > 0)) return null;
+  const feed = ((aScale * aRate) / aIbi) * (bIbi / bScale);
+  const err = bScale * bPhase - aScale * aPhase - offset;
   const corr = Math.max(-maxCorr, Math.min(maxCorr, -gain * err));
   const r = feed * (1 + corr);
   return Math.max(1 - range / 100, Math.min(1 + range / 100, r));
@@ -281,8 +301,11 @@ export function phaseOffset({ aBeats, aPos, aRate = 1, bBeats, bPos, bRate = 1 }
   // went on and off with it.
   let la = ibi(aBeats, pa) / aRate;
   let lb = ibi(bBeats, pb) / bRate;
-  if (lb > la * 1.5) { pb *= 2; lb /= 2; }
-  else if (la > lb * 1.5) { pa *= 2; la /= 2; }
+  const k = beatScale(la, lb);
+  pa *= k.a;
+  la /= k.a;
+  pb *= k.b;
+  lb /= k.b;
   const d = (pa - Math.floor(pa)) - (pb - Math.floor(pb));
   // Within half a beat either way: [-0.5, 0.5).
   const beats = d - Math.round(d);

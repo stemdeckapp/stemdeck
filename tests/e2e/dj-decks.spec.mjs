@@ -656,6 +656,49 @@ test.describe("DJ Mode decks", () => {
     for (const s of off) expect(Math.abs(s) * 1000).toBeLessThan(5);
   });
 
+  test("Match beat at half time locks the decks one beat on every other, at 1x", async ({ page }) => {
+    // The MP3 song's grid as a 60 BPM song: a beat every second. Matched to
+    // the 120 BPM song it plays at 1x, one of its beats on every other one
+    // of A's. The lock compared raw beat phases, so it fed B a rate of 2,
+    // held to the fader's 8%, and B ran away from A.
+    await page.route(`**/api/jobs/${MP3_JOB_ID}/beats`, (r) => r.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({ beats: [0, 1, 2, 3, 4, 5], bars: [{ beat: 0, beats_per_bar: 4 }], bpm: 60 }),
+    }));
+    await openDj(page);
+    await load(page, "A", JOB_ID);
+    await load(page, "B", MP3_JOB_ID);
+    await seekDeck(page, "A", 0.2);
+    await seekDeck(page, "B", 0.7);
+    await dj(page, ".dj-deck.dj-side-a .dj-pad-play").click();
+    await dj(page, ".dj-deck.dj-side-b .dj-pad-play").click();
+    await page.waitForTimeout(300);
+    await dj(page, ".dj-deck.dj-side-b .dj-pad-sync").click();
+    expect((await deckState(page, "B")).lock?.leader).toBe("A");
+    const seen = await ev(page, async () => {
+      const { decks, mixer } = (await import("/js/dj/dj.js")).decksDebug();
+      const { phaseOffset } = await import("/js/dj/djDeckClock.js");
+      const out = [];
+      await new Promise((r) => setTimeout(r, 500));
+      for (let i = 0; i < 10; i++) {
+        const T = mixer.ctx.currentTime;
+        const r = phaseOffset({
+          aBeats: decks.A.grid.beats, aPos: decks.A.engine.heardAt(T), aRate: decks.A.engine.getRate(),
+          bBeats: decks.B.grid.beats, bPos: decks.B.engine.heardAt(T), bRate: decks.B.engine.getRate(),
+        });
+        out.push({ rate: decks.B.engine.getRate(), ms: r.ms, locked: !!decks.B.lock });
+        await new Promise((res) => setTimeout(res, 150));
+      }
+      return out;
+    });
+    for (const s of seen) {
+      expect(s.locked).toBe(true);
+      expect(Math.abs(s.rate - 1)).toBeLessThan(0.005);
+      expect(Math.abs(s.ms)).toBeLessThan(10);
+    }
+  });
+
   test("Record mix records the master and offers the file", async ({ page }) => {
     await openDj(page);
     await load(page, "A", JOB_ID);
