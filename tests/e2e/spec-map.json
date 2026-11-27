@@ -69,7 +69,7 @@
     {
       "why": "DJ Mode: the decks, their engine, clock and shared audio, the mixer, the Queue, the side library as its crate, the lists, Queue and cue points (app/api/dj.py), the reset helper, its styles and its Guide entries; the WAV reading it shares with the chunked engine",
       "paths": ["static/js/dj/**", "static/css/dj.css", "app/api/dj.py", "static/js/chunkedAudioEngine.js", "static/js/capture/captureDevices.js", "static/js/fx/delayPedal.js", "static/js/fx/reverbPedal.js", "static/js/controlReset.js"],
-      "specs": ["dj-decks", "dj-library", "dj-queue", "dj-reset", "dj-aligned", "dj-online-search", "help-mode", "modes", "playback-memory"]
+      "specs": ["dj-decks", "dj-library", "dj-queue", "dj-reset", "dj-aligned", "dj-play-latency", "dj-online-search", "help-mode", "modes", "playback-memory"]
     },
     {
       "why": "REAPER export (#1071): the .rpp the zip endpoint adds (?reaper=1), the two export rows and their desktop-only branch, and the External editors setting",
@@ -238,7 +238,7 @@
         "static/js/pitchBus.js", "static/js/tempoStage.js", "static/js/tickLoop.js", "static/js/keyLabel.js", "static/js/speedParse.js",
         "static/vendor/signalsmith-stretch.js", "static/vendor/soundtouch-processor.js"
       ],
-      "specs": ["tempo-stage", "speed-control", "performance-speed", "transpose", "transpose-switch-song", "mobile-transpose", "network-transpose-warning", "click-track", "count-in-replay", "key-card", "help-mode", "dj-decks"]
+      "specs": ["tempo-stage", "speed-control", "performance-speed", "transpose", "transpose-switch-song", "mobile-transpose", "network-transpose-warning", "click-track", "count-in-replay", "key-card", "help-mode", "dj-decks", "dj-play-latency"]
     },
     {
       "why": "The one speed and its box (setSpeed, stepSpeed, getSpeed, wireSpeedBox): the footer's fader and box, and Performance Mode's steps and box",

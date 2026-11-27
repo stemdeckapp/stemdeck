@@ -15,7 +15,7 @@
 
 import { t, plural } from "../i18n.js";
 import { sectionDisplayName } from "../sections.js";
-import { el, button, tx, icon, svg } from "./djUi.js";
+import { el, button, pressButton, tx, icon, svg } from "./djUi.js";
 import { dj, onChange, change, setPro } from "./djStore.js";
 import { peaksOf, loadPeaks } from "./djData.js";
 import {
@@ -362,15 +362,15 @@ export function createDecksView() {
     // Transport, loops and jump points
     const controls = el("div", "dj-deck-controls");
     const tport = el("div", "dj-deck-tport");
-    const play = button("dj-pad dj-pad-play", () => togglePlay(d));
+    const play = pressButton("dj-pad dj-pad-play", () => togglePlay(d));
     tx(play, "dj.dk.playAria", "aria-label", { letter: L });
     const playIcon = el("span", "dj-pad-icon");
     const playText = el("span");
     play.append(playIcon, playText);
-    const cue = button("dj-pad dj-pad-cue", () => cueDeck(d));
+    const cue = pressButton("dj-pad dj-pad-cue", () => cueDeck(d));
     cue.append(icon("stopFill", 18, 1.5), tx(el("span"), "dj.deck.cue"), tx(el("span", "dj-pad-sub"), "dj.dk.cueSub"));
     tx(cue, "dj.dk.cueAria", "aria-label", { letter: L });
-    const sync = button("dj-pad dj-pad-sync", () => matchBeat(d));
+    const sync = pressButton("dj-pad dj-pad-sync", () => matchBeat(d));
     sync.append(icon("matchBeat", 18, 1.5), tx(el("span"), "dj.dk.match"));
     tx(sync, "dj.dk.matchAria", "aria-label", { letter: L });
     tport.append(play, cue, sync);
@@ -379,7 +379,7 @@ export function createDecksView() {
     loops.append(tx(el("span", "dj-cap"), "dj.dk.loop"));
     const loopBox = el("div", "dj-chips");
     const loopBtns = LOOP_BEATS.map((n) => {
-      const b = button("dj-chip", () => toggleLoop(d, n));
+      const b = pressButton("dj-chip", () => toggleLoop(d, n));
       b.dataset.beats = String(n);
       b.textContent = String(n);
       tx(b, "dj.dk.loopBeats", "aria-label", () => ({ beats: plural("dj.dk.beats", n) }));
@@ -391,7 +391,7 @@ export function createDecksView() {
     const jumps = el("div", "dj-deck-group dj-pro-only");
     jumps.append(tx(el("span", "dj-cap"), "dj.dk.jump"));
     const jumpBox = el("div", "dj-chips dj-jumps");
-    const addBtn = button("dj-chip dj-jump is-add", () => addCue(d));
+    const addBtn = pressButton("dj-chip dj-jump is-add", () => addCue(d));
     tx(addBtn, "dj.dk.add");
     tx(addBtn, "dj.dk.addTitle", "title");
     tx(addBtn, "dj.dk.addTitle", "aria-label");
@@ -1218,7 +1218,7 @@ export function createDecksView() {
     const u = ui[d.letter];
     const can = ready(d);
     const chips = d.points.map((p) => {
-      const b = button(`dj-chip dj-jump dj-jump-${p.kind}`, (e) => jumpTo(d, p, e));
+      const b = pressButton(`dj-chip dj-jump dj-jump-${p.kind}`, (e) => jumpTo(d, p, e));
       b.textContent = p.name;
       b.disabled = !can;
       b.setAttribute("aria-label", t("dj.dk.jumpTo", { name: p.name, time: fmtClock(p.sec) }));

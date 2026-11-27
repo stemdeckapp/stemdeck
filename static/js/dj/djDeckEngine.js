@@ -42,8 +42,13 @@ const SCHEDULE_AHEAD = 3;
 // Chunks are fetched this far ahead of what is scheduled.
 const FETCH_AHEAD = 12;
 // A change takes effect this far ahead of now, so the worklet's parameters
-// and the sources move in the same render quantum.
-const LEAD = 0.03;
+// and the sources move in the same render quantum: the next render the
+// main thread can still reach. The context renders a callback of
+// baseLatency at a time (10 ms on Windows here), and two quanta past that
+// leave room for the message to cross to the audio thread. It was a flat
+// 30 ms, which every Play, Cue and jump waited out on top of the audio's
+// own way to the speakers.
+const leadOf = (ctx) => Math.max(2 * 128 / ctx.sampleRate, ctx.baseLatency || 0) + 2 * 128 / ctx.sampleRate;
 // A part switched on or off fades over this time constant, so it does not click.
 const PART_FADE = 0.008;
 
@@ -84,6 +89,7 @@ export function decodedBytes(seconds, stemCount, sampleRate, channels = 2) {
  * @param {{output: AudioNode, onEnded?: () => void}} opts
  */
 export function createDeckEngine(ctx, { output, onEnded } = {}) {
+  const LEAD = leadOf(ctx);
   const input = ctx.createGain();
   const parts = Object.fromEntries(PARTS.map((p) => {
     const g = ctx.createGain();

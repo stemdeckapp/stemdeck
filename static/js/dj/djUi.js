@@ -19,6 +19,41 @@ export function button(cls, onClick) {
   return b;
 }
 
+/**
+ * A button that acts the moment it is pressed, as a DJ's pads do: on the
+ * primary pointer's pointerdown, not on the click that follows its release
+ * (measured: 90 ms later for an 80 ms press), and on Enter or Space keydown.
+ * A click with no pointer press before it (a script's click(), assistive
+ * technology) still acts once. `onPress(e)` gets the event that pressed it.
+ */
+export function pressButton(cls, onPress) {
+  const b = el("button", cls);
+  b.type = "button";
+  let pressedAt = -Infinity;
+  const press = (e) => {
+    pressedAt = performance.now();
+    onPress(e);
+  };
+  b.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0 || !e.isPrimary || b.disabled) return;
+    press(e);
+  });
+  b.addEventListener("keydown", (e) => {
+    if ((e.key !== "Enter" && e.key !== " ") || e.repeat || b.disabled) return;
+    e.preventDefault();
+    press(e);
+  });
+  b.addEventListener("click", (e) => {
+    // The click a press (pointer or key) ends in: already acted on.
+    if (performance.now() - pressedAt < 1500) {
+      pressedAt = -Infinity;
+      return;
+    }
+    press(e);
+  });
+  return b;
+}
+
 // Texts to set again when the language changes: [node, key, attr, vars].
 const texts = [];
 

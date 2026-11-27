@@ -71,6 +71,9 @@ const EPS = 1e-3;
 // the priming silence and then absorbs the sequence sawtooth for good. 512
 // samples is 12 ms, below the pitch stage's own latency and inaudible.
 const OUTPUT_RESERVE = 512;
+// A held deck on the Signalsmith stage primes with one quantum only (see
+// _primeFrames): the cushion its fractional feed needs, nothing more.
+const DECK_PRIME_FRAMES = 128;
 
 // Extra input a WSOLA chain banks before its first sequence.
 //
@@ -817,16 +820,11 @@ class SoundTouchProcessor extends AudioWorkletProcessor {
         }
       };
     }
-    this._primeUnpitched();
-    // The engine needs this to place the playhead, and deriving it there would
+    // Primes the unpitched bus and reports how much it primed it with: the
+    // engine needs that to place the playhead, and deriving it there would
     // mean keeping a copy of every constant above in sync by hand.
-    if (this.port) {
-      this.port.postMessage({
-        type: 'latency',
-        frames: this._commonPrime
-          + alignmentPad(this._wsola.ovLen + this._wsola.midLen, 1),
-      });
-    }
+    this._reportedPrime = -1;
+    this._primeUnpitched();
     this._reportTempoStage();
 
     // Loaded as its own worklet module ahead of this one; see
@@ -855,13 +853,31 @@ class SoundTouchProcessor extends AudioWorkletProcessor {
     });
   }
 
+  // The silence the unpitched bus starts with. In the Studio it puts that
+  // bus on the pitch chains' clock (the common prime and its alignment pad).
+  // A DJ deck held on the Signalsmith stage has no pitch chain at all (it
+  // feeds the unpitched input only) and that stage runs from its first
+  // quantum, so the pad there was only a delay: 5,800 frames, 134 ms at
+  // 44.1 kHz, between Play and sound. It keeps one quantum of cushion, so
+  // the fractional input the feed resampler hands it never runs it dry.
+  // WSOLA, held or not, waits for a full sequence anyway: it keeps the pad.
+  _primeFrames() {
+    if (this._hold && this._signalsmith && this._tempo === this._signalsmith) return DECK_PRIME_FRAMES;
+    return this._commonPrime + alignmentPad(this._wsola.ovLen + this._wsola.midLen, 1);
+  }
+
   _primeUnpitched() {
-    const outLen = this._wsola.ovLen + this._wsola.midLen;
-    const pad = new Float32Array(this._commonPrime + alignmentPad(outLen, 1));
+    const pad = new Float32Array(this._primeFrames());
     this._unpitchedL.clear();
     this._unpitchedR.clear();
     this._unpitchedL.push(pad, 0, pad.length);
     this._unpitchedR.push(pad, 0, pad.length);
+    // The engine places the playhead by this (tempoStage.js), so it hears
+    // of every change.
+    if (this.port && pad.length !== this._reportedPrime) {
+      this._reportedPrime = pad.length;
+      this.port.postMessage({ type: 'latency', frames: pad.length });
+    }
   }
 
   _flush() {
