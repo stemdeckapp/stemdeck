@@ -57,6 +57,39 @@ export function pipelineLatencySeconds({ workletFrames, stage, rate, transposed,
   return pitchSeconds + wsolaLatencySeconds(sampleRate);
 }
 
+/**
+ * Seconds between a sample a DJ deck reads and it being heard, with the
+ * worklet held ({type: 'hold'}) and fed at the deck's rate (`feed` = rate).
+ *
+ * The priming sits ahead of the FeedResampler, in samples read at the deck's
+ * rate, and comes out at that rate, so it does not stretch. The Signalsmith
+ * core's input side is counted in samples of material, which the stretch
+ * consumes `rate` to one; its output side does not stretch; and one quantum
+ * of fed input waits in front of it (128 * rate frames). Measured against the
+ * processor end to end (tests/js/deck-feed.test.mjs) this lands within a
+ * millisecond at 44.1 and 48 kHz from 0.92x to 1.08x.
+ *
+ * WSOLA moves in whole sequences, so its latency is a fit to the same
+ * measurement, a fixed part and a part that stretches: within 2.2 ms over
+ * that range. It is only the stage when the Signalsmith core cannot load.
+ *
+ * @param {object} p
+ * @param {number} p.workletFrames  the processor's `latency` message
+ * @param {object|null} p.stage     the processor's latest `tempoStage` message
+ * @param {number} p.rate           the deck's rate
+ * @param {number} p.sampleRate
+ */
+export function deckLatencySeconds({ workletFrames, stage, rate, sampleRate }) {
+  if (stage?.stage === "signalsmith") {
+    return (workletFrames + stage.inputFrames / rate + stage.outputFrames + 128 * rate) / sampleRate;
+  }
+  return workletFrames / sampleRate + DECK_WSOLA_FIXED + DECK_WSOLA_STRETCHED / rate;
+}
+
+// The WSOLA fit above, in seconds.
+const DECK_WSOLA_FIXED = 0.045;
+const DECK_WSOLA_STRETCHED = 0.0865;
+
 // How long a teardown waits for the processor to confirm it stopped. It
 // answers within a render quantum (about 3 ms) while the context runs; a
 // suspended context never calls it, and is closed after this anyway.

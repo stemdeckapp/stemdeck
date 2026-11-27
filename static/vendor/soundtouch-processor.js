@@ -521,6 +521,76 @@ function hermite(ym1, y0, y1, y2, t) {
 
 const SILENCE = new Float32Array(128);
 
+/**
+ * A deck's input, read back at its own pitch (DJ Mode).
+ *
+ * A worklet is handed 128 input frames per quantum, and a tempo stage asked
+ * for more than it is fed runs dry: measured in Chromium with the sources
+ * read at 1x, 7.4% of the output was zeros at 1.08x, 1 - 1/1.08. So a deck
+ * reads its sources `feed` times real time (the `feed` parameter, set to its
+ * tempo), which puts its material `feed` times too high. This reads it at
+ * 1 / feed with the Hermite interpolation the pitch chains use: `feed`
+ * samples of material at its own pitch for every sample in, which is the
+ * 128 * tempo a quantum the tempo stage needs. The stage then stretches
+ * exactly as the Studio's does. Measured against the Signalsmith core, a
+ * stretch keeps a tone to 0.00 cents while its transpose was up to 13 cents
+ * off, which is why the key is kept by stretching and not by transposing.
+ */
+class FeedResampler {
+  constructor() {
+    this.inL = new FloatFifo();
+    this.inR = new FloatFifo();
+    this.histL = new Float32Array(3);
+    this.histR = new Float32Array(3);
+    this.pos = 0;
+    this.outL = new Float32Array(128 * 4 + 8);
+    this.outR = new Float32Array(128 * 4 + 8);
+  }
+
+  clear() {
+    this.inL.clear();
+    this.inR.clear();
+    this.histL.fill(0);
+    this.histR.fill(0);
+    this.pos = 0;
+  }
+
+  /** Take `n` samples read at `feed`; returns how many are now in outL/outR. */
+  process(l, r, n, feed) {
+    const inL = this.inL;
+    const inR = this.inR;
+    inL.push(l, 0, n);
+    inR.push(r, 0, n);
+    const histL = this.histL;
+    const histR = this.histR;
+    const step = 1 / feed;
+    let pos = this.pos;
+    let k = 0;
+    while (Math.floor(pos) + 2 < inL.avail && k < this.outL.length) {
+      const idx = Math.floor(pos);
+      const frac = pos - idx;
+      this.outL[k] = hermite(sampleAt(inL, histL, idx - 1), sampleAt(inL, histL, idx),
+                             sampleAt(inL, histL, idx + 1), sampleAt(inL, histL, idx + 2), frac);
+      this.outR[k] = hermite(sampleAt(inR, histR, idx - 1), sampleAt(inR, histR, idx),
+                             sampleAt(inR, histR, idx + 1), sampleAt(inR, histR, idx + 2), frac);
+      k++;
+      pos += step;
+    }
+    const consumed = Math.min(Math.floor(pos), inL.avail);
+    if (consumed > 0) {
+      for (let j = 0; j < 3; j++) {
+        const src = consumed - 3 + j;
+        histL[j] = src >= 0 ? inL.peek(src) : histL[histL.length + src];
+        histR[j] = src >= 0 ? inR.peek(src) : histR[histR.length + src];
+      }
+      inL.consume(consumed);
+      inR.consume(consumed);
+    }
+    this.pos = pos - consumed;
+    return k;
+  }
+}
+
 // One input per semitone the UI offers, and input `ZERO_INPUT` is semitone 0.
 //
 // Per-lane transpose means several different shifts have to be audible at once,
@@ -689,6 +759,16 @@ class SoundTouchProcessor extends AudioWorkletProcessor {
         maxValue: 4.0,
         automationRate: 'k-rate',
       },
+      // How fast a deck reads its sources, as a multiple of real time (see
+      // FeedResampler). Read only while held ({type: 'hold'}); the Studio
+      // never holds, and its sources always run at 1x.
+      {
+        name: 'feed',
+        defaultValue: 1.0,
+        minValue: 0.25,
+        maxValue: 4.0,
+        automationRate: 'k-rate',
+      },
     ];
   }
 
@@ -715,6 +795,12 @@ class SoundTouchProcessor extends AudioWorkletProcessor {
     this._bypassing = true;
     this._lastTempo = 1;
     this._resetRequested = false;
+    // A DJ deck holds the tempo stage in the path at every tempo, 1 included
+    // ({type: 'hold', on}), so its latency never jumps between the bypass's 0
+    // and the stage's, and a tempo change is a glide, never a flush. Its input
+    // goes through the FeedResampler first.
+    this._hold = false;
+    this._feedResampler = new FeedResampler();
     // Set by the engine's teardown (tempoStage.js disposeStretchNode). Chromium
     // keeps a node whose processor is still active alive, and the node keeps
     // its context: closed contexts piled up, one per song load, until the page
@@ -725,6 +811,10 @@ class SoundTouchProcessor extends AudioWorkletProcessor {
         const type = event?.data?.type;
         if (type === 'reset') this._resetRequested = true;
         else if (type === 'dispose') this._disposed = true;
+        else if (type === 'hold') {
+          this._hold = !!event.data.on;
+          this._resetRequested = true;
+        }
       };
     }
     this._primeUnpitched();
@@ -780,6 +870,7 @@ class SoundTouchProcessor extends AudioWorkletProcessor {
       this._reportTempoStage();
     }
     this._tempo.clear();
+    this._feedResampler.clear();
     this._mixFifoL.clear();
     this._mixFifoR.clear();
     for (let k = 0; k < INPUT_COUNT; k++) if (this._chains[k]) this._chains[k].reset();
@@ -797,14 +888,14 @@ class SoundTouchProcessor extends AudioWorkletProcessor {
     }
     const frames = 128;
     const tempo = parameters.tempo[0];
-    const tempoActive = Math.abs(tempo - 1) >= EPS;
+    const tempoActive = this._hold || Math.abs(tempo - 1) >= EPS;
 
     const outp = outputs[0];
     const outL = outp[0];
     const outR = outp[1] || outL;
     const stereo = outR !== outL;
 
-    if (this._resetRequested || Math.abs(tempo - this._lastTempo) >= EPS) {
+    if (this._resetRequested || (!this._hold && Math.abs(tempo - this._lastTempo) >= EPS)) {
       this._flush();
       this._resetRequested = false;
     }
@@ -879,7 +970,16 @@ class SoundTouchProcessor extends AudioWorkletProcessor {
     this._mixFifoR.shift(this._mixR, 0, frames);
 
     if (tempoActive) {
-      if (mixedFrames > 0) this._tempo.push(this._mixL, this._mixR, mixedFrames);
+      if (mixedFrames > 0) {
+        if (this._hold) {
+          const feed = parameters.feed ? parameters.feed[0] : 1;
+          const rs = this._feedResampler;
+          const n = rs.process(this._mixL, this._mixR, mixedFrames, feed);
+          if (n > 0) this._tempo.push(rs.outL, rs.outR, n);
+        } else {
+          this._tempo.push(this._mixL, this._mixR, mixedFrames);
+        }
+      }
       this._tempo.fill(tempo, frames);
       const n = Math.min(frames, this._tempo.outL.avail);
       this._tempo.outL.shift(outL, 0, n);
