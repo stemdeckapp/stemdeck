@@ -8,6 +8,10 @@ Two JSON files under the data folder, no database:
   (``PUT /api/jobs/{id}/favorite``), so there is one truth for them.
 - ``dj/cues.json``: per song, the cue points added on a deck ("+ Add"), in
   song seconds.
+- ``dj/queue.json``: the Queue under the decks, the songs Auto-mix plays
+  from top to bottom, each once, at most ``QUEUE_MAX``. The page sends the
+  whole list on every change (add, move, remove), so the order it shows is
+  the order kept.
 
 Routes, under ``/api/dj``::
 
@@ -19,6 +23,8 @@ Routes, under ``/api/dj``::
     DELETE /crates/{crate}/songs/{job_id}  take a song out
     GET    /cues/{job_id}                  a song's cue points
     PUT    /cues/{job_id}   {cues}         replace them
+    GET    /queue                          the Queue
+    PUT    /queue           {songs}        replace it (finished songs only, each once)
 
 Checked in this order, before any I/O: the list id against ``CRATE_ID_RE``
 (or ``recent``), the job id against ``JOB_ID_RE``, the body, then the job in
@@ -58,6 +64,7 @@ LISTS_MAX = 200
 SONGS_PER_LIST_MAX = 5000
 RECENT_MAX = 50
 CUES_MAX = 64
+QUEUE_MAX = 500
 STORE_VERSION = 1
 
 # Where the two files live. None means DATA_DIR/dj, read when it is needed so
@@ -154,6 +161,10 @@ class SongRef(BaseModel):
 
 class CuesBody(BaseModel):
     cues: list[float] = Field(max_length=CUES_MAX)
+
+
+class QueueBody(BaseModel):
+    songs: list[StrictStr] = Field(max_length=QUEUE_MAX)
 
 
 def _parse(model: type[BaseModel], raw: bytes) -> BaseModel | JSONResponse:
@@ -344,3 +355,45 @@ async def put_cues(job_id: str, request: Request):
             everything.pop(job_id, None)
         _write("cues.json", {"cues": everything})
     return {"job_id": job_id, "cues": cues}
+
+
+# --- the Queue ---------------------------------------------------------------
+
+
+def _queue_state() -> list[str]:
+    """The stored Queue, with anything malformed or repeated left out."""
+    raw = _read("queue.json").get("songs")
+    out: list[str] = []
+    for s in raw if isinstance(raw, list) else []:
+        if isinstance(s, str) and JOB_ID_RE.match(s) and s not in out:
+            out.append(s)
+    return out[:QUEUE_MAX]
+
+
+def _playable(job_id: str) -> bool:
+    job = registry_get(job_id)
+    return job is not None and job.status == "done"
+
+
+@router.get("/queue")
+def get_queue() -> dict[str, Any]:
+    with _lock:
+        songs = _queue_state()
+    # A song deleted from the library, or not finished, is not offered.
+    return {"songs": [s for s in songs if _playable(s)]}
+
+
+@router.put("/queue")
+async def put_queue(request: Request):
+    body = await _body(request, QueueBody)
+    if isinstance(body, JSONResponse):
+        return body
+    if any(not JOB_ID_RE.match(s) for s in body.songs):
+        return _not_found()
+    if len(set(body.songs)) != len(body.songs):
+        return _refuse(422, "repeated_song", "A song is in the Queue once.")
+    if any(not _playable(s) for s in body.songs):
+        return _not_found()
+    with _lock:
+        _write("queue.json", {"songs": list(body.songs)})
+    return {"songs": list(body.songs)}

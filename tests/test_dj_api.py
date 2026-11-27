@@ -259,3 +259,80 @@ def test_an_unreadable_file_starts_empty(client, songs):
 def test_the_store_is_written_under_the_isolated_folder(client, tmp_path):
     client.post("/api/dj/crates", json={"name": "A"})
     assert (tmp_path / "dj-store" / "crates.json").is_file()
+
+
+# --- the Queue ----------------------------------------------------------------
+
+
+def test_the_queue_starts_empty(client):
+    r = client.get("/api/dj/queue")
+    assert r.status_code == 200
+    assert r.json() == {"songs": []}
+
+
+def test_the_queue_round_trips_in_its_order(client, songs):
+    r = client.put("/api/dj/queue", json={"songs": [OTHER, JOB]})
+    assert r.status_code == 200 and r.json() == {"songs": [OTHER, JOB]}
+    assert client.get("/api/dj/queue").json() == {"songs": [OTHER, JOB]}
+    assert _store("queue.json") == {"version": dj_mod.STORE_VERSION, "songs": [OTHER, JOB]}
+    # Moved and emptied: the whole list each time.
+    client.put("/api/dj/queue", json={"songs": [JOB]})
+    assert client.get("/api/dj/queue").json() == {"songs": [JOB]}
+    client.put("/api/dj/queue", json={"songs": []})
+    assert client.get("/api/dj/queue").json() == {"songs": []}
+
+
+def test_a_song_is_in_the_queue_once(client, songs):
+    r = client.put("/api/dj/queue", json={"songs": [JOB, OTHER, JOB]})
+    assert r.status_code == 422
+    assert r.json()["code"] == "repeated_song"
+    assert not (dj_mod._DJ_DIR / "queue.json").exists()
+
+
+def test_the_queue_takes_finished_songs_only(client):
+    _done(JOB)
+    job = Job(id=OTHER)
+    job.status = "separating"
+    _jobs[job.id] = job
+    assert client.put("/api/dj/queue", json={"songs": [OTHER]}).status_code == 404
+    assert client.put("/api/dj/queue", json={"songs": ["fedcba987654"]}).status_code == 404
+    assert client.put("/api/dj/queue", json={"songs": [JOB]}).status_code == 200
+
+
+def test_a_deleted_song_drops_out_of_the_queue(client, songs):
+    client.put("/api/dj/queue", json={"songs": [JOB, OTHER]})
+    del _jobs[JOB]
+    assert client.get("/api/dj/queue").json() == {"songs": [OTHER]}
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"songs": ["../../etc/passwd"]},
+        {"songs": ["ABCDEFABCDEF"]},
+        {"songs": [1, 2]},
+        {"songs": "abcdefabcdef"},
+        {},
+        [],
+    ],
+)
+def test_a_bad_queue_is_refused_without_echo(client, songs, body):
+    r = client.put("/api/dj/queue", json=body)
+    assert r.status_code in (404, 422)
+    assert "passwd" not in r.text and "ABCDEF" not in r.text
+    assert not (dj_mod._DJ_DIR / "queue.json").exists()
+
+
+def test_the_queue_is_capped(client, songs, monkeypatch):
+    r = client.put("/api/dj/queue", json={"songs": [JOB] * (dj_mod.QUEUE_MAX + 1)})
+    assert r.status_code == 422
+
+
+def test_an_unreadable_queue_starts_empty(client, songs):
+    dj_mod._DJ_DIR.mkdir(parents=True, exist_ok=True)
+    (dj_mod._DJ_DIR / "queue.json").write_text("{not json", encoding="utf-8")
+    assert client.get("/api/dj/queue").json() == {"songs": []}
+    (dj_mod._DJ_DIR / "queue.json").write_text(
+        json.dumps({"songs": [JOB, JOB, "x", 5, OTHER]}), encoding="utf-8"
+    )
+    assert client.get("/api/dj/queue").json() == {"songs": [JOB, OTHER]}
