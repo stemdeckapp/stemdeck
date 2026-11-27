@@ -656,6 +656,28 @@ test.describe("DJ Mode decks", () => {
     for (const s of off) expect(Math.abs(s) * 1000).toBeLessThan(5);
   });
 
+  test("the last song asked for on a deck is the one it loads", async ({ page }) => {
+    // A song DJ Mode has not read yet (an import that finished while it
+    // was open) is read from the server first. A song asked for after it,
+    // already read, loaded at once and was then replaced by the earlier one.
+    await openDj(page);
+    await ev(page, async (id) => {
+      const { dj } = await import("/js/dj/djStore.js");
+      const i = dj.library.findIndex((tr) => tr.id === id);
+      dj.library.splice(i, 1);
+    }, MP3_JOB_ID);
+    await page.route(/\/api\/jobs$/, async (r) => {
+      await new Promise((res) => setTimeout(res, 1200));
+      return r.continue();
+    });
+    await ev(page, (id) => document.querySelector(`#catalogList .cat-item.deck-row[data-id="${id}"] .cat-deck-load[data-deck="B"]`).click(), MP3_JOB_ID);
+    await load(page, "B", JOB_ID);
+    await page.waitForTimeout(2000);
+    const b = await ev(page, () => window.__dj.decksDebug().decks.B);
+    expect(b.track?.id).toBe(JOB_ID);
+    expect(b.loading).toBe(false);
+  });
+
   test("a song loaded on one deck shows on the other at once: its Match beat and its key tag", async ({ page }) => {
     // Each deck was painted alone: after B loaded, A's Match beat stayed
     // disabled and A had no key tag until A itself was touched.

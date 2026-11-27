@@ -914,7 +914,12 @@ export function createDecksView() {
    * says so on the deck, and the deck keeps what it had.
    */
   async function loadFromLibrary(d, id) {
+    // The last song asked for wins: a song DJ Mode has not read yet is read
+    // from the server first, and one asked for after it (already read) used
+    // to load at once and then be replaced by the slower, earlier one.
+    const seq = ++d.loadSeq;
     const tr = await link.resolve(id);
+    if (seq !== d.loadSeq) return false;
     if (!tr?.real || !tr.files?.length) {
       d.note = t("dj.dk.notReady");
       paintDeck(d);
