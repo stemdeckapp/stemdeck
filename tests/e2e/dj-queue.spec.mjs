@@ -107,6 +107,29 @@ test.describe("DJ Mode's Queue", () => {
     }
   });
 
+  test("two tabs adding to the Queue keep both songs", async ({ page, context, request }) => {
+    // Each tab saved its whole list: the tab that saved last put back a
+    // Queue without the other tab's song.
+    await request.put("/api/dj/queue", { data: { songs: [JOB_ID] } });
+    const other = await context.newPage();
+    for (const p of [page, other]) {
+      await openDj(p);
+      await expect.poll(() => queued(p)).toEqual([JOB_ID]);
+    }
+    await row(page, SIBLING_JOB_ID).locator(".cat-deck-queue").click();
+    await expect.poll(() => stored(request)).toEqual([JOB_ID, SIBLING_JOB_ID]);
+    // The other tab still shows the Queue it read, and adds its own song.
+    expect(await queued(other)).toEqual([JOB_ID]);
+    await row(other, MP3_JOB_ID).locator(".cat-deck-queue").click();
+    await expect.poll(() => stored(request)).toEqual([JOB_ID, SIBLING_JOB_ID, MP3_JOB_ID]);
+    // It shows what was saved: both songs.
+    await expect.poll(() => queued(other)).toEqual([JOB_ID, SIBLING_JOB_ID, MP3_JOB_ID]);
+    // And a removal in the first tab, which has not seen the MP3, keeps it.
+    await dj(page, `.dj-qbox-table tbody tr[data-id="${JOB_ID}"] .dj-qbox-remove`).click();
+    await expect.poll(() => stored(request)).toEqual([SIBLING_JOB_ID, MP3_JOB_ID]);
+    await other.close();
+  });
+
   test("a song put in the Trash elsewhere does not stop the Queue being saved", async ({ page, request }) => {
     // The page holds a song another tab (or the phone) has since put in the
     // Trash. Every save naming it was refused whole, so the server kept the

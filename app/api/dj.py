@@ -23,9 +23,11 @@ Routes, under ``/api/dj``::
     DELETE /crates/{crate}/songs/{job_id}  take a song out
     GET    /cues/{job_id}                  a song's cue points
     PUT    /cues/{job_id}   {cues}         replace them
-    GET    /queue                          the Queue
-    PUT    /queue           {songs}        replace it (each once; the ones that cannot
-                                           play are left out, and the answer says so)
+    GET    /queue                          the Queue and its revision
+    PUT    /queue           {songs, rev}   replace it (each once; the ones that cannot
+                                           play are left out, and the answer says so);
+                                           409 with the Queue as it is when `rev` is
+                                           not the revision stored (another tab saved)
 
 Checked in this order, before any I/O: the list id against ``CRATE_ID_RE``
 (or ``recent``), the job id against ``JOB_ID_RE``, the body, then the job in
@@ -47,7 +49,7 @@ from typing import Any
 
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field, StrictStr, field_validator
+from pydantic import BaseModel, Field, StrictInt, StrictStr, field_validator
 
 from app.core import config
 from app.core.config import JOB_ID_RE
@@ -180,6 +182,9 @@ class CuesBody(BaseModel):
 
 class QueueBody(BaseModel):
     songs: list[StrictStr] = Field(max_length=QUEUE_MAX)
+    # The revision the page built its list on (GET's or the last PUT's).
+    # Without it the list is saved whatever is there now.
+    rev: StrictInt | None = Field(default=None, ge=0)
 
 
 def _parse(model: type[BaseModel], raw: bytes) -> BaseModel | JSONResponse:
@@ -375,14 +380,18 @@ async def put_cues(job_id: str, request: Request):
 # --- the Queue ---------------------------------------------------------------
 
 
-def _queue_state() -> list[str]:
-    """The stored Queue, with anything malformed or repeated left out."""
-    raw = _read("queue.json").get("songs")
+def _queue_state() -> tuple[list[str], int]:
+    """The stored Queue, with anything malformed or repeated left out, and its
+    revision: how many times it has been saved (0 before the first)."""
+    data = _read("queue.json")
+    raw = data.get("songs")
     out: list[str] = []
     for s in raw if isinstance(raw, list) else []:
         if isinstance(s, str) and JOB_ID_RE.match(s) and s not in out:
             out.append(s)
-    return out[:QUEUE_MAX]
+    rev = data.get("rev")
+    rev = rev if isinstance(rev, int) and not isinstance(rev, bool) and rev >= 0 else 0
+    return out[:QUEUE_MAX], rev
 
 
 def _playable(job_id: str) -> bool:
@@ -391,13 +400,17 @@ def _playable(job_id: str) -> bool:
     return job is not None and job.status == "done" and job.trashed_at is None
 
 
+def _queue_out(songs: list[str], rev: int) -> dict[str, Any]:
+    # A song deleted from the library, put in the Trash, or not finished, is
+    # not offered.
+    return {"songs": [s for s in songs if _playable(s)], "rev": rev}
+
+
 @router.get("/queue")
 def get_queue() -> dict[str, Any]:
     with _lock:
-        songs = _queue_state()
-    # A song deleted from the library, put in the Trash, or not finished, is
-    # not offered.
-    return {"songs": [s for s in songs if _playable(s)]}
+        songs, rev = _queue_state()
+    return _queue_out(songs, rev)
 
 
 @router.put("/queue")
@@ -409,7 +422,8 @@ async def put_queue(request: Request):
     Queue it had, and a song taken out of the library from another tab or the
     phone is still in it. Refusing every save that named it left the server
     on the old list for the rest of the visit, every add, move and remove
-    lost. The answer is the list kept, so the page drops what was left out.
+    lost. The answer is the list kept, so the page drops what was left out,
+    and its new revision.
     """
     body = await _body(request, QueueBody)
     if isinstance(body, JSONResponse):
@@ -420,5 +434,18 @@ async def put_queue(request: Request):
         return _refuse(422, "repeated_song", "A song is in the Queue once.")
     songs = [s for s in body.songs if _playable(s)]
     with _lock:
-        _write("queue.json", {"songs": songs})
-    return {"songs": songs}
+        stored, rev = _queue_state()
+        # Saved since this page last read it (another tab): refused, with
+        # what is there now, so the page puts its change on top of that
+        # rather than over it. Last write wins lost the other tab's change.
+        if body.rev is not None and body.rev != rev:
+            return JSONResponse(
+                {
+                    "detail": "The Queue was changed elsewhere.",
+                    "code": "queue_changed",
+                    **_queue_out(stored, rev),
+                },
+                status_code=409,
+            )
+        _write("queue.json", {"songs": songs, "rev": rev + 1})
+    return {"songs": songs, "rev": rev + 1}

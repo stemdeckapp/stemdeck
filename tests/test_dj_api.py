@@ -319,19 +319,56 @@ def test_every_dj_file_is_on_the_disk_before_it_takes_its_name(client, songs, mo
 def test_the_queue_starts_empty(client):
     r = client.get("/api/dj/queue")
     assert r.status_code == 200
-    assert r.json() == {"songs": []}
+    assert r.json() == {"songs": [], "rev": 0}
 
 
 def test_the_queue_round_trips_in_its_order(client, songs):
     r = client.put("/api/dj/queue", json={"songs": [OTHER, JOB]})
-    assert r.status_code == 200 and r.json() == {"songs": [OTHER, JOB]}
-    assert client.get("/api/dj/queue").json() == {"songs": [OTHER, JOB]}
-    assert _store("queue.json") == {"version": dj_mod.STORE_VERSION, "songs": [OTHER, JOB]}
+    assert r.status_code == 200 and r.json() == {"songs": [OTHER, JOB], "rev": 1}
+    assert client.get("/api/dj/queue").json() == {"songs": [OTHER, JOB], "rev": 1}
+    assert _store("queue.json") == {
+        "version": dj_mod.STORE_VERSION,
+        "songs": [OTHER, JOB],
+        "rev": 1,
+    }
     # Moved and emptied: the whole list each time.
     client.put("/api/dj/queue", json={"songs": [JOB]})
-    assert client.get("/api/dj/queue").json() == {"songs": [JOB]}
+    assert client.get("/api/dj/queue").json()["songs"] == [JOB]
     client.put("/api/dj/queue", json={"songs": []})
-    assert client.get("/api/dj/queue").json() == {"songs": []}
+    assert client.get("/api/dj/queue").json()["songs"] == []
+
+
+def test_two_tabs_saving_the_queue_do_not_undo_each_other(client, songs):
+    """Each tab sends the revision it built on. Saved whole with no
+    revision, the second tab's save put back a list without the first
+    tab's change: last write won, and the change was gone unsaid."""
+    third = _done("aaaaaaaaaaaa").id
+    base = client.put("/api/dj/queue", json={"songs": [JOB]}).json()
+    assert base == {"songs": [JOB], "rev": 1}
+    # Both tabs read rev 1. Tab one adds OTHER.
+    one = client.put("/api/dj/queue", json={"songs": [JOB, OTHER], "rev": 1})
+    assert one.json() == {"songs": [JOB, OTHER], "rev": 2}
+    # Tab two, still on rev 1, adds the third song: refused, with what is
+    # there now, and nothing written.
+    two = client.put("/api/dj/queue", json={"songs": [JOB, third], "rev": 1})
+    assert two.status_code == 409
+    assert two.json() == {
+        "detail": "The Queue was changed elsewhere.",
+        "code": "queue_changed",
+        "songs": [JOB, OTHER],
+        "rev": 2,
+    }
+    assert client.get("/api/dj/queue").json() == {"songs": [JOB, OTHER], "rev": 2}
+    # It puts its change on top and saves on rev 2.
+    again = client.put("/api/dj/queue", json={"songs": [JOB, OTHER, third], "rev": 2})
+    assert again.json() == {"songs": [JOB, OTHER, third], "rev": 3}
+
+
+@pytest.mark.parametrize("rev", [-1, "1", 1.5, True])
+def test_a_bad_queue_revision_is_refused(client, songs, rev):
+    r = client.put("/api/dj/queue", json={"songs": [JOB], "rev": rev})
+    assert r.status_code == 422
+    assert not (dj_mod._DJ_DIR / "queue.json").exists()
 
 
 def test_a_song_is_in_the_queue_once(client, songs):
@@ -348,14 +385,14 @@ def test_the_queue_keeps_finished_songs_only(client):
     _jobs[job.id] = job
     r = client.put("/api/dj/queue", json={"songs": [OTHER, "fedcba987654", JOB]})
     assert r.status_code == 200
-    assert r.json() == {"songs": [JOB]}
+    assert r.json()["songs"] == [JOB]
     assert _store("queue.json")["songs"] == [JOB]
 
 
 def test_a_deleted_song_drops_out_of_the_queue(client, songs):
     client.put("/api/dj/queue", json={"songs": [JOB, OTHER]})
     del _jobs[JOB]
-    assert client.get("/api/dj/queue").json() == {"songs": [OTHER]}
+    assert client.get("/api/dj/queue").json()["songs"] == [OTHER]
 
 
 def test_a_save_naming_a_deleted_song_still_saves_the_rest(client, songs):
@@ -368,15 +405,15 @@ def test_a_save_naming_a_deleted_song_still_saves_the_rest(client, songs):
     # The page takes JOB out; it does not know OTHER is gone.
     r = client.put("/api/dj/queue", json={"songs": [OTHER, third]})
     assert r.status_code == 200
-    assert r.json() == {"songs": [third]}
-    assert client.get("/api/dj/queue").json() == {"songs": [third]}
+    assert r.json()["songs"] == [third]
+    assert client.get("/api/dj/queue").json()["songs"] == [third]
 
 
 def test_a_song_in_the_trash_is_not_in_the_queue(client, songs):
     client.put("/api/dj/queue", json={"songs": [JOB, OTHER]})
     _jobs[JOB].trashed_at = 1.0
-    assert client.get("/api/dj/queue").json() == {"songs": [OTHER]}
-    assert client.put("/api/dj/queue", json={"songs": [JOB, OTHER]}).json() == {"songs": [OTHER]}
+    assert client.get("/api/dj/queue").json()["songs"] == [OTHER]
+    assert client.put("/api/dj/queue", json={"songs": [JOB, OTHER]}).json()["songs"] == [OTHER]
 
 
 @pytest.mark.parametrize(
@@ -405,8 +442,8 @@ def test_the_queue_is_capped(client, songs, monkeypatch):
 def test_an_unreadable_queue_starts_empty(client, songs):
     dj_mod._DJ_DIR.mkdir(parents=True, exist_ok=True)
     (dj_mod._DJ_DIR / "queue.json").write_text("{not json", encoding="utf-8")
-    assert client.get("/api/dj/queue").json() == {"songs": []}
+    assert client.get("/api/dj/queue").json()["songs"] == []
     (dj_mod._DJ_DIR / "queue.json").write_text(
         json.dumps({"songs": [JOB, JOB, "x", 5, OTHER]}), encoding="utf-8"
     )
-    assert client.get("/api/dj/queue").json() == {"songs": [JOB, OTHER]}
+    assert client.get("/api/dj/queue").json()["songs"] == [JOB, OTHER]

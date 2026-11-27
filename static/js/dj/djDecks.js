@@ -1659,6 +1659,10 @@ export function createDecksView() {
     paintMotion(decks.B);
   };
   const ro = typeof ResizeObserver === "function" ? new ResizeObserver(resize) : null;
+  // Back on this tab: the Queue again, as another tab may have changed it.
+  document.addEventListener("visibilitychange", () => {
+    if (shown && document.visibilityState === "visible") queue.refresh();
+  });
 
   const paintLevel = () => {
     root.classList.toggle("is-pro", dj.pro);
@@ -1677,6 +1681,8 @@ export function createDecksView() {
       shown = true;
       colours = null;
       link.open();
+      // Another tab may have changed the Queue while this one was away.
+      queue.refresh();
       paintAll();
       ro?.observe(ui.A.ovCanvas);
       ro?.observe(ui.B.ovCanvas);

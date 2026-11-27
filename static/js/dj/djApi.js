@@ -62,18 +62,30 @@ export async function notePlayed(jobId) {
   return (await call("POST", "/api/dj/crates/recent/songs", { job_id: jobId })).ok;
 }
 
-/** The Queue: the song ids in order, or null when it could not be read. */
+// The Queue as the server answers it: {songs, rev}, or null when it is not one.
+function queueOf(data) {
+  if (!Array.isArray(data?.songs) || !Number.isInteger(data?.rev)) return null;
+  return { songs: data.songs.filter((id) => typeof id === "string"), rev: data.rev };
+}
+
+/** The Queue: {songs (ids in order), rev (its revision)}, or null when it could not be read. */
 export async function fetchQueue() {
   const r = await call("GET", "/api/dj/queue");
-  return r.ok && Array.isArray(r.data?.songs) ? r.data.songs.filter((id) => typeof id === "string") : null;
+  return r.ok ? queueOf(r.data) : null;
 }
 
 /**
- * Keep the Queue as it is now: the whole list, in order. Resolves the list
- * the server kept (it leaves out a song that cannot play any more: deleted,
- * in the Trash), or null when it could not be saved.
+ * Keep the Queue: the whole list, in order, built on revision `rev` (null:
+ * whatever is there). Resolves {ok: true, songs, rev} with the list the
+ * server kept (it leaves out a song that cannot play any more: deleted, in
+ * the Trash) and its new revision; {conflict: true, songs, rev} when
+ * another tab saved since `rev`, with the Queue as it is now; or {} when it
+ * could not be saved.
  */
-export async function saveQueue(ids) {
-  const r = await call("PUT", "/api/dj/queue", { songs: ids });
-  return r.ok && Array.isArray(r.data?.songs) ? r.data.songs.filter((id) => typeof id === "string") : null;
+export async function saveQueue(ids, rev = null) {
+  const r = await call("PUT", "/api/dj/queue", rev === null ? { songs: ids } : { songs: ids, rev });
+  const q = queueOf(r.data);
+  if (r.ok && q) return { ok: true, ...q };
+  if (r.status === 409 && r.data?.code === "queue_changed" && q) return { conflict: true, ...q };
+  return {};
 }

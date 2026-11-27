@@ -118,40 +118,79 @@ export function createQueue({ deck, track, load, lastDeck, autoState, onAuto, fa
   const shown = () => ids.map((id) => track(id)).filter(Boolean);
 
   // ── Changing it ──
+  //
+  // The Queue shown is the server's, as last read or saved (`saved`, with
+  // its revision), with the changes made here and not saved yet laid on
+  // top (`pending`: each a function from a list to a list). A save sends
+  // the list built on that revision; when another tab saved first the
+  // server refuses it with the Queue as it is now, and the same changes
+  // are laid on that and sent again. Saved whole with no revision, the
+  // last tab to save undid the other's change.
 
-  function changed() {
-    shownSig = "";
-    const sent = ids;
-    saveQueue(sent).then((kept) => {
-      if (!kept) return;
-      // The server leaves out a song that cannot play any more (deleted or
-      // put in the Trash, here or elsewhere); so does the Queue here, or
-      // every later save would name it again. Only what it left out of this
-      // save goes: a change made since is kept.
-      const keep = new Set(kept);
-      const dropped = new Set(sent.filter((id) => !keep.has(id)));
-      if (!dropped.size) return;
-      ids = ids.filter((id) => !dropped.has(id));
-      shownSig = "";
-      paint();
-    });
+  let saved = { songs: [], rev: null };
+  let pending = [];
+  let saving = false;
+  const build = () => pending.reduce((list, op) => op(list), saved.songs);
+  // Painted only when the list changed: a save answered with the list the
+  // page already shows draws nothing again (the row in focus stays).
+  function rebuild() {
+    const next = build();
+    if (next.length === ids.length && next.every((x, i) => x === ids[i])) return;
+    ids = next;
     paint();
   }
+
+  function change(op) {
+    pending.push(op);
+    rebuild();
+    flush();
+  }
+
+  async function flush() {
+    if (saving) return;
+    saving = true;
+    // A few rounds at most: each refusal means another tab saved meanwhile.
+    for (let round = 0; pending.length && round < 5; round++) {
+      const sent = pending.length;
+      const r = await saveQueue(build(), saved.rev);
+      if (r.ok) {
+        // The server leaves out a song that cannot play any more (deleted or
+        // put in the Trash, here or elsewhere): its list is the one kept.
+        saved = { songs: r.songs, rev: r.rev };
+        pending = pending.slice(sent);
+      } else if (r.conflict) {
+        saved = { songs: r.songs, rev: r.rev };
+      } else break; // not saved: kept here, sent again with the next change
+      rebuild();
+    }
+    saving = false;
+  }
+
+  // `id` right after `after` (first when null; last when `after` is gone),
+  // taken out of wherever it was.
+  const placeAfter = (list, id, after) => {
+    const rest = list.filter((x) => x !== id);
+    if (after === null) return [id, ...rest];
+    const i = rest.indexOf(after);
+    return i < 0 ? [...rest, id] : [...rest.slice(0, i + 1), id, ...rest.slice(i + 1)];
+  };
 
   /** Put `id` in the Queue at `index` (the end when omitted); moves it if it is there. */
   function add(id, index) {
     if (!id) return;
-    // Positions are among the rows shown; a song not readable yet keeps its place after them.
-    const visible = shown().map((tr) => tr.id);
-    const placed = queueInsert(visible, id, index);
-    ids = [...placed, ...ids.filter((x) => !placed.includes(x))];
-    changed();
+    // Positions are among the rows shown: kept as "after that song", so the
+    // change means the same laid on a list another tab changed.
+    const placed = queueInsert(shown().map((tr) => tr.id), id, index);
+    const at = placed.indexOf(id);
+    const after = at > 0 ? placed[at - 1] : null;
+    // Last: last of the list it lands on, whatever another tab put there.
+    if (at === placed.length - 1) change((list) => [...list.filter((x) => x !== id), id]);
+    else change((list) => placeAfter(list, id, after));
   }
 
   function remove(id) {
     if (!ids.includes(id)) return;
-    ids = queueRemove(ids, id);
-    changed();
+    change((list) => queueRemove(list, id));
   }
 
   // ── Drag and drop ──
@@ -332,12 +371,13 @@ export function createQueue({ deck, track, load, lastDeck, autoState, onAuto, fa
     tick();
   }
 
+  /** The Queue as the server has it now, with the changes not saved yet on top. */
   async function refresh() {
     const stored = await fetchQueue();
-    if (!stored) return;
-    ids = queueClean(stored);
-    shownSig = "";
-    paint();
+    // A read answered after a save that went past it is older than `saved`.
+    if (!stored || (saved.rev !== null && stored.rev < saved.rev)) return;
+    saved = { songs: queueClean(stored.songs), rev: stored.rev };
+    rebuild();
   }
 
   refresh();
@@ -349,6 +389,8 @@ export function createQueue({ deck, track, load, lastDeck, autoState, onAuto, fa
     add,
     autoOn: () => auto,
     next: nextSong,
+    /** Read the Queue again (another tab may have changed it). */
+    refresh,
     /** Auto-mix started to blend `id` in: it leaves the Queue. */
     take(id) {
       if (ids.includes(id)) remove(id);
