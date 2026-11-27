@@ -23,7 +23,8 @@ async function openDj(page) {
   await stubUpdateCheck(page);
   await page.goto("/", { waitUntil: "domcontentloaded" });
   await chooseMode(page, "dj");
-  await expect(dj(page, ".dj-songs-table tbody tr").first()).toBeVisible();
+  // The side library is DJ Mode's crate: its rows carry A and B.
+  await expect(libraryRow(page, JOB_ID)).toBeVisible();
   await exposeDj(page);
   // Quiet: the master at 0.22 on its fader is a gain of 0.048.
   await ev(page, () => {
@@ -31,9 +32,10 @@ async function openDj(page) {
     input.value = "22";
     input.dispatchEvent(new Event("input", { bubbles: true }));
   });
-  // Every song, the ones on a deck included.
-  await dj(page, ".dj-show-all").click();
 }
+
+/** A song's row in the side library, as DJ Mode shows it (the open folder's, not a closed one's). */
+const libraryRow = (page, id) => page.locator(`#catalogList .cat-item.deck-row[data-id="${id}"] >> visible=true`).first();
 
 // The DJ module on window, so a wait can read it synchronously:
 // waitForFunction does not await a predicate's promise, and a promise is
@@ -43,7 +45,7 @@ async function exposeDj(page) {
 }
 
 async function load(page, L, id) {
-  await dj(page, `.dj-songs-table tbody tr[data-id="${id}"] .dj-load-btn[data-deck="${L}"]`).click();
+  await libraryRow(page, id).locator(`.cat-deck-load[data-deck="${L}"]`).click();
   await page.waitForFunction(([deck, job]) => {
     const d = window.__dj.decksDebug()?.decks[deck];
     return !!d && d.track?.id === job && !d.loading && !d.error && d.engine.getDuration() > 0;
@@ -122,9 +124,20 @@ test.describe("DJ Mode decks", () => {
     const tabs = await dj(page, ".dj-tab").evaluateAll((bs) => bs.map((b) => [b.dataset.view, !!b.querySelector(".dj-tab-tag")]));
     expect(tabs).toEqual([["decks", false], ["playlist", true], ["timeline", true]]);
     await expect(dj(page, '.dj-tab[data-view="decks"]')).toHaveAttribute("aria-selected", "true");
-    // The Decks list the library's real songs only.
-    const ids = await dj(page, ".dj-songs-table tbody tr").evaluateAll((rs) => rs.map((r) => r.dataset.id).sort());
+    // The songs come from the side library, every finished one with A and
+    // B; DJ Mode has no library, search or list of its own any more.
+    const ids = await page.locator('#catalogList .folder[data-id="f-unsorted"] .cat-item.deck-row').evaluateAll((rs) => rs.map((r) => r.dataset.id).sort());
     expect(ids).toEqual([JOB_ID, SIBLING_JOB_ID, MP3_JOB_ID].sort());
+    for (const id of ids) await expect(libraryRow(page, id).locator(".cat-deck-load")).toHaveCount(2);
+    await expect(dj(page, ".dj-search-input, .dj-crates, .dj-crate-btn, .dj-show-fits, .dj-show-all, .dj-add-btn")).toHaveCount(0);
+    // DJ Mode sits right of the library, which stays usable.
+    const geo = await ev(page, () => ({
+      dj: document.querySelector("#djMode").getBoundingClientRect().left,
+      side: document.querySelector("#catalogPanel").getBoundingClientRect().right,
+      inert: document.querySelector("#catalogPanel").closest("[inert]") !== null || [...document.querySelectorAll("#catalogPanel > *")].some((n) => n.hasAttribute("inert")),
+    }));
+    expect(Math.abs(geo.dj - geo.side)).toBeLessThanOrEqual(1);
+    expect(geo.inert).toBe(false);
   });
 
   test("a WAV song and an MP3 song load and play; Cue goes back to the start", async ({ page }) => {
@@ -668,26 +681,19 @@ test.describe("DJ Mode decks", () => {
     await expect(dj(page, ".dj-rec-save")).toHaveAttribute("download", rec.name);
   });
 
-  test("lists: a new list, a song added with its + button, and Recently played", async ({ page, request }) => {
+  test("Recently played is a DJ Mode folder in the side library, newest first", async ({ page, request }) => {
     await openDj(page);
     await load(page, "A", JOB_ID);
     await dj(page, ".dj-deck.dj-side-a .dj-pad-play").click();
-    await dj(page, ".dj-crate-new").click();
-    await dj(page, ".dj-crate-input").fill("E2E warm-up");
-    await dj(page, ".dj-crate-input").press("Enter");
-    await expect(dj(page, ".dj-crate-row .dj-crate-btn").filter({ hasText: "E2E warm-up" })).toHaveAttribute("aria-current", "true");
-    await dj(page, '.dj-crate-btn[data-crate="all"]').click();
-    await dj(page, `.dj-songs-table tbody tr[data-id="${SIBLING_JOB_ID}"] .dj-add-btn`).click();
-    await dj(page, '.dj-song-menu [role="menuitemcheckbox"]').filter({ hasText: "E2E warm-up" }).click();
-    await dj(page, ".dj-crate-row .dj-crate-btn").filter({ hasText: "E2E warm-up" }).click();
-    await expect(dj(page, ".dj-songs-table tbody tr")).toHaveCount(1);
-    await expect(dj(page, `.dj-songs-table tbody tr[data-id="${SIBLING_JOB_ID}"]`)).toBeVisible();
-    const crates = (await (await request.get("/api/dj/crates")).json()).crates;
-    const mine = crates.find((c) => c.name === "E2E warm-up");
-    expect(mine.songs).toEqual([SIBLING_JOB_ID]);
-    expect(crates.find((c) => c.kind === "recent").songs[0]).toBe(JOB_ID);
-    // Leave the server as it was.
-    await request.delete(`/api/dj/crates/${mine.id}`);
+    await expect.poll(async () => (await (await request.get("/api/dj/crates")).json()).crates.find((c) => c.kind === "recent").songs[0]).toBe(JOB_ID);
+    const recent = page.locator('#catalogList .deck-collection[data-collection="recent"]');
+    await expect(recent).toBeVisible();
+    await expect(recent).toHaveClass(/collapsed/);
+    await recent.locator(".folder-head").click();
+    await expect(recent.locator(`.cat-item.deck-row[data-id="${JOB_ID}"]`)).toBeVisible();
+    // Only while DJ Mode shows its decks: the library is the library again after.
+    await leaveModeView(page);
+    await expect(page.locator("#catalogList .deck-collection, #catalogList .cat-deck-load, #catalogDeckSort:visible")).toHaveCount(0);
     await request.delete(`/api/dj/crates/recent/songs/${JOB_ID}`);
   });
 
@@ -706,18 +712,25 @@ test.describe("DJ Mode decks", () => {
     await expect.poll(async () => (await (await request.get(`/api/dj/cues/${JOB_ID}`)).json()).cues).toEqual([]);
   });
 
-  test("Auto-mix loads the next song on the idle deck and blends it in", async ({ page }) => {
+  test("Auto-mix blends in the Queue's first song on the idle deck, and it leaves the Queue", async ({ page, request }) => {
+    await request.put("/api/dj/queue", { data: { songs: [SIBLING_JOB_ID] } });
     await openDj(page);
+    await expect(dj(page, `.dj-qbox-table tbody tr[data-id="${SIBLING_JOB_ID}"]`)).toBeVisible();
     await load(page, "A", JOB_ID);
     await dj(page, ".dj-auto-switch").click();
+    await expect(dj(page, ".dj-qbox-next")).toContainText("E2E Fixture Track (again)");
     await dj(page, ".dj-deck.dj-side-a .dj-pad-play").click();
-    // The 6 s song is inside the 16 bar blend from its start: the next song
-    // (the 2 s sibling, so it may end soon after) plays on B and the
+    // The 6 s song is inside the 16 bar blend from its start: the Queue's
+    // song (the 2 s sibling, so it may end soon after) plays on B and the
     // crossfader leaves A.
-    await page.waitForFunction(() => {
+    await page.waitForFunction((id) => {
       const { decks, mix } = window.__dj.decksDebug();
-      return !!decks.B.engine?.isPlaying() && decks.B.played && mix.x > -0.99 && mix.auto?.phase === "blend";
-    }, null, { timeout: 15000 });
+      return !!decks.B.engine?.isPlaying() && decks.B.track?.id === id && decks.B.played && mix.x > -0.99 && mix.auto?.phase === "blend";
+    }, SIBLING_JOB_ID, { timeout: 15000 });
+    await expect(dj(page, ".dj-qbox-table tbody tr")).toHaveCount(0);
+    await expect.poll(async () => (await (await request.get("/api/dj/queue")).json()).songs).toEqual([]);
+    await request.delete(`/api/dj/crates/recent/songs/${JOB_ID}`);
+    await request.delete(`/api/dj/crates/recent/songs/${SIBLING_JOB_ID}`);
   });
 
   test("the headphone Cue says why it cannot be used yet", async ({ page }) => {
@@ -788,27 +801,35 @@ test.describe("DJ Mode decks", () => {
 
 test("every DJ Mode Guide entry points at a control that is there", async ({ page, request }) => {
   await request.put(`/api/dj/cues/${JOB_ID}`, { data: { cues: [] } });
+  // The states some controls appear in: a song in the Queue, a list made in
+  // DJ Mode (shown as a folder of the side library), a cue point.
+  await request.put("/api/dj/queue", { data: { songs: [SIBLING_JOB_ID] } });
+  const made = await (await request.post("/api/dj/crates", { data: { name: "E2E guide" } })).json();
+  await request.post(`/api/dj/crates/${made.id}/songs`, { data: { job_id: JOB_ID } });
   await openDj(page);
   await load(page, "A", JOB_ID);
   await load(page, "B", MP3_JOB_ID);
   await dj(page, ".dj-level-pro").click();
   await dj(page, ".dj-deck.dj-side-a .dj-pad-play").click();
-  // The states some controls appear in: a list of one's own, a cue point.
-  const made = await (await request.post("/api/dj/crates", { data: { name: "E2E guide" } })).json();
   await dj(page, ".dj-deck.dj-side-a .dj-jump.is-add").click();
   await expect.poll(async () => (await (await request.get(`/api/dj/cues/${JOB_ID}`)).json()).cues.length).toBe(1);
-  // The lists come from the server when DJ Mode is built: build it again.
-  await page.reload({ waitUntil: "domcontentloaded" });
-  await openDjAgain(page);
+  await expect(page.locator('#catalogList .deck-collection[data-collection="list"]')).toBeVisible();
   const missing = await ev(page, async () => {
     const src = await (await fetch("/js/helpMode.js")).text();
-    const sels = [...src.matchAll(/\['(#djMode [^']+)'/g)].map((m) => m[1]);
+    // DJ Mode's own entries, and the ones on the side library while it is DJ Mode's crate.
+    const sels = [
+      ...[...src.matchAll(/\['(#djMode [^']+)'/g)].map((m) => m[1]),
+      // Closed by the quote that opened it: a selector may hold the other kind.
+      ...[...src.matchAll(/\[(["'])(#catalog(?:DeckSort|List \.(?:cat-deck|cat-fits|cat-ondeck|deck-collection|cat-item\.deck-row))(?:(?!\1).)*)\1/g)].map((m) => m[2]),
+    ];
     const out = [];
     const visit = async (view) => {
       document.querySelector(`#djMode .dj-tab[data-view="${view}"]`).click();
       await new Promise((r) => setTimeout(r, 300));
     };
     const seen = new Set();
+    // The side library's entries exist while the decks show.
+    for (const s of sels) if (document.querySelector(s)) seen.add(s);
     for (const view of ["decks", "playlist", "timeline"]) {
       await visit(view);
       for (const s of sels) if (document.querySelector(s)) seen.add(s);
@@ -818,28 +839,15 @@ test("every DJ Mode Guide entry points at a control that is there", async ({ pag
     document.querySelector("#djMode .dj-rec-export").click();
     await new Promise((r) => setTimeout(r, 300));
     for (const s of sels) if (document.querySelector(s)) seen.add(s);
-    // A new list's name, while it is typed; a list's menu.
-    document.querySelector("#djMode dialog")?.close();
-    await visit("decks");
-    document.querySelector("#djMode .dj-crate-new").click();
-    await new Promise((r) => setTimeout(r, 100));
-    for (const s of sels) if (document.querySelector(s)) seen.add(s);
     for (const s of sels) if (!seen.has(s)) out.push(s);
-    return out;
+    return { out, count: sels.length };
   });
-  // The fixture songs have no sections, the saved recording is checked
-  // by the Record mix test, and Import of an online result by the online
-  // search spec (dj-online-search.spec.mjs); nothing else may be missing.
-  expect(missing.filter((s) => !s.includes("dj-jump-section") && !s.includes("dj-rec-save") && !s.includes("dj-import-btn"))).toEqual([]);
+  expect(missing.count).toBeGreaterThan(60);
+  // The fixture songs have no sections, and the saved recording is checked
+  // by the Record mix test; nothing else may be missing.
+  expect(missing.out.filter((s) => !s.includes("dj-jump-section") && !s.includes("dj-rec-save"))).toEqual([]);
   await request.delete(`/api/dj/crates/${made.id}`);
+  await request.put("/api/dj/queue", { data: { songs: [] } });
   await request.put(`/api/dj/cues/${JOB_ID}`, { data: { cues: [] } });
+  await request.delete(`/api/dj/crates/recent/songs/${JOB_ID}`);
 });
-
-async function openDjAgain(page) {
-  await chooseMode(page, "dj");
-  await expect(dj(page, ".dj-songs-table tbody tr").first()).toBeVisible();
-  await exposeDj(page);
-  await dj(page, ".dj-show-all").click();
-  await load(page, "A", JOB_ID);
-  await dj(page, ".dj-level-pro").click();
-}

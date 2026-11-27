@@ -67,9 +67,9 @@
 
   "rules": [
     {
-      "why": "DJ Mode: the decks, their engine and clock, the mixer, the lists and cue points (app/api/dj.py), its styles and its Guide entries; the WAV reading it shares with the chunked engine",
-      "paths": ["static/js/dj/**", "static/css/dj.css", "app/api/dj.py", "static/js/chunkedAudioEngine.js", "static/js/capture/captureDevices.js", "static/js/fx/delayPedal.js", "static/js/fx/reverbPedal.js"],
-      "specs": ["dj-decks", "dj-online-search", "help-mode", "modes", "playback-memory"]
+      "why": "DJ Mode: the decks, their engine, clock and shared audio, the mixer, the Queue, the side library as its crate, the lists, Queue and cue points (app/api/dj.py), the reset helper, its styles and its Guide entries; the WAV reading it shares with the chunked engine",
+      "paths": ["static/js/dj/**", "static/css/dj.css", "app/api/dj.py", "static/js/chunkedAudioEngine.js", "static/js/capture/captureDevices.js", "static/js/fx/delayPedal.js", "static/js/fx/reverbPedal.js", "static/js/controlReset.js"],
+      "specs": ["dj-decks", "dj-library", "dj-queue", "dj-reset", "dj-online-search", "help-mode", "modes", "playback-memory"]
     },
     {
       "why": "REAPER export (#1071): the .rpp the zip endpoint adds (?reaper=1), the two export rows and their desktop-only branch, and the External editors setting",

@@ -1,0 +1,89 @@
+// DJ Mode's Queue under the decks (static/js/dj/djQueue.js): songs come from
+// the side library by a drag or its Queue button, move by a drag or Alt and
+// the arrows, leave by X or Delete, are each in once, and the Queue is kept
+// on the server (GET and PUT /api/dj/queue).
+
+import { test, expect } from "@playwright/test";
+import { JOB_ID, SIBLING_JOB_ID, seedLibrary, stubUpdateCheck, chooseMode } from "./helpers.mjs";
+
+const MP3_JOB_ID = "e2e0f00dface";
+const dj = (page, sel) => page.locator(`#djMode ${sel}`);
+const row = (page, id) => page.locator(`#catalogList .cat-item.deck-row[data-id="${id}"] >> visible=true`).first();
+const queued = (page) => dj(page, ".dj-qbox-table tbody tr").evaluateAll((rs) => rs.map((r) => r.dataset.id));
+const stored = async (request) => (await (await request.get("/api/dj/queue")).json()).songs;
+
+async function openDj(page) {
+  await seedLibrary(page);
+  await stubUpdateCheck(page);
+  await page.goto("/", { waitUntil: "domcontentloaded" });
+  await chooseMode(page, "dj");
+  await expect(row(page, JOB_ID)).toBeVisible();
+}
+
+test.describe("DJ Mode's Queue", () => {
+  test.beforeEach(async ({ request }) => {
+    await request.put("/api/dj/queue", { data: { songs: [] } });
+  });
+  test.afterEach(async ({ request }) => {
+    await request.put("/api/dj/queue", { data: { songs: [] } });
+  });
+
+  test("songs come in by the Queue button and by a drag, in place, each once", async ({ page, request }) => {
+    await openDj(page);
+    await expect(dj(page, ".dj-qbox-empty")).toBeVisible();
+    await row(page, JOB_ID).locator(".cat-deck-queue").click();
+    await row(page, SIBLING_JOB_ID).locator(".cat-deck-queue").click();
+    expect(await queued(page)).toEqual([JOB_ID, SIBLING_JOB_ID]);
+    // Dropped above the first row: it goes first.
+    await row(page, MP3_JOB_ID).dragTo(dj(page, `.dj-qbox-table tbody tr[data-id="${JOB_ID}"]`), { targetPosition: { x: 20, y: 4 } });
+    expect(await queued(page)).toEqual([MP3_JOB_ID, JOB_ID, SIBLING_JOB_ID]);
+    // Added again: moved, not doubled (as Karaoke's queue does).
+    await row(page, MP3_JOB_ID).locator(".cat-deck-queue").click();
+    expect(await queued(page)).toEqual([JOB_ID, SIBLING_JOB_ID, MP3_JOB_ID]);
+    await expect.poll(() => stored(request)).toEqual([JOB_ID, SIBLING_JOB_ID, MP3_JOB_ID]);
+    await expect(dj(page, ".dj-qbox-count")).toHaveText("3");
+  });
+
+  test("rows move by a drag and by Alt and the arrows, leave by X and Delete, and the Queue survives a reload", async ({ page, request }) => {
+    await request.put("/api/dj/queue", { data: { songs: [JOB_ID, SIBLING_JOB_ID, MP3_JOB_ID] } });
+    await openDj(page);
+    await expect.poll(() => queued(page)).toEqual([JOB_ID, SIBLING_JOB_ID, MP3_JOB_ID]);
+    const r = (id) => dj(page, `.dj-qbox-table tbody tr[data-id="${id}"]`);
+    await r(MP3_JOB_ID).focus();
+    await page.keyboard.press("Alt+ArrowUp");
+    expect(await queued(page)).toEqual([JOB_ID, MP3_JOB_ID, SIBLING_JOB_ID]);
+    await expect(r(MP3_JOB_ID)).toBeFocused();
+    await r(SIBLING_JOB_ID).dragTo(r(JOB_ID), { targetPosition: { x: 20, y: 4 } });
+    expect(await queued(page)).toEqual([SIBLING_JOB_ID, JOB_ID, MP3_JOB_ID]);
+    await r(JOB_ID).locator(".dj-qbox-remove").click();
+    expect(await queued(page)).toEqual([SIBLING_JOB_ID, MP3_JOB_ID]);
+    await r(MP3_JOB_ID).focus();
+    await page.keyboard.press("Delete");
+    expect(await queued(page)).toEqual([SIBLING_JOB_ID]);
+    // Delete took it out of the Queue, not the song to the Trash.
+    await expect(row(page, MP3_JOB_ID)).toBeVisible();
+    await expect.poll(() => stored(request)).toEqual([SIBLING_JOB_ID]);
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await chooseMode(page, "dj");
+    await expect.poll(() => queued(page)).toEqual([SIBLING_JOB_ID]);
+  });
+
+  test("each row has its cover, title, BPM, Goes with and A and B; A loads it, and it stays queued", async ({ page, request }) => {
+    await request.put("/api/dj/queue", { data: { songs: [SIBLING_JOB_ID] } });
+    await openDj(page);
+    await page.evaluate(async () => { window.__dj = await import("/js/dj/dj.js"); });
+    const r = dj(page, `.dj-qbox-table tbody tr[data-id="${SIBLING_JOB_ID}"]`);
+    await expect(r.locator(".dj-cover")).toHaveCount(1);
+    await expect(r.locator(".dj-songs-title")).toHaveText("E2E Fixture Track (again)");
+    await expect(r.locator(".is-bpm")).not.toHaveText("");
+    await expect(r.locator(".dj-goes")).toHaveCount(1);
+    await r.locator('.dj-load-btn[data-deck="A"]').click();
+    await page.waitForFunction((id) => window.__dj.decksDebug()?.decks.A.track?.id === id && !window.__dj.decksDebug().decks.A.loading, SIBLING_JOB_ID);
+    await expect(r.locator(".dj-goes")).toHaveText("On A");
+    await r.locator('.dj-load-btn[data-deck="B"]').click();
+    await expect(r.locator(".dj-goes")).toHaveText("On A and B");
+    expect(await queued(page)).toEqual([SIBLING_JOB_ID]);
+    // Every song in the Queue is on a deck: Auto-mix says it has none to blend in.
+    await expect(dj(page, ".dj-qbox-next")).not.toHaveText("");
+  });
+});
