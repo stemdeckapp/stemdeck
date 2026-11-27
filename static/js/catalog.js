@@ -1874,6 +1874,7 @@ function wireTrackDragAndLoad(el, trackId) {
 //   deckOf(id)         "A", "B", "AB" or null: where the song is loaded
 //   fit(id)            { fits, rank } against the decks, or null (no deck loaded)
 //   collections()      [{ id, kind: "recent" | "list", name, ids }]
+//   changed()          the library is about to be drawn again: its songs changed
 let _deckMode = null;
 // "library" (the library's own order) or "fits" ("Fits the decks").
 let _deckSort = "library";
@@ -2860,6 +2861,9 @@ function render() {
   }
   if (_deckMode) {
     paintDeckSort();
+    // DJ Mode's Queue shows library songs too: one put in the Trash,
+    // restored, deleted or finished changes it as it changes this list.
+    _deckMode.changed?.();
   }
 
   list.innerHTML = "";

@@ -87,6 +87,26 @@ test.describe("DJ Mode's Queue", () => {
     await expect(dj(page, ".dj-qbox-next")).not.toHaveText("");
   });
 
+  test("a song put in the Trash from the library leaves the Queue, and Auto-mix does not offer it", async ({ page, request }) => {
+    // DJ Mode reads its own copy of the library when it opens, and the
+    // Queue read its songs from that copy: a song put in the Trash stayed in
+    // the Queue, and Auto-mix named it next and would play it.
+    await request.put("/api/dj/queue", { data: { songs: [MP3_JOB_ID, SIBLING_JOB_ID] } });
+    await openDj(page);
+    await expect.poll(() => queued(page)).toEqual([MP3_JOB_ID, SIBLING_JOB_ID]);
+    await dj(page, ".dj-auto-switch").click();
+    await expect(dj(page, ".dj-qbox-next")).toContainText("E2E MP3 Track");
+    try {
+      await row(page, MP3_JOB_ID).focus();
+      await page.keyboard.press("Delete");
+      await expect(row(page, MP3_JOB_ID)).toHaveCount(0);
+      await expect.poll(() => queued(page)).toEqual([SIBLING_JOB_ID]);
+      await expect(dj(page, ".dj-qbox-next")).toContainText("E2E Fixture Track (again)");
+    } finally {
+      await request.post(`/api/jobs/${MP3_JOB_ID}/restore`);
+    }
+  });
+
   test("a song put in the Trash elsewhere does not stop the Queue being saved", async ({ page, request }) => {
     // The page holds a song another tab (or the phone) has since put in the
     // Trash. Every save naming it was refused whole, so the server kept the

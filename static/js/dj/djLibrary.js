@@ -23,7 +23,7 @@
 // for (djData.loadSong).
 
 import { t } from "../i18n.js";
-import { setLibraryDeckMode, refreshLibraryDecks } from "../catalog.js";
+import { setLibraryDeckMode, refreshLibraryDecks, getTrackSummary } from "../catalog.js";
 import { dj, addSong } from "./djStore.js";
 import { loadSong } from "./djData.js";
 import { fitOf, deckOf } from "./djFit.js";
@@ -32,7 +32,9 @@ import { fetchCrates } from "./djApi.js";
 /**
  * `decks()` gives {A, B}: each the {track, bpm, key} a deck plays, or null.
  * `load(letter, id)` puts the library song `id` on a deck; `queue(id)`
- * adds it to the Queue. `onSong()` is told when a song became readable.
+ * adds it to the Queue. `onSong()` is told when a song became readable, or
+ * when the library changed while it is the crate (a song put in the Trash,
+ * restored, deleted or finished), so what shows its songs looks again.
  */
 export function createLibraryLink({ decks, load, queue, onSong }) {
   let on = false;
@@ -44,8 +46,15 @@ export function createLibraryLink({ decks, load, queue, onSong }) {
   let index = new Map();
   let indexed = -1;
 
-  /** The deck's own copy of a library song, or null until it has one. */
+  /**
+   * The deck's own copy of a library song, or null until it has one. Null
+   * too for a song the library does not offer now (catalog.getTrackSummary,
+   * as Karaoke's queue asks): put in the Trash, deleted, or not finished.
+   * DJ Mode's own copy is read once, when it opens, so it still holds such a
+   * song; without this the Queue went on showing it and Auto-mix played it.
+   */
   function trackOf(id) {
+    if (!getTrackSummary(id)) return null;
     if (indexed !== dj.library.length) {
       index = new Map(dj.library.filter((tr) => tr.real).map((tr) => [tr.id, tr]));
       indexed = dj.library.length;
@@ -93,6 +102,7 @@ export function createLibraryLink({ decks, load, queue, onSong }) {
       { id: "recent", kind: "recent", name: t("dj.lib.crate.recent"), ids: recent },
       ...lists.map((l) => ({ id: l.id, kind: "list", name: l.name, ids: l.songs })),
     ],
+    changed: () => onSong?.(),
   };
 
   async function refreshLists() {
