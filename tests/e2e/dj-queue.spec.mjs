@@ -107,6 +107,28 @@ test.describe("DJ Mode's Queue", () => {
     }
   });
 
+  test("a Queue row keeps the focus when a deck's tempo changes its rows", async ({ page, request }) => {
+    // The rows show how each song goes with the decks, so they are made
+    // again when a deck's tempo moves (a fader, the lock, Auto-mix): the
+    // row in focus went with them, and the keys stopped working there.
+    await request.put("/api/dj/queue", { data: { songs: [SIBLING_JOB_ID, MP3_JOB_ID] } });
+    await openDj(page);
+    await page.evaluate(async () => { window.__dj = await import("/js/dj/dj.js"); });
+    await row(page, JOB_ID).locator('.cat-deck-load[data-deck="A"]').click();
+    await page.waitForFunction(() => { const d = window.__dj.decksDebug()?.decks.A; return !!d?.track && !d.loading; });
+    await expect.poll(() => queued(page)).toEqual([SIBLING_JOB_ID, MP3_JOB_ID]);
+    const first = dj(page, `.dj-qbox-table tbody tr[data-id="${SIBLING_JOB_ID}"]`);
+    await first.focus();
+    await page.evaluate(() => {
+      const s = document.querySelector("#djMode .dj-deck.dj-side-a .dj-fader-tall");
+      s.value = "3";
+      s.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await expect(dj(page, `.dj-qbox-table tbody tr[data-id="${SIBLING_JOB_ID}"]`)).toBeFocused();
+    await page.keyboard.press("Alt+ArrowDown");
+    expect(await queued(page)).toEqual([MP3_JOB_ID, SIBLING_JOB_ID]);
+  });
+
   test("two tabs adding to the Queue keep both songs", async ({ page, context, request }) => {
     // Each tab saved its whole list: the tab that saved last put back a
     // Queue without the other tab's song.

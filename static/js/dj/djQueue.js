@@ -320,6 +320,10 @@ export function createQueue({ deck, track, load, lastDeck, autoState, onAuto, fa
     const sig = [now.A?.track.id, now.A?.bpm?.toFixed(1), now.B?.track.id, now.B?.bpm?.toFixed(1), list.map((tr) => tr.id).join(",")].join("|");
     if (sig === shownSig) return;
     shownSig = sig;
+    // The rows are made again (a deck's tempo moving changes them too): a
+    // row that had the focus has it again, so the keys go on working there.
+    const held = document.activeElement;
+    if (!focusId && held instanceof HTMLElement && held.matches("tr[data-id]") && tbody.contains(held)) focusId = held.dataset.id;
     tbody.replaceChildren(...list.map((tr, i) => row(tr, i, list.length)));
     empty.hidden = list.length > 0;
     table.hidden = !list.length;
