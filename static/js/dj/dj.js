@@ -4,8 +4,9 @@
 //
 // Entered from the Mode menu (modeUi.js), like Karaoke and Performance, and
 // one of them at a time. It covers everything right of the sidebar rail, so
-// the Mode button stays where it is, and closes with its own Close button or
-// Escape. Opening it pauses the Studio's song; closing it stops the decks.
+// the Mode button stays where it is: choosing another mode there closes it,
+// and so does Escape. Opening it pauses the Studio's song; closing it stops
+// the decks.
 //
 // The tabs:
 //   Decks       djDecks.js       two decks playing the library's songs, the
@@ -18,7 +19,7 @@
 
 import { t, plural, onLanguageChange } from "../i18n.js";
 import { el, button, tx, icon, relabel } from "./djUi.js";
-import { dj, VIEWS, seed, onChange, change, setView, setPro, layout } from "./djStore.js";
+import { dj, VIEWS, seed, onChange, change, setView, layout } from "./djStore.js";
 import { loadLibrary, loadPeaks } from "./djData.js";
 import { fmtClock, fmtRecClock } from "./djModel.js";
 import { getMixer, mixerIfMade, cueOutputs } from "./djMixer.js";
@@ -131,7 +132,8 @@ function build() {
   }
   tabs.addEventListener("keydown", onTabsKey);
 
-  // Right: headphone and master volume, Simple or Pro, close.
+  // Right: headphone and master volume. Simple or Pro is on the Decks
+  // mixer, under the crossfader (djDecks.js), the one view it changes.
   const right = el("div", "dj-head-right");
   const vol = (key, ariaKey, prop) => {
     const wrap = el("label", "dj-head-vol");
@@ -177,20 +179,7 @@ function build() {
     change("cue");
   });
   cueWrap.append(tx(el("span", "dj-head-vol-label"), "dj.cue.output"), cueSel);
-  const level = el("div", "dj-seg-group");
-  level.setAttribute("role", "group");
-  tx(level, "dj.head.levelAria", "aria-label");
-  const simple = button("dj-seg-btn dj-seg-sm dj-level-simple", () => setPro(false));
-  tx(simple, "dj.head.simple");
-  tx(simple, "dj.head.simpleTitle", "title");
-  const pro = button("dj-seg-btn dj-seg-sm dj-level-pro", () => setPro(true));
-  tx(pro, "dj.head.pro");
-  tx(pro, "dj.head.proTitle", "title");
-  level.append(simple, pro);
-  const close = button("dj-icon-btn dj-close", () => closeDj());
-  close.append(icon("x", 16, 1.5));
-  tx(close, "dj.close", "label");
-  right.append(vol("dj.head.phones", "dj.head.phonesAria", "phones"), cueWrap, vol("dj.head.master", "dj.head.masterAria", "master"), level, close);
+  right.append(vol("dj.head.phones", "dj.head.phonesAria", "phones"), cueWrap, vol("dj.head.master", "dj.head.masterAria", "master"));
 
   head.append(left, tabs, right);
 
@@ -216,9 +205,8 @@ function build() {
   root.append(head, body, dialog);
   root.addEventListener("keydown", onRootKey);
   document.addEventListener("pointerdown", onOutside, true);
-  ui = { head, summary, tabBtns, body, loading, recBtn, recTime, recMenu, recToggle, recToggleText, recSave, recSaveText, recNote, cueSel, simple, pro, dialog, dBody };
+  ui = { head, summary, tabBtns, body, loading, recBtn, recTime, recMenu, recToggle, recToggleText, recSave, recSaveText, recNote, cueSel, dialog, dBody };
   paintRec();
-  paintLevel();
   built = true;
   return true;
 }
@@ -354,11 +342,6 @@ function openExport() {
   ui.dialog.showModal();
 }
 
-function paintLevel() {
-  ui.simple.setAttribute("aria-pressed", String(!dj.pro));
-  ui.pro.setAttribute("aria-pressed", String(dj.pro));
-}
-
 async function fill() {
   const library = await loadLibrary();
   seed(library);
@@ -386,7 +369,6 @@ async function fill() {
 
 function onStoreChange(what) {
   if (what === "view") showView();
-  if (what === "level") paintLevel();
   paintHead();
   if (ui.dialog.open && what !== "peaks") exportView?.update(what);
   for (const v of VIEWS) {

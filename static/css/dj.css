@@ -367,15 +367,6 @@
 .dj-head-right { display: flex; align-items: center; justify-content: flex-end; gap: 14px; flex: 1 1 300px; min-width: max-content; }
 .dj-head-vol { display: flex; align-items: center; gap: 14px; }
 .dj-head-vol-label { color: var(--muted); font: 500 10px/1 var(--font-sans); letter-spacing: 0.08em; text-transform: uppercase; }
-.dj-close {
-  width: 34px;
-  height: 34px;
-  border: 0;
-  border-radius: var(--radius-sm);
-  background: var(--panel-2);
-  box-shadow: inset 0 0 0 1px var(--border);
-  color: var(--fg);
-}
 
 /* The header's small sliders: a 2 px line filled in gold, a round thumb. */
 .dj-hslider {
@@ -1066,6 +1057,8 @@
   opacity: 0.55;
 }
 .dj-xf-track::after { content: ""; position: absolute; left: 50%; top: 4px; bottom: 4px; width: 1px; background: var(--muted); }
+/* Simple or Pro, centred under the crossfader. */
+.dj-xf > .dj-level { align-self: center; margin-top: 4px; }
 .dj-xf-input { -webkit-appearance: none; appearance: none; position: relative; z-index: 1; width: 100%; height: 28px; margin: 0; background: transparent; cursor: pointer; }
 .dj-xf-input::-webkit-slider-runnable-track { height: 28px; background: transparent; }
 .dj-xf-input::-moz-range-track { height: 28px; background: transparent; }

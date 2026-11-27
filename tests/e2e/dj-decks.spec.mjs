@@ -12,7 +12,7 @@
 // Every spec leaves the server's lists and cue points as it found them.
 
 import { test, expect } from "@playwright/test";
-import { JOB_ID, SIBLING_JOB_ID, seedLibrary, stubUpdateCheck, chooseMode } from "./helpers.mjs";
+import { JOB_ID, SIBLING_JOB_ID, seedLibrary, stubUpdateCheck, chooseMode, leaveModeView } from "./helpers.mjs";
 
 const MP3_JOB_ID = "e2e0f00dface";
 const ev = (page, fn, arg) => page.evaluate(fn, arg);
@@ -643,13 +643,59 @@ test.describe("DJ Mode decks", () => {
     await expect(dj(page, ".dj-head-select")).toHaveAttribute("title", why);
   });
 
-  test("leaving DJ Mode stops both decks", async ({ page }) => {
+  test("leaving DJ Mode from the Mode menu, or with Escape, stops both decks", async ({ page }) => {
     await openDj(page);
+    // No Close button of its own: the Mode button stays beside it.
+    await expect(dj(page, ".dj-head .dj-icon-btn")).toHaveCount(0);
     await load(page, "A", JOB_ID);
     await dj(page, ".dj-deck.dj-side-a .dj-pad-play").click();
-    await dj(page, ".dj-close").click();
+    await leaveModeView(page);
     await expect(page.locator("#djMode")).toBeHidden();
     expect((await deckState(page, "A")).playing).toBe(false);
+
+    await chooseMode(page, "dj");
+    await expect(page.locator("#djMode")).toBeVisible();
+    await dj(page, ".dj-deck.dj-side-a .dj-pad-play").click();
+    expect((await deckState(page, "A")).playing).toBe(true);
+    // Focus is on Play, inside DJ Mode.
+    await page.keyboard.press("Escape");
+    await expect(page.locator("#djMode")).toBeHidden();
+    expect((await deckState(page, "A")).playing).toBe(false);
+  });
+
+  test("Simple or Pro sits centred under the crossfader and works from the keyboard", async ({ page }) => {
+    await openDj(page);
+    await expect(dj(page, ".dj-head .dj-level")).toHaveCount(0);
+    const geo = await ev(page, () => {
+      const xf = document.querySelector("#djMode .dj-mixer .dj-xf");
+      const level = xf.querySelector(":scope > .dj-level");
+      const r = (n) => n.getBoundingClientRect();
+      const track = r(xf.querySelector(".dj-xf-track"));
+      const lv = r(level);
+      return { inXf: !!level, gap: lv.top - track.bottom, centre: (lv.left + lv.right) / 2 - (track.left + track.right) / 2, fits: lv.width <= track.width };
+    });
+    expect(geo.inXf).toBe(true);
+    expect(geo.gap).toBeGreaterThanOrEqual(0);
+    expect(Math.abs(geo.centre)).toBeLessThan(1);
+    expect(geo.fits).toBe(true);
+    const simple = dj(page, ".dj-mixer .dj-level-simple");
+    const pro = dj(page, ".dj-mixer .dj-level-pro");
+    await expect(simple).toHaveAttribute("aria-pressed", "true");
+    await expect(dj(page, ".dj-decks")).not.toHaveClass(/is-pro/);
+    await simple.focus();
+    await page.keyboard.press("Tab");
+    await expect(pro).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(pro).toHaveAttribute("aria-pressed", "true");
+    await expect(simple).toHaveAttribute("aria-pressed", "false");
+    await expect(dj(page, ".dj-decks")).toHaveClass(/is-pro/);
+    await expect(pro).toBeFocused();
+    await page.keyboard.press("Shift+Tab");
+    await page.keyboard.press("Space");
+    await expect(simple).toHaveAttribute("aria-pressed", "true");
+    await expect(dj(page, ".dj-decks")).not.toHaveClass(/is-pro/);
+    // Still DJ Mode's own keys: Space on the switch did not reach the studio.
+    await expect(page.locator("#djMode")).toBeVisible();
   });
 });
 

@@ -15,7 +15,7 @@
 import { t, plural } from "../i18n.js";
 import { sectionDisplayName } from "../sections.js";
 import { el, button, tx, icon, svg } from "./djUi.js";
-import { dj, onChange, change } from "./djStore.js";
+import { dj, onChange, change, setPro } from "./djStore.js";
 import { peaksOf, loadPeaks } from "./djData.js";
 import {
   harmonicMatch, harmonicLevel, playingBpm, beatStatus,
@@ -543,8 +543,22 @@ export function createDecksView() {
     };
     xfInput.addEventListener("input", () => setX(Number(xfInput.value) / 100));
     xfInput.addEventListener("dblclick", () => setX(0));
-    xf.append(xfHead, xfTrack);
+    // Simple or Pro, centred under the crossfader: Pro adds the EQ knobs,
+    // loops, jump points and effects to the decks (dj.pro, kept with the
+    // rest of the layout in djStore).
+    const level = el("div", "dj-seg-group dj-level");
+    level.setAttribute("role", "group");
+    tx(level, "dj.head.levelAria", "aria-label");
+    const simple = button("dj-seg-btn dj-seg-sm dj-level-simple", () => setPro(false));
+    tx(simple, "dj.head.simple");
+    tx(simple, "dj.head.simpleTitle", "title");
+    const pro = button("dj-seg-btn dj-seg-sm dj-level-pro", () => setPro(true));
+    tx(pro, "dj.head.pro");
+    tx(pro, "dj.head.proTitle", "title");
+    level.append(simple, pro);
+    xf.append(xfHead, xfTrack, level);
     ui.paintXf = paintXf;
+    ui.level = { simple, pro };
 
     card.append(cols, xf);
     return card;
@@ -1288,7 +1302,11 @@ export function createDecksView() {
   };
   const ro = typeof ResizeObserver === "function" ? new ResizeObserver(resize) : null;
 
-  const paintLevel = () => root.classList.toggle("is-pro", dj.pro);
+  const paintLevel = () => {
+    root.classList.toggle("is-pro", dj.pro);
+    ui.level.simple.setAttribute("aria-pressed", String(!dj.pro));
+    ui.level.pro.setAttribute("aria-pressed", String(dj.pro));
+  };
   onChange((what) => {
     if (what === "level") paintLevel();
     if (what === "cue" || what === "volume") paintAll();
