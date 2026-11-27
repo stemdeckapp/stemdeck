@@ -855,6 +855,25 @@ test.describe("DJ Mode decks", () => {
     expect((await deckState(page, "A")).playing).toBe(false);
   });
 
+  test("leaving DJ Mode suspends its mixer, and coming back plays again", async ({ page }) => {
+    // The mixer's context kept rendering silence through four stretch
+    // worklets, the EQs and the meters after DJ Mode closed, for as long
+    // as the Studio stayed open: measured, 0.9 s of CPU every 15 s, against
+    // 0.05 s suspended.
+    const ctxState = () => ev(page, () => window.__dj.decksDebug().mixer.ctx.state);
+    await openDj(page);
+    await load(page, "A", JOB_ID);
+    await dj(page, ".dj-deck.dj-side-a .dj-pad-play").click();
+    await expect.poll(ctxState).toBe("running");
+    await leaveModeView(page);
+    await expect.poll(ctxState).toBe("suspended");
+    await chooseMode(page, "dj");
+    await expect.poll(ctxState).toBe("running");
+    await seekDeck(page, "A", 1);
+    await dj(page, ".dj-deck.dj-side-a .dj-pad-play").click();
+    await expect.poll(async () => (await deckState(page, "A")).pos).toBeGreaterThan(1.5);
+  });
+
   test("Simple or Pro sits centred under the crossfader and works from the keyboard", async ({ page }) => {
     await openDj(page);
     await expect(dj(page, ".dj-head .dj-level")).toHaveCount(0);

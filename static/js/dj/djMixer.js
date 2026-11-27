@@ -498,6 +498,22 @@ export function createMixer() {
         rec.stop();
       });
     },
+    /**
+     * DJ Mode closed: the context stops rendering, and the headphone output
+     * stops playing its stream. Its graph stays as it is for the next visit.
+     * Left running, its four stretch worklets, EQs and meters rendered
+     * silence under the Studio for good: measured, 0.9 s of CPU every 15 s
+     * against 0.05 s suspended.
+     */
+    sleep() {
+      cueEl?.pause();
+      if (ctx.state === "running") ctx.suspend().catch((err) => console.warn("[dj] the mixer could not be suspended:", err));
+    },
+    /** DJ Mode opened again (on the person's click): rendering again. */
+    wake() {
+      if (ctx.state === "suspended") ctx.resume().catch((err) => console.warn("[dj] the mixer could not be resumed:", err));
+      if (cueDevice) cueEl?.play().catch((err) => console.warn("[dj] the headphone output could not be played:", err));
+    },
     dispose() {
       for (const c of [ch.A, ch.B]) { c.fx.dispose(); c.filter.dispose(); }
       cueEl?.pause();

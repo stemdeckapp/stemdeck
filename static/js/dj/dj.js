@@ -529,6 +529,8 @@ export function openDj() {
   root.focus({ preventScroll: true });
   // One song at a time: the Studio's song pauses where it is.
   if (transport()?.isPlaying?.()) togglePlayPause();
+  // The mixer closing DJ Mode suspended renders again, from this click.
+  mixerIfMade()?.wake();
   refreshCue(false);
   if (!dj.ready && !ui.filling) {
     ui.filling = true;
@@ -553,6 +555,9 @@ export function closeDj() {
   // it cannot be seen.
   setRecording(false);
   views.decks?.stopAll?.();
+  // And the mixer stops rendering (its recorder was stopped just above, so
+  // the last of a recording is already handed over).
+  mixerIfMade()?.sleep();
   root.hidden = true;
   document.documentElement.classList.remove("dj-open");
   clearInert();
