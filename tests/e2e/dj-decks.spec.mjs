@@ -699,6 +699,55 @@ test.describe("DJ Mode decks", () => {
     }
   });
 
+  // The fixture's WAV stems are read in 5 s chunks by Range request; a
+  // range from past 0.5 MB is the second chunk (5 s x 44100 x 4 bytes).
+  const SECOND_CHUNK = (route) => Number((/bytes=(\d+)/.exec(route.request().headers().range || "") || [])[1] || 0) > 500000;
+
+  test("a chunk the server no longer has stops the deck and says so, and is not asked for again", async ({ page }) => {
+    // As when the song is deleted while it plays. A failed chunk was asked
+    // for again the moment it failed (measured: 1536 requests in 3 s) and
+    // the deck stayed shown playing, silent, at the chunk's start.
+    let asked = 0;
+    await page.route(/\/stems\/[a-z_]+\.wav/, (r) => {
+      if (!SECOND_CHUNK(r)) return r.continue();
+      asked++;
+      return r.fulfill({ status: 404, body: "" });
+    });
+    await openDj(page);
+    await load(page, "A", JOB_ID);
+    await seekDeck(page, "A", 4.6);
+    await dj(page, ".dj-deck.dj-side-a .dj-pad-play").click();
+    await expect.poll(async () => (await deckState(page, "A")).playing, { timeout: 5000 }).toBe(false);
+    await page.waitForTimeout(1500);
+    // One read per stem, at load; never again.
+    expect(asked).toBeLessThanOrEqual(4);
+    await expect(dj(page, ".dj-deck.dj-side-a .dj-deck-note")).toHaveText("This song's audio could not be read.");
+    await expect(dj(page, ".dj-deck.dj-side-a .dj-pad-play")).toBeDisabled();
+    // Another song loads on it as before.
+    await load(page, "A", SIBLING_JOB_ID);
+    await expect(dj(page, ".dj-deck.dj-side-a .dj-pad-play")).toBeEnabled();
+  });
+
+  test("a chunk that fails for a moment is read again after a wait, and the song plays on", async ({ page }) => {
+    let asked = 0;
+    await page.route(/\/stems\/[a-z_]+\.wav/, (r) => {
+      if (!SECOND_CHUNK(r)) return r.continue();
+      asked++;
+      // The first two reads of every stem fail, as a server restarting does.
+      return asked <= 8 ? r.fulfill({ status: 503, body: "" }) : r.continue();
+    });
+    await openDj(page);
+    await load(page, "A", JOB_ID);
+    await seekDeck(page, "A", 4.6);
+    await dj(page, ".dj-deck.dj-side-a .dj-pad-play").click();
+    // Past the chunk's start (5 s), and so on to the song's end at 6 s, with
+    // no error: the read that came back was played.
+    await expect.poll(async () => (await deckState(page, "A")).pos, { timeout: 6000, intervals: [50] }).toBeGreaterThan(5.4);
+    expect(await ev(page, () => window.__dj.decksDebug().decks.A.error)).toBeNull();
+    expect(asked).toBeLessThanOrEqual(16);
+    await expect(dj(page, ".dj-deck.dj-side-a .dj-deck-note")).toBeHidden();
+  });
+
   test("Record mix records the master and offers the file", async ({ page }) => {
     await openDj(page);
     await load(page, "A", JOB_ID);

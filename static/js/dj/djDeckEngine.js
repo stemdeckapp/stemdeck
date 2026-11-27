@@ -57,6 +57,22 @@ const PART_FADE = 0.008;
 // not running yet renders nothing, so nothing settles, and the deck then
 // starts on what it has.
 const STAGE_WAIT_MS = 2000;
+// A chunk that could not be read is asked for again after these waits, one
+// per failed try; past the last the deck stops and says the song cannot be
+// read. A file the server says is not there (404, 410, 416: the song was
+// deleted) is not asked for again at all. Without them a failed chunk was
+// asked for again the moment it failed: measured, 512 requests a second,
+// with the deck shown playing and silent.
+const CHUNK_RETRY_MS = [250, 500, 1000, 2000, 4000];
+const GONE_STATUS = new Set([404, 410, 416]);
+
+/** What a stem's failed read says: gone (the server has no such file) or not. */
+class ChunkReadError extends Error {
+  constructor(gone) {
+    super(gone ? "the stem's file is not on the server" : "a stem could not be read");
+    this.gone = gone;
+  }
+}
 
 /**
  * Which stems feed each part. "other" is everything the separation made
@@ -92,11 +108,13 @@ export function decodedBytes(seconds, stemCount, sampleRate, channels = 2) {
 
 /**
  * @param {AudioContext} ctx  shared by both decks
- * @param {{output: AudioNode, fxOutput?: AudioNode, onEnded?: () => void}} opts
+ * @param {{output: AudioNode, fxOutput?: AudioNode, onEnded?: () => void, onError?: (key: string) => void}} opts
  *   `fxOutput`, when given, is where the parts chosen for the deck's effect
- *   play (setFxParts); the rest play into `output`.
+ *   play (setFxParts); the rest play into `output`. `onError` is told (an
+ *   i18n key, also getLoadError()) when the song stops because its audio
+ *   could not be read while it played.
  */
-export function createDeckEngine(ctx, { output, fxOutput = null, onEnded } = {}) {
+export function createDeckEngine(ctx, { output, fxOutput = null, onEnded, onError } = {}) {
   const LEAD = leadOf(ctx);
   // Two buses, each through its own stretch worklet: "dry" into `output`,
   // "fx" into `fxOutput`, where the mixer puts the deck's effect. A part
@@ -199,6 +217,9 @@ export function createDeckEngine(ctx, { output, fxOutput = null, onEnded } = {})
   // Song seconds a jump may land on (the cue point, sections, cue points):
   // their chunks are fetched once and kept, so a jump there starts at once.
   let pinned = [];
+  // Chunks of this song that could not be read: k -> {tries, at (when it may
+  // be asked for again, performance.now() ms), gone}. See CHUNK_RETRY_MS.
+  let failed = new Map();
 
   // ── The clock ──
   let rate = 1;
@@ -247,6 +268,9 @@ export function createDeckEngine(ctx, { output, fxOutput = null, onEnded } = {})
     anchors = [];
     sched = null;
     pinned = [];
+    failed = new Map();
+    clearTimeout(retryTimer);
+    waiting = null;
     loadError = null;
     duration = 0;
     decodedSize = 0;
@@ -293,35 +317,94 @@ export function createDeckEngine(ctx, { output, fxOutput = null, onEnded } = {})
     if (signal.aborted || destroyed) return false;
     if (!duration) { loadError = "dj.err.unreadable"; return false; }
     await fetchChunk(0);
+    if (signal.aborted || destroyed) return false;
+    // Ready means the start can play: a first chunk that could not be read
+    // is a song that cannot be, said now rather than on Play.
+    if (!chunkAt(0)) { loadError = "dj.err.unreadable"; return false; }
     fetchChunk(1);
-    return !destroyed && !signal.aborted;
+    return true;
   }
 
   // Chunk k of every stem, held for this deck in deckAudio: read once by
   // Range request when no deck has it, else the copy the other deck holds.
+  // A chunk that failed is not asked for again before its wait is over
+  // (CHUNK_RETRY_MS), nor at all once the server said its file is gone.
   function fetchChunk(k) {
     if (k < 0 || k * chunkSec >= duration) return Promise.resolve(null);
+    const f = failed.get(k);
+    if (f && (f.gone || performance.now() < f.at)) return Promise.resolve(null);
     mine.add(k);
     const list = stems;
+    const song = songKey;
+    let gone = false;
     return deckAudio.acquire(keyOf(k), me, async (signal) => {
+      let errors = 0;
       const pairs = await Promise.all(list.filter((s) => s.header).map(async (s) => {
         const { dataOffset, dataSize, bytesPerFrame, sampleRate } = s.header;
         const bytes = Math.floor(chunkSec * sampleRate) * bytesPerFrame;
         const from = dataOffset + k * bytes;
+        // A stem shorter than the song: nothing of it here, and nothing wrong.
         if (from >= dataOffset + dataSize) return [s.name, null];
         const to = Math.min(from + bytes, dataOffset + dataSize) - 1;
         try {
           const res = await fetch(s.url, { headers: { Range: `bytes=${from}-${to}` }, signal });
-          if (!res.ok && res.status !== 206) throw new Error(`range ${res.status}`);
+          if (!res.ok && res.status !== 206) {
+            if (GONE_STATUS.has(res.status)) gone = true;
+            throw new Error(`range ${res.status}`);
+          }
           return [s.name, pcmToAudioBuffer(ctx, await res.arrayBuffer(), s.header)];
         } catch (err) {
-          if (!signal.aborted) console.warn(`[dj] chunk ${k} of ${s.name}:`, err);
+          if (!signal.aborted) {
+            errors++;
+            console.warn(`[dj] chunk ${k} of ${s.name}:`, err);
+          }
           return [s.name, null];
         }
       }));
-      // Nothing arrived: the share forgets it, so the next plan asks again.
+      // A stem missing from a chunk would drop out of the song for five
+      // seconds without a word: the chunk is read whole or not at all, and
+      // the share forgets one that was not.
+      if (errors) throw new ChunkReadError(gone);
       return new Map(pairs.filter(([, b]) => b));
+    }).then((result) => {
+      if (song !== songKey) return result;
+      if (result?.size) failed.delete(k);
+      else if (!downloads.signal.aborted) {
+        // Read by the other deck, its failure is not known here: a wait,
+        // and this deck's own read the next time says whether it is gone.
+        const tries = (failed.get(k)?.tries || 0) + 1;
+        failed.set(k, { tries, gone: gone || failed.get(k)?.gone || false, at: performance.now() + CHUNK_RETRY_MS[Math.min(tries, CHUNK_RETRY_MS.length) - 1] });
+      }
+      return result;
     });
+  }
+
+  // Whether chunk k will not be read: its file is gone, or it failed on
+  // every try CHUNK_RETRY_MS allows.
+  const givenUp = (k) => {
+    const f = failed.get(k);
+    return !!f && (f.gone || f.tries >= CHUNK_RETRY_MS.length);
+  };
+  // When chunk k may be asked for again, in ms from now.
+  const retryIn = (k) => Math.max(0, (failed.get(k)?.at ?? 0) - performance.now());
+  let retryTimer = 0;
+
+  // The song stops where it is heard, with `key` to say why (getLoadError,
+  // and onError for the view): its audio could not be read while it played.
+  function fail(key) {
+    loadError = key;
+    clearTimeout(retryTimer);
+    waiting = null;
+    pendingStart = null;
+    if (playing) {
+      paused = position();
+      held = null;
+      playing = false;
+      tick.cancel();
+      stopNodes(0);
+      post({ type: "reset" });
+    }
+    onError?.(key);
   }
 
   // Chunks kept: round the one heard, from the one being read to the ones
@@ -406,9 +489,20 @@ export function createDeckEngine(ctx, { output, fxOutput = null, onEnded } = {})
       const k = out.waitingFor;
       waiting = k;
       fetchChunk(k).then(() => {
-        if (waiting !== k) return;
+        if (waiting !== k || !playing) return;
+        if (!chunkAt(k)) {
+          // Not read: the deck stops when it will not be, else waits out the
+          // retry and plans again (`waiting` holds off every plan till then).
+          if (givenUp(k)) { fail("dj.err.unreadable"); return; }
+          clearTimeout(retryTimer);
+          retryTimer = setTimeout(() => {
+            if (waiting !== k || !playing) return;
+            waiting = null;
+            plan();
+          }, retryIn(k));
+          return;
+        }
         waiting = null;
-        if (!playing) return;
         // Late: the song waits where it was, rather than skipping what was missed.
         if (sched.c < ctx.currentTime + 0.005) anchor(ctx.currentTime + LEAD, sched.p);
         plan();
@@ -575,11 +669,18 @@ export function createDeckEngine(ctx, { output, fxOutput = null, onEnded } = {})
       // Silent until the audio is here, then started from where it was asked.
       post({ type: "reset" });
       const k = pre.missing;
-      pendingStart = { from };
+      const pending = { from };
+      pendingStart = pending;
       fetchChunk(k).then(() => {
-        if (!playing || held !== null || pendingStart?.from !== from) return;
-        if (chunkAt(k)) startHeard(from);
-        else pendingStart = null;
+        if (!playing || held !== null || pendingStart !== pending) return;
+        if (chunkAt(k)) { startHeard(from); return; }
+        // Not read. It left the deck shown playing, silent and still for
+        // good; now it is tried again after its wait, or the deck stops.
+        if (givenUp(k)) { fail("dj.err.unreadable"); return; }
+        clearTimeout(retryTimer);
+        retryTimer = setTimeout(() => {
+          if (playing && held === null && pendingStart === pending) startHeard(from);
+        }, retryIn(k));
       });
       return;
     }
@@ -742,6 +843,7 @@ export function createDeckEngine(ctx, { output, fxOutput = null, onEnded } = {})
   function destroy() {
     destroyed = true;
     playing = false;
+    clearTimeout(retryTimer);
     downloads.abort();
     tick.dispose();
     stopNodes(0);

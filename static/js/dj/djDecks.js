@@ -886,6 +886,15 @@ export function createDecksView() {
       output: mixer.deckOutput(d.letter),
       fxOutput: mixer.deckFxOutput(d.letter),
       onEnded: () => { paintDeck(d); paintShared(); },
+      // Its audio could not be read while it played (the song was deleted,
+      // the server went away): stopped, and the deck says so.
+      onError: (key) => {
+        d.error = key;
+        unlockFrom(d.letter);
+        if (mix.auto && (mix.auto.into === d.letter || mix.auto.from === d.letter)) cancelAuto();
+        paintDeck(d);
+        paintShared();
+      },
     });
     d.engine.setFxParts(d.fx.parts);
     mixer.setVolume(d.letter, d.vol);
