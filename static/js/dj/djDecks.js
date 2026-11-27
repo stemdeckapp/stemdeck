@@ -1094,7 +1094,11 @@ export function createDecksView() {
     for (const d of [decks.A, decks.B]) {
       if (!d.lock) continue;
       const o = decks[d.lock.leader];
-      if (!isPlaying(d) || !isPlaying(o) || !d.grid || !o.grid) { d.lock = null; continue; }
+      // A hand on either disc moves that song where it likes: its beats are
+      // not a clock to follow, nor to be held to (a lock made during a hold,
+      // by Auto-mix, ran its follower to the correction's limit).
+      const handOn = d.engine.isHeld() || o.engine.isHeld();
+      if (!isPlaying(d) || !isPlaying(o) || handOn || !d.grid || !o.grid) { d.lock = null; continue; }
       const T = mixer.ctx.currentTime;
       if (T < d.lock.from) continue;
       const hA = o.engine.heardAt(T);
@@ -1235,6 +1239,9 @@ export function createDecksView() {
       return;
     }
     if (a.phase !== "ready" || left > fadeSec) return;
+    // The playing deck under a hand has no next downbeat to land on: the
+    // blend waits until the hand lets go.
+    if (out.engine.isHeld()) return;
     // Due: the incoming song's first downbeat lands on the playing deck's next.
     const engine = into.engine;
     let at = engine.earliest() + 0.05;

@@ -560,8 +560,14 @@ export function createDeckEngine(ctx, { output, fxOutput = null, onEnded, onErro
     return p;
   }
 
-  /** The song second heard at context time `c` (on the anchors as they are). */
+  /**
+   * The song second heard at context time `c` (on the anchors as they are).
+   * Held by a hand, it is where the hand holds it: hold() clears the
+   * anchors, and this read the last place the deck was paused at instead,
+   * so Match beat, the lock and Auto-mix lined up with a place long gone.
+   */
   function heardAt(c) {
+    if (held !== null) return held;
     const t = c - latency();
     const a = anchorAt(anchors, t);
     if (!a || t < a.c) return a ? a.p : paused;

@@ -825,6 +825,59 @@ test.describe("DJ Mode decks", () => {
     await request.delete(`/api/dj/crates/recent/songs/${SIBLING_JOB_ID}`);
   });
 
+  test("Auto-mix waits while a hand holds the playing disc, then blends in on its beat", async ({ page, request }) => {
+    // Held, a deck has no anchors, and heardAt read the place it was last
+    // paused at: Auto-mix started the blend during the hold, on a beat of a
+    // place long gone, and locked deck B to a deck standing still, which
+    // pulled B's speed to the correction's limit.
+    await request.put("/api/dj/queue", { data: { songs: [SIBLING_JOB_ID] } });
+    await openDj(page);
+    await load(page, "A", JOB_ID);
+    await seekDeck(page, "A", 0.3);
+    await dj(page, ".dj-deck.dj-side-a .dj-pad-play").click();
+    await dj(page, ".dj-deck.dj-side-a .dj-platter").scrollIntoViewIfNeeded();
+    const box = await dj(page, ".dj-deck.dj-side-a .dj-platter").boundingBox();
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height * 0.15);
+    await page.mouse.down();
+    try {
+      expect(await ev(page, () => window.__dj.decksDebug().decks.A.engine.isHeld())).toBe(true);
+      // Switched on without moving the mouse that holds the disc.
+      await ev(page, () => document.querySelector("#djMode .dj-auto-switch").click());
+      // Loaded and ready on B, but not started while A is held.
+      await page.waitForFunction(() => window.__dj.decksDebug().mix.auto?.phase === "ready", null, { timeout: 15000 });
+      await page.waitForTimeout(800);
+      const during = await ev(page, () => {
+        const { decks, mix } = window.__dj.decksDebug();
+        return { phase: mix.auto?.phase, bPlaying: decks.B.engine.isPlaying(), lock: decks.B.lock };
+      });
+      expect(during).toEqual({ phase: "ready", bPlaying: false, lock: null });
+    } finally {
+      await page.mouse.up();
+    }
+    await page.waitForFunction(() => window.__dj.decksDebug().mix.auto?.phase === "blend", null, { timeout: 5000 });
+    // B starts on A's next downbeat, up to a bar (2 s) away: once it is heard.
+    await page.waitForFunction(() => {
+      const { mixer, mix } = window.__dj.decksDebug();
+      return !mix.auto || mixer.ctx.currentTime > mix.auto.startC + 0.3;
+    }, null, { timeout: 5000 });
+    // In step with A, at A's tempo: the same song at 1x, beats within 10 ms.
+    const after = await ev(page, async () => {
+      const { decks, mixer } = window.__dj.decksDebug();
+      const { phaseOffset } = await import("/js/dj/djDeckClock.js");
+      const T = mixer.ctx.currentTime;
+      const r = phaseOffset({
+        aBeats: decks.A.grid.beats, aPos: decks.A.engine.heardAt(T), aRate: decks.A.engine.getRate(),
+        bBeats: decks.B.grid.beats, bPos: decks.B.engine.heardAt(T), bRate: decks.B.engine.getRate(),
+      });
+      return { rate: decks.B.engine.getRate(), ms: r.ms };
+    });
+    expect(Math.abs(after.rate - 1)).toBeLessThan(0.005);
+    expect(Math.abs(after.ms)).toBeLessThan(10);
+    await request.put("/api/dj/queue", { data: { songs: [] } });
+    await request.delete(`/api/dj/crates/recent/songs/${JOB_ID}`);
+    await request.delete(`/api/dj/crates/recent/songs/${SIBLING_JOB_ID}`);
+  });
+
   test("the headphone Cue says why it cannot be used yet", async ({ page }) => {
     await openDj(page);
     await load(page, "A", JOB_ID);
