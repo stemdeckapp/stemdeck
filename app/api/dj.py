@@ -1,6 +1,6 @@
-"""DJ Mode: the saved lists in the library sidebar, and each song's cue points.
+"""DJ Mode: its saved lists, its Queue, and each song's cue points.
 
-Two JSON files under the data folder, no database:
+Three JSON files under the data folder, no database:
 
 - ``dj/crates.json``: the person's own lists (a name and the songs in it, in
   order) and Recently played (the songs last started on a deck, newest first,
