@@ -5,7 +5,8 @@
 
 import { test, expect } from "@playwright/test";
 
-import { allowOnlineSources, JOB_ID, chooseMode, openStudio, seedLibrary, serveDonateLinks, stubAudioTags, stubUpdateCheck } from "./helpers.mjs";
+import { allowOnlineSources, JOB_ID, chooseMode, openStudio, seedLibrary, serveDonateLinks, stubAudioTags, stubUpdateCheck, stubWebMidi } from "./helpers.mjs";
+import { DEVICE, button, deviceDoc, resetControllers, seedControllers, send, waitConnected } from "./controller-helpers.mjs";
 
 const tip = (page) => page.locator("#helpTip");
 
@@ -230,6 +231,37 @@ test.describe("help mode", () => {
     await page.locator("#settingsBtn").hover();
     for (const text of ["General", "Separation", "Transcription", "Each lane", "For each lane: Auto shows its MIDI button in Advanced mode, Off hides it.", "Engine", "For each lane: the engine that writes its MIDI notes.", "How many notes a transcription keeps", "Library", "Song details", "Network", "Export", "Recording", "Experimental", "Privacy", "Send crash reports", "Example report", "Last report", "Logs", "Registry", "Port", "Online search and link import", "YouTube cookies", "Compute device", "Make StemDeck available on your network", "Video encoder", "Microphone", "Which REAPER Open in REAPER launches", "Use recommended", "Picks the model that separates the vocals.", "Run benchmark", "Apply recommendation", "Stops a running benchmark.", "Show all devices", "Shows the times for every device this computer has, not only the recommended one.", "Advanced: My models", "Option 1: a Hugging Face link", "Adds the model. StemDeck checks it with a short test run before it can be used.", "Check again", "Removes a model and its files. A stem that used it goes back to the recommended model.", "Models", "Built-in models", "Lists the models StemDeck comes with, grouped by what they do, with whether each one is downloaded, the space it takes and what it is used for now.", "Add or remove models in Models", "See the transcription models in Models"]) {
       await expect(tip(page)).toContainText(text);
+    }
+  });
+
+  // MIDI controllers (#1147): the footer indicator, MIDI Learn's pill, ringed
+  // controls, badges and conflict choice, and the Controllers pane's rows.
+  test("the controller indicator, MIDI Learn and Settings, Controllers explain themselves", async ({ page, request }) => {
+    await seedControllers(request, deviceDoc([button("studio.lane.drums.mute", 36)]));
+    try {
+      await stubWebMidi(page, { devices: [DEVICE] });
+      await openStudio(page);
+      await waitConnected(page);
+      await expect(page.locator("#ctl-indicator")).toBeVisible();
+      await helpOn(page);
+      await page.locator("#settingsBtn").hover();
+      for (const text of ["Controllers", "Use this controller", "Lights", "Pickup waits", "Start MIDI Learn", "Remove all bindings", "Identify"]) {
+        await expect(tip(page)).toContainText(text);
+      }
+      expect((await unexplained(page)).filter((c) => /ctl/.test(c))).toEqual([]);
+      await page.keyboard.press("Escape");
+      await page.locator("#ctl-indicator").click();
+      await expect(page.locator(".ctl-learn-pill")).toBeVisible();
+      await page.locator('.mx-row[data-stem="vocals"] .mx-btn.mute').click();
+      await send(page, [0x90, 36, 127]);
+      await send(page, [0x80, 36, 0]);
+      await expect(page.locator(".ctl-conflict-move")).toBeVisible();
+      await helpOn(page);
+      expect((await unexplained(page)).filter((c) => /ctl/.test(c))).toEqual([]);
+      await page.locator(".ctl-learn-target").first().hover({ force: true });
+      await expect(tip(page)).toContainText("In MIDI Learn");
+    } finally {
+      await resetControllers(request);
     }
   });
 

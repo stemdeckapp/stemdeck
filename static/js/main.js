@@ -41,6 +41,7 @@ import { configureAppFocus, focusState, studioMayAct } from "./controller/appFoc
 import { getHub, initControllers } from "./controller/controllerHub.js";
 import { paintGhosts, registerStudioTargets, studioGhosts } from "./controller/studioTargets.js";
 import { initControllerIndicator } from "./controller/indicator.js";
+import { initLearn } from "./controller/learn.js";
 import { initMixMode } from "./mixMode.js";
 import { initModeStems } from "./modeStems.js";
 import { initStemsControl } from "./stemsControl.js";
@@ -590,6 +591,7 @@ wireCatalogControls({ languageReady: i18nReady });
     const controllers = getHub();
     controllers.onTick(() => paintGhosts(studioGhosts(controllers)));
     initControllerIndicator(controllers);
+    initLearn(controllers);
   } catch (err) {
     console.warn("[controllers] setup failed:", err);
   }

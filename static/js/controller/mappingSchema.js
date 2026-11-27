@@ -271,6 +271,10 @@ export function applyOperation(doc, op) {
       if (!dev.bindings.some((b) => b.id === op.binding.id)) dev.bindings.push(structuredClone(op.binding));
       return out;
     }
+    case "setBindings":
+      // Learn's Undo: the device's bindings exactly as they were.
+      if (dev) dev.bindings = structuredClone(op.bindings);
+      return out;
     case "removeAllBindings":
       for (const d of Object.values(out.devices)) {
         if (op.device == null || d === dev) d.bindings = [];

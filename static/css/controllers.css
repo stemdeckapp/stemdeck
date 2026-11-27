@@ -80,3 +80,43 @@
 .ctl-import-option { margin-right: 14px; color: var(--fg-2); font-size: 13px; }
 .ctl-remove-confirm { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 0 0 12px; }
 .ctl-msg:empty { display: none; }
+
+/* ── MIDI Learn (controller/learn.js) ── */
+body.ctl-learn .ctl-learn-target {
+  outline: 1px dashed var(--accent); outline-offset: 2px; cursor: crosshair;
+}
+body.ctl-learn .ctl-learn-target:focus-visible { outline-style: solid; outline-width: 2px; }
+body.ctl-learn .ctl-learn-selected { outline: 2px solid var(--accent) !important; outline-offset: 2px; }
+.ctl-badges { position: fixed; inset: 0; pointer-events: none; z-index: 9000; }
+.ctl-badge {
+  position: fixed; transform: translate(-100%, 0); display: inline-flex; align-items: center; gap: 4px;
+  padding: 1px 2px 1px 6px; border-radius: 9px; background: var(--accent); color: var(--bg);
+  font-size: 10px; font-weight: 600; line-height: 16px; white-space: nowrap; pointer-events: auto;
+}
+.ctl-badge[hidden] { display: none; }
+.ctl-badge-remove {
+  border: 0; border-radius: 50%; width: 16px; height: 16px; padding: 0; cursor: pointer;
+  background: var(--bg); color: var(--fg); font-size: 10px; line-height: 16px;
+}
+.ctl-learn-pill {
+  position: fixed; left: 50%; bottom: 18px; transform: translateX(-50%); z-index: 9001;
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap; justify-content: center;
+  max-width: min(760px, calc(100vw - 32px)); padding: 10px 14px; border-radius: 12px;
+  border: 1px solid var(--accent); background: var(--panel-2); color: var(--fg); font-size: 13px;
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.45);
+}
+.ctl-learn-actions, .ctl-learn-chips { display: inline-flex; gap: 6px; flex-wrap: wrap; }
+.ctl-learn-pill button {
+  border: 1px solid var(--border-strong); border-radius: 7px; background: var(--panel-3);
+  color: var(--fg); padding: 4px 10px; font: inherit; font-size: 12px; cursor: pointer;
+}
+.ctl-learn-pill .ctl-learn-done { border-color: var(--accent); color: var(--accent); }
+.ctl-learn-pill .ctl-learn-selected { border-color: var(--accent); }
+.ctl-toast {
+  position: fixed; left: 50%; bottom: 76px; transform: translateX(-50%); z-index: 9002;
+  display: flex; align-items: center; gap: 12px; padding: 8px 12px; border-radius: 10px;
+  background: var(--panel-3); border: 1px solid var(--border-strong); color: var(--fg); font-size: 13px;
+}
+.ctl-toast-undo {
+  border: 0; background: none; color: var(--accent); font: inherit; font-weight: 600; cursor: pointer; padding: 2px 4px;
+}

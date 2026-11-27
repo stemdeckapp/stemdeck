@@ -133,6 +133,10 @@ check("a negative revision is refused", !validateDocument({ ...doc(), revision: 
   x = applyOperation(x, { op: "removeBinding", device: "d_7f3a9c", binding: b2.id });
   check("removeBinding", x.devices.d_7f3a9c.bindings.length === 1);
   check("an operation on a removed device changes nothing", JSON.stringify(applyOperation(x, { op: "addBinding", device: "d_gone00", binding: b2 })) === JSON.stringify(x));
+  const snapshot = structuredClone(x.devices.d_7f3a9c.bindings);
+  const changed = applyOperation(x, { op: "addBinding", device: "d_7f3a9c", binding: bind({ target: "studio.lane.other.mute" }) });
+  check("setBindings puts a device's bindings back exactly (Undo)",
+    JSON.stringify(applyOperation(changed, { op: "setBindings", device: "d_7f3a9c", bindings: snapshot }).devices.d_7f3a9c.bindings) === JSON.stringify(snapshot));
   x = applyOperation(x, { op: "removeAllBindings" });
   check("removeAllBindings", x.devices.d_7f3a9c.bindings.length === 0);
   let threw = false;

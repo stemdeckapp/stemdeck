@@ -38,6 +38,19 @@ const friendName = (el) => el.closest(".lib-friend")?.dataset.friend || "";
 // Order matters only where selectors overlap: the first match wins.
 const HELP = [
   ["#helpModeBtn", "help.helpMode"],
+  // MIDI Learn (controller/learn.js): its pill, the ringed controls, their
+  // badges, the conflict choice and the toast's Undo. First, so a ringed
+  // control explains Learn while Learn is on.
+  [".ctl-learn-pill .ctl-learn-done", "help.ctl.done"],
+  [".ctl-learn-pill .ctl-learn-skip", "help.ctl.skip"],
+  [".ctl-learn-pill .ctl-conflict-move", "help.ctl.move"],
+  [".ctl-learn-pill .ctl-conflict-both", "help.ctl.both"],
+  [".ctl-learn-pill .ctl-conflict-cancel", "help.ctl.cancel"],
+  [".ctl-learn-pill .ctl-learn-chip", "help.ctl.chip"],
+  [".ctl-learn-pill", "help.ctl.pill"],
+  [".ctl-badge-remove", "help.ctl.badgeRemove"],
+  [".ctl-toast-undo", "help.ctl.undo"],
+  [".ctl-learn-target", "help.ctl.ringed"],
   [".daw-brand a", "help.website"],
   ["#uploadFileBtn", "help.upload"],
   ["#fileClear", "help.fileClear"],
