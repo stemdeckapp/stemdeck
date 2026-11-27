@@ -29,7 +29,8 @@ import { createDeckEngine, PARTS } from "./djDeckEngine.js";
 import { getMixer, mixerIfMade, EQ_BANDS, EFFECTS } from "./djMixer.js";
 import { fetchBeats, fetchCues, saveCues, notePlayed } from "./djApi.js";
 import { createCrate } from "./djCrate.js";
-import { waveRows, peakAt, partsOf, DIM_ALPHA } from "./djWave.js";
+import { partsOf } from "./djWave.js";
+import { createStrip } from "./djStrip.js";
 import { STEM_COLORS } from "../constants.js";
 
 const SPEED_RANGE = 8;
@@ -40,10 +41,8 @@ const MAX_CUES = 8;
 const LEDS = 24;
 // The meters show 36 dB, 1.5 dB a segment.
 const METER_DB = 36;
-// The waveform rows show this many beats of each song around the playhead,
-// in this many bars.
+// The waveform strips show this many beats of each song around the playhead.
 const WINDOW_BEATS = 32;
-const WAVE_BARS = 276;
 // The platter's tick ring: one tick every 3 degrees.
 const TICKS = 120;
 // Auto-mix blends over this many bars, and loads the next song this long
@@ -138,7 +137,7 @@ export function createDecksView() {
     strip.append(canvas, label);
     row.append(cell, strip);
     bindScrub(strip, decks[L]);
-    Object.assign(ui[L], { ovStrip: strip, ovCanvas: canvas, ovLabel: label });
+    Object.assign(ui[L], { ovStrip: strip, ovCanvas: canvas, ovLabel: label, strip: createStrip(canvas) });
     return row;
   };
   const status = el("div", "dj-ov-status");
@@ -1077,12 +1076,19 @@ export function createDecksView() {
     }
   }
 
-  /** What moves while a deck plays: the waveform, the platter, the times. */
-  function paintMotion(d) {
+  // An attribute or text written only when it changes: most of these change
+  // once a second, and the rest of the frame only moves pixels.
+  const setAttr = (node, name, value) => { if (node.getAttribute(name) !== value) node.setAttribute(name, value); };
+
+  /**
+   * What moves while a deck plays: the waveform, the platter, the times.
+   * `pos` is the song second to show; the animation frame passes the one
+   * the speakers play at its timestamp (djDeckEngine.positionAt).
+   */
+  function paintMotion(d, pos = d.engine ? d.engine.positionAt() : 0) {
     const u = ui[d.letter];
     const tr = d.track;
     const dur = durOf(d) || 1;
-    const pos = posOf(d);
     const f = Math.min(1, pos / dur);
     u.maskArc.setAttribute("stroke-dasharray", `${(f * 1000).toFixed(1)} 1000`);
     u.spin.setAttribute("transform", `rotate(${platterAngle(pos).toFixed(1)} 104 104)`);
@@ -1094,13 +1100,13 @@ export function createDecksView() {
     const tenth = tr ? rem.slice(dot) : "";
     if (u.remMain.textContent !== mainText) u.remMain.textContent = mainText;
     if (u.remTenth.textContent !== tenth) u.remTenth.textContent = tenth;
-    u.platter.setAttribute("aria-valuetext", t("dj.dk.platterText", { time: fmtClock(pos), left: fmtClock(left) }));
+    setAttr(u.platter, "aria-valuetext", t("dj.dk.platterText", { time: fmtClock(pos), left: fmtClock(left) }));
     const label = tr ? t("dj.dk.overLabel", { title: tr.title, time: fmtClock(pos) }) : t("dj.deck.empty");
     if (u.ovLabel.textContent !== label) u.ovLabel.textContent = label;
-    u.ovStrip.setAttribute("aria-valuemin", "0");
-    u.ovStrip.setAttribute("aria-valuemax", String(Math.round(dur)));
-    u.ovStrip.setAttribute("aria-valuenow", String(Math.round(pos)));
-    u.ovStrip.setAttribute("aria-valuetext", fmtClock(pos));
+    setAttr(u.ovStrip, "aria-valuemin", "0");
+    setAttr(u.ovStrip, "aria-valuemax", String(Math.round(dur)));
+    setAttr(u.ovStrip, "aria-valuenow", String(Math.round(pos)));
+    setAttr(u.ovStrip, "aria-valuetext", fmtClock(pos));
     drawWave(d, pos);
   }
 
@@ -1138,62 +1144,28 @@ export function createDecksView() {
     const css = getComputedStyle(root);
     const v = (n) => css.getPropertyValue(n).trim();
     colours = { A: v("--dj-a"), B: v("--dj-b"), played: v("--dj-played"), bar: v("--dj-beat-bar"), beat: v("--dj-beat"), loop: v("--dj-loop-bg") };
+    ui.A.strip?.reset();
+    ui.B.strip?.reset();
   }
 
   function drawWave(d, pos) {
-    const u = ui[d.letter];
-    const c = u.ovCanvas;
-    const w = c.clientWidth;
-    const h = c.clientHeight;
-    if (!w || !h) return;
     if (!colours) readColours();
-    const dpr = window.devicePixelRatio || 1;
-    if (c.width !== Math.round(w * dpr) || c.height !== Math.round(h * dpr)) {
-      c.width = Math.round(w * dpr);
-      c.height = Math.round(h * dpr);
-    }
-    const ctx = c.getContext("2d");
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.clearRect(0, 0, w, h);
     const tr = d.track;
-    if (!tr) return;
-    const dur = durOf(d);
-    const win = windowSec(d);
-    const from = pos - win / 2;
-    const pxPerSec = w / win;
-    // Beat lines from the song's grid, downbeats stronger.
-    const beats = d.grid?.beats;
-    if (beats?.length) {
-      const i0 = Math.max(0, beatIndexAt(beats, from));
-      for (let i = i0; i < beats.length && beats[i] <= from + win; i++) {
-        if (beats[i] < from) continue;
-        ctx.fillStyle = d.grid.down.has(i) ? colours.bar : colours.beat;
-        ctx.fillRect(Math.round((beats[i] - from) * pxPerSec), 0, 1, h);
-      }
-    }
-    if (d.loop) {
-      ctx.fillStyle = colours.loop;
-      ctx.fillRect((d.loop.start - from) * pxPerSec, 0, (d.loop.end - d.loop.start) * pxPerSec, h);
-    }
-    const pk = peaksOf(tr);
-    if (!pk || !(dur > 0)) return;
-    const rows = waveRows(PARTS, partsOf((tr.files || []).map((f) => f.name)), d.parts, h, 4);
-    const step = w / WAVE_BARS;
-    const bw = Math.max(1, step * 0.6);
-    for (const row of rows) {
-      const arr = pk[row.part];
-      const half = (row.height / 2) * 0.9;
-      const colour = STEM_COLORS[row.part] || colours[d.letter];
-      ctx.globalAlpha = row.dim ? DIM_ALPHA : 1;
-      for (let k = 0; k < WAVE_BARS; k++) {
-        const sec = from + (k + 0.5) * (win / WAVE_BARS);
-        if (sec < 0 || sec > dur) continue;
-        const hh = Math.max(0.35, peakAt(arr, sec, dur) * half);
-        ctx.fillStyle = sec < pos ? colours.played : colour;
-        ctx.fillRect(k * step + (step - bw) / 2, row.mid - hh, bw, hh * 2);
-      }
-    }
-    ctx.globalAlpha = 1;
+    ui[d.letter].strip.draw({
+      id: tr?.id || null,
+      pos,
+      win: windowSec(d),
+      duration: durOf(d),
+      beats: d.grid?.beats || null,
+      down: d.grid?.down || null,
+      peaks: tr ? peaksOf(tr) : null,
+      order: PARTS,
+      has: partsOf((tr?.files || []).map((f) => f.name)),
+      on: d.parts,
+      loop: d.loop,
+      colours,
+      stemColour: (part) => STEM_COLORS[part] || colours[d.letter],
+    });
   }
 
   // ── Meters ──
@@ -1222,10 +1194,12 @@ export function createDecksView() {
   // DJ Mode open on another tab.
 
   let raf = 0;
-  function frame() {
+  // Every frame reads where each deck is heard at the frame's own timestamp,
+  // so the strips scroll by exactly the time between frames.
+  function frame(now) {
     raf = 0;
     if (!shown) return;
-    for (const d of [decks.A, decks.B]) if (d.track) paintMotion(d);
+    for (const d of [decks.A, decks.B]) if (d.track) paintMotion(d, d.engine ? d.engine.positionAt(now) : 0);
     paintMeters();
     crate.tick();
     raf = requestAnimationFrame(frame);

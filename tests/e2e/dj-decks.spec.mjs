@@ -255,6 +255,44 @@ test.describe("DJ Mode decks", () => {
     await expect(dj(page, ".dj-ov-status")).toBeVisible();
   });
 
+  test("the strips scroll by exactly the time between frames, on what the speakers play", async ({ page }) => {
+    await openDj(page);
+    await load(page, "A", JOB_ID);
+    await setSpeed(page, "A", 8);
+    await seekDeck(page, "A", 0.3);
+    await dj(page, ".dj-deck.dj-side-a .dj-pad-play").click();
+    await page.waitForTimeout(600);
+    const run = await ev(page, () => new Promise((resolve) => {
+      const d = window.__dj.decksDebug().decks.A;
+      const ctx = window.__dj.decksDebug().mixer.ctx;
+      const rows = [];
+      const step = (t) => {
+        const o = ctx.getOutputTimestamp();
+        const raw = o.contextTime > 0 ? d.engine.heardAt(o.contextTime + Math.max(0, t - o.performanceTime) / 1000) : null;
+        rows.push({ t, pos: d.engine.positionAt(t), raw });
+        if (rows.length < 90) requestAnimationFrame(step);
+        else resolve({ rows, rate: d.engine.getRate() });
+      };
+      requestAnimationFrame(step);
+    }));
+    const errs = [];
+    let still = 0;
+    for (let i = 1; i < run.rows.length; i++) {
+      const dp = run.rows[i].pos - run.rows[i - 1].pos;
+      if (dp === 0) still++;
+      errs.push(Math.abs(dp / run.rate - (run.rows[i].t - run.rows[i - 1].t) / 1000) * 1000);
+    }
+    errs.sort((a, b) => a - b);
+    // Measured before the fix: 3.6 ms median, 8 ms at the 95th percentile.
+    expect(still).toBe(0);
+    expect(errs[Math.floor(errs.length * 0.95)]).toBeLessThan(0.5);
+    // On the output clock: within 15 ms of the raw output timestamp, whose
+    // own jitter the tracking smooths (measured up to 14 ms).
+    for (const r of run.rows.filter((x) => x.raw !== null).slice(10)) {
+      expect(Math.abs(r.pos - r.raw) / run.rate * 1000).toBeLessThan(15);
+    }
+  });
+
   test("a 4 beat loop holds the deck between two beats of its grid", async ({ page }) => {
     await openDj(page);
     await load(page, "A", JOB_ID);

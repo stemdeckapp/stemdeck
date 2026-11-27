@@ -30,6 +30,7 @@ import { INPUT_COUNT, ZERO_INPUT } from "../pitchBus.js";
 import { createTickLoop } from "../tickLoop.js";
 import { hasCompressedStems } from "../playbackStems.js";
 import { sourceAt, anchorAt, planPieces } from "./djDeckClock.js";
+import { createOutputClock } from "./djWave.js";
 
 export const PARTS = Object.freeze(["vocals", "drums", "bass", "other"]);
 
@@ -356,6 +357,24 @@ export function createDeckEngine(ctx, { output, onEnded } = {}) {
     return heardAt(ctx.currentTime);
   }
 
+  /**
+   * The song second the speakers play at `perfNow` (an animation frame's
+   * timestamp): for drawing, smooth from frame to frame and on the audio
+   * (djWave.outputContextTime). Scheduling stays on currentTime.
+   */
+  let lastShown = 0;
+  const outputClock = createOutputClock();
+  function positionAt(perfNow = performance.now()) {
+    if (!playing || !anchors.length) return paused;
+    const ts = typeof ctx.getOutputTimestamp === "function" ? ctx.getOutputTimestamp() : null;
+    const p = heardAt(outputClock.at(ts, perfNow, ctx.currentTime));
+    // The output pair is re-taken each audio callback; a correction never
+    // runs the drawing backwards, except across a jump or a loop pass.
+    if (p < lastShown && lastShown - p < 0.05) return lastShown;
+    lastShown = p;
+    return p;
+  }
+
   /** The song second heard at context time `c` (on the anchors as they are). */
   function heardAt(c) {
     const t = c - latency();
@@ -487,6 +506,7 @@ export function createDeckEngine(ctx, { output, onEnded } = {}) {
     getRate: () => rate,
     getDuration: () => duration,
     getPosition: position,
+    positionAt,
     heardAt,
     getLoop: () => loop,
     getLatency: latency,
