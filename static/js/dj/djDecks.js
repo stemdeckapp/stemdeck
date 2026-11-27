@@ -29,6 +29,8 @@ import { createDeckEngine, PARTS } from "./djDeckEngine.js";
 import { getMixer, mixerIfMade, EQ_BANDS, EFFECTS } from "./djMixer.js";
 import { fetchBeats, fetchCues, saveCues, notePlayed } from "./djApi.js";
 import { createCrate } from "./djCrate.js";
+import { waveRows, peakAt, partsOf, DIM_ALPHA } from "./djWave.js";
+import { STEM_COLORS } from "../constants.js";
 
 const SPEED_RANGE = 8;
 const LOOP_BEATS = [1, 2, 4, 8, 16];
@@ -1123,10 +1125,12 @@ export function createDecksView() {
   }
 
   // ── Waveform drawing ──
-  // Each row shows WINDOW_BEATS of its song centred on the playhead, so two
+  // Each strip shows WINDOW_BEATS of its song centred on the playhead, so two
   // decks at the same tempo scroll at the same speed and their beat lines,
-  // drawn from each song's beat grid, can be seen to meet. Played is grey,
-  // still to come the deck's colour.
+  // drawn from each song's beat grid, can be seen to meet. Inside it, one
+  // waveform per part the song has (djWave.js), in the Studio's colour for
+  // that part, a part switched off dimmed. Played is grey, still to come in
+  // colour.
 
   const windowSec = (d) => (WINDOW_BEATS * 60) / (songBpm(d) || 120);
 
@@ -1173,30 +1177,23 @@ export function createDecksView() {
     }
     const pk = peaksOf(tr);
     if (!pk || !(dur > 0)) return;
-    const on = PARTS.filter((p) => d.parts[p]);
-    const all = on.length === PARTS.length;
-    const n = pk.all.length;
-    const top = 6;
-    const mid = h / 2;
-    const half = ((h - top * 2) / 2) * (40 / 48);
+    const rows = waveRows(PARTS, partsOf((tr.files || []).map((f) => f.name)), d.parts, h, 4);
     const step = w / WAVE_BARS;
     const bw = Math.max(1, step * 0.6);
-    const read = (i) => {
-      if (all) return pk.all[i] || 0;
-      let v = 0;
-      for (const p of on) if (pk[p][i] > v) v = pk[p][i];
-      return v;
-    };
-    for (let k = 0; k < WAVE_BARS; k++) {
-      const sec = from + (k + 0.5) * (win / WAVE_BARS);
-      if (sec < 0 || sec > dur) continue;
-      const fi = Math.min(n - 1.001, (sec / dur) * n);
-      const i = Math.floor(fi);
-      const v = read(i) * (1 - (fi - i)) + read(i + 1) * (fi - i);
-      const hh = Math.max(0.35, v * half);
-      ctx.fillStyle = sec < pos ? colours.played : colours[d.letter];
-      ctx.fillRect(k * step + (step - bw) / 2, mid - hh, bw, hh * 2);
+    for (const row of rows) {
+      const arr = pk[row.part];
+      const half = (row.height / 2) * 0.9;
+      const colour = STEM_COLORS[row.part] || colours[d.letter];
+      ctx.globalAlpha = row.dim ? DIM_ALPHA : 1;
+      for (let k = 0; k < WAVE_BARS; k++) {
+        const sec = from + (k + 0.5) * (win / WAVE_BARS);
+        if (sec < 0 || sec > dur) continue;
+        const hh = Math.max(0.35, peakAt(arr, sec, dur) * half);
+        ctx.fillStyle = sec < pos ? colours.played : colour;
+        ctx.fillRect(k * step + (step - bw) / 2, row.mid - hh, bw, hh * 2);
+      }
     }
+    ctx.globalAlpha = 1;
   }
 
   // ── Meters ──

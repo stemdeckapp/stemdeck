@@ -696,7 +696,7 @@ const en = {
   "help.djSimple": "Shows only the controls a set needs.",
   "help.djPro": "Also shows the EQ knobs, loops, jump points and effects.",
   "help.djClose": "Leaves DJ Mode and stops both decks.",
-  "help.djWaveform": "The deck's song around the playhead, with its beats and bars. Drag it to move through the song; arrows step a beat, Shift a bar.",
+  "help.djWaveform": "The deck's song around the playhead, with its beats and bars: one waveform per part in its colour, a part switched off shown faint. Drag it to move through the song; arrows step a beat, Shift a bar.",
   "help.djBeatStatus": "Says whether the two decks play at the same tempo, and each deck's tempo.",
   "help.djBpm": "The deck's tempo as it plays: the song's own tempo times its speed.",
   "help.djKeyFit": "Whether this song's key fits the other deck's, on the Camelot wheel.",

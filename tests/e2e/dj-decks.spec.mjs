@@ -203,6 +203,50 @@ test.describe("DJ Mode decks", () => {
     expect(v0 - v3).toBeGreaterThan(40);
   });
 
+  test("each deck strip draws one waveform per part in its Studio colour, and a part switched off faint", async ({ page }) => {
+    await openDj(page);
+    await load(page, "A", JOB_ID);
+    // The peaks arrive after the song: wait for the strip to have drawn them.
+    const read = () => ev(page, async () => {
+      const { waveRows, partsOf } = await import("/js/dj/djWave.js");
+      const { STEM_COLORS } = await import("/js/constants.js");
+      const { decks } = (await import("/js/dj/dj.js")).decksDebug();
+      const d = decks.A;
+      const c = document.querySelector("#djMode .dj-ov-row.dj-side-a .dj-ov-canvas");
+      const dpr = c.width / c.clientWidth;
+      const rows = waveRows(["vocals", "drums", "bass", "other"], partsOf(d.track.files.map((f) => f.name)), d.parts, c.clientHeight, 4);
+      const g = c.getContext("2d");
+      const hex = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
+      return rows.map((r) => {
+        // Right of the playhead (the middle): still to come, so in colour.
+        const y = Math.round(r.mid * dpr);
+        const x0 = Math.round(c.width * 0.55);
+        const px = g.getImageData(x0, y, Math.round(c.width * 0.4), 1).data;
+        let best = null;
+        for (let i = 0; i < px.length; i += 4) {
+          if (px[i + 3] === 0) continue;
+          if (!best || px[i + 3] > best[3]) best = [px[i], px[i + 1], px[i + 2], px[i + 3]];
+        }
+        const want = hex(STEM_COLORS[r.part]);
+        const dist = best ? Math.max(...want.map((v, k) => Math.abs(v - best[k]))) : 999;
+        return { part: r.part, alpha: best ? best[3] : 0, dist };
+      });
+    });
+    await expect.poll(async () => (await read()).length).toBe(4);
+    await expect.poll(async () => (await read()).every((r) => r.alpha > 200 && r.dist < 40)).toBe(true);
+    const before = await read();
+    expect(before.map((r) => r.part)).toEqual(["vocals", "drums", "bass", "other"]);
+    // Vocals off: their row stays, faint; the others do not change.
+    await dj(page, ".dj-deck.dj-side-a .dj-stem-vocals").click();
+    const after = await read();
+    expect(after.map((r) => r.part)).toEqual(["vocals", "drums", "bass", "other"]);
+    expect(after[0].alpha).toBeLessThan(90);
+    expect(after[0].alpha).toBeGreaterThan(0);
+    for (const r of after.slice(1)) expect(r.alpha).toBeGreaterThan(200);
+    // The beat status between the strips is untouched.
+    await expect(dj(page, ".dj-ov-status")).toBeVisible();
+  });
+
   test("a 4 beat loop holds the deck between two beats of its grid", async ({ page }) => {
     await openDj(page);
     await load(page, "A", JOB_ID);
