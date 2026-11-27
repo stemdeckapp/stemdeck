@@ -12,6 +12,10 @@ import { defaultSet, defaultTransition, defaultVolume, defaultStemEnvelopes, def
 // Record mix control (dj.js).
 export const VIEWS = Object.freeze(["decks", "playlist", "timeline"]);
 
+// The header's headphone and master volumes as DJ Mode opens, 0 to 1
+// (djMixer.faderGain): where they start, and where a reset puts them.
+export const LEVEL_DEFAULTS = Object.freeze({ phones: 0.6, master: 0.78 });
+
 export const dj = {
   ready: false,
   library: [],
@@ -30,8 +34,8 @@ export const dj = {
   // sizes, jump points and effects.
   pro: false,
   // The header's headphone and master volumes, 0 to 1 (djMixer.faderGain).
-  phones: 0.6,
-  master: 0.78,
+  phones: LEVEL_DEFAULTS.phones,
+  master: LEVEL_DEFAULTS.master,
   // The headphone cue's output (djMixer.cueOutputs): whether one can be
   // used, why not (an i18n key), the outputs, and the one chosen.
   cue: { ok: false, reason: "dj.cue.ask", devices: [], device: "" },

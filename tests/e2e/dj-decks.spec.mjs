@@ -180,7 +180,8 @@ test.describe("DJ Mode decks", () => {
     const [v0, d0, b0, o0] = await levelsAt(page, [220, 440, 660, 880]);
     // Middle all the way down: the 660 and 880 Hz tones go (the crossovers
     // are 250 Hz and 4 kHz).
-    await dj(page, '.dj-mx-col.dj-side-a .dj-eq-ctl[data-band="mid"]').press("Home");
+    // All the way down (PageDown is 0.2 a press; Home resets it flat, controlReset.js).
+    for (let i = 0; i < 5; i++) await dj(page, '.dj-mx-col.dj-side-a .dj-eq-ctl[data-band="mid"]').press("PageDown");
     await expect(dj(page, '.dj-mx-col.dj-side-a .dj-eq-ctl[data-band="mid"]')).toHaveAttribute("aria-valuetext", "Off");
     await seekDeck(page, "A", 0.5);
     const [, , b1, o1] = await levelsAt(page, [220, 440, 660, 880]);
@@ -189,7 +190,7 @@ test.describe("DJ Mode decks", () => {
     await dj(page, '.dj-mx-col.dj-side-a .dj-eq-ctl[data-band="mid"]').press("0");
     // Bass all the way down: the 220 Hz tone, just under the 250 Hz
     // crossover, drops; the 880 Hz tone does not move.
-    await dj(page, '.dj-mx-col.dj-side-a .dj-eq-ctl[data-band="bass"]').press("Home");
+    for (let i = 0; i < 5; i++) await dj(page, '.dj-mx-col.dj-side-a .dj-eq-ctl[data-band="bass"]').press("PageDown");
     await seekDeck(page, "A", 0.5);
     const [v2, , , o2] = await levelsAt(page, [220, 440, 660, 880]);
     expect(v0 - v2).toBeGreaterThan(5);

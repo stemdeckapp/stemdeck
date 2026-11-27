@@ -21,7 +21,8 @@
 
 import { t, plural, onLanguageChange } from "../i18n.js";
 import { el, button, tx, icon, relabel } from "./djUi.js";
-import { dj, VIEWS, seed, onChange, change, setView, layout } from "./djStore.js";
+import { dj, VIEWS, LEVEL_DEFAULTS, seed, onChange, change, setView, layout } from "./djStore.js";
+import { bindReset } from "../controlReset.js";
 import { loadLibrary, loadPeaks } from "./djData.js";
 import { fmtClock, fmtRecClock } from "./djModel.js";
 import { getMixer, mixerIfMade, cueOutputs } from "./djMixer.js";
@@ -152,13 +153,16 @@ function build() {
       input.style.setProperty("--fill", `${pct}%`);
       input.setAttribute("aria-valuetext", `${pct}%`);
     };
-    input.addEventListener("input", () => {
-      dj[prop] = Number(input.value) / 100;
+    const apply = (v) => {
+      dj[prop] = v;
       const mixer = mixerIfMade();
       if (prop === "master") mixer?.setMaster(dj.master);
       else mixer?.setPhones(dj.phones);
       paint();
-    });
+    };
+    input.addEventListener("input", () => apply(Number(input.value) / 100));
+    // Double-click or Home: back to where DJ Mode opens it.
+    bindReset(input, () => apply(LEVEL_DEFAULTS[prop]));
     paint();
     wrap.append(tx(el("span", "dj-head-vol-label"), key), input);
     return wrap;

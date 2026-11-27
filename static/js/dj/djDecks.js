@@ -31,6 +31,7 @@ import { fetchBeats, fetchCues, saveCues, notePlayed } from "./djApi.js";
 import { createCrate } from "./djCrate.js";
 import { createLibraryLink } from "./djLibrary.js";
 import { TRACK_DRAG_TYPE } from "../catalog.js";
+import { bindReset } from "../controlReset.js";
 import { partsOf } from "./djWave.js";
 import { createStrip } from "./djStrip.js";
 import { STEM_COLORS } from "../constants.js";
@@ -61,19 +62,25 @@ const reducedMotion = typeof matchMedia === "function" ? matchMedia("(prefers-re
 export const AUTO_FADE_BARS = 16;
 const AUTO_LOAD_AHEAD_SEC = 20;
 
+// Where a deck's controls start, and where a double-click or Home puts them
+// back (controlReset.js): the speed fader at 0% (1x), the volume fader, an
+// EQ knob flat. The crossfader starts, and resets, in the centre.
+const DECK_DEFAULTS = Object.freeze({ pct: 0, vol: 0.8, eq: 0 });
+const MIX_DEFAULT_X = 0;
+
 function newDeck(letter) {
   return {
     letter,
     track: null,
     engine: null,
     grid: null, // {beats, bars, bpm, down: Set}
-    pct: 0,
+    pct: DECK_DEFAULTS.pct,
     loop: null, // {beats, start, end}
     points: [], // {kind: "section"|"cue", sec, name}
     cues: [], // song seconds, saved per song
     parts: Object.fromEntries(PARTS.map((p) => [p, true])),
-    eq: Object.fromEntries(EQ_BANDS.map((b) => [b, 0])),
-    vol: 0.8,
+    eq: Object.fromEntries(EQ_BANDS.map((b) => [b, DECK_DEFAULTS.eq])),
+    vol: DECK_DEFAULTS.vol,
     phones: false,
     level: 0,
     loading: false,
@@ -107,7 +114,7 @@ function tickPath(c, r0, r1, count, every = 1, offset = 0) {
 export function createDecksView() {
   const root = el("section", "dj-decks");
   const decks = { A: newDeck("A"), B: newDeck("B") };
-  const mix = { x: 0, auto: null };
+  const mix = { x: MIX_DEFAULT_X, auto: null };
   let shown = false;
   let colours = null;
   const ui = { A: {}, B: {} };
@@ -393,7 +400,7 @@ export function createDecksView() {
     speed.step = "0.1";
     tx(speed, "dj.dk.speedAria", "aria-label", { letter: L });
     speed.addEventListener("input", () => setSpeed(d, Number(speed.value)));
-    speed.addEventListener("dblclick", () => setSpeed(d, 0));
+    bindReset(speed, () => setSpeed(d, DECK_DEFAULTS.pct));
     speedBox.append(tx(el("span", "dj-cap"), "dj.dk.speed"), speed, tx(el("span", "dj-speed-range"), "dj.dk.speedRange", "text", { n: SPEED_RANGE }));
 
     const stage = el("div", "dj-deck-stage");
@@ -592,7 +599,7 @@ export function createDecksView() {
       paintXf();
     };
     xfInput.addEventListener("input", () => setX(Number(xfInput.value) / 100));
-    xfInput.addEventListener("dblclick", () => setX(0));
+    bindReset(xfInput, () => setX(MIX_DEFAULT_X));
     // Simple or Pro, centred under the crossfader: Pro adds the EQ knobs,
     // loops, jump points and effects to the decks (dj.pro, kept with the
     // rest of the layout in djStore).
@@ -656,11 +663,13 @@ export function createDecksView() {
     vol.min = "0";
     vol.max = "100";
     tx(vol, "dj.dk.volumeAria", "aria-label", { letter: L });
-    vol.addEventListener("input", () => {
-      d.vol = Number(vol.value) / 100;
+    const setVol = (v) => {
+      d.vol = v;
       mixerIfMade()?.setVolume(L, d.vol);
       paintDeck(d);
-    });
+    };
+    vol.addEventListener("input", () => setVol(Number(vol.value) / 100));
+    bindReset(vol, () => setVol(DECK_DEFAULTS.vol));
     strip.append(meter, vol);
 
     col.append(knobs, phones, strip, tx(el("span", "dj-mx-cap"), "dj.dk.volume"));
@@ -668,8 +677,8 @@ export function createDecksView() {
     return col;
   }
 
-  // A rotary knob: drag up or down, arrows step it, Home kills the band,
-  // End is full boost, double-click or 0 sets it flat.
+  // A rotary knob: drag up or down, arrows step it (all the way down kills
+  // the band), End is full boost, double-click, Home or 0 sets it flat.
   function makeKnob({ labelKey, band, aria, get, set }) {
     const wrap = el("div", "dj-eq");
     const k = el("div", "dj-eq-ctl");
@@ -716,7 +725,7 @@ export function createDecksView() {
       k.addEventListener("pointerup", up);
       k.addEventListener("pointercancel", up);
     });
-    k.addEventListener("dblclick", () => put(0));
+    bindReset(k, () => put(DECK_DEFAULTS.eq));
     k.addEventListener("keydown", (e) => {
       const v = get();
       const step = e.shiftKey ? 0.2 : 0.05;
@@ -724,9 +733,8 @@ export function createDecksView() {
       else if (e.key === "ArrowDown" || e.key === "ArrowLeft") put(v - step);
       else if (e.key === "PageUp") put(v + 0.2);
       else if (e.key === "PageDown") put(v - 0.2);
-      else if (e.key === "Home") put(-1);
       else if (e.key === "End") put(1);
-      else if (e.key === "0") put(0);
+      else if (e.key === "0") put(DECK_DEFAULTS.eq);
       else return;
       e.preventDefault();
     });
