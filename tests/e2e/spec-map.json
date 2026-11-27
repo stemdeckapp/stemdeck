@@ -405,7 +405,7 @@
     },
     {
       "why": "MIDI controllers (#1147): the pipeline under static/js/controller/, the Studio provider and the attributes Learn finds (mixer.js rows, the transport buttons), the footer indicator and its stylesheet, the /api/controllers store, and the keyboard rule they share (appFocus.js)",
-      "paths": ["static/js/controller/**", "static/css/controllers.css", "app/api/controllers.py", "app/core/controllers.py"],
+      "paths": ["static/js/controller/**", "static/css/controllers.css", "app/api/controllers.py", "app/core/controllers.py", "tests/e2e/controller-helpers.mjs"],
       "specs": ["controller-studio", "controller-hotplug", "controller-tabs", "controller-desktop", "controller-settings", "controller-learn", "settings-nav", "help-mode"]
     }
   ]
