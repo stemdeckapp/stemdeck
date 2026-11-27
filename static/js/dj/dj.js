@@ -1,29 +1,28 @@
-// DJ Mode (preview mockup): a full-screen workspace for building a DJ set
-// from the library, after MixMeister Studio and Fusion, with what StemDeck
-// adds of its own: every song is already split into stems, so a transition
-// can fade drums, bass, vocals and the rest each on its own.
+// DJ Mode: a full-screen workspace for mixing the library's songs live,
+// after MixMeister Fusion, with what StemDeck adds of its own: every song is
+// already split into stems, so a deck can drop its vocals or its bass.
 //
 // Entered from the Mode menu (modeUi.js), like Karaoke and Performance, and
 // one of them at a time. It covers everything right of the sidebar rail, so
 // the Mode button stays where it is, and closes with its own Close button or
-// Escape.
+// Escape. Opening it pauses the Studio's song; closing it stops the decks.
 //
-// MOCKUP: nothing plays, saves or renders. The songs, their BPM, key,
-// length and waveforms are the library's own; the set's order, transitions,
-// tempo curve and envelopes are invented and kept in memory only (djData.js
-// marks every invented value). The tabs:
-//   Decks       djDecks.js       the live view: two decks, the mixer, the
-//                                library and Auto-mix (djCrate.js)
-//   Playlist    djPlaylist.js    order, BPM, key, Camelot, neighbour hints
-//   Timeline    djTimeline.js    the mix laid out, tempo curve, envelopes
-// Export (djExport.js: render settings and the cue sheet) opens from the
-// header's Record mix menu.
+// The tabs:
+//   Decks       djDecks.js       two decks playing the library's songs, the
+//                                mixer, the library and Auto-mix (djCrate.js)
+//   Playlist    djPlaylist.js    PREVIEW: order, BPM, key, Camelot, hints
+//   Timeline    djTimeline.js    PREVIEW: the mix laid out, tempo, envelopes
+// The previews' set, transitions and envelopes are invented (djData.js marks
+// them FAKE). The header's Record mix records what the master plays; its
+// menu also opens Export (djExport.js), a preview too.
 
 import { t, plural, onLanguageChange } from "../i18n.js";
 import { el, button, tx, icon, relabel } from "./djUi.js";
 import { dj, VIEWS, seed, onChange, change, setView, setPro, layout } from "./djStore.js";
 import { loadLibrary, loadPeaks } from "./djData.js";
 import { fmtClock, fmtRecClock } from "./djModel.js";
+import { getMixer, mixerIfMade, cueOutputs } from "./djMixer.js";
+import { transport, togglePlayPause } from "../transport.js";
 import { createPlaylistView } from "./djPlaylist.js";
 import { createTimelineView } from "./djTimeline.js";
 import { createDecksView } from "./djDecks.js";
@@ -45,8 +44,13 @@ let exportView = null;
 const listeners = new Set();
 // The elements this view made inert on open, to give back on close.
 let madeInert = [];
-// MOCKUP: Record mix only runs a clock; nothing is captured.
-const rec = { on: false, startedAt: 0, last: 0, timer: 0 };
+// Record mix: the master, recorded by the mixer (djMixer.js). `file` is the
+// last recording, offered to save until the next one starts.
+const rec = { on: false, last: 0, timer: 0, file: null };
+// Views shown as previews, with their tag.
+const PREVIEW_VIEWS = new Set(["playlist", "timeline"]);
+// The headphone output select's entry that asks for the outputs' names.
+const ASK = "\u0000ask";
 
 // ── Build ──
 
@@ -89,10 +93,19 @@ function build() {
   const recToggleDot = el("span", "dj-rec-dot");
   recToggleDot.append(icon("recDot", 12, 1.5));
   recToggle.append(recToggleDot, recToggleText);
+  // The last recording, as a file to save.
+  const recSave = el("a", "dj-menu-item dj-rec-save");
+  recSave.setAttribute("role", "menuitem");
+  recSave.hidden = true;
+  const recSaveText = el("span");
+  recSave.append(icon("file", 14, 1.5), recSaveText);
+  recSave.addEventListener("click", () => closeRecMenu(true));
+  const recNote = el("p", "dj-menu-note");
+  recNote.hidden = true;
   const exportItem = button("dj-menu-item", () => { closeRecMenu(); openExport(); });
   exportItem.setAttribute("role", "menuitem");
   exportItem.append(icon("export", 14, 1.5), tx(el("span"), "dj.head.export"));
-  recMenu.append(recToggle, exportItem);
+  recMenu.append(recToggle, recSave, recNote, exportItem);
   recMenu.addEventListener("keydown", onMenuKey);
   recWrap.append(recBtn, recMenu);
   left.append(mark, titles, recWrap);
@@ -108,7 +121,11 @@ function build() {
     b.setAttribute("role", "tab");
     b.setAttribute("aria-controls", `djView-${v}`);
     b.dataset.view = v;
-    tx(b, `dj.view.${v}`);
+    b.append(tx(el("span"), `dj.view.${v}`));
+    if (PREVIEW_VIEWS.has(v)) {
+      b.append(tx(el("span", "dj-tab-tag"), "dj.view.previewTag"));
+      tx(b, "dj.view.previewTitle", "title");
+    }
     tabs.append(b);
     tabBtns[v] = b;
   }
@@ -129,11 +146,36 @@ function build() {
       input.style.setProperty("--fill", `${pct}%`);
       input.setAttribute("aria-valuetext", `${pct}%`);
     };
-    input.addEventListener("input", () => { dj[prop] = Number(input.value) / 100; paint(); });
+    input.addEventListener("input", () => {
+      dj[prop] = Number(input.value) / 100;
+      const mixer = mixerIfMade();
+      if (prop === "master") mixer?.setMaster(dj.master);
+      else mixer?.setPhones(dj.phones);
+      paint();
+    });
     paint();
     wrap.append(tx(el("span", "dj-head-vol-label"), key), input);
     return wrap;
   };
+  // Where the headphone cue plays: an output of its own (djMixer.cueOutputs).
+  const cueWrap = el("label", "dj-head-vol dj-head-cueout");
+  const cueSel = el("select", "dj-head-select");
+  tx(cueSel, "dj.cue.outputAria", "aria-label");
+  cueSel.addEventListener("change", async () => {
+    const v = cueSel.value;
+    if (v === ASK) {
+      cueSel.value = "";
+      await refreshCue(true);
+      return;
+    }
+    if (await getMixer().setCueOutput(v)) dj.cue.device = v;
+    else {
+      dj.cue.device = "";
+      cueSel.value = "";
+    }
+    change("cue");
+  });
+  cueWrap.append(tx(el("span", "dj-head-vol-label"), "dj.cue.output"), cueSel);
   const level = el("div", "dj-seg-group");
   level.setAttribute("role", "group");
   tx(level, "dj.head.levelAria", "aria-label");
@@ -147,7 +189,7 @@ function build() {
   const close = button("dj-icon-btn dj-close", () => closeDj());
   close.append(icon("x", 16, 1.5));
   tx(close, "dj.close", "label");
-  right.append(vol("dj.head.phones", "dj.head.phonesAria", "phones"), vol("dj.head.master", "dj.head.masterAria", "master"), level, close);
+  right.append(vol("dj.head.phones", "dj.head.phonesAria", "phones"), cueWrap, vol("dj.head.master", "dj.head.masterAria", "master"), level, close);
 
   head.append(left, tabs, right);
 
@@ -173,7 +215,7 @@ function build() {
   root.append(head, body, dialog);
   root.addEventListener("keydown", onRootKey);
   document.addEventListener("pointerdown", onOutside, true);
-  ui = { head, summary, tabBtns, body, loading, recBtn, recTime, recMenu, recToggle, recToggleText, simple, pro, dialog, dBody };
+  ui = { head, summary, tabBtns, body, loading, recBtn, recTime, recMenu, recToggle, recToggleText, recSave, recSaveText, recNote, cueSel, simple, pro, dialog, dBody };
   paintRec();
   paintLevel();
   built = true;
@@ -185,22 +227,84 @@ function build() {
 function paintRec() {
   ui.recBtn.classList.toggle("is-on", rec.on);
   ui.recToggleText.textContent = t(rec.on ? "dj.head.recordStop" : "dj.head.recordStart");
-  const sec = rec.on ? (performance.now() - rec.startedAt) / 1000 : rec.last;
+  const sec = rec.on ? mixerIfMade()?.recordingSeconds() || 0 : rec.last;
   ui.recTime.textContent = fmtRecClock(sec);
+  ui.recSave.hidden = !rec.file;
+  if (rec.file) {
+    ui.recSave.href = rec.file.url;
+    ui.recSave.download = rec.file.name;
+    ui.recSaveText.textContent = t("dj.head.recordSave", { time: fmtRecClock(rec.file.seconds) });
+  }
 }
 
-function setRecording(on) {
+function recordName(type) {
+  const d = new Date();
+  const p = (n) => String(n).padStart(2, "0");
+  const ext = /ogg/.test(type) ? "ogg" : /mp4/.test(type) ? "m4a" : "webm";
+  return `StemDeck mix ${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}.${p(d.getMinutes())}.${ext}`;
+}
+
+async function setRecording(on) {
   if (rec.on === on) return;
-  rec.on = on;
   clearInterval(rec.timer);
   rec.timer = 0;
+  ui.recNote.hidden = true;
   if (on) {
-    rec.startedAt = performance.now();
+    const mixer = getMixer();
+    if (!mixer.canRecord() || !mixer.startRecording()) {
+      ui.recNote.textContent = t("dj.head.recordNo");
+      ui.recNote.hidden = false;
+      openRecMenu();
+      return;
+    }
+    rec.on = true;
+    if (rec.file) URL.revokeObjectURL(rec.file.url);
+    rec.file = null;
     rec.timer = setInterval(paintRec, 250);
   } else {
-    rec.last = (performance.now() - rec.startedAt) / 1000;
+    rec.on = false;
+    const out = await mixerIfMade()?.stopRecording();
+    if (out?.blob?.size) {
+      rec.last = out.seconds;
+      rec.file = { url: URL.createObjectURL(out.blob), seconds: out.seconds, name: recordName(out.type), size: out.blob.size };
+    }
   }
   paintRec();
+}
+
+/** The decks and the mixer, for the tests and measurements (djDecks.js _debug). */
+export function decksDebug() {
+  return views.decks?._debug?.() ?? null;
+}
+
+/** The last recording, for the tests: {seconds, size, name, url} or null. */
+export function lastRecording() {
+  return rec.file ? { ...rec.file } : null;
+}
+
+// ── Headphone output ──
+
+async function refreshCue(ask = false) {
+  const r = await cueOutputs({ ask });
+  dj.cue.ok = r.ok;
+  dj.cue.reason = r.reason;
+  dj.cue.devices = r.devices;
+  if (!r.ok || !r.devices.some((d) => d.id === dj.cue.device)) {
+    dj.cue.device = "";
+    mixerIfMade()?.setCueOutput("");
+  }
+  paintCue();
+  change("cue");
+}
+
+function paintCue() {
+  const sel = ui.cueSel;
+  const opts = [new Option(t(dj.cue.ok ? "dj.cue.none" : "dj.cue.unavailable"), "")];
+  if (dj.cue.ok) for (const d of dj.cue.devices) opts.push(new Option(d.label || t("dj.cue.outputN", { n: opts.length }), d.id));
+  if (!dj.cue.ok && dj.cue.reason === "dj.cue.ask") opts.push(new Option(t("dj.cue.find"), ASK));
+  sel.replaceChildren(...opts);
+  sel.value = dj.cue.device || "";
+  sel.title = dj.cue.ok ? t("dj.cue.pickTitle") : t(dj.cue.reason || "dj.cue.ask");
 }
 
 function toggleRecMenu() {
@@ -219,6 +323,7 @@ function closeRecMenu(refocus = false) {
   if (!ui || ui.recMenu.hidden) return;
   ui.recMenu.hidden = true;
   ui.recBtn.setAttribute("aria-expanded", "false");
+  ui.recNote.hidden = true;
   if (refocus) ui.recBtn.focus();
 }
 
@@ -321,7 +426,7 @@ function paintHead() {
     return;
   }
   if (dj.view === "decks") {
-    ui.summary.textContent = t("dj.head.live", { name: t("dj.setName") });
+    ui.summary.textContent = t("dj.head.live");
     return;
   }
   const lay = layout();
@@ -401,6 +506,9 @@ export function openDj() {
   window.addEventListener("keydown", onWindowKey, true);
   opener = document.activeElement instanceof HTMLElement && !root.contains(document.activeElement) ? document.activeElement : null;
   root.focus({ preventScroll: true });
+  // One song at a time: the Studio's song pauses where it is.
+  if (transport()?.isPlaying?.()) togglePlayPause();
+  refreshCue(false);
   if (!dj.ready && !ui.filling) {
     ui.filling = true;
     fill().catch((err) => {
@@ -420,8 +528,10 @@ export function closeDj() {
   for (const v of VIEWS) views[v]?.hide?.();
   if (ui.dialog.open) ui.dialog.close();
   closeRecMenu();
-  // Leaving DJ Mode ends a recording: nothing runs where it cannot be seen.
+  // Leaving DJ Mode ends a recording and stops the decks: nothing runs where
+  // it cannot be seen.
   setRecording(false);
+  views.decks?.stopAll?.();
   root.hidden = true;
   document.documentElement.classList.remove("dj-open");
   clearInert();

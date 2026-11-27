@@ -1,11 +1,9 @@
-// DJ Mode (preview mockup): the one state every view reads, and the one way
-// to change it.
+// DJ Mode: the one state every view reads, and the one way to change it.
 //
 // The views never keep their own copy of the set: they read `dj` and call
 // `change()`, which tells every listener what changed ("set", "envelope",
-// "tempo", "select", "view", "zoom", "level"). Nothing here is saved; a
-// real implementation stores the set as a document of its own (see the
-// report's backend notes).
+// "tempo", "select", "view", "zoom", "level", "cue"). The set of the
+// Playlist and Timeline previews is not saved.
 
 import { layoutSet, envValue, moveItem } from "./djModel.js";
 import { defaultSet, defaultTransition, defaultVolume, defaultStemEnvelopes, defaultTempo } from "./djData.js";
@@ -31,9 +29,12 @@ export const dj = {
   // Simple shows the controls a set needs; Pro adds the EQ knobs, loop
   // sizes, jump points and effects.
   pro: false,
-  // The header's headphone and master volumes, 0 to 1 (nothing sounds yet).
+  // The header's headphone and master volumes, 0 to 1 (djMixer.faderGain).
   phones: 0.6,
   master: 0.78,
+  // The headphone cue's output (djMixer.cueOutputs): whether one can be
+  // used, why not (an i18n key), the outputs, and the one chosen.
+  cue: { ok: false, reason: "dj.cue.ask", devices: [], device: "" },
   // The timeline's zoom, in pixels per second of the mix.
   pps: 1.2,
 };

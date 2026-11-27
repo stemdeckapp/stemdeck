@@ -80,6 +80,7 @@ const ICONS = {
   close: ["M6 6l12 12M18 6L6 18"],
   grip: [["circle", { cx: 9, cy: 7, r: 1.1, fill: "currentColor" }], ["circle", { cx: 15, cy: 7, r: 1.1, fill: "currentColor" }], ["circle", { cx: 9, cy: 12, r: 1.1, fill: "currentColor" }], ["circle", { cx: 15, cy: 12, r: 1.1, fill: "currentColor" }], ["circle", { cx: 9, cy: 17, r: 1.1, fill: "currentColor" }], ["circle", { cx: 15, cy: 17, r: 1.1, fill: "currentColor" }]],
   plus: ["M12 5v14M5 12h14"],
+  more: ["M5 12h.01", "M12 12h.01", "M19 12h.01"],
   minus: ["M5 12h14"],
   up: ["M6 15l6-6 6 6"],
   down: ["M6 9l6 6 6-6"],

@@ -181,6 +181,48 @@ function _pcmToAudioBuffer(ctx, pcmData, header) {
   return ab;
 }
 
+// Read enough of the file to locate the `data` chunk, widening the request
+// when the chunk table runs past what we asked for. Returns null when the file
+// is not readable as a WAV, which the caller reports rather than swallows.
+async function _fetchHeader(url) {
+  let want = HEADER_PROBE_BYTES;
+  let fileSize = 0;
+
+  for (let attempt = 0; attempt < HEADER_MAX_ATTEMPTS; attempt++) {
+    const res = await fetch(url, { headers: { Range: `bytes=0-${want - 1}` } });
+    if (!res.ok && res.status !== 206) throw new Error(`header fetch ${res.status}`);
+
+    // "bytes 0-1023/5242880" gives us the real length without a second request.
+    const total = Number(/\/(\d+)\s*$/.exec(res.headers.get("Content-Range") || "")?.[1]);
+    if (Number.isFinite(total) && total > 0) fileSize = total;
+
+    const buf = await res.arrayBuffer();
+    const out = _parseWavHeader(buf, fileSize);
+    if (out.header) return out.header;
+    if (out.invalid) return null;
+
+    // A 200 means the server ignored Range and already sent the whole file, so
+    // asking for a wider window cannot produce anything new.
+    if (res.status === 200 || (fileSize && buf.byteLength >= fileSize)) return null;
+
+    // Grow past what the table says it needs, geometrically, so a file with
+    // several metadata chunks converges in a couple of round trips instead of
+    // one per chunk.
+    const next = Math.min(
+      Math.max(out.needBytes, buf.byteLength * 4),
+      HEADER_MAX_BYTES,
+      fileSize || HEADER_MAX_BYTES,
+    );
+    if (next <= buf.byteLength) return null; // cannot grow; give up
+    want = next;
+  }
+  return null;
+}
+
+// The WAV reading above, for DJ Mode's decks (dj/djDeckEngine.js), which
+// stream the same files by the same Range requests.
+export { _fetchHeader as fetchWavHeader, _pcmToAudioBuffer as pcmToAudioBuffer, CHUNK_SEC };
+
 // ---------------------------------------------------------------------------
 // Engine factory
 // ---------------------------------------------------------------------------
@@ -489,44 +531,6 @@ export function createChunkedAudioEngine(stems, { onTime, onEnded, context } = {
   const ctxTimeToSourceTime = (c) => _startOffset + (c - _startCtxTime) * _srcRate();
 
   // --- fetch helpers ---
-
-  // Read enough of the file to locate the `data` chunk, widening the request
-  // when the chunk table runs past what we asked for. Returns null when the file
-  // is not readable as a WAV, which the caller reports rather than swallows.
-  async function _fetchHeader(url) {
-    let want = HEADER_PROBE_BYTES;
-    let fileSize = 0;
-
-    for (let attempt = 0; attempt < HEADER_MAX_ATTEMPTS; attempt++) {
-      const res = await fetch(url, { headers: { Range: `bytes=0-${want - 1}` } });
-      if (!res.ok && res.status !== 206) throw new Error(`header fetch ${res.status}`);
-
-      // "bytes 0-1023/5242880" gives us the real length without a second request.
-      const total = Number(/\/(\d+)\s*$/.exec(res.headers.get("Content-Range") || "")?.[1]);
-      if (Number.isFinite(total) && total > 0) fileSize = total;
-
-      const buf = await res.arrayBuffer();
-      const out = _parseWavHeader(buf, fileSize);
-      if (out.header) return out.header;
-      if (out.invalid) return null;
-
-      // A 200 means the server ignored Range and already sent the whole file, so
-      // asking for a wider window cannot produce anything new.
-      if (res.status === 200 || (fileSize && buf.byteLength >= fileSize)) return null;
-
-      // Grow past what the table says it needs, geometrically, so a file with
-      // several metadata chunks converges in a couple of round trips instead of
-      // one per chunk.
-      const next = Math.min(
-        Math.max(out.needBytes, buf.byteLength * 4),
-        HEADER_MAX_BYTES,
-        fileSize || HEADER_MAX_BYTES,
-      );
-      if (next <= buf.byteLength) return null; // cannot grow; give up
-      want = next;
-    }
-    return null;
-  }
 
   async function _fetchPcm(stem, chunkIdx) {
     const { url, header } = stem;

@@ -10,7 +10,7 @@
 // envelopes are a made-up starting point; nothing is saved anywhere.
 
 import { fetchJobs } from "../shared/jobs.js";
-import { TRANSITION_STEMS, suggestNext } from "./djModel.js";
+import { TRANSITION_STEMS } from "./djModel.js";
 
 // How many points a waveform keeps: the library's peaks.json resolution, so
 // the Decks view's zoomed waveforms keep every point it has.
@@ -42,6 +42,10 @@ function realTrack(job) {
     duration: Number(job.duration) || 0,
     lufs: Number.isFinite(job.lufs) ? job.lufs : null,
     stems: names.filter((n) => n !== "original"),
+    // What a deck plays: the stems' files ({name, url}), and the song's
+    // sections ({start, end, kind, name}) for its jump points.
+    files: (job.stems || []).filter((s) => s && typeof s === "object" && s.name && s.url).map((s) => ({ name: s.name, url: s.url })),
+    sections: Array.isArray(job.sections) ? job.sections.filter((s) => Number.isFinite(s?.start)) : [],
     thumb: job.thumbnail || null,
     favorite: Boolean(job.favorite),
     peaks: null,
@@ -64,7 +68,7 @@ function fakeTrack(song, i) {
 export async function loadLibrary() {
   let real = [];
   try {
-    real = (await fetchJobs()).map(realTrack).filter((tr) => tr.duration > 0);
+    real = (await fetchJobs()).filter((job) => job.status === "done" && !job.trashed_at).map(realTrack).filter((tr) => tr.duration > 0);
   } catch (err) {
     console.warn("[dj] reading the library failed, showing invented songs only:", err);
   }
@@ -124,102 +128,6 @@ export function defaultTempo(set) {
     { x: 0.8, v: peak + 4 },
     { x: 1, v: peak + 2 },
   ];
-}
-
-// ── Decks, crates and Auto-mix ──
-
-const byTitle = (library, title) => library.find((tr) => !tr.real && tr.title === title) || null;
-
-/**
- * FAKE: what the two decks hold when the Decks view opens, as if a DJ had
- * just cued them: deck A an invented song stopped at its drop, deck B the
- * library song that fits A best, its speed matched to A and an 8-beat loop
- * running at its chorus, vocals and bass off and its bass and middle turned
- * down. Jump point names and places are invented too (a real deck would take
- * them from the song's sections). `mixer` is where the faders start.
- */
-export function defaultDecks(library) {
-  const a = byTitle(library, "Second Wind") || library[0] || null;
-  const real = library.filter((tr) => tr.real && tr !== a);
-  const pool = real.length ? real : library.filter((tr) => tr !== a);
-  const b = a ? suggestNext(a, pool)[0] || null : pool[0] || null;
-  const posA = a ? Math.min(45.4, a.duration * 0.2) : 0;
-  const posB = b ? Math.min(44.4, b.duration * 0.2) : 0;
-  return {
-    A: a && {
-      track: a,
-      pos: posA,
-      points: [
-        { key: "dj.dk.point.intro", sec: 0 },
-        { key: "dj.dk.point.drop", sec: posA },
-        { key: "dj.dk.point.break", sec: Math.round(a.duration * 0.52) },
-        null,
-      ],
-      jump: 1,
-      vol: 0.8,
-    },
-    B: b && {
-      track: b,
-      pos: posB,
-      matchTo: a,
-      loopBeats: 8,
-      parts: { vocals: false, bass: false },
-      eq: { mid: -0.1, bass: -0.6 },
-      vol: 0.7,
-      phones: true,
-      points: [
-        { key: "dj.dk.point.riff", sec: Math.round(b.duration * 0.04) },
-        { key: "dj.dk.point.chorus", sec: posB },
-        null,
-        null,
-      ],
-      jump: 1,
-    },
-    mixer: { x: -0.16 },
-  };
-}
-
-// FAKE: invented songs shown as favourites.
-const FAKE_FAVOURITES = ["Glass Rooms", "Harbour Lights", "Second Wind"];
-
-/** The library sidebar's crates, in order. */
-export const CRATES = Object.freeze(["all", "favorites", "unsorted", "set", "recent"]);
-
-/**
- * The songs of each crate. REAL: "all" (the library), the songs marked as
- * favourites in the library, and the set. FAKE: invented favourites to pad
- * the list, "recent" (no play history exists) and "unsorted" (no crates
- * exist; here, the songs in neither of the others).
- */
-export function crateSongs(crate, library, set) {
-  if (crate === "all") return library;
-  if (crate === "set") return set;
-  // FAKE: invented favourites beside the library's own.
-  const favs = library.filter((tr) => tr.favorite || (!tr.real && FAKE_FAVOURITES.includes(tr.title)));
-  if (crate === "favorites") return favs;
-  if (crate === "recent") {
-    // FAKE: no play history exists; the real songs and two invented ones.
-    return [...library.filter((tr) => tr.real), ...["Undertow", "Glass Rooms"].map((n) => byTitle(library, n)).filter(Boolean)];
-  }
-  const inSet = new Set(set);
-  return library.filter((tr) => !favs.includes(tr) && !inSet.has(tr));
-}
-
-// How Auto-mix joins each song, in turn.
-export const AUTO_HOW = Object.freeze(["fade", "cut", "bassSwap"]);
-// The bars a smooth fade lasts, for the countdown to it.
-export const AUTO_FADE_BARS = 16;
-
-/**
- * FAKE: Auto-mix's queue (nothing plans one yet): an invented song that
- * fits, then the library's songs not on a deck, slowest first.
- */
-export function defaultQueue(library, onDecks) {
-  const skip = new Set(onDecks.filter(Boolean));
-  const first = byTitle(library, "Glass Rooms");
-  const real = library.filter((tr) => tr.real && !skip.has(tr)).sort((x, y) => (x.bpm || 0) - (y.bpm || 0));
-  const rest = library.filter((tr) => !tr.real && !skip.has(tr) && tr !== first);
-  return [first, ...real, ...rest].filter((tr) => tr && !skip.has(tr)).slice(0, 3);
 }
 
 // ── Waveforms ──
