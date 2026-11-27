@@ -23,7 +23,7 @@ import {
 } from "./djModel.js";
 import {
   beatLoop, beatIndexAt, beatTime, downbeatSet, localBpm, matchRate, alignTarget, nearestBeat,
-  beatPhase, lockRate,
+  beatPhase, lockRate, phaseOffset, smoothPhase, phaseState,
 } from "./djDeckClock.js";
 import { createDeckEngine, PARTS } from "./djDeckEngine.js";
 import { getMixer, mixerIfMade, EQ_BANDS, EFFECTS } from "./djMixer.js";
@@ -159,7 +159,14 @@ export function createDecksView() {
   statusMain.append(statusDot, statusText);
   const statusSub = el("span", "dj-ov-status-sub");
   const statusBox = el("div", "dj-ov-status-box");
-  statusBox.append(statusMain, statusSub);
+  // The phase meter: how far apart the two decks' beats are, while both
+  // play (paintPhase). It changes every frame, so it is kept out of the
+  // status's announcements.
+  const phase = el("span", "dj-phase");
+  phase.hidden = true;
+  phase.setAttribute("aria-live", "off");
+  tx(phase, "dj.phase.title", "title");
+  statusBox.append(statusMain, statusSub, phase);
   status.append(el("span", "dj-ov-gap"), statusBox);
   const playhead = el("span", "dj-ov-playhead");
   playhead.setAttribute("aria-hidden", "true");
@@ -1197,7 +1204,7 @@ export function createDecksView() {
   function readColours() {
     const css = getComputedStyle(root);
     const v = (n) => css.getPropertyValue(n).trim();
-    colours = { A: v("--dj-a"), B: v("--dj-b"), played: v("--dj-played"), bar: v("--dj-beat-bar"), beat: v("--dj-beat"), loop: v("--dj-loop-bg") };
+    colours = { A: v("--dj-a"), B: v("--dj-b"), played: v("--dj-played"), bar: v("--dj-beat-bar"), beat: v("--dj-beat"), edge: v("--dj-beat-edge"), edgeSoft: v("--dj-beat-edge-soft"), loop: v("--dj-loop-bg") };
     ui.A.strip?.reset();
     ui.B.strip?.reset();
   }
@@ -1256,15 +1263,56 @@ export function createDecksView() {
     if (!shown) return;
     const dt = lastFrame ? (now - lastFrame) / 1000 : 0;
     lastFrame = now;
+    const at = { A: 0, B: 0 };
     for (const d of [decks.A, decks.B]) {
       if (!d.track) continue;
       const pos = d.engine ? d.engine.positionAt(now) : 0;
+      at[d.letter] = pos;
       paintMotion(d, pos);
       spinDisc(d, pos, dt);
     }
+    paintPhase(at, dt);
     paintMeters();
     crate.tick();
     raf = requestAnimationFrame(frame);
+  }
+
+  // The phase meter, every frame while both decks play: the two decks'
+  // beats apart in real ms and which is ahead, from their grids at the
+  // places the strips are drawn at (djDeckClock.phaseOffset), smoothed on
+  // the circle of a beat so it can be read (smoothPhase). Its colour says
+  // lined up, close or off (PHASE_LINED_MS, PHASE_CLOSE_MS). A deck with no
+  // beat grid is named instead of a number. Text is written only when it
+  // changes.
+  let phaseSmooth = null;
+  let phaseShown = "";
+  function paintPhase(at, dt) {
+    const a = decks.A;
+    const b = decks.B;
+    const both = isPlaying(a) && isPlaying(b);
+    let state = "";
+    let text = "";
+    if (both) {
+      const ga = a.grid?.beats?.length > 1;
+      const gb = b.grid?.beats?.length > 1;
+      if (!ga || !gb) {
+        phaseSmooth = null;
+        state = "nogrid";
+        text = !ga && !gb ? t("dj.phase.noGrids") : t("dj.phase.noGrid", { deck: ga ? "B" : "A" });
+      } else {
+        const r = phaseOffset({ aBeats: a.grid.beats, aPos: at.A, aRate: a.engine.getRate(), bBeats: b.grid.beats, bPos: at.B, bRate: b.engine.getRate() });
+        phaseSmooth = smoothPhase(phaseSmooth, r.beats, dt);
+        const ms = Math.round(phaseSmooth.beats * r.beatMs);
+        state = phaseState(ms);
+        text = ms === 0 ? t("dj.phase.even") : t("dj.phase.ahead", { deck: ms > 0 ? "A" : "B", ms: Math.abs(ms) });
+      }
+    } else phaseSmooth = null;
+    const sig = `${both}|${state}|${text}`;
+    if (sig === phaseShown) return;
+    phaseShown = sig;
+    phase.hidden = !both;
+    phase.className = `dj-phase is-${state || "off"}`;
+    phase.textContent = text;
   }
 
   // Turn a deck's disc: only its transform changes, on a layer of its own

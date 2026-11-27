@@ -39,8 +39,13 @@
   --dj-strip: var(--eq-graph-bg);
   --dj-groove: #070a0d;
   --dj-sel-bg: rgba(244, 183, 64, 0.12);
-  --dj-beat-bar: rgba(255, 255, 255, 0.13);
-  --dj-beat: rgba(255, 255, 255, 0.045);
+  /* Beat lines over the strips' waveforms (djStrip.drawBeats): a light core
+     in a dark edge. Core on the strip: 15.8:1 a downbeat, 5.0:1 a beat; edge
+     on the parts' colours: 5.2:1 to 9.0:1; core on its edge: 14:1, 4.8:1. */
+  --dj-beat-bar: rgba(244, 246, 249, 0.95);
+  --dj-beat: rgba(244, 246, 249, 0.5);
+  --dj-beat-edge: rgba(6, 8, 11, 0.85);
+  --dj-beat-edge-soft: rgba(6, 8, 11, 0.55);
   --dj-jump-1: #86b97f;
   --dj-jump-2: var(--eq-band-4);
   --dj-jump-3: #b794d6;
@@ -779,6 +784,13 @@
 .dj-ov-status-main { display: inline-flex; align-items: center; gap: 6px; color: var(--dj-ok); font: 600 12px/1 var(--font-sans); white-space: nowrap; }
 .dj-ov-status.is-lined .dj-ov-status-main { color: var(--dj-good); }
 .dj-ov-status-main .dj-dot { width: 7px; height: 7px; border-radius: 4px; }
+/* The phase meter: lined up (green), close (amber), off (red), no grid (grey). */
+.dj-phase { min-width: 13ch; padding-left: 10px; border-left: 1px solid var(--border); font: 600 12px/1 var(--font-mono); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.dj-phase[hidden] { display: none; }
+.dj-phase.is-lined { color: var(--dj-good); }
+.dj-phase.is-close { color: var(--dj-ok); }
+.dj-phase.is-off { color: var(--dj-bad); }
+.dj-phase.is-nogrid { color: var(--muted); font-family: var(--font-sans); font-weight: 500; }
 .dj-ov-status-sub { color: var(--muted); font: 400 12px/1 var(--font-sans); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .dj-ov-playhead { position: absolute; left: calc(56px + (100% - 56px) / 2); top: 0; bottom: 0; width: 2px; margin-left: -1px; background: var(--accent); pointer-events: none; }
 

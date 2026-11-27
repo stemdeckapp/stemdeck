@@ -245,3 +245,63 @@ export function lockRate({ aPhase, bPhase, offset, aRate, aIbi, bIbi, gain = 0.2
   const r = feed * (1 + corr);
   return Math.max(1 - range / 100, Math.min(1 + range / 100, r));
 }
+
+// ── The phase meter ──
+
+// The meter's states, in real milliseconds between the two decks' beats.
+// Within LINED_MS the two attacks are heard as one: two onsets start to be
+// heard as a flam at about 20 ms, and this is half of that. Up to CLOSE_MS a
+// flam can be heard on hard attacks but a nudge puts it right; past it the
+// beats are heard apart.
+export const PHASE_LINED_MS = 10;
+export const PHASE_CLOSE_MS = 30;
+
+/**
+ * How far deck A's beat is from deck B's, now: each deck's place in its own
+ * grid (beatPhase) at the song second it is heard at, the fractions'
+ * difference wrapped to within half a beat, in real time at the length of a
+ * beat as each deck plays it (its grid's beat there over its rate), the two
+ * averaged. Positive: A's beat comes first, A is ahead.
+ * @returns {{beats: number, ms: number, beatMs: number} | null} null without
+ *   both grids; `beatMs` is the beat's length in real ms the reading used
+ */
+export function phaseOffset({ aBeats, aPos, aRate = 1, bBeats, bPos, bRate = 1 }) {
+  if (!(aBeats?.length > 1) || !(bBeats?.length > 1) || !(aRate > 0) || !(bRate > 0)) return null;
+  const pa = beatPhase(aBeats, aPos);
+  const pb = beatPhase(bBeats, bPos);
+  const d = (pa - Math.floor(pa)) - (pb - Math.floor(pb));
+  // Within half a beat either way: [-0.5, 0.5).
+  const beats = d - Math.round(d);
+  const ibi = (b, p) => {
+    const i = Math.floor(p);
+    return beatTime(b, i + 1) - beatTime(b, i);
+  };
+  const beatMs = ((ibi(aBeats, pa) / aRate + ibi(bBeats, pb) / bRate) / 2) * 1000;
+  return { beats, ms: beats * beatMs, beatMs };
+}
+
+/**
+ * The meter's reading smoothed to be read, on the circle of a beat so a
+ * reading that wraps from just under half a beat to just over minus half
+ * does not swing through zero: the two decks' offset as a point on that
+ * circle, eased towards each new reading with time constant `tau` seconds.
+ * `s` is the last {x, y} (null to start at the reading).
+ * @returns {{x: number, y: number, beats: number}}
+ */
+export function smoothPhase(s, beats, dt, tau = 0.15) {
+  const a = 2 * Math.PI * beats;
+  const nx = Math.cos(a);
+  const ny = Math.sin(a);
+  const k = s ? 1 - Math.exp(-Math.max(0, dt) / tau) : 1;
+  const x = s ? s.x + (nx - s.x) * k : nx;
+  const y = s ? s.y + (ny - s.y) * k : ny;
+  let b = Math.atan2(y, x) / (2 * Math.PI);
+  if (b >= 0.5) b -= 1;
+  return { x, y, beats: b };
+}
+
+/** The meter's state for an offset in ms: "lined", "close" or "off". */
+export function phaseState(ms) {
+  const m = Math.abs(ms);
+  return m <= PHASE_LINED_MS ? "lined" : m <= PHASE_CLOSE_MS ? "close" : "off";
+}

@@ -9,11 +9,12 @@
 //
 // Each tile is drawn twice, in colour (still to come) and in the played
 // grey, and the frame shows the grey copy left of the playhead and the
-// colour copy right of it. In a tile: the beat lines (downbeats stronger),
-// then one row per part the song has (djWave.waveRows), a filled waveform in
-// the Studio's colour for that part, scaled to that part's loudest point
-// (djWave.laneGain), a part switched off drawn faint. A change of parts, size
-// or song draws the tiles again; nothing else does.
+// colour copy right of it. In a tile: one row per part the song has
+// (djWave.waveRows), a filled waveform in the Studio's colour for that part,
+// scaled to that part's loudest point (djWave.laneGain), a part switched off
+// drawn faint; then the beat lines over them, so they read on any colour (see
+// drawBeats). A change of parts, size or song draws the tiles again; nothing
+// else does.
 
 import { tilesFor, waveRows, peakAt, laneGain, DIM_ALPHA, TILE_PX } from "./djWave.js";
 
@@ -39,18 +40,10 @@ export function createStrip(canvas) {
     g.setTransform(s.dpr, 0, 0, s.dpr, 0, 0);
     const t0 = (index * TILE_PX) / s.pxPerSec;
     const t1 = t0 + TILE_PX / s.pxPerSec;
-    // Beat lines from the song's grid.
-    const beats = s.beats;
-    if (beats?.length) {
-      for (let i = 0; i < beats.length; i++) {
-        const b = beats[i];
-        if (b < t0 - 1) continue;
-        if (b > t1) break;
-        g.fillStyle = s.down?.has(i) ? s.colours.bar : s.colours.beat;
-        g.fillRect(Math.round((b - t0) * s.pxPerSec), 0, 1, s.h);
-      }
+    if (!s.peaks || !(s.duration > 0)) {
+      drawBeats(g, s, t0, t1);
+      return c;
     }
-    if (!s.peaks || !(s.duration > 0)) return c;
     // One filled waveform per part: the top edge left to right, the bottom
     // edge back, a point every pixel, read between the peaks' own points.
     for (const row of s.rows) {
@@ -74,7 +67,33 @@ export function createStrip(canvas) {
       g.fill();
     }
     g.globalAlpha = 1;
+    drawBeats(g, s, t0, t1);
     return c;
+  }
+
+  // The beat lines from the song's grid, over the waveforms: a light core in
+  // a dark edge, so a line reads on the dark strip (by its core) and on any
+  // part's colour (by its edge). A downbeat is 2 px wide in a stronger edge,
+  // a beat 1 px in a softer one. Each sits on the device pixel its beat falls
+  // in, the same for both decks, so two decks in step draw them on the same
+  // pixels.
+  function drawBeats(g, s, t0, t1) {
+    const beats = s.beats;
+    if (!beats?.length) return;
+    for (let i = 0; i < beats.length; i++) {
+      const b = beats[i];
+      if (b < t0 - 1) continue;
+      if (b > t1 + 1) break;
+      const x = Math.round((b - t0) * s.pxPerSec * s.dpr) / s.dpr;
+      const down = !!s.down?.has(i);
+      const core = down ? 2 : 1;
+      const left = down ? x - 1 : x;
+      g.fillStyle = down ? s.colours.edge : s.colours.edgeSoft;
+      g.fillRect(left - 1, 0, 1, s.h);
+      g.fillRect(left + core, 0, 1, s.h);
+      g.fillStyle = down ? s.colours.bar : s.colours.beat;
+      g.fillRect(left, 0, core, s.h);
+    }
   }
 
   /**

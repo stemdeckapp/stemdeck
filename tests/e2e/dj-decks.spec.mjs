@@ -233,6 +233,10 @@ test.describe("DJ Mode decks", () => {
         let best = null;
         for (let i = 0; i < px.length; i += 4) {
           if (px[i + 3] === 0) continue;
+          // A beat line drawn over the waveform: its light core or dark edge.
+          const hi = Math.max(px[i], px[i + 1], px[i + 2]);
+          const lo = Math.min(px[i], px[i + 1], px[i + 2]);
+          if (hi < 60 || lo > 200) continue;
           if (!best || px[i + 3] > best[3]) best = [px[i], px[i + 1], px[i + 2], px[i + 3]];
         }
         const want = hex(STEM_COLORS[r.part]);
@@ -476,6 +480,88 @@ test.describe("DJ Mode decks", () => {
     // The waveform and the speakers in step again.
     expect(Math.abs(after.drawn - after.raw) * 1000).toBeLessThan(15);
     await dj(page, ".dj-deck.dj-side-a .dj-pad-play").click();
+  });
+
+  test("beat lines line up across the decks, and the phase meter reads 0 ms in step and names the deck ahead", async ({ page }) => {
+    await openDj(page);
+    await load(page, "A", JOB_ID);
+    await load(page, "B", JOB_ID);
+    const meter = dj(page, ".dj-phase");
+    await expect(meter).toBeHidden();
+
+    // The same song at the same place on both decks: the light cores of the
+    // beat lines on the same pixel columns of both strips.
+    await seekDeck(page, "A", 1.0);
+    await seekDeck(page, "B", 1.0);
+    // The grids arrive after the songs: read once both strips draw them.
+    const readCols = () => ev(page, () => new Promise((resolve) => {
+      requestAnimationFrame(() => requestAnimationFrame(() => {
+        const out = [...document.querySelectorAll("#djMode .dj-ov-canvas")].map((c) => {
+          const g = c.getContext("2d");
+          const row = g.getImageData(0, 1, c.width, 1).data;
+          const xs = [];
+          for (let x = 0; x < c.width; x++) if (row[x * 4] > 200 && row[x * 4 + 1] > 200 && row[x * 4 + 2] > 200) xs.push(x);
+          // The whole row, beats and beat edges included, to compare.
+          let sum = 0;
+          for (let i = 0; i < row.length; i++) sum = (sum * 31 + row[i]) >>> 0;
+          return { w: c.width, xs, sum };
+        });
+        resolve(out);
+      }));
+    }));
+    // The 6 s fixture has 12 beats, all in the window, 3 of them downbeats:
+    // each downbeat's core is the brightest column at least.
+    await expect.poll(async () => Math.min(...(await readCols()).map((c) => c.xs.length))).toBeGreaterThanOrEqual(3);
+    const cols = await readCols();
+    expect(cols.length).toBe(2);
+    expect(cols[0].w).toBe(cols[1].w);
+    expect(cols[1].xs).toEqual(cols[0].xs);
+    expect(cols[1].sum).toBe(cols[0].sum);
+
+    // Started on the same context time from the same place: in step.
+    await ev(page, () => {
+      const d = window.__dj.decksDebug().decks;
+      const at = d.A.engine.earliest() + 0.1;
+      d.A.engine.play({ from: 1.0, at });
+      d.B.engine.play({ from: 1.0, at });
+    });
+    await expect(meter).toBeVisible();
+    await page.waitForTimeout(1000);
+    const msOf = (text) => (/\b(\d+) ms/.exec(text) ? Number(/\b(\d+) ms/.exec(text)[1]) : NaN);
+    let text = await meter.textContent();
+    expect(msOf(text)).toBeLessThanOrEqual(2);
+    await expect(meter).toHaveClass(/is-lined/);
+
+    // B moved 20 ms ahead in its beat, on the source clock it is read at.
+    const nudge = (L, sec) => ev(page, ([deck, s]) => {
+      const e = window.__dj.decksDebug().decks[deck].engine;
+      const c = e.earliest() + 0.05;
+      e.seek(e.heardAt(c + e.getLatency()) + s, { at: c });
+    }, [L, sec]);
+    await nudge("B", 0.02);
+    await page.waitForTimeout(1000);
+    text = await meter.textContent();
+    expect(text).toContain("B");
+    expect(msOf(text)).toBeGreaterThanOrEqual(17);
+    expect(msOf(text)).toBeLessThanOrEqual(23);
+    await expect(meter).toHaveClass(/is-close/);
+
+    // A moved 60 ms ahead: now A leads B by 40 ms, past "close".
+    await nudge("A", 0.06);
+    await page.waitForTimeout(1000);
+    text = await meter.textContent();
+    expect(text).toContain("A");
+    expect(msOf(text)).toBeGreaterThanOrEqual(37);
+    expect(msOf(text)).toBeLessThanOrEqual(43);
+    await expect(meter).toHaveClass(/is-off/);
+
+    // A deck without a beat grid is named instead of a number.
+    await ev(page, () => { window.__dj.decksDebug().decks.B.grid = null; });
+    await expect(meter).toHaveClass(/is-nogrid/);
+    expect(await meter.textContent()).not.toMatch(/\d+ ms/);
+    expect(await meter.textContent()).toContain("B");
+    await ev(page, () => { const d = window.__dj.decksDebug().decks; d.A.engine.pause(); d.B.engine.pause(); });
+    await expect(meter).toBeHidden();
   });
 
   test("with reduced motion the disc stays still and lights its strobe ring while playing", async ({ page }) => {

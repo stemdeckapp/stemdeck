@@ -5,6 +5,7 @@
 import {
   foldLoop, sourceAt, anchorAt, planPieces, beatIndexAt, beatTime, downbeatSet,
   localBpm, matchRate, alignTarget, beatLoop, nearestBeat, beatPhase, lockRate,
+  phaseOffset, smoothPhase, phaseState,
 } from '../../static/js/dj/djDeckClock.js';
 
 let pass = 0;
@@ -113,6 +114,45 @@ const grid = Array.from({ length: 400 }, (_, i) => 0.25 + i * 0.5);
   check('the correction is held to 3%', near(far, 0.97));
   const fast = lockRate({ aPhase: 0, bPhase: 0, offset: 0, aRate: 1.08, aIbi: 0.5, bIbi: 0.6 });
   check('the rate is held to the fader reach', near(fast, 1.08));
+}
+
+// ── The phase meter ──
+{
+  // grid: 120 BPM from 0.25 s. A beat is 0.5 s, so 0.01 beat is 5 ms.
+  const at = (k, frac) => 0.25 + (k + frac) * 0.5;
+  const same = phaseOffset({ aBeats: grid, aPos: at(20, 0.02), bBeats: grid, bPos: at(40, 0) });
+  check('A 10 ms further into its beat reads A ahead by 10 ms', near(same.ms, 10, 1e-6), JSON.stringify(same));
+  const behind = phaseOffset({ aBeats: grid, aPos: at(20, 0), bBeats: grid, bPos: at(7, 0.04) });
+  check('B further into its beat reads negative (B ahead)', near(behind.ms, -20, 1e-6));
+  const lined = phaseOffset({ aBeats: grid, aPos: at(12, 0.3), bBeats: grid, bPos: at(30, 0.3) });
+  check('the same place in the beat reads 0 ms', near(lined.ms, 0, 1e-9));
+  // Wrap-around: A just after its beat, B just before its next one is B
+  // late by a little, not A late by most of a beat.
+  const wrap = phaseOffset({ aBeats: grid, aPos: at(5, 0.05), bBeats: grid, bPos: at(9, 0.95) });
+  check('across a beat it wraps: 0.05 and 0.95 are 0.1 beat apart, A ahead', near(wrap.beats, 0.1, 1e-9) && near(wrap.ms, 50, 1e-6), JSON.stringify(wrap));
+  const half = phaseOffset({ aBeats: grid, aPos: at(5, 0.5), bBeats: grid, bPos: at(9, 0) });
+  check('exactly half a beat reads -0.5 beat, never +0.5', near(half.beats, -0.5, 1e-9));
+  const justOver = phaseOffset({ aBeats: grid, aPos: at(5, 0.51), bBeats: grid, bPos: at(9, 0) });
+  check('just over half a beat ahead is just under half a beat behind', near(justOver.beats, -0.49, 1e-9));
+  // Different BPMs: B is 100 BPM (0.6 s beats) played at 1.2x, so both
+  // beats last 0.5 s of real time.
+  const slow = Array.from({ length: 300 }, (_, i) => 0.1 + i * 0.6);
+  const mixed = phaseOffset({ aBeats: grid, aPos: at(10, 0.1), aRate: 1, bBeats: slow, bPos: 0.1 + 20 * 0.6, bRate: 1.2 });
+  check('different BPMs: 0.1 beat at 0.5 s real beats is 50 ms', near(mixed.ms, 50, 1e-6), JSON.stringify(mixed));
+  const faster = phaseOffset({ aBeats: grid, aPos: at(10, 0.1), aRate: 1.08, bBeats: grid, bPos: at(3, 0), bRate: 1.08 });
+  check('at 1.08x a beat is shorter in real time, so the same phase is fewer ms', near(faster.ms, 50 / 1.08, 1e-6));
+  check('without a grid on either deck there is no reading', phaseOffset({ aBeats: null, aPos: 1, bBeats: grid, bPos: 1 }) === null && phaseOffset({ aBeats: grid, aPos: 1, bBeats: [], bPos: 1 }) === null);
+  check('the states: 10 ms lined, 30 ms close, past it off', phaseState(-10) === 'lined' && phaseState(10.5) === 'close' && phaseState(-30) === 'close' && phaseState(31) === 'off');
+  // Smoothing on the circle: from +0.49 a reading of -0.49 stays near half a
+  // beat, it does not swing through 0.
+  let s = smoothPhase(null, 0.49, 0);
+  s = smoothPhase(s, -0.49, 1 / 60);
+  check('smoothing across the wrap stays near half a beat', Math.abs(s.beats) > 0.45, String(s.beats));
+  let t = smoothPhase(null, 0, 0);
+  for (let i = 0; i < 120; i++) t = smoothPhase(t, 0.1, 1 / 60);
+  check('smoothing settles on a steady reading within 2 s', near(t.beats, 0.1, 1e-3), String(t.beats));
+  const one = smoothPhase(smoothPhase(null, 0, 0), 0.1, 1 / 60);
+  check('one frame moves only part of the way (readable, not jumpy)', one.beats > 0 && one.beats < 0.02, String(one.beats));
 }
 
 console.log(`\n${pass}/${pass + fail} checks passed`);
