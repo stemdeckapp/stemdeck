@@ -3115,8 +3115,8 @@ const en = {
   "settings.midi.engineName.basic_pitch": "Basic Pitch",
   "settings.midi.engineName.piano_hr": "ByteDance Piano Transcription",
   "settings.midi.engineName.ymt3": "YourMT3+",
-  // DJ Mode (static/js/dj/), a preview mockup. English only until the
-  // maintainer approves it; the other nine tables wait.
+  // DJ Mode (static/js/dj/) and its Guide entries, in all ten tables. The
+  // Decks play the library's songs; Playlist, Timeline and Export are previews.
   "mode.dj": "DJ",
   "mode.djDesc": "Mix two songs live on two decks, part by part. Playlist and Timeline are previews.",
   "dj.title": "DJ Mode",
