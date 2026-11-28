@@ -28,12 +28,31 @@ const ev = (page, fn, arg) => page.evaluate(fn, arg);
 const dj = (page, sel) => page.locator(`#djMode ${sel}`);
 const libraryRow = (page, id) => page.locator(`#catalogList .cat-item.deck-row[data-id="${id}"] >> visible=true`).first();
 
+// The probe keeps up to 8 s in buffers made once: it allocates nothing on
+// the audio thread while it records. A copy of every block (as
+// dj-effects.spec.mjs's probe makes) left garbage to collect there, and the
+// thread then missed blocks now and then, which this spec reads as gaps.
 const PROBE = `
+const MAX_BLOCKS = Math.ceil((8 * sampleRate) / 128);
 class Rec extends AudioWorkletProcessor {
-  constructor() { super(); this.on = false; this.buf = []; this.port.onmessage = (e) => { this.on = e.data === "on"; if (!this.on) { this.port.postMessage(this.buf); this.buf = []; } }; }
+  constructor() {
+    super();
+    this.on = false;
+    this.n = 0;
+    this.x = new Float32Array(MAX_BLOCKS * 128);
+    this.f = new Float64Array(MAX_BLOCKS);
+    this.port.onmessage = (e) => {
+      this.on = e.data === "on";
+      if (this.on) { this.n = 0; return; }
+      this.port.postMessage({ f: this.f.slice(0, this.n), x: this.x.slice(0, this.n * 128) });
+    };
+  }
   process(inputs) {
+    if (!this.on || this.n >= MAX_BLOCKS) return true;
     const ch = inputs[0] && inputs[0][0];
-    if (this.on) this.buf.push({ f: currentFrame, d: ch ? ch.slice() : new Float32Array(128) });
+    if (ch) this.x.set(ch, this.n * 128);
+    else this.x.fill(0, this.n * 128, this.n * 128 + 128);
+    this.f[this.n++] = currentFrame;
     return true;
   }
 }
@@ -92,9 +111,8 @@ const startRec = (page) => ev(page, () => { window.__clickRec.mark = null; windo
 const stopRec = (page) => ev(page, () => new Promise((res) => {
   const { rec, mark } = window.__clickRec;
   rec.port.onmessage = (e) => {
-    const blocks = e.data;
-    const x = new Float32Array(blocks.length * 128);
-    blocks.forEach((b, i) => x.set(b.d, i * 128));
+    const x = e.data.x;
+    const blocks = Array.from(e.data.f, (f) => ({ f }));
     const sr = window.__dj.decksDebug().mixer.ctx.sampleRate;
     // A block that does not follow the one before (the audio thread ran
     // late while the page was busy): samples on either side of it are not
@@ -172,7 +190,10 @@ const expectClean = (r) => {
 };
 
 test.describe("DJ Mode stops with no click", () => {
-  test("Pause fades out, stops exactly where it was heard, and a Play during the fade takes over", async ({ page }) => {
+  // Pause, then a Play 10 ms into a Pause's fade, on deck A playing on the
+  // stretch stage `stage` ("signalsmith", or "wsola" where its core could
+  // not load).
+  async function pauseCase(page, stage) {
     // Pause reset the worklet at once, which cut the song mid-wave: a click.
     const engineNow = () => ev(page, () => {
       const e = window.__dj.decksDebug().decks.A.engine;
@@ -180,6 +201,7 @@ test.describe("DJ Mode stops with no click", () => {
     });
     await openDj(page);
     await load(page, "A", JOB_ID);
+    expect(await ev(page, () => window.__dj.decksDebug().decks.A.engine.debug().stage)).toBe(stage);
     await addProbe(page);
     await ev(page, () => window.__dj.decksDebug().decks.A.engine.seek(1));
     await dj(page, ".dj-deck.dj-side-a .dj-pad-play").click();
@@ -227,6 +249,39 @@ test.describe("DJ Mode stops with no click", () => {
     expect(now.playing).toBe(true);
     expect(now.from).toBe(again);
     await dj(page, ".dj-deck.dj-side-a .dj-pad-play").click();
+  }
+
+  test("Pause fades out, stops exactly where it was heard, and a Play during the fade takes over", async ({ page }) => {
+    await pauseCase(page, "signalsmith");
+  });
+
+  test.describe("on the fallback stretch stage (WSOLA)", () => {
+    // The page's own content policy, enforced, so it can choose the stage.
+    test.use({ bypassCSP: false });
+
+    test("Pause, and a Play during its fade, with no click", async ({ page }) => {
+      // WSOLA is the stage a deck plays on when the Signalsmith core cannot
+      // run (tempoStage.js loadStretchWorklet): a browser without
+      // WebAssembly in worklets, or a content policy without
+      // 'wasm-unsafe-eval'. The page is served here with the app's own
+      // policy less that one word, blob: in its place for the probe. (A
+      // worklet's module requests are not seen by page.route, so the core
+      // cannot be refused that way.) There, a Play during Pause's fade sent
+      // the worklet a reset at once, which cut the old audio while the fade
+      // still had it a few percent loud (measured: 6 to 89 times the song's
+      // own bend, 4 runs of 4), and the new song stepped into the worklet
+      // mid-wave, a kink in 2 starts of 6.
+      let policy = "";
+      await page.route((url) => url.pathname === "/", async (route) => {
+        const res = await route.fetch();
+        const headers = res.headers();
+        policy = headers["content-security-policy"] || "";
+        headers["content-security-policy"] = policy.replace("'wasm-unsafe-eval'", "blob:");
+        await route.fulfill({ response: res, headers });
+      });
+      await pauseCase(page, "wsola");
+      expect(policy).toContain("script-src 'self' 'wasm-unsafe-eval'");
+    });
   });
 
   test("a song put in the Trash leaves both decks, stops with no click, and leaves the Queue", async ({ page, request }) => {

@@ -476,11 +476,16 @@ export function createDeckEngine(ctx, { output, fxOutput = null, onEnded, onErro
   }
 
   // A stop while the deck is heard: the gates fade to silence (STOP_TAU),
-  // and once they have (STOP_SEC) its sources stop and the worklet forgets
-  // what it holds, then `after` runs. Until then the worklet plays on what
-  // it already holds, under the fade. A start before that (openGates) takes
-  // over: the stop's reset is not needed, the start's own restart clears
-  // the worklet. The caller has already set where the deck stopped.
+  // and once they have (STOP_SEC) the worklet forgets what it holds, then
+  // `after` runs. The sources stop at once: the worklet holds more of the
+  // song than the fade lasts (40 ms and more), and plays it out under the
+  // fade. Left to play to the fade's end, they went on feeding the worklet
+  // past the flush of a start made during the fade, and that old audio was
+  // played at the head of the new song. With no worklet they feed the gates
+  // themselves, so they stop when the fade has. A start before then
+  // (openGates) takes over: the stop's reset is not needed, the start's
+  // own restart clears the worklet. The caller has already set where the
+  // deck stopped.
   let quiet = 0;
   function fadeOut(after) {
     const now = ctx.currentTime;
@@ -491,7 +496,7 @@ export function createDeckEngine(ctx, { output, fxOutput = null, onEnded, onErro
       g.setValueAtTime(g.value, now);
       g.setTargetAtTime(0, now, STOP_TAU);
     }
-    stopNodes(now + STOP_SEC);
+    stopNodes(stNode ? 0 : now + STOP_SEC);
     clearTimeout(quiet);
     quiet = setTimeout(() => {
       quiet = 0;
@@ -500,14 +505,17 @@ export function createDeckEngine(ctx, { output, fxOutput = null, onEnded, onErro
     }, STOP_SEC * 1000);
   }
 
-  // A start heard from context time `at`: the gates reach silence by `at`
-  // and open from there over START_RAMP. A stop's fade still under way
-  // (a Play pressed during Pause's fade) is taken on to silence by `at`,
-  // its sources stop there and its reset is not sent: at `at` the worklet
-  // changes from the old audio to the new, and it did so with the old
-  // still a few percent loud, a small step. `at` is at least the start's
-  // lead ahead (startAt), so this adds nothing to when the song is heard.
-  function openGates(at) {
+  // A start whose worklet forgets the old audio at context time `at`: the
+  // gates reach silence by `at`, stay shut until `heard` (later than `at`
+  // only with no worklet, where it is the sources' own start), and open
+  // from there over START_RAMP. A stop's fade still
+  // under way (a Play pressed during Pause's fade) is taken on to silence
+  // by `at`, its sources stop there and its reset is not sent: at `at` the
+  // worklet changes from the old audio to the new, and it did so with the
+  // old still a few percent loud, a small step. `at` is at least the
+  // start's lead ahead (startAt), so this adds nothing to when the song is
+  // heard.
+  function openGates(at, heard = at) {
     clearTimeout(quiet);
     quiet = 0;
     stopNodes(at);
@@ -517,7 +525,8 @@ export function createDeckEngine(ctx, { output, fxOutput = null, onEnded, onErro
       g.cancelScheduledValues(now);
       g.setValueAtTime(g.value, now);
       g.linearRampToValueAtTime(0, at);
-      g.linearRampToValueAtTime(1, at + START_RAMP);
+      if (heard > at) g.setValueAtTime(0, heard);
+      g.linearRampToValueAtTime(1, heard + START_RAMP);
     }
   }
 
@@ -729,10 +738,36 @@ export function createDeckEngine(ctx, { output, fxOutput = null, onEnded, onErro
     paused = from;
     const t0 = startAt(at);
     if (!prefed()) {
-      // WSOLA, or no worklet: heard one latency after the sources start.
-      post({ type: "reset" });
+      // WSOLA, or no worklet: heard one latency after the sources start at
+      // t0. The worklet forgets the old audio on the render quantum at or
+      // just before t0, by when the gates have brought it to silence: a
+      // restart with nothing to hand over, which on WSOLA is that flush
+      // alone, on its frame (soundtouch-processor.js _restartDeck). A reset
+      // sent now flushed at once, and cut the old audio while a stop's fade
+      // still had it a few percent loud. The quantum is no later than t0,
+      // so the new sources' first samples come after the flush, and t0
+      // stays exact for a start in step with the other deck. The gates open
+      // at the flush: WSOLA is silent while it primes and fades its first
+      // sequence in, and its input rises into the song (below). With no
+      // worklet the sources themselves start at t0, so the gates open there.
+      const frame = Math.floor((t0 * ctx.sampleRate) / 128 + 1e-6) * 128;
+      const flushAt = frame / ctx.sampleRate;
       setRateParams(rate, t0);
-      openGates(t0);
+      openGates(flushAt, stNode ? flushAt : t0);
+      post({ type: "restart", frame });
+      // The sources start mid-wave at t0, after silence: the worklet's input
+      // rises into them over START_RAMP. WSOLA places its first sequence
+      // by a search against nothing, and a step in its input could land
+      // inside that sequence, where nothing fades it (measured: a kink in
+      // 2 starts of 6, by where the song was).
+      if (stNode) {
+        for (const b of busNames) {
+          const g = buses[b].input.gain;
+          g.cancelScheduledValues(0);
+          g.setValueAtTime(0, t0);
+          g.linearRampToValueAtTime(1, t0 + START_RAMP);
+        }
+      }
       anchor(t0, from);
       plan();
       return;
