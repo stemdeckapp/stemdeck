@@ -933,7 +933,15 @@ export function createDecksView() {
     if (!tr?.real || !tr.files?.length) return false;
     const engine = engineFor(d);
     const seq = ++d.loadSeq;
-    if (mix.auto && mix.auto.into === d.letter && mix.auto.phase === "blend") cancelAuto();
+    // Auto-mix waits on this deck for its next song (loading it, or loaded
+    // and matched): a song put here now is the next one, and its speed is
+    // matched again once it has loaded (autoMatch). It kept the speed
+    // matched for the Queue's song and blended this one in at it. A blend
+    // already started on this deck, or a new song on the deck Auto-mix
+    // blends out of, ends Auto-mix's blend.
+    const a = mix.auto;
+    if (a?.into === d.letter && a.phase !== "blend") Object.assign(a, { phase: "loading", track: tr, inReach: false });
+    else if (a?.into === d.letter || a?.from === d.letter) cancelAuto();
     d.track = tr;
     d.loading = true;
     d.error = null;
@@ -954,7 +962,9 @@ export function createDecksView() {
     const [ok, grid, cues] = await Promise.all([engine.load(tr.files), fetchBeats(tr.id), fetchCues(tr.id)]);
     if (seq !== d.loadSeq) return false;
     d.loading = false;
+    const waiting = mix.auto?.into === d.letter && mix.auto.track === tr && mix.auto.phase === "loading";
     if (!ok) {
+      if (waiting) cancelAuto();
       d.error = engine.getLoadError() || "dj.err.unreadable";
       paintDeck(d);
       paintShared();
@@ -966,6 +976,7 @@ export function createDecksView() {
     const twin = decks[other(d.letter)];
     d.cues = twin.track?.id === tr.id && !twin.loading ? twin.cues : cues;
     buildPoints(d);
+    if (waiting) autoMatch(d);
     paintDeck(d);
     paintShared();
     return true;
@@ -1225,32 +1236,14 @@ export function createDecksView() {
     if (!bpm) return;
     const fadeSec = barsToSec(AUTO_FADE_BARS, bpm);
     const left = (durOf(out) - posOf(out)) / rateOf(out);
-    // The next song goes on the idle deck in good time.
+    // The next song goes on the idle deck in good time; loadTrack matches
+    // its speed once it has loaded (autoMatch).
     if (!a || a.from !== out.letter) {
       if (left > fadeSec + AUTO_LOAD_AHEAD_SEC) return;
       const next = queue.next();
       if (!next) return;
       mix.auto = { phase: "loading", from: out.letter, into: into.letter, track: next };
-      loadTrack(into, next).then((ok) => {
-        if (!mix.auto || mix.auto.track !== next) return;
-        if (!ok) { mix.auto = null; return; }
-        const theirs = localBpm(out.grid?.beats, posOf(out), songBpm(out));
-        const mine = localBpm(into.grid?.beats, firstDownbeat(into), songBpm(into));
-        // Out of the speed fader's reach the blend still runs, at the
-        // nearest speed, but its beats are not held together.
-        let inReach = false;
-        if (mine > 0 && theirs > 0) {
-          const m = matchRate(mine, theirs * rateOf(out), SPEED_RANGE);
-          into.pct = (m.rate - 1) * 100;
-          into.engine.setRate(m.rate);
-          inReach = m.ok;
-          into.note = m.ok ? "" : t("dj.dk.matchFar", { n: SPEED_RANGE });
-        }
-        mix.auto.inReach = inReach;
-        mix.auto.phase = "ready";
-        paintDeck(into);
-        paintShared();
-      });
+      loadTrack(into, next);
       paintShared();
       return;
     }
@@ -1284,6 +1277,32 @@ export function createDecksView() {
     };
     paintDeck(into);
     paintShared();
+  }
+
+  // The song Auto-mix blends in next has loaded on `into`: its speed so its
+  // tempo from its first downbeat is the playing deck's, whichever song it
+  // is (the Queue's, or one put on the deck by hand while Auto-mix waited).
+  // Out of the speed fader's reach the blend still runs, at the nearest
+  // speed, but its beats are not held together; with no tempo to match on
+  // either deck it plays at its own speed.
+  function autoMatch(into) {
+    const a = mix.auto;
+    const out = decks[a.from];
+    const theirs = localBpm(out.grid?.beats, posOf(out), songBpm(out));
+    const mine = localBpm(into.grid?.beats, firstDownbeat(into), songBpm(into));
+    let inReach = false;
+    let rate = 1;
+    into.note = "";
+    if (mine > 0 && theirs > 0) {
+      const m = matchRate(mine, theirs * rateOf(out), SPEED_RANGE);
+      rate = m.rate;
+      inReach = m.ok;
+      if (!m.ok) into.note = t("dj.dk.matchFar", { n: SPEED_RANGE });
+    }
+    into.pct = (rate - 1) * 100;
+    into.engine.setRate(rate);
+    a.inReach = inReach;
+    a.phase = "ready";
   }
 
   function firstDownbeat(d) {

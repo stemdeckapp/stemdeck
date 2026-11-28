@@ -938,6 +938,55 @@ test.describe("DJ Mode decks", () => {
     await request.delete(`/api/dj/crates/recent/songs/${SIBLING_JOB_ID}`);
   });
 
+  test("a song put by hand on the deck Auto-mix waits on is blended in, at its own matched speed", async ({ page, request }) => {
+    // Auto-mix kept the speed it matched for the Queue's song and blended
+    // the hand-loaded song in at it. The MP3 here is given a 125 BPM grid,
+    // so against deck A's 120 its own match is 0.96x, not the Queue song's 1x.
+    await page.route(`**/api/jobs/${MP3_JOB_ID}/beats`, (r) => {
+      const beats = Array.from({ length: 12 }, (_, i) => Math.round(i * 0.48 * 1000) / 1000);
+      return r.fulfill({ json: { beats, bars: [{ beat: 0, beats_per_bar: 4 }], bpm: 125 } });
+    });
+    await request.put("/api/dj/queue", { data: { songs: [SIBLING_JOB_ID] } });
+    await openDj(page);
+    await load(page, "A", JOB_ID);
+    await seekDeck(page, "A", 0.3);
+    await dj(page, ".dj-deck.dj-side-a .dj-pad-play").click();
+    await dj(page, ".dj-deck.dj-side-a .dj-platter").scrollIntoViewIfNeeded();
+    const box = await dj(page, ".dj-deck.dj-side-a .dj-platter").boundingBox();
+    // A hand on A's disc keeps Auto-mix in its ready phase (it waits for the hand).
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height * 0.15);
+    await page.mouse.down();
+    try {
+      await ev(page, () => document.querySelector("#djMode .dj-auto-switch").click());
+      await page.waitForFunction((id) => {
+        const { mix, decks } = window.__dj.decksDebug();
+        return mix.auto?.phase === "ready" && decks.B.track?.id === id;
+      }, SIBLING_JOB_ID, { timeout: 15000 });
+      expect(Math.abs((await deckState(page, "B")).rate - 1)).toBeLessThan(0.005);
+      // The MP3 by hand on B, without moving the mouse that holds the disc.
+      await ev(page, (id) => document.querySelector(`#catalogList .cat-item.deck-row[data-id="${id}"] .cat-deck-load[data-deck="B"]`).click(), MP3_JOB_ID);
+      await page.waitForFunction((id) => {
+        const { mix, decks } = window.__dj.decksDebug();
+        return mix.auto?.phase === "ready" && mix.auto.track.id === id && decks.B.track?.id === id && !decks.B.loading;
+      }, MP3_JOB_ID, { timeout: 15000 });
+      const b = await deckState(page, "B");
+      expect(Math.abs(b.rate - 0.96)).toBeLessThan(0.002);
+      expect(Math.abs(b.pct + 4)).toBeLessThan(0.2);
+      await expect(dj(page, ".dj-qbox-next")).toContainText("E2E MP3 Track");
+    } finally {
+      await page.mouse.up();
+    }
+    await page.waitForFunction((id) => {
+      const { mix, decks } = window.__dj.decksDebug();
+      return mix.auto?.phase === "blend" && mix.auto.track.id === id && decks.B.engine.isPlaying();
+    }, MP3_JOB_ID, { timeout: 5000 });
+    // The Queue's song was not played: it is still in the Queue, next.
+    await expect(dj(page, `.dj-qbox-table tbody tr[data-id="${SIBLING_JOB_ID}"]`)).toBeVisible();
+    expect((await (await request.get("/api/dj/queue")).json()).songs).toEqual([SIBLING_JOB_ID]);
+    await request.put("/api/dj/queue", { data: { songs: [] } });
+    for (const id of [JOB_ID, MP3_JOB_ID]) await request.delete(`/api/dj/crates/recent/songs/${id}`);
+  });
+
   test("the headphone Cue says why it cannot be used yet", async ({ page }) => {
     await openDj(page);
     await load(page, "A", JOB_ID);
