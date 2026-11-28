@@ -2,7 +2,9 @@
 //
 // The views never keep their own copy of the set: they read `dj` and call
 // `change()`, which tells every listener what changed ("set", "envelope",
-// "tempo", "select", "view", "zoom", "level", "cue"). The set of the
+// "tempo", "select", "view", "zoom", "level", "cue", "library", "peaks";
+// dj.js also calls a view's update with "all" when it is shown after it
+// went stale, and "language"). The set of the
 // Playlist and Timeline previews is not saved.
 
 import { layoutSet, envValue, moveItem } from "./djModel.js";
