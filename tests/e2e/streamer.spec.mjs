@@ -162,7 +162,8 @@ test.describe("Streamer Mode", () => {
   test("the Mode menu lists Performance (id streamer) and shows it current while open", async ({ page }) => {
     await openStudio(page);
     await page.locator("#modeBtn").click();
-    await expect(page.locator(".mode-item .mode-item-name")).toHaveText(["Practice", "Advanced", "Karaoke", "Performance"]);
+    // DJ Mode follows Performance, last in the menu (modeUi.js MENU).
+    await expect(page.locator(".mode-item .mode-item-name")).toHaveText(["Practice", "Advanced", "Karaoke", "Performance", "DJ"]);
     await page.locator('.mode-item[data-mode="streamer"]').click();
     await expect(page.locator("#streamer")).toBeVisible();
     await page.locator("#modeBtn").click();
