@@ -13,6 +13,7 @@ import { test, expect } from "@playwright/test";
 import {
   JOB_ID, SIBLING_JOB_ID, TRACK_TITLE, SIBLING_TITLE,
   fixtureTrack, readCatalogState, seedCatalogState, stubExportEndpoints, stubUpdateCheck,
+  fulfillFromServer,
 } from "./helpers.mjs";
 
 const note = (page) => page.locator("#loudness-note");
@@ -24,17 +25,17 @@ async function remeasuredOnServer(page, basis, version) {
   const path = `/api/jobs/${JOB_ID}`;
   await page.route((url) => url.pathname === path, async (route) => {
     if (route.request().method() !== "GET") return route.fallback();
-    const response = await route.fetch();
-    const state = await response.json();
-    Object.assign(state, {
-      lufs: -10.5,
-      peak_db: -1.0,
-      dynamic_range: 9.5,
-      loudness_version: version,
-      loudness_remeasured: true,
-      loudness_basis: basis,
+    return fulfillFromServer(route, (state, response) => {
+      Object.assign(state, {
+        lufs: -10.5,
+        peak_db: -1.0,
+        dynamic_range: 9.5,
+        loudness_version: version,
+        loudness_remeasured: true,
+        loudness_basis: basis,
+      });
+      return { response, json: state };
     });
-    await route.fulfill({ response, json: state });
   });
 }
 
@@ -63,11 +64,6 @@ async function openSong(page, id) {
   // The cards are painted from the server's state once it has answered.
   await expect(page.locator("#summary-bpm")).toHaveText("120");
 }
-
-// Background syncs are still in flight through the rewriter when a test ends.
-test.afterEach(async ({ page }) => {
-  await page.unrouteAll({ behavior: "ignoreErrors" });
-});
 
 test("a song measured again says so once, and the dismissal survives a reload", async ({ page }) => {
   await openLibrary(page);

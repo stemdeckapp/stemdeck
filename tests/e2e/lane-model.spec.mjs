@@ -31,7 +31,7 @@
 //    set aside.
 
 import { test, expect } from "@playwright/test";
-import { openStudio, JOB_ID } from "./helpers.mjs";
+import { openStudio, JOB_ID, fulfillFromServer } from "./helpers.mjs";
 
 test.use({ viewport: { width: 1600, height: 900 } });
 
@@ -83,13 +83,11 @@ async function stubServer(page, { saved = {}, song = {}, refuse = null } = {}) {
   await page.route(/\/api\/my-models(\/.*)?$/, (route) => route.fulfill({ status: 404, json: { detail: "Not Found" } }));
   await page.route("**/api/settings", async (route) => {
     if (route.request().method() !== "GET") return route.continue();
-    const res = await route.fetch();
-    return route.fulfill({ response: res, json: { ...(await res.json()), ...settingsFields(saved) } });
+    return fulfillFromServer(route, (json, res) => ({ response: res, json: { ...json, ...settingsFields(saved) } }));
   });
   await page.route(`**/api/jobs/${JOB_ID}`, async (route) => {
     if (route.request().method() !== "GET") return route.continue();
-    const res = await route.fetch();
-    return route.fulfill({ response: res, json: { ...(await res.json()), ...state.song } });
+    return fulfillFromServer(route, (json, res) => ({ response: res, json: { ...json, ...state.song } }));
   });
   await page.route(new RegExp(`/api/jobs/${JOB_ID}/(reextract(/undo|/keep)?|cancel)$`), async (route) => {
     const url = new URL(route.request().url());

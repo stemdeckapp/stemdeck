@@ -12,7 +12,7 @@
 // models only. tests/e2e/my-models.spec.mjs covers the selects with it.
 
 import { test, expect } from "@playwright/test";
-import { seedLibrary } from "./helpers.mjs";
+import { seedLibrary, fulfillFromServer } from "./helpers.mjs";
 
 const STEMS5 = ["vocals", "drums", "bass", "guitar", "piano"];
 const MODELS = {
@@ -65,9 +65,10 @@ async function stubMachine(page, machine, { failSaves = false } = {}) {
   await page.route("**/api/settings", async (route) => {
     const req = route.request();
     if (req.method() === "GET") {
-      const res = await route.fetch();
-      state.base = await res.json();
-      return route.fulfill({ response: res, json: { ...state.base, ...stemFields(state.machine, state.saved) } });
+      return fulfillFromServer(route, (json, res) => {
+        state.base = json;
+        return { response: res, json: { ...state.base, ...stemFields(state.machine, state.saved) } };
+      });
     }
     const body = JSON.parse(req.postData() || "{}");
     if (!("stem_models" in body) && !("demucs_device" in body)) return route.continue();
@@ -231,10 +232,10 @@ test("an older server without model fields shows the tab without the model group
   // The real backend sends the fields, so strip them.
   await page.route("**/api/settings", async (route) => {
     if (route.request().method() !== "GET") return route.continue();
-    const res = await route.fetch();
-    const body = await res.json();
-    for (const k of ["stem_models", "stem_models_resolved", "stem_models_recommended", "stem_models_reason", "stem_model_catalog"]) delete body[k];
-    return route.fulfill({ response: res, json: body });
+    return fulfillFromServer(route, (body, res) => {
+      for (const k of ["stem_models", "stem_models_resolved", "stem_models_recommended", "stem_models_reason", "stem_model_catalog"]) delete body[k];
+      return { response: res, json: body };
+    });
   });
   await openSeparation(page);
   await expect(pane(page).locator(".set-demucs-device")).toBeVisible();

@@ -5,7 +5,7 @@
 
 import { test, expect } from "@playwright/test";
 
-import { allowOnlineSources, JOB_ID, chooseMode, openStudio, seedLibrary, serveDonateLinks, stubAudioTags, stubUpdateCheck, stubWebMidi } from "./helpers.mjs";
+import { allowOnlineSources, JOB_ID, chooseMode, openStudio, seedLibrary, serveDonateLinks, stubAudioTags, stubUpdateCheck, stubWebMidi, fulfillFromServer } from "./helpers.mjs";
 import { DEVICE, button, deviceDoc, resetControllers, seedControllers, send, waitConnected } from "./controller-helpers.mjs";
 
 const tip = (page) => page.locator("#helpTip");
@@ -189,9 +189,8 @@ test.describe("help mode", () => {
     } }));
     await page.route(new RegExp(`/api/jobs/${JOB_ID}$`), async (route) => {
       if (route.request().method() !== "GET") return route.continue();
-      const res = await route.fetch();
       const midi = { bass: { state: "done", pct: 100, notes: 12, engine: "basic_pitch", detail: "balanced", tempo_source: "song", at: "2026-11-25T10:00:00Z", error_code: null, has_file: true } };
-      return route.fulfill({ response: res, json: { ...(await res.json()), midi } });
+      return fulfillFromServer(route, (json, res) => ({ response: res, json: { ...json, midi } }));
     });
     await openStudio(page);
     const chip = page.locator('.mixer-column .lane-header[data-stem="bass"] > .mx-model-slot > .midi-tab');

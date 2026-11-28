@@ -6,7 +6,7 @@
 // lyrics by the media clock; and fullscreen falling back to a layer.
 
 import { test, expect } from "@playwright/test";
-import { JOB_ID, SIBLING_JOB_ID, openStudio, chooseMode, leaveModeView } from "./helpers.mjs";
+import { JOB_ID, SIBLING_JOB_ID, openStudio, chooseMode, leaveModeView, fulfillFromServer } from "./helpers.mjs";
 
 const LRC = "[00:01.00] one two three\n[00:02.50] four five six\n[00:04.00] seven eight\n[00:05.00] nine ten";
 
@@ -23,13 +23,13 @@ async function stubLyrics(page) {
 async function withOriginal(page) {
   await page.route(new RegExp(`/api/jobs/${JOB_ID}$`), async (route) => {
     if (route.request().method() !== "GET") return route.fallback();
-    const res = await route.fetch();
-    const json = await res.json();
-    const drums = json.stems?.find((s) => s.name === "drums");
-    if (json.stems && drums && !json.stems.some((s) => s.name === "original")) {
-      json.stems.unshift({ name: "original", url: drums.url });
-    }
-    return route.fulfill({ response: res, json });
+    return fulfillFromServer(route, (json, res) => {
+      const drums = json.stems?.find((s) => s.name === "drums");
+      if (json.stems && drums && !json.stems.some((s) => s.name === "original")) {
+        json.stems.unshift({ name: "original", url: drums.url });
+      }
+      return { response: res, json };
+    });
   });
 }
 

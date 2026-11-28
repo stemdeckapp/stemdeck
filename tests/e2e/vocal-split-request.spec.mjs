@@ -13,6 +13,7 @@ import {
   allowOnlineSources,
   JOB_ID, SIBLING_JOB_ID, SIBLING_TITLE, TRACK_TITLE,
   fixtureTrack, seedCatalogState, seedLibrary, readCatalogState, stubUpdateCheck, stubVocalSplitHealth, openStudio,
+  fulfillFromServer,
 } from "./helpers.mjs";
 
 // A test below plays the song through a split.
@@ -29,9 +30,7 @@ async function serveJob(page, patch) {
   let current = patch;
   await page.route(`**/api/jobs/${JOB_ID}`, async (route) => {
     if (route.request().method() !== "GET") return route.fallback();
-    const response = await route.fetch();
-    const body = await response.json();
-    await route.fulfill({ response, json: { ...body, ...current(body) } });
+    await fulfillFromServer(route, (body, response) => ({ response, json: { ...body, ...current(body) } }));
   });
   return { set: (next) => { current = next; } };
 }

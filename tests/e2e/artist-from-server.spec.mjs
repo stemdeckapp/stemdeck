@@ -18,6 +18,7 @@ import {
   stubExportEndpoints,
   stubImportQueue,
   stubUpdateCheck,
+  fulfillFromServer,
 } from "./helpers.mjs";
 
 // Wide enough for the now-playing card, which the bar hides below 1460px.
@@ -76,13 +77,14 @@ async function stubWikimedia(page) {
 /** The fixture job's real state, as the server would send it once the
  *  pipeline had found `band` from `tags`. */
 async function stubServerBand(page, id, { band = BAND, tags = TAGS } = {}) {
-  const withBand = async () => {
-    const real = await (await page.request.get(`/api/jobs/${id}`)).json();
-    return { ...real, audio_tags: tags, artist: band };
-  };
+  const real = () => page.request.get(`/api/jobs/${id}`);
+  const banded = (state) => ({ ...state, audio_tags: tags, artist: band });
+  const withBand = async () => banded(await (await real()).json());
   await page.route(`**/api/jobs/${id}`, async (route) => {
     if (route.request().method() !== "GET") return route.fallback();
-    await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(await withBand()) });
+    return fulfillFromServer(route, (state) => (
+      { status: 200, contentType: "application/json", body: JSON.stringify(banded(state)) }
+    ), { fetch: real });
   });
   return withBand;
 }

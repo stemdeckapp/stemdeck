@@ -9,7 +9,7 @@
 // tests/test_device_reason.py.
 
 import { test, expect } from "@playwright/test";
-import { seedLibrary } from "./helpers.mjs";
+import { seedLibrary, fulfillFromServer } from "./helpers.mjs";
 
 const DIAGNOSTICS =
   "gpu=NVIDIA GeForce RTX 3080, driver=616.64, driver_cuda=13.4, torch=2.6.0+cu124, " +
@@ -18,10 +18,9 @@ const DIAGNOSTICS =
 async function openSettings(page, why) {
   await page.route("**/api/settings", async (route) => {
     if (route.request().method() !== "GET") return route.continue();
-    const real = await (await route.fetch()).json();
-    return route.fulfill({
+    return fulfillFromServer(route, (real) => ({
       json: { ...real, demucs_device_why: why, device_diagnostics: DIAGNOSTICS },
-    });
+    }));
   });
   await seedLibrary(page);
   await page.goto("/", { waitUntil: "domcontentloaded" });

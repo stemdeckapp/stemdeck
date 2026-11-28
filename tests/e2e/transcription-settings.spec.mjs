@@ -12,7 +12,7 @@
 // of /api/settings are answered here, so nothing writes to the shared backend.
 
 import { test, expect } from "@playwright/test";
-import { seedLibrary } from "./helpers.mjs";
+import { seedLibrary, fulfillFromServer } from "./helpers.mjs";
 
 const LANES = ["vocals", "drums", "bass", "guitar", "piano", "other"];
 const NAMES = { vocals: "Vocals", drums: "Drums", bass: "Bass", guitar: "Guitar", piano: "Piano", other: "Other" };
@@ -61,11 +61,10 @@ async function stubServer(page, { status = STATUS, fields = {}, failSave = false
       state.posts.push(body);
       if (failSave) return route.fulfill({ status: 500, json: { detail: "no" } });
       Object.assign(state.fields, body);
-      const res = await page.request.get("/api/settings");
-      return route.fulfill({ json: { ...(await res.json()), ...state.fields } });
+      return fulfillFromServer(route, (json) => ({ json: { ...json, ...state.fields } }),
+        { fetch: () => page.request.get("/api/settings") });
     }
-    const res = await route.fetch();
-    return route.fulfill({ response: res, json: { ...(await res.json()), ...state.fields } });
+    return fulfillFromServer(route, (json, res) => ({ response: res, json: { ...json, ...state.fields } }));
   });
   return state;
 }

@@ -5,16 +5,14 @@
 // test fixes it.
 
 import { test, expect } from "@playwright/test";
+import { fulfillFromServer } from "./helpers.mjs";
 
 const MESSAGE =
   "StemDeck needs FFmpeg 5.1 or newer, and the FFmpeg it found is version 4.4.2-0ubuntu0.22.04.1. Exports will not work with it. Install FFmpeg 5.1 or newer, or set STEMDECK_FFMPEG to one, then restart StemDeck.";
 
 async function stubFfmpegTooOld(page, value) {
-  await page.route("**/api/health", async (route) => {
-    const response = await route.fetch();
-    const body = await response.json();
-    await route.fulfill({ response, json: { ...body, ffmpeg_too_old: value } });
-  });
+  await page.route("**/api/health", (route) =>
+    fulfillFromServer(route, (body, response) => ({ response, json: { ...body, ffmpeg_too_old: value } })));
 }
 
 test("an FFmpeg older than 5.1 is named when the page opens", async ({ page }) => {

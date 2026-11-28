@@ -12,7 +12,7 @@
 // the setting looks perfectly fine either way.
 
 import { test, expect } from "@playwright/test";
-import { seedLibrary } from "./helpers.mjs";
+import { seedLibrary, fulfillFromServer } from "./helpers.mjs";
 
 const warning = (page) => page.locator(".settings-net-warn");
 
@@ -29,13 +29,11 @@ async function openSettings(page) {
 async function withAddresses(page, addresses) {
   await page.route("**/api/settings", async (route) => {
     if (route.request().method() !== "GET") return route.continue();
-    const resp = await route.fetch();
-    const body = await resp.json();
-    await route.fulfill({
+    await fulfillFromServer(route, (body) => ({
       status: 200,
       contentType: "application/json",
       body: JSON.stringify({ ...body, allow_network: true, lan_addresses: addresses }),
-    });
+    }));
   });
 }
 

@@ -23,6 +23,7 @@ import {
   stubUpdateCheck,
   stubLyricsLookup,
   LYRICS_LOOKUP,
+  fulfillFromServer,
 } from "./helpers.mjs";
 
 const LRCLIB = LYRICS_LOOKUP;
@@ -201,16 +202,14 @@ test.describe("lyrics tab", () => {
     await seedWith(page, { audioTags: { artist: "Fixture Band", title: "Fixture Song", hasLyrics: true } });
     // The server's state for the job carries the lyrics, as it does for an
     // upload whose file had a lyrics tag.
-    await page.route(new RegExp(`/api/jobs/${JOB_ID}$`), async (route) => {
-      const response = await route.fetch();
-      const state = await response.json();
+    await page.route(new RegExp(`/api/jobs/${JOB_ID}$`), (route) => fulfillFromServer(route, (state, response) => {
       state.audio_tags = {
         artist: "Fixture Band",
         title: "Fixture Song",
         lyrics: ["[00:00.50]Served one", "[00:02.00]Served two"].join("\n"),
       };
-      await route.fulfill({ response, json: state });
-    });
+      return { response, json: state };
+    }));
     await open(page);
     await openTrack(page);
     await showLyricsTab(page);

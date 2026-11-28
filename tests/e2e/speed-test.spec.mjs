@@ -8,7 +8,7 @@
 // tests/js/speed-test-view.test.mjs.
 
 import { test, expect } from "@playwright/test";
-import { seedLibrary } from "./helpers.mjs";
+import { seedLibrary, fulfillFromServer } from "./helpers.mjs";
 
 const RESULT = {
   version: 1,
@@ -61,9 +61,10 @@ async function stubSpeedTest(page, { states = [{ state: "idle", step: null, pct:
   await page.route("**/api/settings", async (route) => {
     const req = route.request();
     if (req.method() === "GET") {
-      const res = await route.fetch();
-      base = await res.json();
-      return route.fulfill({ response: res, json: { ...base, speed_test: stored } });
+      return fulfillFromServer(route, (json, res) => {
+        base = json;
+        return { response: res, json: { ...base, speed_test: stored } };
+      });
     }
     const body = JSON.parse(req.postData() || "{}");
     if (!("stem_models" in body) && !("demucs_device" in body)) return route.continue();

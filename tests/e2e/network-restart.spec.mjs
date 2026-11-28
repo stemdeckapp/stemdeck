@@ -13,7 +13,7 @@
 // is reachable there.
 
 import { test, expect } from "@playwright/test";
-import { seedLibrary, stubTauri } from "./helpers.mjs";
+import { seedLibrary, stubTauri, fulfillFromServer } from "./helpers.mjs";
 
 /** Hold restart_backend open so the test decides how it ends, and record the
  *  saving POST into the same call log so the order can be read back. */
@@ -50,12 +50,11 @@ async function desktopSettings(page, { listening, saved = listening, postStatus 
       await route.fulfill({ status: postStatus, contentType: "application/json", body: JSON.stringify({ allow_network }) });
       return;
     }
-    const body = await (await route.fetch()).json();
-    await route.fulfill({
+    await fulfillFromServer(route, (body) => ({
       status: 200,
       contentType: "application/json",
       body: JSON.stringify({ ...body, allow_network: saved, network_listening: listening }),
-    });
+    }));
   });
 }
 
@@ -66,13 +65,12 @@ async function queue(page, state) {
       await route.fulfill({ status: 500, contentType: "text/plain", body: "boom" });
       return;
     }
-    const body = await (await route.fetch()).json();
     const job = { job_id: "e2e0deadbeef", status: "separating", title: "E2E Fixture Track" };
-    await route.fulfill({
+    await fulfillFromServer(route, (body) => ({
       status: 200,
       contentType: "application/json",
       body: JSON.stringify({ ...body, running: state === "running" ? job : null }),
-    });
+    }));
   });
 }
 

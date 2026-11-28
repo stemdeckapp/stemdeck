@@ -20,6 +20,7 @@ import {
   seedCatalogState,
   stubExportEndpoints,
   stubUpdateCheck,
+  fulfillFromServer,
 } from "./helpers.mjs";
 
 const Q = "0e0e0e0e0e01";
@@ -75,11 +76,8 @@ async function setUp(page) {
     });
   }
   // The startup sync reads the whole registry; this job is in it.
-  await page.route(/\/api\/jobs\?trashed=include$/, async (route) => {
-    const res = await route.fetch();
-    const jobs = await res.json();
-    return route.fulfill({ json: [...jobs, state()] });
-  });
+  await page.route(/\/api\/jobs\?trashed=include$/, (route) =>
+    fulfillFromServer(route, (jobs) => ({ json: [...jobs, state()] })));
   return server;
 }
 
