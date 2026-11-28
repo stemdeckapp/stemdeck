@@ -226,6 +226,10 @@ export function createDeckEngine(ctx, { output, fxOutput = null, onEnded, onErro
     mine.clear();
   }
   let loadError = null;
+  // The names of this song's stems that could not be read when it loaded
+  // (the file is gone, or is not audio): the song plays without them, and
+  // the deck names them (missingStems).
+  let missing = [];
   // Moved by load() and eject(): an eject's fade that ends on another song
   // leaves that song alone.
   let songSeq = 0;
@@ -290,6 +294,7 @@ export function createDeckEngine(ctx, { output, fxOutput = null, onEnded, onErro
     clearTimeout(retryTimer);
     waiting = null;
     loadError = null;
+    missing = [];
     duration = 0;
     decodedSize = 0;
     stems = deckStems(jobStems).map((s) => ({ ...s, header: null }));
@@ -318,6 +323,7 @@ export function createDeckEngine(ctx, { output, fxOutput = null, onEnded, onErro
       });
       if (signal.aborted || destroyed) return false;
       if (!buffers?.size) { mine.delete(0); loadError = "dj.err.unreadable"; return false; }
+      missing = list.filter((s) => !buffers.has(s.name)).map((s) => s.name);
       for (const buf of buffers.values()) duration = Math.max(duration, buf.duration);
       decodedSize = buffersBytes(buffers);
       chunkSec = duration + 1;
@@ -334,6 +340,8 @@ export function createDeckEngine(ctx, { output, fxOutput = null, onEnded, onErro
     }));
     if (signal.aborted || destroyed) return false;
     if (!duration) { loadError = "dj.err.unreadable"; return false; }
+    // A stem with no header is never read again (fetchChunk reads the ones that have one).
+    missing = stems.filter((s) => !s.header).map((s) => s.name);
     await fetchChunk(0);
     if (signal.aborted || destroyed) return false;
     // Ready means the start can play: a first chunk that could not be read
@@ -811,6 +819,7 @@ export function createDeckEngine(ctx, { output, fxOutput = null, onEnded, onErro
       pinned = [];
       failed = new Map();
       loadError = null;
+      missing = [];
     };
     if (!heard) {
       clear();
@@ -973,6 +982,8 @@ export function createDeckEngine(ctx, { output, fxOutput = null, onEnded, onErro
     /** The earliest context time a play, seek or speed change can start at. */
     earliest: () => ctx.currentTime + LEAD,
     getLoadError: () => loadError,
+    /** The names of the song's stems that could not be read when it loaded, and so do not play. */
+    missingStems: () => [...missing],
     partOn: (p) => partOn[p],
     /** True when the key stays put at every speed (the worklet loaded). */
     keepsKey: () => !!stNode,

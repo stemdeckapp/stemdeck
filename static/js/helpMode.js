@@ -516,6 +516,7 @@ const HELP = [
   ['#djMode .dj-phase', "help.djPhase"],
   ['#djMode .dj-deck-tempo', "help.djBpm"],
   ['#djMode .dj-deck-title', "help.djDeckSong"],
+  ['#djMode .dj-deck-missing', "help.djMissingStems"],
   ['#djMode .dj-fit', "help.djKeyFit"],
   // While the decks' tempos are aligned the platter also says what its golden ring means.
   ['#djMode .dj-platter.is-aligned', "help.djPlatterAligned"],

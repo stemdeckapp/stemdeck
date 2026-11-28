@@ -13,7 +13,7 @@
 // beat loops and jump points on the song's beat grid, effects held on the
 // deck, and three EQ knobs per deck on the mixer.
 
-import { t, plural } from "../i18n.js";
+import { t, plural, getLanguage, hasKey } from "../i18n.js";
 import { sectionDisplayName } from "../sections.js";
 import { el, button, pressButton, tx, icon, svg } from "./djUi.js";
 import { dj, onChange, change, setPro } from "./djStore.js";
@@ -99,6 +99,9 @@ function newDeck(letter) {
     // In step with the other deck after Match beat: {leader, offset}, see lockTick.
     lock: null,
     note: "",
+    // The song's stems that could not be read when it loaded (djDeckEngine
+    // missingStems): it plays without them, and the deck names them.
+    missing: [],
   };
 }
 
@@ -291,7 +294,13 @@ export function createDecksView() {
     sub.append(artist, fit);
     const note = el("span", "dj-deck-note");
     note.setAttribute("role", "status");
-    names.append(title, sub, note);
+    // The stems the song plays without, because they could not be read:
+    // a line of its own, so the notes above (Match beat, the lock) never
+    // take its place.
+    const missing = el("span", "dj-deck-missing");
+    missing.setAttribute("role", "status");
+    missing.hidden = true;
+    names.append(title, sub, note, missing);
     const tempo = el("div", "dj-deck-tempo");
     const bpm = el("span", "dj-deck-bpm");
     const bpmSub = el("span", "dj-deck-bpm-sub");
@@ -503,7 +512,7 @@ export function createDecksView() {
 
     card.append(head, stage, foot, fx);
     Object.assign(u, {
-      card, title, artist, fit, fitText, note, bpm, bpmSub, platter, disc, art, artImg, jumpDots, remMain, remTenth, pitchBpm, pitchPct,
+      card, title, artist, fit, fitText, note, missing, bpm, bpmSub, platter, disc, art, artImg, jumpDots, remMain, remTenth, pitchBpm, pitchPct,
       play, playIcon, playText, cue, sync, speed, loopBtns, jumpBox, addBtn, partBtns, fxPicks, fxBeats, fxOn, fxParts, fxAmount: amount,
     });
     return card;
@@ -960,6 +969,7 @@ export function createDecksView() {
     d.syncOnPlay = false;
     unlockFrom(d.letter);
     d.note = "";
+    d.missing = [];
     for (const p of PARTS) { d.parts[p] = true; engine.setPart(p, true); }
     engine.setRate(rateOf(d));
     paintDeck(d);
@@ -977,6 +987,8 @@ export function createDecksView() {
       return false;
     }
     if (grid?.beats?.length) d.grid = { ...grid, down: downbeatSet(grid.beats, grid.bars) };
+    // A stem file that is gone: the song still plays, without it, and says so.
+    d.missing = engine.missingStems();
     // The song already on the other deck: its list there is the one in use
     // (a cue added a moment ago may still be on its way to the server).
     const twin = decks[other(d.letter)];
@@ -1010,6 +1022,7 @@ export function createDecksView() {
     d.spin = SPIN_REST;
     d.syncOnPlay = false;
     d.note = "";
+    d.missing = [];
     paintDeck(d);
     paintShared();
   }
@@ -1383,6 +1396,12 @@ export function createDecksView() {
     else if (d.lock) note = t("dj.dk.locked", { letter: d.lock.leader });
     u.note.textContent = note;
     u.note.hidden = !note;
+    const lost = tr && !d.loading && !d.error ? d.missing : [];
+    const lostText = lost.length
+      ? plural("dj.dk.missingStems", lost.length, { stems: new Intl.ListFormat(getLanguage(), { type: "conjunction" }).format(lost.map((n) => (hasKey(`stem.${n}`) ? t(`stem.${n}`) : n))) })
+      : "";
+    if (u.missing.textContent !== lostText) u.missing.textContent = lostText;
+    u.missing.hidden = !lostText;
     const songTempo = songBpm(d);
     const play = playingBpm(songTempo, d.pct);
     u.bpm.textContent = play ? play.toFixed(1) : "-";

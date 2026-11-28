@@ -1255,6 +1255,9 @@
 /* A deck says what it is doing: loading, in step, why not. */
 .dj-deck-note { color: var(--accent); font: 500 12px/1.3 var(--font-sans); }
 .dj-deck-note[hidden] { display: none; }
+/* The stems a song plays without, because their files could not be read. */
+.dj-deck-missing { color: var(--danger); font: 500 12px/1.3 var(--font-sans); }
+.dj-deck-missing[hidden] { display: none; }
 .dj-deck.is-loading .dj-platter, .dj-deck.is-loading .dj-deck-stage { opacity: 0.55; }
 .dj-pad:disabled, .dj-chip:disabled, .dj-phones:disabled { opacity: 0.45; cursor: not-allowed; }
 .dj-pad:disabled:hover, .dj-chip:disabled:hover { background: var(--panel-2); }

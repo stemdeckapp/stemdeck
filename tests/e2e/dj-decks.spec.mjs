@@ -783,6 +783,24 @@ test.describe("DJ Mode decks", () => {
     await expect(dj(page, ".dj-deck.dj-side-a .dj-deck-note")).toBeHidden();
   });
 
+  test("a stem whose file is gone: the song plays without it, and the deck names it", async ({ page }) => {
+    // It played without the stem and said nothing.
+    await page.route(new RegExp(`/api/jobs/${JOB_ID}/stems/bass\\.wav`), (r) => r.fulfill({ status: 404, body: "" }));
+    await openDj(page);
+    await load(page, "A", JOB_ID);
+    const missing = dj(page, ".dj-deck.dj-side-a .dj-deck-missing");
+    await expect(missing).toBeVisible();
+    await expect(missing).toHaveText("Missing stem, playing without it: Bass");
+    await dj(page, ".dj-deck.dj-side-a .dj-pad-play").click();
+    // The bass tone (660 Hz) is not there; the vocals' (220 Hz) is.
+    const [vocals, bass] = await levelsAt(page, [220, 660]);
+    expect(vocals - bass).toBeGreaterThan(25);
+    expect(await ev(page, () => window.__dj.decksDebug().decks.A.error)).toBeNull();
+    // A song with every stem says nothing.
+    await load(page, "A", SIBLING_JOB_ID);
+    await expect(missing).toBeHidden();
+  });
+
   test("a song put in the Trash leaves both decks, stops with no click, and leaves the Queue", async ({ page, request }) => {
     // It played on until the Trash was emptied, and stayed in the Queue to
     // come back if it was restored.
