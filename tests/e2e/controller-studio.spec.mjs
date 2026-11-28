@@ -84,6 +84,27 @@ test.describe("controller in the Studio", () => {
     expect((await lane(page, "vocals")).muted).toBe(false);
   });
 
+  test("DJ Mode open: the controller leaves the Studio's song under it alone", async ({ page, request }) => {
+    await open(page, request, [
+      button("studio.transport.play", 40, "trigger"),
+      button("studio.transport.forward", 43, "trigger"),
+      button("studio.lane.vocals.mute", 36),
+    ]);
+    const studioTime = () => page.evaluate(async () => (await import("/js/transport.js")).transport().getCurrentTime());
+    const before = await studioTime();
+    await chooseMode(page, "dj");
+    await expect(page.locator("#djMode")).toBeVisible();
+    // The forward jump has no element of its own, so only the focus rule
+    // (controller/appFocus.js) can keep it off the covered song.
+    await send(page, [0x90, 43, 127]);
+    await send(page, [0x90, 40, 127]);
+    await send(page, [0x90, 36, 127]);
+    await page.waitForTimeout(400);
+    expect(await studioTime()).toBe(before);
+    await expect(page.locator("#t-play")).not.toHaveClass(/playing/);
+    expect((await lane(page, "vocals")).muted).toBe(false);
+  });
+
   test("a modal dialog open: the controller is ignored (D7)", async ({ page, request }) => {
     await open(page, request, [button("studio.lane.vocals.mute", 36)]);
     await page.locator("#settingsBtn").click();

@@ -20,7 +20,8 @@ function doc({ modals = [], classes = [] } = {}) {
   };
 }
 const reset = () => configureAppFocus({
-  doc: doc(), isKaraokeOpen: () => false, isStreamerOpen: () => false, isRecording: () => false, isCountInRunning: () => false,
+  doc: doc(), isKaraokeOpen: () => false, isStreamerOpen: () => false, isDjOpen: () => false,
+  isRecording: () => false, isCountInRunning: () => false,
 });
 
 reset();
@@ -29,6 +30,9 @@ check("nothing open: the Studio may act", studioMayAct() && studioMayAct({ kind:
 for (const [name, cfg] of [
   ["Karaoke open", { isKaraokeOpen: () => true }],
   ["Performance open", { isStreamerOpen: () => true }],
+  // DJ Mode covers the Studio: a controller's Play or a lane fader moved
+  // under it would change a song no one sees.
+  ["DJ Mode open", { isDjOpen: () => true }],
   ["a modal dialog showing (Settings)", { doc: doc({ modals: [true] }) }],
   ["the Guide on", { doc: doc({ classes: ["help-mode"] }) }],
   ["MIDI Learn on", { doc: doc({ classes: ["ctl-learn"] }) }],
@@ -55,7 +59,10 @@ for (const [name, cfg] of [["a take recording", { isRecording: () => true }], ["
 reset();
 configureAppFocus({ isKaraokeOpen: () => true, isRecording: () => true });
 const s = focusState(null);
-check("the keyboard's state reads the same providers", s.karaokeOpen && s.recording && !s.dialogOpen && !s.guideOpen && !s.learnOpen);
+check("the keyboard's state reads the same providers", s.karaokeOpen && s.recording && !s.djOpen && !s.dialogOpen && !s.guideOpen && !s.learnOpen);
+reset();
+configureAppFocus({ isDjOpen: () => true });
+check("the keyboard reads DJ Mode from the same provider", focusState(null).djOpen);
 check("a state passed in is used as it is", studioMayAct({ state: { ...s, karaokeOpen: false, recording: false } }));
 
 console.log(`\n${passed} passed, ${failed} failed`);

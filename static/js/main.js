@@ -36,6 +36,7 @@ import { initMasterPanel } from "./masterPanel.js";
 import { initModeUi } from "./modeUi.js";
 import { initKaraoke, isKaraokeOpen } from "./karaoke/karaoke.js";
 import { initStreamer, isStreamerOpen, isStreamerTakeOpen } from "./streamer/streamer.js";
+import { isDjOpen } from "./dj/dj.js";
 import { isRecording } from "./capture/recordUi.js";
 import { configureAppFocus, focusState, studioMayAct } from "./controller/appFocus.js";
 import { getHub, initControllers } from "./controller/controllerHub.js";
@@ -1197,8 +1198,9 @@ document.addEventListener("keydown", (e) => {
   if (!transport()) return;
   // DJ Mode covers the studio: its keys are DJ Mode's own (dj.js), and a key
   // pressed on the library or the top bar beside it must not play, seek or
-  // loop the studio's song under it.
-  if (document.documentElement.classList.contains("dj-open")) return;
+  // loop the studio's song under it. The same provider MIDI controllers read
+  // (controller/appFocus.js), so the two cannot disagree.
+  if (focusState(e.target).djOpen) return;
   // Ctrl, Cmd and Alt chords are the browser's, and a focused field or select
   // keeps its keys: Space there used to play the song instead.
   if (ignoredByShortcuts(e)) return;
@@ -1254,6 +1256,7 @@ document.addEventListener("keydown", (e) => {
 configureAppFocus({
   isKaraokeOpen,
   isStreamerOpen,
+  isDjOpen,
   isRecording: () => isRecording() || isStreamerTakeOpen(),
   isCountInRunning,
 });
