@@ -50,6 +50,7 @@
     "static/js/mode.js",
     "static/js/audioEngine.js",
     "static/js/chunkedAudioEngine.js",
+    "static/js/laneDip.js",
     "static/js/audioContext.js",
     "static/js/utils.js",
     "static/js/constants.js",
@@ -253,7 +254,7 @@
     {
       "why": "Recording: capture, takes, take folders, track inputs, meters",
       "paths": ["static/js/capture/**", "static/js/vuScale.js", "static/css/recording.css", "app/api/takes.py", "app/pipeline/take_render.py", "tests/e2e/recording-helpers.mjs"],
-      "specs": ["recording", "recording-no-peaks", "recording-real-audio", "recording-tracks", "take-folders", "take-folders-live", "live-wave", "video-take", "track-header", "composer-arming", "drag-out", "eq-panels", "streamer-media", "streamer", "video-sync", "error-box-narrow"]
+      "specs": ["recording", "recording-no-peaks", "recording-real-audio", "recording-tracks", "take-folders", "take-folders-live", "live-wave", "video-take", "track-header", "composer-arming", "drag-out", "eq-panels", "streamer-media", "streamer", "video-sync", "error-box-narrow", "performance-export-menu"]
     },
     {
       "why": "Lane headers are built by the take lanes and the record UI, so every lane spec reads them",
@@ -268,7 +269,7 @@
     {
       "why": "Effects chains (Advanced mode): the engine, the pedals, the FX row and the export prints",
       "paths": [
-        "static/js/fx/**", "static/js/fxEngine.js", "static/js/fxChain.js", "static/css/fx.css",
+        "static/js/fx/**", "static/js/fxEngine.js", "static/js/fxChain.js", "static/js/laneDip.js", "static/css/fx.css",
         "static/js/audioEngine.js", "static/js/chunkedAudioEngine.js",
         "app/core/fx_prints.py"
       ],
@@ -305,12 +306,17 @@
     {
       "why": "Performance (streamer) mode",
       "paths": ["static/js/streamer/**", "static/css/streamer.css"],
-      "specs": ["streamer", "streamer-media", "modes", "help-mode", "karaoke", "performance-record-support", "performance-input-fx", "performance-tabs", "performance-layout", "performance-volume", "performance-speed"]
+      "specs": ["streamer", "streamer-media", "modes", "help-mode", "karaoke", "performance-record-support", "performance-input-fx", "performance-tabs", "performance-layout", "performance-volume", "performance-speed", "performance-export-menu", "performance-export-panel"]
+    },
+    {
+      "why": "The shared export menu (Performance's Export and the Studio's Export Mix), the take export clients and the DaVinci Resolve package",
+      "paths": ["static/js/exportMenu.js", "static/js/video/videoRender.js", "app/pipeline/resolve_package.py", "app/pipeline/resolve_timeline.py"],
+      "specs": ["performance-export-menu", "performance-export-panel", "export-menu", "export-ogg", "export-transpose", "export-all-stems", "reaper-export", "footer-no-clip", "master-live", "streamer", "streamer-media", "video-take", "help-mode"]
     },
     {
       "why": "Sound and picture sync of a take with a camera: the export step's state in words and its nudge (syncControl.js, video/avSync.js), the sync route and the one picture placement on the server, and the loaded take it updates (takeLanes.js updateTakeEntry)",
       "paths": ["static/js/streamer/syncControl.js", "static/js/video/avSync.js", "static/js/capture/takeLanes.js", "static/js/video/cameraAudio.js", "static/js/video/cameraRecorder.js", "static/js/streamer/streamerRecord.js", "app/api/takes.py", "app/core/takes.py", "app/pipeline/av_sync.py", "app/pipeline/take_render.py", "static/js/video/frameAge.js", "static/js/video/videoCodec.js"],
-      "specs": ["avsync-export", "streamer-media", "video-sync", "video-take", "help-mode", "avsync-record"]
+      "specs": ["avsync-export", "streamer-media", "video-sync", "video-take", "help-mode", "avsync-record", "performance-export-panel"]
     },
     {
       "why": "A lane's level as a number (the Studio fader's dB text, Performance's lane volumes and Monitor level)",
@@ -393,8 +399,8 @@
       "specs": ["lane-midi", "transcription-settings", "export-all-stems"]
     },
     {
-      "why": "Seeing, hearing and downloading a lane's MIDI: the piano roll with the waveform (the Drums lane's named rows), drawn behind or in front of it as the row's data-midi-source says (waves.css), the Stem/MIDI/Both switch and its sound rendered into either engine as the lane's alternate source (addAltSource, altSource.js), and the download button's Audio, MIDI, Audio and MIDI choice",
-      "paths": ["static/js/laneMidiPlay.js", "static/js/midiNotesView.js", "static/js/midiSynth.js", "static/js/midiRender.js", "static/js/audioEngine.js", "static/js/chunkedAudioEngine.js", "static/js/altSource.js", "static/css/waves.css"],
+      "why": "Seeing, hearing and downloading a lane's MIDI: the piano roll with the waveform (the Drums lane's named rows), drawn behind or in front of it as the row's data-midi-source says (waves.css), the Stem/MIDI/Both switch and its sound rendered into either engine as the lane's alternate source (addAltSource, altSource.js), the download button's Audio, MIDI, Audio and MIDI choice, and the stem level the sound is matched to (stem_level.py, the notes answer's stem_rms)",
+      "paths": ["static/js/laneMidiPlay.js", "static/js/midiNotesView.js", "static/js/midiSynth.js", "static/js/midiRender.js", "static/js/audioEngine.js", "static/js/chunkedAudioEngine.js", "static/js/altSource.js", "static/css/waves.css", "app/pipeline/stem_level.py"],
       "specs": ["lane-midi", "help-mode", "lane-alignment", "track-header", "eq-panels", "transpose", "speed-control"]
     },
     {

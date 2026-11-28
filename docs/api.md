@@ -20,7 +20,7 @@ The endpoints the web app itself uses. They are not a stable public interface an
 | POST | `/api/jobs/{id}/midi/{stem}/cancel` | Stop that run; the file the stem had stays: `200 {state}` |
 | DELETE | `/api/jobs/{id}/midi/{stem}` | Remove the stem's MIDI file and its record: `200 {deleted: stem}` |
 | GET | `/api/jobs/{id}/stems/{stem}.mid` | The stem's MIDI file (`audio/midi`), named `<song>_<stem>.mid` like a stem download |
-| GET | `/api/jobs/{id}/midi/{stem}/notes` | The notes of the stem's MIDI file for the piano roll and playback: `200 {notes: [[start_sec, end_sec, pitch, velocity], ...], tempo_source, bpm}`; `404 no_midi` when there is none or it cannot be read |
+| GET | `/api/jobs/{id}/midi/{stem}/notes` | The notes of the stem's MIDI file for the piano roll and playback: `200 {notes: [[start_sec, end_sec, pitch, velocity], ...], tempo_source, bpm, stem_rms}`; `stem_rms` is the RMS of the stem's own file (channel 0), which the MIDI sound is matched to on either audio engine, `null` when the stem cannot be read (kept per file in the song's `stem_rms`; a song without it is measured on the first request); `404 no_midi` when there is none or it cannot be read |
 | PATCH | `/api/jobs/{id}/sections` | Save waveform section markers for a job |
 | PATCH | `/api/jobs/{id}/timeline-tags` | Save the timeline markers for a job: JSON `{timeline_tags: [{id, name, time}]}`, the whole list, stored in time order (#1075) |
 | POST | `/api/jobs/{id}/lyrics/import` | Keep the lyrics from a `.lrc` or `.txt` the user picked, decoded by the page: JSON `{text}`, at most 100,000 characters → `lyrics.json`, source `file`, answered as `GET .../lyrics` then serves it, plus `dropped_lines` (a count) when untimed lines with words were dropped. Timed when the text has `[mm:ss.xx]` stamps (tags, `[offset:]`, multi-stamp lines and `<mm:ss.xx>` word stamps kept, other lines dropped), plain otherwise (LRC ID tags dropped; plain lyrics cannot be aligned or synced line by line). Replaces the old lyrics with their Align offset, own timing and vocal timing, and LRCLIB's other versions; the page asks first when any of those three is set. The page reads a file as UTF-8 (or UTF-16 with a byte order mark), else GB18030, so a Windows-1252, Shift-JIS or Big5 file can come out as garbled letters: save it as UTF-8 first. 409 while the job is not finished, 422 for no words, too long text or text UTF-8 cannot hold. An Align offset (`.../lyrics/offset`, Auto-detect) answers 409 when an import replaced the lyrics it was set for (#1083) |
@@ -566,8 +566,9 @@ stored in `take.json` as `video.sync` (without `pictureOffsetMs`):
 | `pictureOffsetMs` | The sum above (entry only) |
 
 `POST .../sync` takes `{"nudgeMs": 40}` (absolute, a JSON number), `{"remeasure":
-true}`, or both. A changed `pictureOffsetMs` deletes `render.mp4`: `GET
-.../render` then answers `status: "none"` and the export renders again.
+true}`, or both. A changed `pictureOffsetMs` deletes `render.mp4` and
+`resolve.otioz`: `GET .../render` and `GET .../resolve` then answer `status:
+"none"` and the export runs again.
 Refusals: 404 for an unknown or malformed job or take, 409 `take not finished`
 or `video render running`, 503 `measurement could not run: nothing changed` (a
 `remeasure` whose ffmpeg or file read failed: the stored sync, the nudge and
@@ -583,3 +584,28 @@ whether it was recorded: `recorded`, `no-mic`, `denied`, `not-asked`, `failed`
 (also when the sound failed part way through the take) or `unsupported`.
 Clear windows that disagree by more than 40 ms give no measurement; otherwise
 the earliest clear window gives the offset.
+
+## DaVinci Resolve package of a take
+
+Performance's Export Performance menu makes either the MP4 (`POST
+.../takes/{take_id}/render`) or an OpenTimelineIO bundle for DaVinci Resolve
+18.5 or newer (File > Import > Timeline), `resolve.otioz` beside `render.mp4`:
+
+| Method | Path | Purpose |
+|---|---|---|
+| POST | `/api/jobs/{id}/takes/{take_id}/resolve` | Start it: the render's body (lanes, gains, pitches, `lanes`, `fx`, `take_gain`, `take_print`, `canvas`, `fit`, `size`, `fps`, `span`, `range_in`, `range_out`, `click`, `click_sound`, `remove_stem`) plus `backing` (`mix`: one backing track; `stems`: one track per lane as heard, a muted lane left out) and `name` (the timeline's name). Never `master`. `202` with the status |
+| GET | `/api/jobs/{id}/takes/{take_id}/resolve` | `{status, progress, error, url, estimate_bytes, large}`; `large` when the estimate is over 4 GiB (ZIP64) |
+| POST | `/api/jobs/{id}/takes/{take_id}/resolve/cancel` | Stop it; the MP4 render has its own cancel |
+| GET | `/api/jobs/{id}/takes/{take_id}/resolve.otioz?name=` | The file (`application/zip`); `name` must end in `.otioz` |
+
+The bundle holds `version.txt` (`1.0.0`), `content.otio` (a `Timeline.1` at
+01:00:00:00 with one video track, then the take, the backing or one track per
+lane, and the click when asked) and `media/<song>_video.mp4`,
+`<song>_take_<take_id>.wav`, `<song>_backing.wav` or `<song>_<lane>.wav`,
+`<song>_click.wav`. Every file starts at the span's start and is exactly N
+frames long: H.264 at the take's rate (24, 30 or 60), no sound, no B-frames,
+start 0; WAV 48 kHz, 24-bit, stereo, N x (48000 / fps) samples. Refusals as the
+render's (404, 422 `take has no camera` or no libx264), plus 422 `this song has
+no beat grid` for a click, 409 while an export of either kind runs for the take,
+and 507 `not enough free disk space for this export` (under 2.2 times the
+estimate).
