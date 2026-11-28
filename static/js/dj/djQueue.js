@@ -399,6 +399,8 @@ export function createQueue({ deck, track, load, lastDeck, autoState, onAuto, fa
     take(id) {
       if (ids.includes(id)) remove(id);
     },
+    /** Take `id` out of the Queue (it went to the Trash), saved as any removal is. */
+    remove,
     /** A song became readable (djLibrary.js read it): show it. */
     invalidate() {
       shownSig = "";

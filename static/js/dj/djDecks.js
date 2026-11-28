@@ -32,7 +32,7 @@ import { FX_EFFECTS, FX_BEATS, FX_PARTS, FX_DEFAULTS, beatLabel, filterSetting, 
 import { fetchBeats, fetchCues, saveCues, notePlayed } from "./djApi.js";
 import { createQueue } from "./djQueue.js";
 import { createLibraryLink } from "./djLibrary.js";
-import { TRACK_DRAG_TYPE } from "../catalog.js";
+import { TRACK_DRAG_TYPE, TRACK_TRASHED_EVENT } from "../catalog.js";
 import { bindReset } from "../controlReset.js";
 import { partsOf } from "./djWave.js";
 import { createStrip } from "./djStrip.js";
@@ -987,6 +987,42 @@ export function createDecksView() {
     paintShared();
     return true;
   }
+
+  /**
+   * Take the song off a deck, which is then empty, as before its first
+   * song. A deck that was playing fades out and stops with no click
+   * (djDeckEngine eject); a load still under way is given up. Auto-mix lets
+   * go of a blend this deck was part of.
+   */
+  function unloadDeck(d) {
+    d.loadSeq++;
+    if (mix.auto && (mix.auto.into === d.letter || mix.auto.from === d.letter)) cancelAuto();
+    unlockFrom(d.letter);
+    d.engine?.eject();
+    d.track = null;
+    d.loading = false;
+    d.error = null;
+    d.grid = null;
+    d.loop = null;
+    d.points = [];
+    d.cues = [];
+    d.played = false;
+    d.spin = SPIN_REST;
+    d.syncOnPlay = false;
+    d.note = "";
+    paintDeck(d);
+    paintShared();
+  }
+
+  // A song put in the Trash (catalog.js, the moment the studio empties for
+  // it) leaves both decks and the Queue. It played on until the Trash was
+  // emptied, and came back to the Queue if it was restored.
+  document.addEventListener(TRACK_TRASHED_EVENT, (e) => {
+    const id = e.detail?.id;
+    if (!id) return;
+    for (const d of [decks.A, decks.B]) if (d.track?.id === id) unloadDeck(d);
+    queue.remove(id);
+  });
 
   function buildPoints(d) {
     const sections = (d.track?.sections || []).slice().sort((a, b) => a.start - b.start);

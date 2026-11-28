@@ -22,8 +22,8 @@
 // on the grid and two decks at matched rates stay in phase.
 //
 // Graph: per stem, buffer sources -> its part's gain (vocals, drums, bass,
-// other) -> the dry or the fx bus (setFxParts) -> that bus's worklet ->
-// `output` or `fxOutput` (the mixer's effect).
+// other) -> the dry or the fx bus (setFxParts) -> that bus's worklet -> its
+// gate (eject's fade) -> `output` or `fxOutput` (the mixer's effect).
 
 import { fetchWavHeader, pcmToAudioBuffer, CHUNK_SEC } from "../chunkedAudioEngine.js";
 import { loadStretchWorklet, deckLatencySeconds, deckPrefeedFrames, deckWarmFrames, disposeStretchNode } from "../tempoStage.js";
@@ -65,6 +65,11 @@ const STAGE_WAIT_MS = 2000;
 // with the deck shown playing and silent.
 const CHUNK_RETRY_MS = [250, 500, 1000, 2000, 4000];
 const GONE_STATUS = new Set([404, 410, 416]);
+// eject() fades a deck that is heard to silence on this time constant, and
+// stops its sources this long after: 7.5 time constants, 65 dB down, so the
+// stop is not heard as a click.
+const EJECT_TAU = 0.004;
+const EJECT_WAIT_MS = 30;
 
 /** What a stem's failed read says: gone (the server has no such file) or not. */
 class ChunkReadError extends Error {
@@ -126,8 +131,17 @@ export function createDeckEngine(ctx, { output, fxOutput = null, onEnded, onErro
   // latency, with nothing lost or doubled. A bus with nothing on it costs
   // next to nothing: the core skips silence (measured in node, 0.08% of real
   // time against 2.1% for music).
-  const buses = { dry: { input: ctx.createGain(), node: null, out: output } };
-  if (fxOutput) buses.fx = { input: ctx.createGain(), node: null, out: fxOutput };
+  //
+  // Each bus ends in a gate, its gain 1 while the deck is heard: eject()
+  // fades it out before the song's sources stop, as the worklet's reset
+  // cuts what it holds at once, a click on a deck that was playing.
+  const bus = (out) => {
+    const gate = ctx.createGain();
+    gate.connect(out);
+    return { input: ctx.createGain(), node: null, gate, out };
+  };
+  const buses = { dry: bus(output) };
+  if (fxOutput) buses.fx = bus(fxOutput);
   const busNames = Object.keys(buses);
   // Each part: on or off (setPart), then a gain into each bus (setFxParts).
   const parts = Object.fromEntries(PARTS.map((p) => [p, ctx.createGain()]));
@@ -187,12 +201,12 @@ export function createDeckEngine(ctx, { output, fxOutput = null, onEnded, onErro
         node.parameters.get("tempo").setValueAtTime(rate, ctx.currentTime);
         node.parameters.get("feed").setValueAtTime(rate, ctx.currentTime);
         buses[b].input.connect(node, 0, ZERO_INPUT);
-        node.connect(buses[b].out);
+        node.connect(buses[b].gate);
       })))).catch((err) => {
         console.warn("[dj] the stretch worklet did not load; the deck's key follows its speed:", err);
-        for (const b of busNames) buses[b].input.connect(buses[b].out);
+        for (const b of busNames) buses[b].input.connect(buses[b].gate);
       })
-    : Promise.resolve().then(() => { for (const b of busNames) buses[b].input.connect(buses[b].out); }));
+    : Promise.resolve().then(() => { for (const b of busNames) buses[b].input.connect(buses[b].gate); }));
 
   // ── The song ──
   let stems = [];
@@ -212,6 +226,9 @@ export function createDeckEngine(ctx, { output, fxOutput = null, onEnded, onErro
     mine.clear();
   }
   let loadError = null;
+  // Moved by load() and eject(): an eject's fade that ends on another song
+  // leaves that song alone.
+  let songSeq = 0;
   let downloads = new AbortController();
   let decodedSize = 0;
   // Song seconds a jump may land on (the cue point, sections, cue points):
@@ -253,6 +270,7 @@ export function createDeckEngine(ctx, { output, fxOutput = null, onEnded, onErro
    * once the first chunk can play, false with getLoadError() set otherwise.
    */
   async function load(jobStems) {
+    songSeq++;
     stopNodes(0);
     downloads.abort();
     downloads = new AbortController();
@@ -734,6 +752,12 @@ export function createDeckEngine(ctx, { output, fxOutput = null, onEnded, onErro
     if (Number.isFinite(from)) paused = Math.max(0, Math.min(duration, from));
     if (paused >= duration - 0.05) paused = 0;
     playing = true;
+    // Heard again, after an eject's fade closed the gates.
+    for (const b of busNames) {
+      const g = buses[b].gate.gain;
+      g.cancelScheduledValues(0);
+      g.setValueAtTime(1, ctx.currentTime);
+    }
     startHeard(paused, at);
     tick.schedule();
     return true;
@@ -747,6 +771,60 @@ export function createDeckEngine(ctx, { output, fxOutput = null, onEnded, onErro
     tick.cancel();
     stopNodes(0);
     post({ type: "reset" });
+  }
+
+  /**
+   * Take the song off the deck: shown stopped at once, a load still under
+   * way given up (it resolves false), the song's audio let go. A deck that
+   * is heard fades out first (EJECT_TAU) and then stops, so it does not
+   * click as pause() does, whose reset cuts what the worklet holds. The
+   * deck is heard again from the next play() of a song load() puts on it.
+   * Resolves once it is silent.
+   */
+  function eject() {
+    const seq = ++songSeq;
+    downloads.abort();
+    downloads = new AbortController();
+    clearTimeout(retryTimer);
+    waiting = null;
+    pendingStart = null;
+    const heard = playing && held === null;
+    if (playing) {
+      playing = false;
+      held = null;
+      tick.cancel();
+    }
+    const clear = () => {
+      if (seq !== songSeq || destroyed) return;
+      stopNodes(0);
+      post({ type: "reset" });
+      releaseAll();
+      stems = [];
+      duration = 0;
+      decodedSize = 0;
+      songKey = "";
+      paused = 0;
+      loop = null;
+      anchors = [];
+      sched = null;
+      endsAt = Infinity;
+      pinned = [];
+      failed = new Map();
+      loadError = null;
+    };
+    if (!heard) {
+      clear();
+      return Promise.resolve();
+    }
+    const now = ctx.currentTime;
+    for (const b of busNames) {
+      const g = buses[b].gate.gain;
+      g.cancelScheduledValues(now);
+      g.setTargetAtTime(0, now, EJECT_TAU);
+    }
+    return new Promise((resolve) => {
+      setTimeout(() => { clear(); resolve(); }, EJECT_WAIT_MS);
+    });
   }
 
   /**
@@ -859,6 +937,7 @@ export function createDeckEngine(ctx, { output, fxOutput = null, onEnded, onErro
     stNode = null;
     for (const b of busNames) {
       try { buses[b].input.disconnect(); } catch { /* gone */ }
+      try { buses[b].gate.disconnect(); } catch { /* gone */ }
       const node = buses[b].node;
       buses[b].node = null;
       disposeStretchNode(node, ctx, false);
@@ -867,6 +946,7 @@ export function createDeckEngine(ctx, { output, fxOutput = null, onEnded, onErro
 
   return {
     load,
+    eject,
     play,
     pause,
     seek,

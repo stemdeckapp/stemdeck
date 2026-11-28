@@ -783,6 +783,67 @@ test.describe("DJ Mode decks", () => {
     await expect(dj(page, ".dj-deck.dj-side-a .dj-deck-note")).toBeHidden();
   });
 
+  test("a song put in the Trash leaves both decks, stops with no click, and leaves the Queue", async ({ page, request }) => {
+    // It played on until the Trash was emptied, and stayed in the Queue to
+    // come back if it was restored.
+    await request.put("/api/dj/queue", { data: { songs: [JOB_ID, SIBLING_JOB_ID] } });
+    await openDj(page);
+    await expect(dj(page, `.dj-qbox-table tbody tr[data-id="${JOB_ID}"]`)).toBeVisible();
+    await load(page, "A", JOB_ID);
+    await load(page, "B", JOB_ID);
+    await seekDeck(page, "A", 1);
+    await dj(page, ".dj-deck.dj-side-a .dj-pad-play").click();
+    await expect.poll(async () => (await deckState(page, "A")).pos).toBeGreaterThan(1.3);
+    // The master's samples from before the Trash to after the stop: a stop
+    // cut short is a step far steeper than the tones ever move.
+    await ev(page, () => {
+      const { mixer } = window.__dj.decksDebug();
+      const an = mixer.ctx.createAnalyser();
+      an.fftSize = 32768;
+      mixer.masterNode().connect(an);
+      window.__trashAn = an;
+    });
+    try {
+      await libraryRow(page, JOB_ID).focus();
+      await page.keyboard.press("Delete");
+      await page.waitForTimeout(250);
+      const steps = await ev(page, () => {
+        const an = window.__trashAn;
+        const x = new Float32Array(an.fftSize);
+        an.getFloatTimeDomainData(x);
+        window.__dj.decksDebug().mixer.masterNode().disconnect(an);
+        const steepest = (from, to) => {
+          let m = 0;
+          for (let i = Math.max(1, from); i < to; i++) m = Math.max(m, Math.abs(x[i] - x[i - 1]));
+          return m;
+        };
+        // The first 200 ms are the song playing steadily; the rest holds the stop.
+        const steady = Math.round(0.2 * an.context.sampleRate);
+        return { playing: steepest(1, steady), stop: steepest(steady, x.length) };
+      });
+      expect(steps.playing).toBeGreaterThan(0);
+      expect(steps.stop).toBeLessThan(steps.playing * 2.5);
+      for (const L of ["A", "B"]) {
+        await expect.poll(() => ev(page, (deck) => {
+          const d = window.__dj.decksDebug().decks[deck];
+          return { track: d.track, playing: d.engine.isPlaying(), duration: d.engine.getDuration() };
+        }, L)).toEqual({ track: null, playing: false, duration: 0 });
+        await expect(dj(page, `.dj-deck.dj-side-${L.toLowerCase()} .dj-deck-title`)).toHaveText(await ev(page, async () => (await import("/js/i18n.js")).t("dj.deck.empty")));
+      }
+      await expect(dj(page, ".dj-qbox-table tbody tr")).toHaveCount(1);
+      // Out of the saved Queue, not only hidden (the server's answer leaves
+      // out a song in the Trash): once the Trash has reached the server, a
+      // restore does not bring it back.
+      await expect.poll(async () => (await (await request.get("/api/jobs?trashed=include")).json()).find((j) => j.job_id === JOB_ID)?.trashed_at ?? null).not.toBeNull();
+      expect((await request.post(`/api/jobs/${JOB_ID}/restore`)).ok()).toBe(true);
+      await expect.poll(async () => (await (await request.get("/api/dj/queue")).json()).songs).toEqual([SIBLING_JOB_ID]);
+    } finally {
+      await request.post(`/api/jobs/${JOB_ID}/restore`);
+      await request.put("/api/dj/queue", { data: { songs: [] } });
+      await request.delete(`/api/dj/crates/recent/songs/${JOB_ID}`);
+    }
+  });
+
   test("Record mix records the master and offers the file", async ({ page }) => {
     await openDj(page);
     await load(page, "A", JOB_ID);

@@ -456,6 +456,25 @@ function unloadIfOpen(trackId) {
 }
 
 /**
+ * Sent on `document` when a song goes to the Trash, with `detail.id` its
+ * track id, at the moment the studio empties for it (trackTrashed). The
+ * studio is not the only player: DJ Mode's decks and Queue (djDecks.js)
+ * take the song off on it, and do not import catalog.js's state to do so.
+ */
+export const TRACK_TRASHED_EVENT = "tracktrashed";
+
+/**
+ * A song went to the Trash (it is in the Trash folder by now): the studio
+ * empties if it holds it, and every other player is told. One place, so
+ * the studio and DJ Mode react to the same moments, a song trashed on its
+ * own or with the folder it was in.
+ */
+function trackTrashed(trackId) {
+  unloadIfOpen(trackId);
+  document.dispatchEvent(new CustomEvent(TRACK_TRASHED_EVENT, { detail: { id: trackId } }));
+}
+
+/**
  * Whether a load of `trackId` begun under `token` must stop: another song was
  * opened since, or this one went to the Trash while it loaded (#1072).
  * Trashing does not move the token, so without the second check a song
@@ -1231,7 +1250,7 @@ function moveTrackToTrash(trackId) {
   removeTrackFromFolders(trackId);
   const trash = getTrashFolder();
   if (trash && !trash.items.includes(trackId)) trash.items.unshift(trackId);
-  unloadIfOpen(trackId);
+  trackTrashed(trackId);
   // The user is done with this track — clear any failure tied to it (#401).
   // purgeTrash() does the same on permanent delete, for a job that errors
   // after being trashed but before it's purged.
@@ -1526,7 +1545,7 @@ function deleteFolder(folderId) {
     }
     // After the Trash holds it, as in moveTrackToTrash: loadSuperseded reads
     // that membership to stop a load of this song still under way (#1072).
-    unloadIfOpen(trackId);
+    trackTrashed(trackId);
   }
   saveState();
   render();

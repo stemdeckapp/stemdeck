@@ -72,13 +72,20 @@ export function createLibraryLink({ decks, load, queue, onSong }) {
     return null;
   }
 
-  /** The song for a deck: the copy DJ Mode has, else read now; null when it cannot play. */
+  /**
+   * The song for a deck: the copy DJ Mode has, else read now; null when it
+   * cannot play. Null too for a song the library does not offer (in the
+   * Trash, not finished), asked again once the read is back: one put in the
+   * Trash while it was read went on the deck, after the decks had taken
+   * that song off (djDecks.js, TRACK_TRASHED_EVENT).
+   */
   async function resolve(id) {
+    if (!getTrackSummary(id)) return null;
     const known = trackOf(id);
     if (known) return known;
     const song = await loadSong(id);
     if (song) addSong(song);
-    return song;
+    return getTrackSummary(id) ? song : null;
   }
 
   function fit(id) {
