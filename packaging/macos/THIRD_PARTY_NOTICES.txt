@@ -12,6 +12,8 @@ Bundled in StemDeck.app:
 
 - Tauri v2
 - The system WebKit WebView provided by macOS
+- midir and coremidi, for MIDI controllers (MIT;
+  https://github.com/Boddlnagg/midir and https://github.com/chris-zen/coremidi)
 
 Downloaded during first-run setup:
 

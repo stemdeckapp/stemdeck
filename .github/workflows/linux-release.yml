@@ -172,7 +172,8 @@ jobs:
             dist/StemDeck-Linux-x64.NVIDIA.tar.gz.sha256 \
             dist/StemDeck-Linux-x64-app.tar.gz \
             dist/StemDeck-Linux-x64-app.tar.gz.sha256 \
-            dist/StemDeck-Linux-x64-runtime-version.json; do
+            dist/StemDeck-Linux-x64-runtime-version.json \
+            dist/StemDeck-Linux-x64-requires.json; do
             test -f "$f" || { echo "missing release asset: $f" >&2; exit 1; }
           done
 
@@ -284,3 +285,4 @@ jobs:
             dist/StemDeck-Linux-x64-app.tar.gz
             dist/StemDeck-Linux-x64-app.tar.gz.sha256
             dist/StemDeck-Linux-x64-runtime-version.json
+            dist/StemDeck-Linux-x64-requires.json

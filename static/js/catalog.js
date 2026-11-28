@@ -3614,9 +3614,42 @@ function updaterAssetNames(target) {
     return { app: "StemDeck-Windows-x64-app.zip", runtimeId: "StemDeck-Windows-x64-runtime-version.json" };
   }
   if (target.os === "linux") {
-    return { app: "StemDeck-Linux-x64-app.tar.gz", runtimeId: "StemDeck-Linux-x64-runtime-version.json" };
+    // requires: the shared libraries the release's executable links, so the
+    // shell can refuse an update this machine could not start (#1148).
+    return {
+      app: "StemDeck-Linux-x64-app.tar.gz",
+      runtimeId: "StemDeck-Linux-x64-runtime-version.json",
+      requires: "StemDeck-Linux-x64-requires.json",
+    };
   }
   return null;
+}
+
+// What to install for a library check_app_update reports missing. Package names
+// are the same in every language, so they are not translated. A library not
+// listed here is still named; README-LINUX.txt lists the runtime packages.
+const LINUX_LIBRARY_PACKAGES = {
+  "libasound.so.2": "libasound2 (Debian, Ubuntu), alsa-lib (Fedora, Arch)",
+};
+
+// Names what the update needs and this machine lacks. Shown instead of the
+// update button: the full download would not start either until it is
+// installed, so sending the person there would only move the failure (#1148).
+function showMissingLibraries(missing) {
+  const el = document.getElementById("releaseNeedsLibrary");
+  if (!el) return;
+  if (!missing.length) {
+    el.classList.add("hidden");
+    el.textContent = "";
+    return;
+  }
+  const packages = missing.map((lib) => LINUX_LIBRARY_PACKAGES[lib]).filter(Boolean);
+  const parts = [i18nT("release.needsLibrary", { libs: missing.join(", ") })];
+  parts.push(packages.length
+    ? i18nT("release.needsLibraryInstall", { packages: packages.join("; ") })
+    : i18nT("release.needsLibraryReadme"));
+  el.textContent = parts.join(" ");
+  el.classList.remove("hidden");
 }
 
 // Resolves the app-layer asset for the in-app updater, or null when this
@@ -3643,17 +3676,26 @@ async function resolveInAppUpdatePlan(release, target) {
   const appShaAsset = findReleaseAsset(release, `${names.app}.sha256`);
   const runtimeIdAsset = findReleaseAsset(release, names.runtimeId);
   if (!appAsset || !appShaAsset || !runtimeIdAsset) return null;
+  const requiresAsset = names.requires ? findReleaseAsset(release, names.requires) : null;
+  // A Linux release without its library list cannot be checked, so it is not
+  // applied in place: the full download is always correct.
+  if (names.requires && !requiresAsset) {
+    console.info("[catalog] in-app update unavailable: the release lists no required libraries");
+    return null;
+  }
 
-  const check = await window.__TAURI__.core.invoke("check_app_update", {
-    query: {
-      appShaUrl: appShaAsset.browser_download_url,
-      runtimeIdUrl: runtimeIdAsset.browser_download_url,
-    },
-  });
+  const query = {
+    appShaUrl: appShaAsset.browser_download_url,
+    runtimeIdUrl: runtimeIdAsset.browser_download_url,
+  };
+  if (requiresAsset) query.requiresUrl = requiresAsset.browser_download_url;
+  const check = await window.__TAURI__.core.invoke("check_app_update", { query });
   if (!check?.supported) {
     console.info("[catalog] in-app update unavailable:", check?.reason || "unknown");
+    const missing = Array.isArray(check?.missingLibraries) ? check.missingLibraries : [];
+    showMissingLibraries(missing);
     document.getElementById("releaseFullDownload")
-      ?.classList.toggle("hidden", !RUNTIME_CHANGED.test(String(check?.reason || "")));
+      ?.classList.toggle("hidden", missing.length > 0 || !RUNTIME_CHANGED.test(String(check?.reason || "")));
     return null;
   }
 
@@ -3751,6 +3793,8 @@ async function openReleaseDialog() {
   if (version) version.textContent = `v${normalizeVersion(latestRelease.tag_name)}`;
   // Shown again only when this release is found to need a full download.
   document.getElementById("releaseFullDownload")?.classList.add("hidden");
+  // Shown again only when this release needs a library this machine lacks.
+  showMissingLibraries([]);
   if (notes) {
     const body = (latestRelease.body || "").trim();
     notes.innerHTML = body
@@ -4489,6 +4533,34 @@ let libraryEditor = null;
 // transport's module graph at load time.
 let recordingPane = null;
 let recordingPaneToken = 0;
+// Settings > Controllers (controller/controllersSettings.js), built on first
+// visit, for the same reason: most people never open it.
+let controllersPane = null;
+let controllersPaneToken = 0;
+
+async function enterControllersPane(overlay) {
+  if (controllersPane) { controllersPane.enter(); return; }
+  const token = ++controllersPaneToken;
+  try {
+    const { buildControllersPane } = await import("./controller/controllersSettings.js");
+    if (token !== controllersPaneToken || libraryEditor !== overlay) return;
+    controllersPane = buildControllersPane(overlay.querySelector('[data-pane="controllers"]'), {
+      closeSettings: () => closeLibraryEditor(),
+    });
+    if (!overlay.querySelector('.settings-pane[data-pane="controllers"]')?.classList.contains("hidden")) {
+      controllersPane.enter();
+    }
+  } catch (e) {
+    console.warn("[catalog] controller settings failed to load:", e);
+  }
+}
+
+/** Open Settings on the Controllers tab: the footer indicator's right-click. */
+function openControllersSettings() {
+  if (!libraryEditor) document.getElementById("settingsBtn")?.click();
+  libraryEditor?.querySelector('.settings-tab[data-tab="controllers"]')?.click();
+}
+document.addEventListener("ctl:settings", openControllersSettings);
 
 async function enterRecordingPane(overlay) {
   if (recordingPane) { recordingPane.enter(); return; }
@@ -4568,6 +4640,9 @@ function closeLibraryEditor(opts) {
   recordingPane?.dispose();
   recordingPane = null;
   recordingPaneToken++;
+  controllersPane?.leave();
+  controllersPane = null;
+  controllersPaneToken++;
   if (libraryEditorOnKey) {
     document.removeEventListener("keydown", libraryEditorOnKey);
     libraryEditorOnKey = null;
@@ -6031,6 +6106,8 @@ const SETTINGS_ICON = {
   details: '<path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/>',
   export: '<path d="M12 3v12M7 8l5-5 5 5"/><path d="M5 15v4a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-4"/>',
   recording: '<rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10v1a7 7 0 0 0 14 0v-1M12 18v4M8 22h8"/>',
+  // A MIDI controller: three faders on a box (#1153).
+  controllers: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M7 9v6M12 9v6M17 9v6"/><path d="M6 11h2M11 14h2M16 10h2"/>',
   network: '<path d="M5 12.55a11 11 0 0 1 14 0M1.42 9a16 16 0 0 1 21.16 0M8.53 16.11a6 6 0 0 1 6.95 0"/><circle cx="12" cy="20" r="1"/>',
   experimental: '<path d="M9 3h6M10 3v6.5L4.6 18.4A1.7 1.7 0 0 0 6.1 21h11.8a1.7 1.7 0 0 0 1.5-2.6L14 9.5V3"/><path d="M7.2 15h9.6"/>',
   privacy: '<path d="M12 3 4.5 6v5.5c0 4.6 3.2 8.4 7.5 9.5 4.3-1.1 7.5-4.9 7.5-9.5V6z"/><path d="M9 12l2 2 4-4"/>',
@@ -6046,6 +6123,7 @@ const SETTINGS_SECTIONS = [
   { id: "details", label: "settings.tab.songDetails", text: "Song details", desc: "settings.desc.details" },
   { id: "export", label: "settings.tab.export", text: "Export", desc: "settings.desc.export" },
   { id: "recording", label: "settings.tab.recording", text: "Recording", desc: "settings.desc.recording" },
+  { id: "controllers", label: "settings.tab.controllers", text: "Controllers", desc: "settings.desc.controllers" },
   { id: "network", label: "settings.tab.network", text: "Network", desc: "settings.desc.network" },
   { id: "experimental", label: "settings.tab.experimental", text: "Experimental", desc: "settings.desc.experimental" },
   { id: "privacy", label: "settings.tab.privacy", text: "Privacy", desc: "settings.desc.privacy" },
@@ -6055,6 +6133,16 @@ const SETTINGS_SECTIONS = [
 // The Recording pane is built the first time it opens, so until then search
 // finds its settings from this list instead of from the page.
 const RECORDING_SEARCH_ROWS = ["mic", "iface", "latency", "camera", "quality", "mirror"];
+// The same for the Controllers pane (controller/controllersSettings.js): its
+// rows' title and description keys, without loading the module.
+const CONTROLLERS_SEARCH_ROWS = [
+  ["controllers.status.title", "controllers.search.status"],
+  ["controllers.devices.title", "controllers.devices.desc"],
+  ["controllers.actions.learn", "controllers.actions.learnDesc"],
+  ["controllers.actions.exportTitle", "controllers.actions.exportDesc"],
+  ["controllers.actions.importTitle", "controllers.actions.importDesc"],
+  ["controllers.actions.removeAllTitle", "controllers.actions.removeAllDesc"],
+];
 
 const settingsIcon = (id) =>
   `<svg class="settings-tab-icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${SETTINGS_ICON[id]}</svg>`;
@@ -6621,6 +6709,8 @@ ${transcriptionLaneRows()}
       </div>
       <!-- Filled by static/js/capture/recordingSettings.js the first time the tab opens. -->
       <div class="settings-pane hidden" data-pane="recording" id="settings-pane-recording" role="tabpanel" aria-labelledby="settings-tab-recording"></div>
+      <!-- Filled by static/js/controller/controllersSettings.js the first time the tab opens. -->
+      <div class="settings-pane hidden" data-pane="controllers" id="settings-pane-controllers" role="tabpanel" aria-labelledby="settings-tab-controllers"></div>
       <div class="settings-pane hidden" data-pane="network" id="settings-pane-network" role="tabpanel" aria-labelledby="settings-tab-network">
         ${networkSettingsHtml()}
         <div class="settings-section">
@@ -7040,6 +7130,8 @@ function selectSettingsTab(overlay, name, { deferRecording = false } = {}) {
   } else {
     recordingPane?.leave();
   }
+  if (name === "controllers") enterControllersPane(overlay);
+  else controllersPane?.leave();
 }
 
 function setSettingsHead(overlay, title, desc) {
@@ -7069,6 +7161,12 @@ function settingsSearchEntries(overlay) {
           title: i18nT(`settings.rec.${key}.title`),
           desc: i18nT(`settings.rec.${key}.desc`),
         });
+      }
+      continue;
+    }
+    if (s.id === "controllers" && !rows.length) {
+      for (const [title, desc] of CONTROLLERS_SEARCH_ROWS) {
+        entries.push({ pane: s.id, section, group: "", el: null, title: i18nT(title), desc: i18nT(desc) });
       }
       continue;
     }
@@ -7151,6 +7249,7 @@ function runSettingsSearch(overlay, query) {
     // Results replace the section: the Recording one lets go of the
     // microphone and camera while it is out of sight.
     recordingPane?.leave();
+    controllersPane?.leave();
     overlay.querySelectorAll(".settings-pane").forEach((p) => p.classList.add("hidden"));
     results.hidden = false;
     overlay.querySelector(".library-editor")?.classList.add("is-searching");

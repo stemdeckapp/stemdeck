@@ -21,7 +21,8 @@ test("the sections are a vertical tablist with one tab in the tab order", async 
   const list = page.locator(".settings-tabs");
   await expect(list).toHaveAttribute("role", "tablist");
   await expect(list).toHaveAttribute("aria-orientation", "vertical");
-  await expect(page.locator(".settings-tab")).toHaveCount(13);
+  // Controllers (#1153) is the fourteenth, after Recording.
+  await expect(page.locator(".settings-tab")).toHaveCount(14);
   await expect(page.locator('.settings-tab[tabindex="0"]')).toHaveCount(1);
   await expect(activeTab(page)).toHaveAttribute("data-tab", "general");
   await expect(activeTab(page)).toHaveAttribute("aria-selected", "true");

@@ -808,6 +808,15 @@ export function renderMixerRow(stem) {
   muteBtn.addEventListener("click", () => toggleStemMute(stem.name));
   soloBtn.addEventListener("click", () => toggleStemSolo(stem.name));
 
+  // MIDI Learn finds a lane's controls by these (controller/studioTargets.js),
+  // by instrument name (decision D3). A name a target id cannot carry is left
+  // without them, the same pattern studioTargets.LANE_NAME_RE holds.
+  if (/^[a-zA-Z0-9_-]{1,40}$/.test(stem.name)) {
+    fader.dataset.ctlTarget = `studio.lane.${stem.name}.volume`;
+    muteBtn.dataset.ctlTarget = `studio.lane.${stem.name}.mute`;
+    soloBtn.dataset.ctlTarget = `studio.lane.${stem.name}.solo`;
+  }
+
   row.classList.toggle("muted", state?.muted ?? false);
   if (state) updateLaneKnobVisual(fader, state.volume);
   refreshLaneKeyVisual(stem.name);

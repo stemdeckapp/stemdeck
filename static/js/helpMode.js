@@ -38,6 +38,19 @@ const friendName = (el) => el.closest(".lib-friend")?.dataset.friend || "";
 // Order matters only where selectors overlap: the first match wins.
 const HELP = [
   ["#helpModeBtn", "help.helpMode"],
+  // MIDI Learn (controller/learn.js): its pill, the ringed controls, their
+  // badges, the conflict choice and the toast's Undo. First, so a ringed
+  // control explains Learn while Learn is on.
+  [".ctl-learn-pill .ctl-learn-done", "help.ctl.done"],
+  [".ctl-learn-pill .ctl-learn-skip", "help.ctl.skip"],
+  [".ctl-learn-pill .ctl-conflict-move", "help.ctl.move"],
+  [".ctl-learn-pill .ctl-conflict-both", "help.ctl.both"],
+  [".ctl-learn-pill .ctl-conflict-cancel", "help.ctl.cancel"],
+  [".ctl-learn-pill .ctl-learn-chip", "help.ctl.chip"],
+  [".ctl-learn-pill", "help.ctl.pill"],
+  [".ctl-badge-remove", "help.ctl.badgeRemove"],
+  [".ctl-toast-undo", "help.ctl.undo"],
+  [".ctl-learn-target", "help.ctl.ringed"],
   [".daw-brand a", "help.website"],
   ["#uploadFileBtn", "help.upload"],
   ["#fileClear", "help.fileClear"],
@@ -206,6 +219,7 @@ const HELP = [
   [".stems-pop-vdelete", "help.versionDelete"],
   ["#t-rec", "help.record"],
   ["#t-rec-opts", "help.recOptions"],
+  ["#ctl-indicator", "help.ctl.indicator"],
   // The recording panel opened by the arrow beside Record (recordUi.js), and
   // its video part (video/videoTake.js).
   ["#recSettingsLink", "help.recSettingsLink"],
@@ -575,6 +589,23 @@ const SETTINGS = [
     ["settings.rec.iface.title", "help.set.recIface"],
     ["settings.rec.latency.title", "help.set.recLatency"],
     ["settings.rec.camera.title", "help.set.recCamera"],
+  ]],
+  // MIDI controllers (controller/controllersSettings.js, #1153), in the
+  // pane's own order: status, the device card, its bindings, the actions.
+  ["settings.tab.controllers", [
+    ["controllers.status.title", "help.set.ctlStatus"],
+    ["controllers.allow.title", "help.set.ctlAllow"],
+    ["controllers.device.use", "help.set.ctlUse"],
+    ["controllers.identify.title", "help.set.ctlIdentify"],
+    ["controllers.device.lights", "help.set.ctlLights"],
+    ["controllers.device.activity", "help.set.ctlActivity"],
+    ["controllers.bindings.title", "help.set.ctlBindings"],
+    ["controllers.takeover.title", "help.set.ctlTakeover"],
+    ["controllers.encoding.title", "help.set.ctlEncoder"],
+    ["controllers.actions.learn", "help.set.ctlLearn"],
+    ["controllers.actions.exportTitle", "help.set.ctlExport"],
+    ["controllers.actions.importTitle", "help.set.ctlImport"],
+    ["controllers.actions.removeAllTitle", "help.set.ctlRemoveAll"],
   ]],
   ["settings.tab.network", [
     ["settings.network.allowTitle", "help.set.network"],

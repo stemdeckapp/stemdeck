@@ -605,3 +605,169 @@ export async function resetVersions(request, jobId = JOB_ID) {
     if (v.id !== "main") await request.delete(`/api/jobs/${jobId}/versions/${v.id}`);
   }
 }
+
+/**
+ * A fake Web MIDI for MIDI controller specs (#1152). Replaces
+ * navigator.requestMIDIAccess and the "midi" permission, so the real
+ * static/js/controller/sources/webMidiSource.js runs against it with no test
+ * hook in shipped code.
+ *
+ * `devices`: [{ id, name, manufacturer?, output? }] connected at load, where
+ * `output` is the id of a paired output port of the same name.
+ * `permission`: "granted" (default), "prompt" or "denied".
+ * `secure`: false to fake a plain http LAN address.
+ *
+ * In the page, window.__midi:
+ *   send(id, bytes)     the device sends a message; returns how many handlers got it
+ *   connect(dev) / disconnect(id)   hot-plug, with statechange
+ *   sent(outId)         bytes the app sent to an output
+ *   requests            requestMIDIAccess calls
+ *   handlers(id)        handlers on an input (onmidimessage plus listeners)
+ */
+export async function stubWebMidi(page, { devices = [], permission = "granted", secure = true } = {}) {
+  await page.addInitScript(({ devices, permission, secure }) => {
+    if (!secure) Object.defineProperty(window, "isSecureContext", { value: false, configurable: true });
+    const inputs = new Map();
+    const outputs = new Map();
+    let access = null;
+    const state = { requests: 0, permission };
+    function makePort(id, name, manufacturer, type) {
+      const listeners = new Set();
+      const port = {
+        id, name, manufacturer: manufacturer || "", type, version: "1",
+        state: "connected", connection: "closed", onmidimessage: null, onstatechange: null,
+        sent: [],
+        addEventListener(t, fn) { if (t === "midimessage") listeners.add(fn); },
+        removeEventListener(t, fn) { listeners.delete(fn); },
+        async open() { this.connection = "open"; return this; },
+        async close() { this.connection = "closed"; return this; },
+        send(bytes) { this.sent.push(Array.from(bytes)); },
+        deliver(bytes) {
+          const ev = { data: Uint8Array.from(bytes), timeStamp: performance.now(), target: port };
+          let n = 0;
+          if (typeof this.onmidimessage === "function") { this.onmidimessage(ev); n += 1; }
+          for (const fn of listeners) { fn(ev); n += 1; }
+          return n;
+        },
+        handlerCount() { return (typeof this.onmidimessage === "function" ? 1 : 0) + listeners.size; },
+      };
+      return port;
+    }
+    function add(dev) {
+      inputs.set(dev.id, inputs.get(dev.id) || makePort(dev.id, dev.name, dev.manufacturer, "input"));
+      inputs.get(dev.id).state = "connected";
+      if (dev.output) {
+        outputs.set(dev.output, outputs.get(dev.output) || makePort(dev.output, dev.name, dev.manufacturer, "output"));
+        outputs.get(dev.output).state = "connected";
+      }
+    }
+    for (const d of devices) add(d);
+    const changed = (port) => { access?.onstatechange?.({ port }); };
+    window.__midi = {
+      get requests() { return state.requests; },
+      send: (id, bytes) => (inputs.get(id)?.state === "connected" ? inputs.get(id).deliver(bytes) : 0),
+      connect(dev) { add(dev); changed(inputs.get(dev.id)); if (dev.output) changed(outputs.get(dev.output)); },
+      disconnect(id) {
+        const p = inputs.get(id) || outputs.get(id);
+        if (!p) return;
+        p.state = "disconnected";
+        changed(p);
+      },
+      sent: (id) => (outputs.get(id)?.sent || []).map((b) => b.slice()),
+      clearSent: (id) => { if (outputs.get(id)) outputs.get(id).sent = []; },
+      handlers: (id) => inputs.get(id)?.handlerCount() ?? 0,
+      grant() { state.permission = "granted"; },
+    };
+    navigator.requestMIDIAccess = async (opts = {}) => {
+      state.requests += 1;
+      if (state.permission === "denied") throw new DOMException("denied", "NotAllowedError");
+      state.permission = "granted";
+      access = access || { inputs, outputs, onstatechange: null, sysexEnabled: Boolean(opts.sysex) };
+      return access;
+    };
+    const query = navigator.permissions?.query?.bind(navigator.permissions);
+    if (navigator.permissions) {
+      navigator.permissions.query = async (desc) => {
+        if (desc?.name === "midi") return { state: state.permission, onchange: null };
+        return query(desc);
+      };
+    }
+  }, { devices, permission, secure });
+}
+
+/**
+ * The desktop bridge for MIDI controller specs (#1151, #1152), on top of
+ * stubTauri: a fake core.Channel and the midi_io_* commands, so the real
+ * tauriMidiSource.js runs and the spec pushes batches. Call after stubTauri.
+ *
+ * In the page, window.__tmidi:
+ *   push(batch)           a batch from Rust ({k:"ports"|"m"|"closed"|"dropped", ...})
+ *   ports(inputs, outputs) shorthand for a ports batch
+ *   message(port, bytes)  shorthand for one message
+ *   sessions              midi_io_subscribe calls so far
+ *   opened, sent          what the page asked the bridge to do
+ *   status                what midi_io_status answers (settable)
+ */
+export async function stubTauriMidi(page, { status = { available: true, backend: "winmm", error: null } } = {}) {
+  await page.addInitScript((initial) => {
+    let channel = null;
+    let seq = 0;
+    const tm = {
+      status: initial,
+      sessions: 0,
+      session: 0,
+      opened: new Set(),
+      sent: [],
+      calls: [],
+      push(batch) { channel?.onmessage?.(batch); },
+      ports(inputs, outputs = []) {
+        this.lastPorts = { k: "ports", inputs, outputs };
+        this.push(this.lastPorts);
+      },
+      message(p, bytes, t = performance.now()) {
+        const b = bytes.length === 2 ? [...bytes, -1] : bytes;
+        this.push({ k: "m", p, d: [t, ...b] });
+      },
+      lastPorts: { k: "ports", inputs: [], outputs: [] },
+    };
+    window.__tmidi = tm;
+    class Channel {
+      constructor() { seq += 1; this.id = seq; this.onmessage = null; }
+      toJSON() { return `__CHANNEL__:${this.id}`; }
+    }
+    const base = window.__TAURI__.core.invoke;
+    window.__TAURI__.core.Channel = Channel;
+    window.__TAURI__.core.invoke = (cmd, args) => {
+      if (!cmd.startsWith("midi_io_")) return base(cmd, args);
+      tm.calls.push({ cmd, args });
+      const stale = () => args?.session !== tm.session;
+      switch (cmd) {
+        case "midi_io_status":
+          return Promise.resolve(tm.status);
+        case "midi_io_subscribe":
+          tm.sessions += 1;
+          tm.session = tm.sessions;
+          tm.opened.clear();
+          channel = args.channel;
+          setTimeout(() => tm.push(tm.lastPorts), 0);
+          return Promise.resolve(tm.session);
+        case "midi_io_open_input":
+        case "midi_io_open_output":
+          if (stale()) return Promise.reject("stale-session");
+          tm.opened.add(args.portId);
+          return Promise.resolve(null);
+        case "midi_io_close_input":
+        case "midi_io_close_output":
+          if (stale()) return Promise.reject("stale-session");
+          tm.opened.delete(args.portId);
+          return Promise.resolve(null);
+        case "midi_io_send":
+          if (stale()) return Promise.reject("stale-session");
+          for (const m of args.messages) tm.sent.push({ port: args.portId, bytes: m });
+          return Promise.resolve(null);
+        default:
+          return Promise.reject(`unknown ${cmd}`);
+      }
+    };
+  }, status);
+}

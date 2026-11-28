@@ -1,0 +1,122 @@
+/* MIDI controllers (#1147): the footer indicator, pickup's ghost marker on a
+   lane fader, MIDI Learn and the Settings pane. Colours come from
+   variables.css only. */
+
+/* ── Footer indicator (controller/indicator.js) ── */
+.ctl-indicator { position: relative; color: var(--muted); }
+.ctl-indicator.hidden { display: none; }
+.ctl-indicator.connected { color: var(--fg); }
+.ctl-indicator.connected::after {
+  content: ""; position: absolute; right: 3px; top: 3px; width: 5px; height: 5px;
+  border-radius: 50%; background: var(--guitar);
+}
+.ctl-indicator.error { color: var(--danger); }
+.ctl-indicator.error::after { background: var(--danger); }
+.ctl-indicator.activity::after { background: var(--accent); }
+.ctl-note {
+  position: absolute; bottom: calc(100% + 6px); left: 0; z-index: 30; margin: 0;
+  max-width: 280px; padding: 6px 10px; border: 1px solid var(--border-strong);
+  border-radius: 6px; background: var(--panel-2); color: var(--fg); font-size: 12px; line-height: 1.4;
+}
+.ctl-note.hidden { display: none; }
+.footer-group-transport .footer-group-body { position: relative; }
+
+/* ── Pickup: where the hardware is, until it picks the value up ── */
+.lane-knob.ctl-ghost { position: relative; }
+.lane-knob.ctl-ghost::before {
+  content: ""; position: absolute; top: -2px; bottom: -2px; width: 2px; pointer-events: none;
+  left: calc(var(--ctl-ghost, 0) * 100%); transform: translateX(-1px);
+  background: var(--accent); opacity: 0.85; border-radius: 1px;
+}
+.lane-knob.ctl-ghost::after {
+  position: absolute; top: 50%; transform: translateY(-50%); pointer-events: none;
+  font-size: 9px; line-height: 1; color: var(--accent);
+}
+.lane-knob.ctl-ghost-up::after { content: "\25B8"; left: calc(var(--ctl-ghost, 0) * 100% + 3px); }
+.lane-knob.ctl-ghost-down::after { content: "\25C2"; left: calc(var(--ctl-ghost, 0) * 100% - 9px); }
+
+@media (prefers-reduced-motion: no-preference) {
+  .ctl-indicator::after { transition: background-color 0.12s; }
+}
+
+/* ── Settings > Controllers (controller/controllersSettings.js) ── */
+.ctl-pane .ctl-row[hidden] { display: none; }
+.ctl-device-list { display: flex; flex-direction: column; gap: 10px; margin: 6px 0 14px; }
+.ctl-device {
+  border: 1px solid var(--border); border-radius: 8px; background: var(--panel-2);
+  padding: 10px 12px; display: flex; flex-direction: column; gap: 8px;
+}
+.ctl-device-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.ctl-device-name { font-weight: 600; color: var(--fg); }
+.ctl-device-number { color: var(--muted); font-weight: 500; }
+.ctl-device-state { color: var(--muted); font-size: 12px; flex: 1 1 auto; }
+.ctl-use-label { color: var(--fg-2); font-size: 12px; }
+.ctl-activity {
+  width: 8px; height: 8px; border-radius: 50%; background: var(--border-strong); flex: none;
+}
+.ctl-activity.on { background: var(--accent); }
+.ctl-device-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.ctl-device-label { color: var(--fg-2); font-size: 12px; min-width: 60px; }
+.ctl-lights-note { flex-basis: 100%; }
+.ctl-monitor {
+  margin: 0; padding: 6px 10px 6px 26px; font-family: var(--font-mono, monospace); font-size: 11px;
+  color: var(--fg-2); background: var(--panel); border-radius: 6px; list-style: decimal;
+}
+.ctl-bindings { display: flex; flex-direction: column; gap: 4px; }
+.ctl-binding {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 6px 8px;
+  border-radius: 6px; background: var(--panel);
+}
+.ctl-binding-target { font-weight: 600; color: var(--fg); min-width: 120px; }
+.ctl-binding-unknown .ctl-binding-target { color: var(--muted); font-weight: 500; }
+.ctl-binding-info { display: flex; flex-direction: column; color: var(--fg-2); font-size: 12px; flex: 1 1 160px; }
+.ctl-binding-kind { color: var(--muted); }
+.ctl-binding-same { color: var(--accent); font-size: 12px; flex-basis: 100%; }
+.ctl-identify { color: var(--accent); }
+.ctl-import-plan { display: flex; flex-direction: column; gap: 8px; margin: 4px 0 12px; }
+.ctl-import-plan[hidden], .ctl-remove-confirm[hidden] { display: none; }
+.ctl-import-choice { border: 1px solid var(--border); border-radius: 6px; padding: 8px 10px; margin: 0; }
+.ctl-import-choice legend { color: var(--fg); padding: 0 4px; }
+.ctl-import-option { margin-right: 14px; color: var(--fg-2); font-size: 13px; }
+.ctl-remove-confirm { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 0 0 12px; }
+.ctl-msg:empty { display: none; }
+
+/* ── MIDI Learn (controller/learn.js) ── */
+body.ctl-learn .ctl-learn-target {
+  outline: 1px dashed var(--accent); outline-offset: 2px; cursor: crosshair;
+}
+body.ctl-learn .ctl-learn-target:focus-visible { outline-style: solid; outline-width: 2px; }
+body.ctl-learn .ctl-learn-selected { outline: 2px solid var(--accent) !important; outline-offset: 2px; }
+.ctl-badges { position: fixed; inset: 0; pointer-events: none; z-index: 9000; }
+.ctl-badge {
+  position: fixed; transform: translate(-100%, 0); display: inline-flex; align-items: center; gap: 4px;
+  padding: 1px 2px 1px 6px; border-radius: 9px; background: var(--accent); color: var(--bg);
+  font-size: 10px; font-weight: 600; line-height: 16px; white-space: nowrap; pointer-events: auto;
+}
+.ctl-badge[hidden] { display: none; }
+.ctl-badge-remove {
+  border: 0; border-radius: 50%; width: 16px; height: 16px; padding: 0; cursor: pointer;
+  background: var(--bg); color: var(--fg); font-size: 10px; line-height: 16px;
+}
+.ctl-learn-pill {
+  position: fixed; left: 50%; bottom: 18px; transform: translateX(-50%); z-index: 9001;
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap; justify-content: center;
+  max-width: min(760px, calc(100vw - 32px)); padding: 10px 14px; border-radius: 12px;
+  border: 1px solid var(--accent); background: var(--panel-2); color: var(--fg); font-size: 13px;
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.45);
+}
+.ctl-learn-actions, .ctl-learn-chips { display: inline-flex; gap: 6px; flex-wrap: wrap; }
+.ctl-learn-pill button {
+  border: 1px solid var(--border-strong); border-radius: 7px; background: var(--panel-3);
+  color: var(--fg); padding: 4px 10px; font: inherit; font-size: 12px; cursor: pointer;
+}
+.ctl-learn-pill .ctl-learn-done { border-color: var(--accent); color: var(--accent); }
+.ctl-learn-pill .ctl-learn-selected { border-color: var(--accent); }
+.ctl-toast {
+  position: fixed; left: 50%; bottom: 76px; transform: translateX(-50%); z-index: 9002;
+  display: flex; align-items: center; gap: 12px; padding: 8px 12px; border-radius: 10px;
+  background: var(--panel-3); border: 1px solid var(--border-strong); color: var(--fg); font-size: 13px;
+}
+.ctl-toast-undo {
+  border: 0; background: none; color: var(--accent); font: inherit; font-weight: 600; cursor: pointer; padding: 2px 4px;
+}
