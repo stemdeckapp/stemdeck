@@ -27,6 +27,36 @@
 
 set -euo pipefail
 
+# Writes {"schema":1,"needed":[...]} for the ELF file $1 into $2: every NEEDED
+# entry readelf reports, each checked to be a bare soname (the same shape
+# check_app_update in main.rs accepts). Fails the build rather than publishing
+# a list the updater would refuse, or an empty one that would check nothing.
+write_requires_json() {
+  local elf="$1" out="$2" needed json sep lib
+  if ! command -v readelf >/dev/null 2>&1; then
+    echo "ERROR: readelf (binutils) is needed to list the libraries StemDeck links" >&2
+    return 1
+  fi
+  needed="$(readelf -d "$elf" | sed -n 's/^.*(NEEDED).*\[\(.*\)\].*$/\1/p')"
+  if [[ -z "$needed" ]]; then
+    echo "ERROR: readelf listed no libraries for ${elf}" >&2
+    return 1
+  fi
+  json='{"schema":1,"needed":['
+  sep=''
+  while IFS= read -r lib; do
+    if [[ ! "$lib" =~ ^[A-Za-z0-9][A-Za-z0-9._+-]*\.so[A-Za-z0-9._+-]*$ ]]; then
+      echo "ERROR: unexpected library name from readelf: ${lib}" >&2
+      return 1
+    fi
+    json+="${sep}\"${lib}\""
+    sep=','
+  done <<< "$needed"
+  json+=']}'
+  printf '%s\n' "$json" > "$out"
+  echo "Updater libraries: ${json}"
+}
+
 PACKAGE_NAME="${PACKAGE_NAME:-StemDeck-Linux-x64}"
 PACKAGE_VERSION="${PACKAGE_VERSION:-}"
 OUTPUT_ROOT="${OUTPUT_ROOT:-dist}"
@@ -324,6 +354,16 @@ if [[ "${PUBLISH_UPDATER_ASSETS:-0}" == "1" ]]; then
       && sha256sum "${UPDATER_APP_NAME}.tar.gz" > "${UPDATER_APP_NAME}.tar.gz.sha256" )
   cp "${PYTHON_DIR}/runtime-version.json" \
      "${REPO_ROOT}/${OUTPUT_ROOT}/StemDeck-Linux-x64-runtime-version.json"
+
+  # The shared libraries this executable links, for the updater's start check
+  # (#1148). An in-app update swaps the executable and relaunches it; one that
+  # links a library the machine lacks is refused by the dynamic loader, and
+  # there is no rollback after the relaunch. check_app_update asks the loader
+  # for every name listed here before it offers the update. Every NEEDED entry
+  # is listed, not a hand-kept list of new ones, so a library added later is
+  # covered without anyone remembering it. Read from the very file packaged.
+  write_requires_json "$STAGE/StemDeck" \
+    "${REPO_ROOT}/${OUTPUT_ROOT}/StemDeck-Linux-x64-requires.json"
   echo "Updater app pack : ${REPO_ROOT}/${OUTPUT_ROOT}/${UPDATER_APP_NAME}.tar.gz"
 fi
 

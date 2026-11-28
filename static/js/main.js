@@ -37,6 +37,11 @@ import { initModeUi } from "./modeUi.js";
 import { initKaraoke, isKaraokeOpen } from "./karaoke/karaoke.js";
 import { initStreamer, isStreamerOpen, isStreamerTakeOpen } from "./streamer/streamer.js";
 import { isRecording } from "./capture/recordUi.js";
+import { configureAppFocus, focusState, studioMayAct } from "./controller/appFocus.js";
+import { getHub, initControllers } from "./controller/controllerHub.js";
+import { paintGhosts, registerStudioTargets, studioGhosts } from "./controller/studioTargets.js";
+import { initControllerIndicator } from "./controller/indicator.js";
+import { initLearn } from "./controller/learn.js";
 import { initMixMode } from "./mixMode.js";
 import { initModeStems } from "./modeStems.js";
 import { initStemsControl } from "./stemsControl.js";
@@ -579,6 +584,18 @@ wireCatalogControls({ languageReady: i18nReady });
   // which would make the two modules import each other.
   await initNotifications({ diagnostics: collectDiagnostics });
   await initCatalog();
+  // MIDI controllers (#1147): reads the mappings and starts MIDI only when a
+  // saved controller is switched on. A failure here must not stop the studio.
+  try {
+    registerStudioTargets();
+    const controllers = getHub();
+    controllers.onTick(() => paintGhosts(studioGhosts(controllers)));
+    initControllerIndicator(controllers);
+    initLearn(controllers);
+  } catch (err) {
+    console.warn("[controllers] setup failed:", err);
+  }
+  initControllers().catch((err) => console.warn("[controllers] init failed:", err));
 })().catch(console.error);
 
 // ─── Footer: speed dropdown, export dropdown, scrub seek ───
@@ -1231,33 +1248,28 @@ document.addEventListener("keydown", (e) => {
   }
 });
 
+// The rule for "may the Studio act now" lives in controller/appFocus.js, so
+// MIDI controllers use the very same one (#1152). It reads each state from the
+// module that owns it; these are those modules.
+configureAppFocus({
+  isKaraokeOpen,
+  isStreamerOpen,
+  isRecording: () => isRecording() || isStreamerTakeOpen(),
+  isCountInRunning,
+});
+
 /** Whether Left and Right may seek the open song. */
 function arrowSeekAllowed(e) {
-  const s = markerKeyState(e);
-  return !(s.karaokeOpen || s.streamerOpen || s.dialogOpen || s.guideOpen || s.recording || s.countIn);
+  return studioMayAct({ kind: "seek", target: e.target });
 }
 
 /**
- * What the marker keys need to know about the rest of the app, each read from
- * the module that owns it. A dialog counts when it is modal and showing, or
- * when the key was pressed inside one or inside a menu (the rule karaoke.js
- * and streamer.js use for their own keys). A non-modal one that does not have
- * the key, such as the floating video window, leaves the digits working.
+ * What the marker keys need to know about the rest of the app: Karaoke,
+ * Performance, a dialog (modal and showing, or the one the key was pressed
+ * in), the Guide, MIDI Learn, a take recording, a count-in.
  */
 function markerKeyState(e) {
-  const inDialog = e.target instanceof Element && Boolean(e.target.closest("[role=dialog], [role=menu]"));
-  const modalOpen = [...document.querySelectorAll('[role=dialog][aria-modal="true"]')]
-    .some((el) => el.getClientRects().length > 0);
-  return {
-    karaokeOpen: isKaraokeOpen(),
-    streamerOpen: isStreamerOpen(),
-    dialogOpen: inDialog || modalOpen,
-    // helpMode.js marks the page with this class while the Guide is on, as
-    // modeUi.js reads it.
-    guideOpen: document.body.classList.contains("help-mode"),
-    recording: isRecording() || isStreamerTakeOpen(),
-    countIn: isCountInRunning(),
-  };
+  return focusState(e.target);
 }
 
 // ─── Drag audio out to a DAW or a folder ───

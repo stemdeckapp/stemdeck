@@ -4,6 +4,7 @@ from fastapi import APIRouter
 
 from app.api.backing import router as backing_router
 from app.api.config import router as config_router
+from app.api.controllers import router as controllers_router
 from app.api.discogs import router as discogs_router
 from app.api.dj import router as dj_router
 from app.api.events import router as events_router
@@ -38,3 +39,4 @@ router.include_router(dj_router)
 router.include_router(video_encoders_router, tags=["settings"])
 router.include_router(speed_test_router, tags=["settings"])
 router.include_router(my_models_router, tags=["settings"])
+router.include_router(controllers_router, tags=["controllers"])

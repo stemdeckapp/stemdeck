@@ -79,6 +79,24 @@ windows-sys = { version = "0.59", features = [
 [target.'cfg(target_os = "linux")'.dependencies]
 # Pinned exactly, with the feature wry 0.55.1 uses: wry requires =2.0.2.
 webkit2gtk = { version = "=2.0.2", features = ["v2_38"] }
+# MIDI controllers on Linux: midir uses ALSA, which links libasound.so.2, a
+# library a system installed without recommends can lack. Off by default until
+# a release carrying the updater's library check (#1148) has shipped, because
+# an in-app update to an executable that needs a missing library does not
+# start and cannot roll back. `--features linux-midi` builds it; the Linux
+# check workflow does, so the code keeps compiling. See src/midiio/mod.rs.
+midir = { version = "=0.11.1", optional = true }
+
+# MIDI controllers (src/midiio/, #1151): WinMM on Windows, CoreMIDI on macOS.
+# Pinned exactly; 0.11.2 was two days old when this was written. Move to a
+# newer patch deliberately.
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+midir = "=0.11.1"
+
+[features]
+# Turns the MIDI bridge on in Linux builds. Not for releases until the library
+# check has shipped (decision D1, #1148).
+linux-midi = ["dep:midir"]
 
 [dev-dependencies]
 tempfile = "3"

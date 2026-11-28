@@ -407,6 +407,11 @@
       "why": "Settings > Models: the built-in models by purpose and their pure view (grouping, Used for, the Source line and its link, the state badge and size, the Download button and its Cancel), the read-only /api/models route and inventory behind it, and the links from Separation and Transcription; My models lives in this tab",
       "paths": ["static/js/modelsSettings.js", "static/js/modelsView.js", "static/js/sourceLink.js", "app/core/model_inventory.py", "app/core/model_get.py", "app/pipeline/model_get_worker.py", "app/api/config.py", "static/js/catalog.js", "static/css/settings.css"],
       "specs": ["models-settings", "my-models", "settings-nav", "help-mode"]
+    },
+    {
+      "why": "MIDI controllers (#1147): the pipeline under static/js/controller/, the Studio provider and the attributes Learn finds (mixer.js rows, the transport buttons), the footer indicator and its stylesheet, the /api/controllers store, and the keyboard rule they share (appFocus.js)",
+      "paths": ["static/js/controller/**", "static/css/controllers.css", "app/api/controllers.py", "app/core/controllers.py", "tests/e2e/controller-helpers.mjs"],
+      "specs": ["controller-studio", "controller-hotplug", "controller-tabs", "controller-desktop", "controller-settings", "controller-learn", "settings-nav", "help-mode"]
     }
   ]
 }
