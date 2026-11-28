@@ -1103,6 +1103,25 @@
 .dj-xf-track::after { content: ""; position: absolute; left: 50%; top: 4px; bottom: 4px; width: 1px; background: var(--muted); }
 /* Simple or Pro, centred under the crossfader. */
 .dj-xf > .dj-level { align-self: center; margin-top: 4px; }
+/* Under it, in Simple, while a loop, an effect, the EQ or the filter set in
+   Pro still changes the sound: a press stops them all. */
+.dj-pro-badge {
+  align-self: center;
+  height: 22px;
+  margin-top: 2px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 11px;
+  background: var(--dj-sel-bg);
+  box-shadow: inset 0 0 0 1px var(--accent);
+  color: var(--accent);
+  font: 600 11px/22px var(--font-sans);
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background var(--t-fast) var(--easing);
+}
+.dj-pro-badge:hover { background: var(--panel-3); }
+.dj-pro-badge[hidden] { display: none; }
 .dj-xf-input { -webkit-appearance: none; appearance: none; position: relative; z-index: 1; width: 100%; height: 28px; margin: 0; background: transparent; cursor: pointer; }
 .dj-xf-input::-webkit-slider-runnable-track { height: 28px; background: transparent; }
 .dj-xf-input::-moz-range-track { height: 28px; background: transparent; }

@@ -1070,6 +1070,47 @@ test.describe("DJ Mode decks", () => {
     // Still DJ Mode's own keys: Space on the switch did not reach the studio.
     await expect(page.locator("#djMode")).toBeVisible();
   });
+
+  test("Simple keeps a loop, an effect and an EQ kill set in Pro, says Pro active, and the badge stops them all", async ({ page }) => {
+    // Switching to Simple hid Pro's controls while what they had set went on
+    // playing, with nothing on screen to say so or to stop it.
+    const proState = () => ev(page, () => {
+      const { decks } = window.__dj.decksDebug();
+      const a = decks.A;
+      return { loop: !!a.loop, engineLoop: !!a.engine.getLoop(), fxOn: a.fx.on, eq: { ...a.eq }, filter: a.filter };
+    });
+    const badge = dj(page, ".dj-mixer .dj-pro-badge");
+    await openDj(page);
+    await load(page, "A", JOB_ID);
+    await expect(badge).toBeHidden();
+    await dj(page, ".dj-level-pro").click();
+    await seekDeck(page, "A", 1.2);
+    await dj(page, ".dj-deck.dj-side-a .dj-pad-play").click();
+    await dj(page, '.dj-deck.dj-side-a .dj-chip[data-beats="4"]').click();
+    await dj(page, ".dj-deck.dj-side-a .dj-fx-on").click();
+    for (let i = 0; i < 5; i++) await dj(page, '.dj-mx-col.dj-side-a .dj-eq-ctl[data-band="bass"]').press("PageDown");
+    // In Pro its own controls show it: no badge.
+    await expect(badge).toBeHidden();
+    await dj(page, ".dj-level-simple").click();
+    await expect(dj(page, ".dj-decks")).not.toHaveClass(/is-pro/);
+    // The switch changed nothing that is heard.
+    expect(await proState()).toEqual({ loop: true, engineLoop: true, fxOn: true, eq: { bass: -1, mid: 0, treble: 0 }, filter: 0 });
+    await expect(badge).toBeVisible();
+    await expect(badge).toHaveText("Pro active");
+    const [killed] = await levelsAt(page, [220]);
+    await badge.click();
+    expect(await proState()).toEqual({ loop: false, engineLoop: false, fxOn: false, eq: { bass: 0, mid: 0, treble: 0 }, filter: 0 });
+    await expect(badge).toBeHidden();
+    await expect(dj(page, ".dj-level-simple")).toBeFocused();
+    // The bass kill is gone from the sound: the 220 Hz tone is back.
+    await seekDeck(page, "A", 0.5);
+    const [back] = await levelsAt(page, [220]);
+    expect(back - killed).toBeGreaterThan(5);
+    // Pro and back to Simple with nothing set: still no badge.
+    await dj(page, ".dj-level-pro").click();
+    await dj(page, ".dj-level-simple").click();
+    await expect(badge).toBeHidden();
+  });
 });
 
 test("every DJ Mode Guide entry points at a control that is there", async ({ page, request }) => {

@@ -510,6 +510,7 @@ const HELP = [
   ['#djMode .dj-hslider[data-vol="master"]', "help.djMasterVolume", null, "dj.head.masterAria"],
   ['#djMode .dj-level-simple', "help.djSimple"],
   ['#djMode .dj-level-pro', "help.djPro"],
+  ['#djMode .dj-pro-badge', "help.djProActive"],
   ['#djMode .dj-ov-strip', "help.djWaveform"],
   ['#djMode .dj-ov-status', "help.djBeatStatus"],
   ['#djMode .dj-phase', "help.djPhase"],

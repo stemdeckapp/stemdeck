@@ -706,9 +706,15 @@ export function createDecksView() {
     tx(pro, "dj.head.pro");
     tx(pro, "dj.head.proTitle", "title");
     level.append(simple, pro);
-    xf.append(xfHead, xfTrack, level);
+    // In Simple, while something of Pro still changes the sound (proActive):
+    // its controls are hidden, so this says so, and a press stops them all.
+    const proBadge = button("dj-pro-badge", () => stopPro());
+    tx(proBadge, "dj.head.proActive");
+    tx(proBadge, "dj.head.proActiveTitle", "label");
+    proBadge.hidden = true;
+    xf.append(xfHead, xfTrack, level, proBadge);
     ui.paintXf = paintXf;
-    ui.level = { simple, pro };
+    ui.level = { simple, pro, proBadge };
 
     card.append(cols, xf);
     return card;
@@ -1380,6 +1386,7 @@ export function createDecksView() {
     paintMotion(d);
     paintPair();
     paintAligned();
+    paintProBadge();
   }
 
   // What each deck shows of the other: its key fit tag ("Key fits B") and
@@ -1688,10 +1695,54 @@ export function createDecksView() {
     if (shown && document.visibilityState === "visible") queue.refresh();
   });
 
+  // Switching to Simple hides Pro's controls and leaves the sound as it is:
+  // a loop, an effect, an EQ band or the filter set in Pro goes on, with no
+  // control on screen. The badge under Simple and Pro says so while any of
+  // them does (proActive), and a press on it stops them all (stopPro).
+  function proActive(d) {
+    return !!d.loop || d.fx.on || d.filter !== DECK_DEFAULTS.filter || EQ_BANDS.some((b) => d.eq[b] !== DECK_DEFAULTS.eq);
+  }
+
+  function paintProBadge() {
+    const b = ui.level.proBadge;
+    const show = !dj.pro && (proActive(decks.A) || proActive(decks.B));
+    if (b.hidden === !show) return;
+    // Pressed, it goes: the focus goes to Simple, not to the page.
+    if (!show && document.activeElement === b) ui.level.simple.focus();
+    b.hidden = !show;
+  }
+
+  // The badge's press: on both decks the loop off, the effect off, the EQ
+  // flat and the filter off, as their own controls would put them.
+  function stopPro() {
+    const mixer = mixerIfMade();
+    for (const d of [decks.A, decks.B]) {
+      if (d.loop) {
+        d.loop = null;
+        d.engine?.setLoop(null);
+      }
+      if (d.fx.on) {
+        d.fx.on = false;
+        applyFx(d);
+      }
+      for (const band of EQ_BANDS) {
+        if (d.eq[band] === DECK_DEFAULTS.eq) continue;
+        d.eq[band] = DECK_DEFAULTS.eq;
+        mixer?.setEq(d.letter, band, d.eq[band]);
+      }
+      if (d.filter !== DECK_DEFAULTS.filter) {
+        d.filter = DECK_DEFAULTS.filter;
+        mixer?.setFilter(d.letter, d.filter);
+      }
+      paintDeck(d);
+    }
+  }
+
   const paintLevel = () => {
     root.classList.toggle("is-pro", dj.pro);
     ui.level.simple.setAttribute("aria-pressed", String(!dj.pro));
     ui.level.pro.setAttribute("aria-pressed", String(dj.pro));
+    paintProBadge();
   };
   onChange((what) => {
     if (what === "level") paintLevel();
