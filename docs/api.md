@@ -31,6 +31,16 @@ The endpoints the web app itself uses. They are not a stable public interface an
 | DELETE | `/api/jobs/{id}` | Remove job dir from disk (terminal jobs only) |
 | GET | `/api/jobs/{id}/takes/{take_id}/sync` | A recorded take's picture sync: `{video_sync, camera_start_sec}`. See [Take picture sync](#take-picture-sync) |
 | POST | `/api/jobs/{id}/takes/{take_id}/sync` | Set the picture's manual nudge or measure it again: JSON `{nudgeMs?, remeasure?}` → the take entry. See [Take picture sync](#take-picture-sync) |
+| GET | `/api/dj/crates` | DJ Mode's lists and Recently played: `{crates: [{id, name, kind: "list" \| "recent", songs: [job_id, ...]}]}`, Recently played last; a song deleted from the library is left out |
+| POST | `/api/dj/crates` | A new list: JSON `{name}` (1 to 60 characters, no control characters) → `201` and the list; `409` `name_taken` or `too_many_lists` |
+| PATCH | `/api/dj/crates/{crate}` | Rename a list: JSON `{name}` → the list; `409` `fixed_list` for `recent` |
+| DELETE | `/api/dj/crates/{crate}` | Delete a list; its songs stay in the library: `200 {deleted: crate}` |
+| POST | `/api/dj/crates/{crate}/songs` | Add a finished song: JSON `{job_id}` → the list; to `recent` it goes first (at most 50 kept); `409` `list_full` |
+| DELETE | `/api/dj/crates/{crate}/songs/{job_id}` | Take a song out of a list or Recently played → the list |
+| GET | `/api/dj/cues/{job_id}` | A song's DJ Mode cue points: `{job_id, cues: [seconds, ...]}` |
+| PUT | `/api/dj/cues/{job_id}` | Replace them: JSON `{cues: [seconds, ...]}`, at most 64, each inside the song (`422` `bad_cue`), stored sorted and once each |
+| GET | `/api/dj/queue` | DJ Mode's Queue: `{songs: [job_id, ...], rev}`; a song deleted, in the Trash or not finished is left out |
+| PUT | `/api/dj/queue` | Replace the Queue: JSON `{songs, rev?}`, each song once (`422` `repeated_song`), at most 500 → the list kept and the new `rev`; a song that cannot play is left out of it. `409` `queue_changed` with the stored `songs` and `rev` when `rev` is not the stored revision (another tab saved). Every DJ refusal is `{detail, code}` with a fixed sentence |
 | GET | `/api/settings` | Every setting, plus what the machine can do. Separation fields below |
 | POST | `/api/settings` | JSON with any of the settings; answers the same body as the GET. `{"stem_models": {...}}` below |
 | POST | `/api/speed-test` | Start the benchmark (Settings > Separation): `202 {"state": "running"}`; `409` with `code: "busy"` and a fixed `detail` while a song is separating, a song waits in a queue that is not paused, a stem fill or a Lead + Backing split holds the pipeline, a benchmark is already running, the server is stopping, or a stems folder move is in progress. A running benchmark holds the pipeline, so a song imported meanwhile waits for it |
