@@ -1,4 +1,4 @@
-// DJ Mode (preview mockup): small DOM helpers shared by the views, the icon
+// DJ Mode: small DOM helpers shared by the views, the icon
 // set, the waveform drawing and the envelope editor (the volume, per-stem
 // and tempo envelopes and the transition lanes are all one component).
 

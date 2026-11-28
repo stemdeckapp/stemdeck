@@ -1,4 +1,4 @@
-// DJ Mode (preview mockup): where the data comes from.
+// DJ Mode: where the data comes from.
 //
 // REAL: the songs of the library (GET /api/jobs: title, artist, BPM, key,
 // length, loudness, stems, cover) and their waveforms (GET

@@ -12,7 +12,7 @@
 //
 // The tabs:
 //   Decks       djDecks.js       two decks playing the library's songs, the
-//                                mixer and Auto-mix (djAuto.js)
+//                                mixer, and the Queue with Auto-mix (djQueue.js)
 //   Playlist    djPlaylist.js    PREVIEW: order, BPM, key, Camelot, hints
 //   Timeline    djTimeline.js    PREVIEW: the mix laid out, tempo, envelopes
 // The previews' set, transitions and envelopes are invented (djData.js marks

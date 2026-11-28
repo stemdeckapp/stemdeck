@@ -20,7 +20,7 @@ import { isRecording, closeRecordPanel } from "./capture/recordUi.js";
 import { armedTracks, setArmed } from "./capture/takeLanes.js";
 import { openKaraoke, closeKaraoke, isKaraokeOpen, onKaraokeChange } from "./karaoke/karaoke.js";
 import { openStreamer, closeStreamer, isStreamerOpen, onStreamerChange, isStreamerTakeOpen } from "./streamer/streamer.js";
-// DJ Mode is a preview mockup (dj/dj.js), offered last in the menu.
+// DJ Mode (dj/dj.js), offered last in the menu.
 import { openDj, closeDj, isDjOpen, onDjChange } from "./dj/dj.js";
 
 // Karaoke and Streamer are not modes of mode.js: they are views over Practice

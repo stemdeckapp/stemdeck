@@ -993,7 +993,7 @@ export async function importFromUrl(url, { title, stems, vocalSplit = false, onR
 
 /**
  * Queue a link's import in the background: the import the topbar's Process
- * starts for a link, and DJ Mode's search for an online result. It joins the
+ * starts for a link, in every mode, DJ Mode included. It joins the
  * library as processing, the shared queue stream drives its row, and
  * catalog.js completes it when it leaves the queue.
  * @returns {Promise<{jobId: string} | {off: true} | {error: string}>} `off`
@@ -1153,7 +1153,7 @@ export function wireJobForm() {
     // composer still be used while such a track is open.
     const resplitJob = !file && !urlInput.value.trim() ? submitBtn.dataset.resplitJob : "";
 
-    // A link: queued in the background, as DJ Mode's search does it too.
+    // A link: queued in the background (queueLinkImport).
     if (!resplitJob && !file) {
       const res = await queueLinkImport(urlInput.value, { stems: [...selectedStems], vocalSplit: wantsVocalSplit() });
       setSubmitProcessing(false);

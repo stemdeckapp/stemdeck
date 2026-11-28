@@ -72,7 +72,7 @@ CUES_MAX = 64
 QUEUE_MAX = 500
 STORE_VERSION = 1
 
-# Where the two files live. None means DATA_DIR/dj, read when it is needed so
+# Where the three files live. None means DATA_DIR/dj, read when it is needed so
 # a test (tests/conftest.py) can point it at its own folder.
 _DJ_DIR: Path | None = None
 _lock = threading.Lock()

@@ -1,12 +1,13 @@
-// DJ Mode (preview mockup): the rules behind a set, as pure functions.
+// DJ Mode: the rules behind the decks and a set, as pure functions.
 //
 // No DOM, no fetch and no imports, so tests/js/dj-model.test.mjs runs it in
 // node. Everything the views draw is derived from these: the Camelot code of
 // a key, how well two neighbours fit (key and tempo), where each track sits
 // in the mix, the envelopes (volume, per-stem, tempo) and the cue sheet.
 //
-// A real implementation keeps these rules; only the data behind them
-// changes (djData.js holds the mockup's invented part).
+// The Decks and the Queue apply them to the library's songs. The Playlist,
+// Timeline and Export previews apply them to a set whose order, transitions
+// and envelopes are invented (djData.js marks that part FAKE).
 
 // ── Keys and the Camelot wheel ──
 
