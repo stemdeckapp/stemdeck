@@ -7,7 +7,7 @@
 // itself is tested in tests/test_idle_unload.py; no browser can observe it.
 
 import { test, expect } from "@playwright/test";
-import { openStudio, seedLibrary } from "./helpers.mjs";
+import { openStudio, seedLibrary, fulfillFromServer } from "./helpers.mjs";
 
 const field = (page) => page.locator(".set-idle-unload");
 
@@ -115,9 +115,7 @@ test.describe("free memory when idle", () => {
   test("shows the server's default, not one of its own", async ({ page }) => {
     await page.route("**/api/settings", async (route) => {
       if (route.request().method() !== "GET") return route.continue();
-      const res = await route.fetch();
-      const body = await res.json();
-      await route.fulfill({ response: res, json: { ...body, idle_unload_minutes: 7 } });
+      return fulfillFromServer(route, (body, res) => ({ response: res, json: { ...body, idle_unload_minutes: 7 } }));
     });
     await openSettings(page);
     await expect(field(page)).toHaveValue("7");

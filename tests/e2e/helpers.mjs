@@ -271,15 +271,61 @@ export async function stubUpdateCheck(page, { available = false } = {}) {
     }));
 }
 
+// What Playwright throws at a route handler still running when the test's
+// browser context closes. A test ends as soon as its last assertion passes,
+// while the page may still have a request out (a background sync, the read a
+// reload started), and the handler for it keeps running through teardown.
+// BrowserContext.close() disposes the context's request context first and
+// closes the pages after, so each step of the handler fails in its own way:
+//
+//   route.fetch()                  "Test ended." / "Target page, context or browser has been closed"
+//   response.json() / .text()      "Response has been disposed" (the body is gone, the page is not yet)
+//   route.fulfill()                "Test ended." / "Target page, context or browser has been closed"
+//
+// A page reload does not dispose anything: a body fetched before it can still
+// be read after it. Nothing in this suite disposes a response or a request
+// context itself, so here these mean the context is closing, and nothing is
+// waiting for the answer any more. Every other error (a body that is not JSON,
+// a refused connection, an edit that throws) is a real failure.
+const CONTEXT_CLOSING = /Test ended|Target page, context or browser has been closed|Response has been disposed/;
+
+/** Whether `err` is Playwright saying the test's browser context is closing. */
+export function contextClosing(err) {
+  return CONTEXT_CLOSING.test(String(err?.message ?? err));
+}
+
+/**
+ * Answer a routed request with the real backend's answer, changed by `edit`.
+ *
+ * Fetches the real answer, reads its body (`read`: "json" or "text"), and
+ * fulfills with what `edit(body, response)` returns: the options route.fulfill
+ * takes, so `response` is passed on only when the caller puts it there.
+ * `fetch` is how the real answer is got, route.fetch() unless a handler needs
+ * another request (a POST answered with what a GET would say).
+ *
+ * Every route handler that fetches the real answer goes through this rather
+ * than reading the body itself. When the test ends while the request is still
+ * out, the context closing ends that request here instead of throwing into the
+ * finished test (see CONTEXT_CLOSING). Any other error still throws.
+ */
+export async function fulfillFromServer(route, edit, { read = "json", fetch = () => route.fetch() } = {}) {
+  try {
+    const response = await fetch();
+    const body = read === "text" ? await response.text() : await response.json();
+    await route.fulfill(await edit(body, response));
+  } catch (err) {
+    if (contextClosing(err)) return;
+    throw err;
+  }
+}
+
 /**
  * Serve the real donateLinks.js with these links (and, if given, templates) in
  * place of the ones it holds, so a test decides which Donate ways are set
  * whatever the shipped file says. Only the two frozen objects are replaced.
  */
 export async function serveDonateLinks(page, links, templates = null, qr = null, social = null) {
-  await page.route("**/js/donateLinks.js", async (route) => {
-    const res = await route.fetch();
-    const source = await res.text();
+  await page.route("**/js/donateLinks.js", (route) => fulfillFromServer(route, (source, res) => {
     const swap = (text, name, value) => {
       const out = text.replace(new RegExp(`(export const ${name} = Object\\.freeze\\()\\{[^}]*\\}`), (_, head) => head + JSON.stringify(value));
       if (out === text) throw new Error(`donateLinks.js has no ${name} block to fill`);
@@ -289,8 +335,8 @@ export async function serveDonateLinks(page, links, templates = null, qr = null,
     if (templates) body = swap(body, "DONATE_LINK_TEMPLATES", templates);
     if (qr) body = swap(body, "DONATE_QR", qr);
     if (social) body = swap(body, "SOCIAL_LINKS", social);
-    await route.fulfill({ response: res, body });
-  });
+    return { response: res, body };
+  }, { read: "text" }));
 }
 
 /** Open the fixture track in the studio and wait until the transport is live. */
@@ -314,19 +360,9 @@ export async function stubFavorites(page, serverFavorites = {}) {
   });
   await page.route(/\/api\/jobs(\?.*)?$/, async (route) => {
     if (route.request().method() !== "GET") return route.continue();
-    let res;
-    try {
-      res = await route.fetch();
-    } catch (err) {
-      // The test ended with this library read still out (a short test, a
-      // background sync): nothing is waiting for the answer any more.
-      if (/Test ended|Target page, context or browser has been closed/.test(String(err))) return;
-      throw err;
-    }
-    const jobs = await res.json();
-    for (const j of jobs) j.favorite = serverFavorites[j.job_id] ?? null;
-    await route.fulfill({ response: res, json: jobs }).catch((err) => {
-      if (!/Test ended|Target page, context or browser has been closed/.test(String(err))) throw err;
+    return fulfillFromServer(route, (jobs, res) => {
+      for (const j of jobs) j.favorite = serverFavorites[j.job_id] ?? null;
+      return { response: res, json: jobs };
     });
   });
   return writes;
@@ -348,9 +384,7 @@ export async function stubFavorites(page, serverFavorites = {}) {
 export async function allowOnlineSources(page) {
   await page.route("**/api/settings", async (route) => {
     if (route.request().method() !== "GET") return route.fallback();
-    const response = await route.fetch();
-    const json = await response.json();
-    return route.fulfill({ response, json: { ...json, online_sources: true } });
+    return fulfillFromServer(route, (json, response) => ({ response, json: { ...json, online_sources: true } }));
   });
 }
 
@@ -418,11 +452,8 @@ export async function openClickOptions(page) {
  * runs the suite, so a spec that cares must fix it. Call before page.goto.
  */
 export async function stubExportFormats(page, formats) {
-  await page.route("**/api/health", async (route) => {
-    const response = await route.fetch();
-    const body = await response.json();
-    await route.fulfill({ response, json: { ...body, export_formats: formats } });
-  });
+  await page.route("**/api/health", (route) =>
+    fulfillFromServer(route, (body, response) => ({ response, json: { ...body, export_formats: formats } })));
 }
 
 /**
@@ -432,11 +463,8 @@ export async function stubExportFormats(page, formats) {
  * runs the suite, so a spec that cares must fix it. Call before page.goto.
  */
 export async function stubTransposeExport(page, value) {
-  await page.route("**/api/health", async (route) => {
-    const response = await route.fetch();
-    const body = await response.json();
-    await route.fulfill({ response, json: { ...body, transpose_export: value } });
-  });
+  await page.route("**/api/health", (route) =>
+    fulfillFromServer(route, (body, response) => ({ response, json: { ...body, transpose_export: value } })));
 }
 
 /**
@@ -446,11 +474,8 @@ export async function stubTransposeExport(page, value) {
  * running the suite. Call before page.goto.
  */
 export async function stubVocalSplitHealth(page, capability) {
-  await page.route("**/api/health", async (route) => {
-    const response = await route.fetch();
-    const body = await response.json();
-    await route.fulfill({ response, json: { ...body, vocal_split: capability } });
-  });
+  await page.route("**/api/health", (route) =>
+    fulfillFromServer(route, (body, response) => ({ response, json: { ...body, vocal_split: capability } })));
 }
 
 export const exportUi = (page) => ({

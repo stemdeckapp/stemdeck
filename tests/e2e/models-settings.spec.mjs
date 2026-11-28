@@ -9,7 +9,7 @@
 // in tests/js/models-view.test.mjs; the route in tests/test_models_api.py.
 
 import { test, expect } from "@playwright/test";
-import { seedLibrary } from "./helpers.mjs";
+import { seedLibrary, fulfillFromServer } from "./helpers.mjs";
 
 const entry = (id, group, use, extra = {}) => ({
   id, group, use, name: id, stems: [], license: "MIT", state: "not_downloaded",
@@ -44,8 +44,7 @@ async function stubServer(page, { models = MODELS } = {}) {
   await page.route(/\/api\/my-models(\/.*)?$/, (route) => route.fulfill({ status: 404, json: { detail: "Not Found" } }));
   await page.route("**/api/settings", async (route) => {
     if (route.request().method() !== "GET") return route.continue();
-    const res = await route.fetch();
-    return route.fulfill({ response: res, json: { ...(await res.json()), stem_models_resolved: state.plan, ...state.midi } });
+    return fulfillFromServer(route, (json, res) => ({ response: res, json: { ...json, stem_models_resolved: state.plan, ...state.midi } }));
   });
   return state;
 }

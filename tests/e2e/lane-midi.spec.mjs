@@ -33,7 +33,7 @@
 //     the timing, which the 6 s fixture cannot show).
 
 import { test, expect } from "@playwright/test";
-import { openStudio, exportUi, JOB_ID } from "./helpers.mjs";
+import { openStudio, exportUi, JOB_ID, fulfillFromServer } from "./helpers.mjs";
 
 test.use({ viewport: { width: 1600, height: 900 } });
 
@@ -88,16 +88,14 @@ async function stubServer(page, { midi = {}, settings = {}, status = STATUS, ref
       if (!mine.length) return route.continue();
       state.calls.push({ method: "POST", path: "/api/settings", body });
       Object.assign(state.settings, body);
-      const res = await page.request.get("/api/settings");
-      return route.fulfill({ json: { ...(await res.json()), ...state.settings } });
+      return fulfillFromServer(route, (json) => ({ json: { ...json, ...state.settings } }),
+        { fetch: () => page.request.get("/api/settings") });
     }
-    const res = await route.fetch();
-    return route.fulfill({ response: res, json: { ...(await res.json()), ...state.settings } });
+    return fulfillFromServer(route, (json, res) => ({ response: res, json: { ...json, ...state.settings } }));
   });
   await page.route(new RegExp(`/api/jobs/${JOB_ID}$`), async (route) => {
     if (route.request().method() !== "GET") return route.continue();
-    const res = await route.fetch();
-    return route.fulfill({ response: res, json: { ...(await res.json()), midi: state.midi } });
+    return fulfillFromServer(route, (json, res) => ({ response: res, json: { ...json, midi: state.midi } }));
   });
   await page.route(new RegExp(`/api/jobs/${JOB_ID}/midi(/(${LANE_RE})(/cancel)?)?$`), async (route) => {
     const req = route.request();

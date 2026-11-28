@@ -20,7 +20,7 @@
 // 5. What the spectrum costs while it runs.
 
 import { test, expect } from "@playwright/test";
-import { openStudio, JOB_ID } from "./helpers.mjs";
+import { openStudio, JOB_ID, fulfillFromServer } from "./helpers.mjs";
 import { removeTracks } from "./recording-helpers.mjs";
 
 test.use({
@@ -424,17 +424,15 @@ test("Guitar EQ, Keys EQ and the voice placeholder open on lanes that have them"
   const errors = watchErrors(page);
   // The fixture has no guitar or piano stem: the job state is given two more
   // lanes that play the bass and other files.
-  await page.route(new RegExp(`/api/jobs/${JOB_ID}$`), async (route) => {
-    const resp = await route.fetch();
-    const json = await resp.json();
+  await page.route(new RegExp(`/api/jobs/${JOB_ID}$`), (route) => fulfillFromServer(route, (json, resp) => {
     if (Array.isArray(json.stems) && !json.stems.some((s) => s.name === "guitar")) {
       json.stems.push(
         { name: "guitar", url: `/api/jobs/${JOB_ID}/stems/bass.wav` },
         { name: "piano", url: `/api/jobs/${JOB_ID}/stems/other.wav` },
       );
     }
-    await route.fulfill({ response: resp, json });
-  });
+    return { response: resp, json };
+  }));
   await openStudio(page);
   await expect(tab(page, "guitar")).toBeVisible({ timeout: 20000 });
   await tab(page, "guitar").click();
