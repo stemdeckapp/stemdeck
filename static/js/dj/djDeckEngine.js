@@ -65,11 +65,17 @@ const STAGE_WAIT_MS = 2000;
 // with the deck shown playing and silent.
 const CHUNK_RETRY_MS = [250, 500, 1000, 2000, 4000];
 const GONE_STATUS = new Set([404, 410, 416]);
-// eject() fades a deck that is heard to silence on this time constant, and
-// stops its sources this long after: 7.5 time constants, 65 dB down, so the
-// stop is not heard as a click.
-const EJECT_TAU = 0.004;
-const EJECT_WAIT_MS = 30;
+// A deck that stops while it is heard (Pause, Cue, a hand on the disc, a new
+// song, eject, a read that failed) fades to silence on this time constant
+// (fadeOut), and its sources stop and its worklet forgets what it held this
+// long after: 7.5 time constants, 65 dB down, so the stop is not heard as a
+// click. The worklet's reset cut what it held at once.
+const STOP_TAU = 0.004;
+const STOP_SEC = 0.03;
+// A start opens the deck's gates over this long, from the frame its audio
+// is first heard (startHeard): the song comes in on any sample without a
+// step, and no later than it did.
+const START_RAMP = 0.003;
 
 /** What a stem's failed read says: gone (the server has no such file) or not. */
 class ChunkReadError extends Error {
@@ -132,9 +138,9 @@ export function createDeckEngine(ctx, { output, fxOutput = null, onEnded, onErro
   // next to nothing: the core skips silence (measured in node, 0.08% of real
   // time against 2.1% for music).
   //
-  // Each bus ends in a gate, its gain 1 while the deck is heard: eject()
-  // fades it out before the song's sources stop, as the worklet's reset
-  // cuts what it holds at once, a click on a deck that was playing.
+  // Each bus ends in a gate, its gain 1 while the deck is heard: a stop
+  // fades it out before the song's sources stop and the worklet is reset
+  // (fadeOut), and a start opens it again (openGates).
   const bus = (out) => {
     const gate = ctx.createGain();
     gate.connect(out);
@@ -275,7 +281,8 @@ export function createDeckEngine(ctx, { output, fxOutput = null, onEnded, onErro
    */
   async function load(jobStems) {
     songSeq++;
-    stopNodes(0);
+    // A song that was playing fades out rather than being cut.
+    fadeOut();
     downloads.abort();
     downloads = new AbortController();
     const signal = downloads.signal;
@@ -427,8 +434,7 @@ export function createDeckEngine(ctx, { output, fxOutput = null, onEnded, onErro
       held = null;
       playing = false;
       tick.cancel();
-      stopNodes(0);
-      post({ type: "reset" });
+      fadeOut();
     }
     onError?.(key);
   }
@@ -466,6 +472,52 @@ export function createDeckEngine(ctx, { output, fxOutput = null, onEnded, onErro
         try { n.node.disconnect(); } catch { /* gone */ }
         nodes.delete(n);
       }
+    }
+  }
+
+  // A stop while the deck is heard: the gates fade to silence (STOP_TAU),
+  // and once they have (STOP_SEC) its sources stop and the worklet forgets
+  // what it holds, then `after` runs. Until then the worklet plays on what
+  // it already holds, under the fade. A start before that (openGates) takes
+  // over: the stop's reset is not needed, the start's own restart clears
+  // the worklet. The caller has already set where the deck stopped.
+  let quiet = 0;
+  function fadeOut(after) {
+    const now = ctx.currentTime;
+    for (const b of busNames) {
+      const g = buses[b].gate.gain;
+      // From the gain heard now, also part way through a start's ramp.
+      g.cancelScheduledValues(now);
+      g.setValueAtTime(g.value, now);
+      g.setTargetAtTime(0, now, STOP_TAU);
+    }
+    stopNodes(now + STOP_SEC);
+    clearTimeout(quiet);
+    quiet = setTimeout(() => {
+      quiet = 0;
+      post({ type: "reset" });
+      after?.();
+    }, STOP_SEC * 1000);
+  }
+
+  // A start heard from context time `at`: the gates reach silence by `at`
+  // and open from there over START_RAMP. A stop's fade still under way
+  // (a Play pressed during Pause's fade) is taken on to silence by `at`,
+  // its sources stop there and its reset is not sent: at `at` the worklet
+  // changes from the old audio to the new, and it did so with the old
+  // still a few percent loud, a small step. `at` is at least the start's
+  // lead ahead (startAt), so this adds nothing to when the song is heard.
+  function openGates(at) {
+    clearTimeout(quiet);
+    quiet = 0;
+    stopNodes(at);
+    const now = ctx.currentTime;
+    for (const b of busNames) {
+      const g = buses[b].gate.gain;
+      g.cancelScheduledValues(now);
+      g.setValueAtTime(g.value, now);
+      g.linearRampToValueAtTime(0, at);
+      g.linearRampToValueAtTime(1, at + START_RAMP);
     }
   }
 
@@ -680,6 +732,7 @@ export function createDeckEngine(ctx, { output, fxOutput = null, onEnded, onErro
       // WSOLA, or no worklet: heard one latency after the sources start.
       post({ type: "reset" });
       setRateParams(rate, t0);
+      openGates(t0);
       anchor(t0, from);
       plan();
       return;
@@ -698,8 +751,9 @@ export function createDeckEngine(ctx, { output, fxOutput = null, onEnded, onErro
     const a = { c: heardFrom - L, p: from, rate, loop };
     const pre = renderSources(a, c - L - warm / sr, warm + n);
     if (pre.missing !== undefined) {
-      // Silent until the audio is here, then started from where it was asked.
-      post({ type: "reset" });
+      // Silent until the audio is here, then started from where it was
+      // asked. Faded, not cut: a stop's fade may still be under way.
+      fadeOut();
       const k = pre.missing;
       const pending = { from };
       pendingStart = pending;
@@ -717,6 +771,8 @@ export function createDeckEngine(ctx, { output, fxOutput = null, onEnded, onErro
       return;
     }
     setRateParams(rate, c);
+    // Heard from frame c, the restart's: the gates open there.
+    openGates(c);
     // Every bus restarts on the same frame, each with its own parts.
     for (const b of busNames) {
       const node = buses[b].node;
@@ -760,34 +816,34 @@ export function createDeckEngine(ctx, { output, fxOutput = null, onEnded, onErro
     if (Number.isFinite(from)) paused = Math.max(0, Math.min(duration, from));
     if (paused >= duration - 0.05) paused = 0;
     playing = true;
-    // Heard again, after an eject's fade closed the gates.
-    for (const b of busNames) {
-      const g = buses[b].gate.gain;
-      g.cancelScheduledValues(0);
-      g.setValueAtTime(1, ctx.currentTime);
-    }
+    // startHeard opens the gates where the song is first heard.
     startHeard(paused, at);
     tick.schedule();
     return true;
   }
 
+  /**
+   * Stopped where it is heard now: that is where it shows and where Play
+   * goes on from. What the worklet already holds fades out under it
+   * (fadeOut) instead of being cut, and a Play during the fade takes over
+   * from it.
+   */
   function pause() {
     if (!playing) return;
     paused = position();
     held = null;
     playing = false;
     tick.cancel();
-    stopNodes(0);
-    post({ type: "reset" });
+    clearTimeout(retryTimer);
+    pendingStart = null;
+    fadeOut();
   }
 
   /**
    * Take the song off the deck: shown stopped at once, a load still under
-   * way given up (it resolves false), the song's audio let go. A deck that
-   * is heard fades out first (EJECT_TAU) and then stops, so it does not
-   * click as pause() does, whose reset cuts what the worklet holds. The
-   * deck is heard again from the next play() of a song load() puts on it.
-   * Resolves once it is silent.
+   * way given up (it resolves false), and, once the deck is silent
+   * (fadeOut), the song's audio let go. The deck is heard again from the
+   * next play() of a song load() puts on it.
    */
   function eject() {
     const seq = ++songSeq;
@@ -796,16 +852,14 @@ export function createDeckEngine(ctx, { output, fxOutput = null, onEnded, onErro
     clearTimeout(retryTimer);
     waiting = null;
     pendingStart = null;
-    const heard = playing && held === null;
     if (playing) {
       playing = false;
       held = null;
       tick.cancel();
     }
-    const clear = () => {
+    fadeOut(() => {
       if (seq !== songSeq || destroyed) return;
       stopNodes(0);
-      post({ type: "reset" });
       releaseAll();
       stems = [];
       duration = 0;
@@ -820,19 +874,6 @@ export function createDeckEngine(ctx, { output, fxOutput = null, onEnded, onErro
       failed = new Map();
       loadError = null;
       missing = [];
-    };
-    if (!heard) {
-      clear();
-      return Promise.resolve();
-    }
-    const now = ctx.currentTime;
-    for (const b of busNames) {
-      const g = buses[b].gate.gain;
-      g.cancelScheduledValues(now);
-      g.setTargetAtTime(0, now, EJECT_TAU);
-    }
-    return new Promise((resolve) => {
-      setTimeout(() => { clear(); resolve(); }, EJECT_WAIT_MS);
     });
   }
 
@@ -866,8 +907,9 @@ export function createDeckEngine(ctx, { output, fxOutput = null, onEnded, onErro
     if (on) {
       if (held !== null) return;
       held = position();
-      stopNodes(0);
-      post({ type: "reset" });
+      // Silent under the hand, faded rather than cut; letting go within the
+      // fade takes over from it (startHeard).
+      fadeOut();
       anchors = [];
       sched = null;
       endsAt = Infinity;
@@ -937,6 +979,7 @@ export function createDeckEngine(ctx, { output, fxOutput = null, onEnded, onErro
     destroyed = true;
     playing = false;
     clearTimeout(retryTimer);
+    clearTimeout(quiet);
     downloads.abort();
     tick.dispose();
     stopNodes(0);
