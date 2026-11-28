@@ -991,6 +991,64 @@ export async function importFromUrl(url, { title, stems, vocalSplit = false, onR
   return jobId;
 }
 
+/**
+ * Queue a link's import in the background: the import the topbar's Process
+ * starts for a link, in every mode, DJ Mode included. It joins the
+ * library as processing, the shared queue stream drives its row, and
+ * catalog.js completes it when it leaves the queue.
+ * @returns {Promise<{jobId: string} | {off: true} | {error: string}>} `off`
+ *   when online sources are off; `error` is the reason ("" for none known).
+ */
+export async function queueLinkImport(url, { title, stems, vocalSplit = false } = {}) {
+  const stemSel = stems?.length ? [...stems] : [...selectedStems];
+  let data;
+  try {
+    const res = await fetch("/api/jobs", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        url,
+        // Backend uses this to decide whether to ffmpeg-amix a
+        // "selected stems" track (mix.wav) at the end of the pipeline.
+        stems: stemSel,
+        vocal_split: vocalSplit,
+      }),
+    });
+    data = await res.json().catch(() => null);
+    if (isOnlineSourcesRefusal(data)) return { off: true };
+    if (!res.ok) throw new Error(responseErrorMessage(res, data));
+    if (!data?.job_id) throw new Error("");
+  } catch (err) {
+    console.error("[job] import failed to start:", err);
+    return { error: errorReason(err) || "" };
+  }
+  const jobId = data.job_id;
+  const sourceUrl = data.source_url || url;
+  jobSources.set(jobId, sourceUrl);
+  addTrackToLibrary({
+    id: jobId,
+    title: title || url || t("job.processingTrackTitle"),
+    thumb: "",
+    stems: stemSel,
+    selectedStems: stemSel,
+    audioStems: [],
+    status: "processing",
+    bpm: null,
+    key: null,
+    scale: null,
+    keyConfidence: null,
+    lufs: null,
+    peakDb: null,
+    sourceUrl,
+  });
+  // No per-job stream: opening one per queued import would burn through the
+  // browser's ~6 connections per origin and starve stem loading. The shared
+  // queue stream drives the row, and catalog.js completes the library entry
+  // when the job leaves the queue.
+  armAutoOpen(jobId);
+  return { jobId };
+}
+
 export function wireJobForm() {
   jobCancelBtn.addEventListener("click", cancelCurrentJob);
 
@@ -1095,15 +1153,22 @@ export function wireJobForm() {
     // composer still be used while such a track is open.
     const resplitJob = !file && !urlInput.value.trim() ? submitBtn.dataset.resplitJob : "";
 
+    // A link: queued in the background (queueLinkImport).
+    if (!resplitJob && !file) {
+      const res = await queueLinkImport(urlInput.value, { stems: [...selectedStems], vocalSplit: wantsVocalSplit() });
+      setSubmitProcessing(false);
+      if (res.off) showOnlineSourcesOff();
+      else if (res.error !== undefined) {
+        showError(res.error ? t("job.startFailed", { message: res.error }) : t("job.startFailedNoReason"));
+      }
+      return;
+    }
+
     const sanitized = file ? sanitizeFilename(file.name) : null;
-    const sourceUrl = resplitJob
-      ? submitBtn.dataset.resplitSource
-      : file
-        ? `local:${sanitized}`
-        : urlInput.value;
+    const sourceUrl = resplitJob ? submitBtn.dataset.resplitSource : `local:${sanitized}`;
     const displayTitle = resplitJob
       ? submitBtn.dataset.resplitTitle || t("job.processingTrackTitle")
-      : (sanitized ?? (urlInput.value || t("job.processingTrackTitle")));
+      : sanitized;
 
     let endpoint = "/api/jobs";
     let fetchInit;
@@ -1114,24 +1179,12 @@ export function wireJobForm() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ stems: [...selectedStems], vocal_split: wantsVocalSplit() }),
       };
-    } else if (file) {
+    } else {
       const fd = new FormData();
       fd.append("file", file);
       fd.append("stems", JSON.stringify([...selectedStems]));
       fd.append("vocal_split", String(wantsVocalSplit()));
       fetchInit = { method: "POST", body: fd };
-    } else {
-      fetchInit = {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          url: urlInput.value,
-          // Backend uses this to decide whether to ffmpeg-amix a
-          // "selected stems" track (mix.wav) at the end of the pipeline.
-          stems: [...selectedStems],
-          vocal_split: wantsVocalSplit(),
-        }),
-      };
     }
 
     let jobId;

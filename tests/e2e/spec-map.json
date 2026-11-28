@@ -68,6 +68,11 @@
 
   "rules": [
     {
+      "why": "DJ Mode: the decks, their engine, clock and shared audio, the mixer and its effects (the Studio's delay, reverb and chorus pedals), the Queue, the side library as its crate, the lists, Queue and cue points (app/api/dj.py), the reset helper, its styles and its Guide entries; the WAV reading it shares with the chunked engine",
+      "paths": ["static/js/dj/**", "static/css/dj.css", "app/api/dj.py", "static/js/chunkedAudioEngine.js", "static/js/capture/captureDevices.js", "static/js/fx/delayPedal.js", "static/js/fx/reverbPedal.js", "static/js/fx/chorusPedal.js", "static/js/controlReset.js"],
+      "specs": ["dj-decks", "dj-library", "dj-queue", "dj-reset", "dj-aligned", "dj-play-latency", "dj-effects", "dj-no-click", "dj-online-search", "help-mode", "modes", "playback-memory"]
+    },
+    {
       "why": "REAPER export (#1071): the .rpp the zip endpoint adds (?reaper=1), the two export rows and their desktop-only branch, and the External editors setting",
       "paths": ["app/pipeline/reaper_project.py", "static/js/player.js", "static/js/main.js", "static/js/catalog.js", "static/js/helpMode.js"],
       "specs": ["reaper-export", "export-menu", "help-mode"]
@@ -110,7 +115,7 @@
         "static/js/modeUi.js", "static/js/mixMode.js", "static/js/modeStems.js", "static/js/partChoice.js",
         "static/js/stemChoice.js", "static/js/stemsControl.js", "static/js/playbackStems.js"
       ],
-      "specs": ["modes", "help-mode", "mode-stems", "partial-stems", "extract-row", "stem-chip-overflow", "karaoke", "streamer", "streamer-media", "panel-toggles", "transpose-switch-song"]
+      "specs": ["modes", "help-mode", "mode-stems", "partial-stems", "extract-row", "stem-chip-overflow", "karaoke", "streamer", "streamer-media", "panel-toggles", "transpose-switch-song", "dj-decks"]
     },
     {
       "why": "Lead + Backing: whether this install can make it (/api/health vocal_split), and what a split that did not work says and offers (#832). The e2e fixture never runs a real split, so the worker files only reach these specs through the state they report.",
@@ -122,13 +127,13 @@
     },
     {
       "why": "The import form: URL box, search, file drop, playlist import, and the stem choice submitted with it",
-      "paths": ["static/js/search.js", "static/js/playlist.js", "static/js/stemChoice.js", "app/api/search.py", "app/api/playlist.py", "app/pipeline/search.py", "app/pipeline/preview.py", "app/_vendor/**"],
-      "specs": ["search", "file-drop", "native-file-drop", "error-box-narrow", "import-background", "job-form-submit", "composer-arming", "boot-failure", "work-info", "artist-from-server", "about-reach", "online-sources"]
+      "paths": ["static/js/search.js", "static/js/onlineSearch.js", "static/js/playlist.js", "static/js/stemChoice.js", "app/api/search.py", "app/api/playlist.py", "app/pipeline/search.py", "app/pipeline/preview.py", "app/_vendor/**"],
+      "specs": ["search", "file-drop", "native-file-drop", "error-box-narrow", "import-background", "job-form-submit", "composer-arming", "boot-failure", "work-info", "artist-from-server", "about-reach", "online-sources", "dj-online-search"]
     },
     {
       "why": "Online search and link import are opt-in (#1089): the page's copy of the setting, the search box and composer that follow it, the Experimental settings tab, and the phone page's link field",
       "paths": ["static/js/onlineSources.js", "static/js/catalog.js", "static/js/job.js", "static/js/errorReason.js", "static/js/main.js", "static/js/versions.js", "app/core/online_sources.py", "app/pipeline/download.py", "app/pipeline/errors.py", "app/pipeline/runner.py"],
-      "specs": ["online-sources", "search", "help-mode", "settings-nav", "settings-storage", "submit-error", "composer-arming", "import-failure", "mobile-vocal-mode", "my-models"]
+      "specs": ["online-sources", "search", "help-mode", "settings-nav", "settings-storage", "submit-error", "composer-arming", "import-failure", "mobile-vocal-mode", "my-models", "dj-online-search"]
     },
     {
       "why": "Crash reports are opt-in and desktop only: the page's forwarding guard, and the Privacy settings tab with its switch and Last report view",
@@ -234,7 +239,7 @@
         "static/js/pitchBus.js", "static/js/tempoStage.js", "static/js/tickLoop.js", "static/js/keyLabel.js", "static/js/speedParse.js",
         "static/vendor/signalsmith-stretch.js", "static/vendor/soundtouch-processor.js"
       ],
-      "specs": ["tempo-stage", "speed-control", "performance-speed", "transpose", "transpose-switch-song", "mobile-transpose", "network-transpose-warning", "click-track", "count-in-replay", "key-card", "help-mode"]
+      "specs": ["tempo-stage", "speed-control", "performance-speed", "transpose", "transpose-switch-song", "mobile-transpose", "network-transpose-warning", "click-track", "count-in-replay", "key-card", "help-mode", "dj-decks", "dj-play-latency"]
     },
     {
       "why": "The one speed and its box (setSpeed, stepSpeed, getSpeed, wireSpeedBox): the footer's fader and box, and Performance Mode's steps and box",

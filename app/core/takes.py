@@ -35,6 +35,7 @@ from pathlib import Path
 from typing import Any
 
 from app.core.config import JOB_ID_RE, JOBS_DIR, TAKE_ID_RE, TAKES_DIRNAME, TRACK_ID_RE, TRACKS_FILE
+from app.core.settings import fsync_dir
 
 logger = logging.getLogger("stemdeck.takes")
 
@@ -289,13 +290,27 @@ def make_track(
 
 
 def write_json_atomic(path: Path, data: Any) -> None:
+    """Replace `path` with `data` as JSON so that a crash at any moment leaves
+    the old file or the new one, never a torn or empty one.
+
+    The bytes are flushed and fsynced before the rename, and the folder after
+    it: without that, a power loss right after os.replace can leave the new
+    name on a file whose data never reached the disk, and it reads as an empty
+    or truncated file for good (registry._write_atomic has the same rule).
+    Takes' tracks.json and DJ Mode's lists, Queue and cue points
+    (app/api/dj.py) are written through here."""
     path.parent.mkdir(parents=True, exist_ok=True)
+    payload = json.dumps(data, indent=2, allow_nan=False) + "\n"
     tmp = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
     try:
-        tmp.write_text(json.dumps(data, indent=2, allow_nan=False) + "\n", encoding="utf-8")
+        with open(tmp, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(payload)
+            fh.flush()
+            os.fsync(fh.fileno())
         os.replace(tmp, path)
     finally:
         tmp.unlink(missing_ok=True)
+    fsync_dir(path.parent)
 
 
 def read_tracks(job_dir: Path) -> list[dict[str, Any]] | None:

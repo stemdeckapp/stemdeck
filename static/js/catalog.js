@@ -467,6 +467,25 @@ function unloadIfOpen(trackId) {
 }
 
 /**
+ * Sent on `document` when a song goes to the Trash, with `detail.id` its
+ * track id, at the moment the studio empties for it (trackTrashed). The
+ * studio is not the only player: DJ Mode's decks and Queue (djDecks.js)
+ * take the song off on it, and do not import catalog.js's state to do so.
+ */
+export const TRACK_TRASHED_EVENT = "tracktrashed";
+
+/**
+ * A song went to the Trash (it is in the Trash folder by now): the studio
+ * empties if it holds it, and every other player is told. One place, so
+ * the studio and DJ Mode react to the same moments, a song trashed on its
+ * own or with the folder it was in.
+ */
+function trackTrashed(trackId) {
+  unloadIfOpen(trackId);
+  document.dispatchEvent(new CustomEvent(TRACK_TRASHED_EVENT, { detail: { id: trackId } }));
+}
+
+/**
  * Whether a load of `trackId` begun under `token` must stop: another song was
  * opened since, or this one went to the Trash while it loaded (#1072).
  * Trashing does not move the token, so without the second check a song
@@ -1242,7 +1261,7 @@ function moveTrackToTrash(trackId) {
   removeTrackFromFolders(trackId);
   const trash = getTrashFolder();
   if (trash && !trash.items.includes(trackId)) trash.items.unshift(trackId);
-  unloadIfOpen(trackId);
+  trackTrashed(trackId);
   // The user is done with this track — clear any failure tied to it (#401).
   // purgeTrash() does the same on permanent delete, for a job that errors
   // after being trashed but before it's purged.
@@ -1537,7 +1556,7 @@ function deleteFolder(folderId) {
     }
     // After the Trash holds it, as in moveTrackToTrash: loadSuperseded reads
     // that membership to stop a load of this song still under way (#1072).
-    unloadIfOpen(trackId);
+    trackTrashed(trackId);
   }
   saveState();
   render();
@@ -1852,8 +1871,231 @@ function wireTrackDragAndLoad(el, trackId) {
   el.addEventListener("dragend", () => endDrag(el));
   el.addEventListener("click", (e) => {
     if (e.target.closest(".cat-del, .cat-extract")) return;
+    // DJ Mode: a row is a song for the decks, never the studio under them.
+    // A, B, Enter or a drag onto a deck loads it; the click only picks the
+    // row, so Enter then loads it.
+    if (_deckMode) {
+      if (el.tabIndex >= 0) el.focus({ preventScroll: true });
+      return;
+    }
     loadTrackIntoStudio(trackId);
   });
+}
+
+// ─── DJ Mode in the library ───
+//
+// While DJ Mode shows its decks the library is its crate. dj/djLibrary.js
+// hands in the hooks below when the decks show and takes them back when they
+// go; with no hooks, every function here returns at once and the library is
+// exactly what it is in Practice, Advanced and Karaoke.
+//
+// With them, each finished song's row gets an A and a B button that load it
+// on that deck and a Queue button that adds it to DJ Mode's Queue (queue),
+// Enter on the row loads it on the deck used last, a click never opens the
+// studio, a tag says when the song is on a deck ("On A", "On B", "On A and
+// B", from deckOf), a "Fits" tag marks the songs that fit what the decks
+// play (dj/djFit.js has the rule), a sort puts those first, and DJ Mode's
+// Recently played and the lists made in DJ Mode before it used the library
+// show as folders of their own above the library's.
+//
+//   load(letter, id)   put the song on deck "A" or "B"
+//   queue(id)          add it to the Queue
+//   lastDeck()         the deck Enter loads on
+//   deckOf(id)         "A", "B", "AB" or null: where the song is loaded
+//   fit(id)            { fits, rank } against the decks, or null (no deck loaded)
+//   collections()      [{ id, kind: "recent" | "list", name, ids }]
+//   changed()          the library is about to be drawn again: its songs changed
+let _deckMode = null;
+// "library" (the library's own order) or "fits" ("Fits the decks").
+let _deckSort = "library";
+// DJ Mode's own folders (Recently played, its earlier lists) open this visit.
+const _deckCollectionOpen = new Set();
+const DECK_COLLECTION_PREFIX = "dj-";
+// Sort ranks past the fit's own (dj/djFit.js GOES_RANK runs 0 to 4): a song
+// whose fit is not known, then a song already on a deck.
+const DECK_RANK_UNKNOWN = 50;
+
+/** DJ Mode takes the library as its crate (hooks), or gives it back (null). */
+export function setLibraryDeckMode(hooks) {
+  _deckMode = hooks || null;
+  if (!_deckMode) _deckSort = "library";
+  paintDeckSort();
+  render();
+}
+
+/**
+ * What the decks play changed (refresh the Fits tags), or DJ Mode's folders
+ * did (`rebuild`). A tag is patched in place; a sort by fit, or a folder,
+ * needs the list built again.
+ */
+export function refreshLibraryDecks({ rebuild = false } = {}) {
+  if (!_deckMode) return;
+  if (rebuild || _deckSort === "fits") {
+    render();
+    return;
+  }
+  paintDeckFits(document.getElementById("catalogList"));
+}
+
+/** `ids` in the order the library shows them: its own, or by fit while DJ Mode sorts by it. */
+function sortForDecks(ids) {
+  if (!_deckMode || _deckSort !== "fits") return ids;
+  // Only a finished song can fit; one still importing sorts with the unknown.
+  const rankOf = (id) => (tracks[id]?.status === "done" ? _deckMode.fit(id)?.rank : null) ?? DECK_RANK_UNKNOWN;
+  const rank = new Map(ids.map((id) => [id, rankOf(id)]));
+  // Array sort is stable: songs of the same rank keep the library's order.
+  return [...ids].sort((a, b) => rank.get(a) - rank.get(b));
+}
+
+function paintDeckFits(root) {
+  if (!_deckMode || !root) return;
+  for (const tag of root.querySelectorAll(".cat-fits")) {
+    const id = tag.closest(".cat-item")?.dataset.id;
+    tag.hidden = !(id && _deckMode.fit(id)?.fits);
+  }
+  for (const tag of root.querySelectorAll(".cat-ondeck")) paintOnDeck(tag, tag.closest(".cat-item")?.dataset.id);
+}
+
+/** "On A", "On B" or "On A and B" while the song is loaded; hidden otherwise. */
+function paintOnDeck(tag, id) {
+  const where = id ? _deckMode?.deckOf?.(id) : null;
+  tag.hidden = !where;
+  if (where) tag.textContent = i18nT(`dj.on.${where}`);
+}
+
+/**
+ * A finished song's row in DJ Mode: focusable, Enter loads it, A and B in
+ * its actions, and the Fits tag on its second line. Nothing outside DJ Mode.
+ */
+function decorateForDecks(el, trackId, track) {
+  if (!_deckMode || track?.status !== "done") return;
+  el.tabIndex = 0;
+  el.classList.add("deck-row");
+  const sub = el.querySelector(".cat-sub");
+  if (sub) {
+    const tag = document.createElement("span");
+    tag.className = "cat-fits";
+    tag.textContent = i18nT("library.deck.fits");
+    tag.title = i18nT("library.deck.fitsTitle");
+    tag.hidden = !_deckMode.fit(trackId)?.fits;
+    const on = document.createElement("span");
+    on.className = "cat-ondeck";
+    paintOnDeck(on, trackId);
+    sub.append(on, tag);
+  }
+  let actions = el.querySelector(".cat-actions");
+  if (!actions) {
+    actions = document.createElement("div");
+    actions.className = "cat-actions";
+    el.append(actions);
+  }
+  const title = displayTitle(track.title);
+  const loads = document.createDocumentFragment();
+  for (const letter of ["A", "B"]) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "cat-deck-load";
+    b.dataset.deck = letter;
+    b.textContent = letter;
+    const label = i18nT("dj.lib.loadTo", { title, letter });
+    b.title = label;
+    b.setAttribute("aria-label", label);
+    b.addEventListener("click", (e) => {
+      e.stopPropagation();
+      _deckMode?.load(letter, trackId);
+    });
+    loads.append(b);
+  }
+  const q = document.createElement("button");
+  q.type = "button";
+  q.className = "cat-deck-queue";
+  const qLabel = i18nT("library.deck.queueAdd", { title });
+  q.title = qLabel;
+  q.setAttribute("aria-label", qLabel);
+  q.innerHTML = '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 6h11M4 11h11M4 16h7M18 13v7M14.5 16.5h7"/></svg>';
+  q.addEventListener("click", (e) => {
+    e.stopPropagation();
+    _deckMode?.queue?.(trackId);
+  });
+  loads.append(q);
+  actions.prepend(loads);
+  el.addEventListener("keydown", (e) => {
+    if (e.target !== el || e.key !== "Enter" || !_deckMode) return;
+    e.preventDefault();
+    _deckMode.load(_deckMode.lastDeck(), trackId);
+  });
+}
+
+/** The sort under the search box, only while DJ Mode shows the library or Favorites. */
+function paintDeckSort() {
+  let wrap = document.getElementById("catalogDeckSort");
+  if (!_deckMode) {
+    if (wrap) wrap.hidden = true;
+    return;
+  }
+  if (!wrap) {
+    const anchor = document.getElementById("catalogToggle");
+    if (!anchor) return;
+    wrap = document.createElement("label");
+    wrap.id = "catalogDeckSort";
+    wrap.className = "cat-deck-sort";
+    wrap.innerHTML = `<span data-i18n="library.deck.sort">Sort</span>
+      <select id="catalogDeckSortSelect">
+        <option value="library" data-i18n="library.deck.sortLibrary">Library order</option>
+        <option value="fits" data-i18n="library.deck.sortFits">Fits the decks</option>
+      </select>`;
+    applyTranslations(wrap);
+    wrap.querySelector("select").addEventListener("change", (e) => {
+      _deckSort = e.target.value === "fits" ? "fits" : "library";
+      render();
+    });
+    anchor.after(wrap);
+  }
+  wrap.hidden = !(catalogView === "library" || catalogView === "favorites");
+  wrap.querySelector("select").value = _deckSort;
+}
+
+/** One of DJ Mode's own folders: Recently played, or a list made in DJ Mode. */
+function renderDeckCollection(c, trashIds) {
+  const id = DECK_COLLECTION_PREFIX + c.id;
+  const ids = c.ids.filter((x) => tracks[x]?.status === "done" && !trashIds.has(x));
+  const shown = sortForDecks(ids.filter((x) => trackMatchesSearch(tracks[x])));
+  if (catalogSearchQuery && !shown.length) return null;
+  // A list with nothing left in it says nothing; Recently played says what it is for.
+  if (c.kind !== "recent" && !ids.length) return null;
+  const open = _deckCollectionOpen.has(id);
+  const el = document.createElement("div");
+  el.className = `folder deck-collection${open ? "" : " collapsed"}`;
+  el.dataset.id = id;
+  el.dataset.collection = c.kind;
+  const head = document.createElement("div");
+  head.className = "folder-head system";
+  const icon = c.kind === "recent"
+    ? '<svg class="f-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M3.5 12a8.5 8.5 0 1 0 2.5-6"/><path d="M3.5 4v4h4"/><path d="M12 8v4l3 2"/></svg>'
+    : '<svg class="f-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 6.5h16M4 11.5h16M4 16.5h9"/></svg>';
+  head.innerHTML = `
+    <svg class="f-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="18 15 12 9 6 15"></polyline></svg>
+    ${icon}
+    <span class="f-name">${esc(c.name)}</span>
+    <span class="f-count">${ids.length}</span>`;
+  const body = document.createElement("div");
+  body.className = "folder-body";
+  if (!shown.length) {
+    body.innerHTML = `<span class="folder-empty">${esc(i18nT("library.deck.recentEmpty"))}</span>`;
+  } else {
+    for (const trackId of shown) {
+      const item = renderTrackItem(trackId);
+      if (item) body.appendChild(item);
+    }
+  }
+  head.addEventListener("click", () => {
+    const nowOpen = !_deckCollectionOpen.has(id);
+    if (nowOpen) _deckCollectionOpen.add(id);
+    else _deckCollectionOpen.delete(id);
+    el.classList.toggle("collapsed", !nowOpen);
+  });
+  el.append(head, body);
+  return el;
 }
 
 function wireMainPanelDrop() {
@@ -2185,6 +2427,7 @@ function renderRecentItem(trackId) {
     <div class="cat-status${PROCESSING_STATUSES.has(track.status) ? " processing" : isUnavailable ? " unavailable" : ""}"></div>
   `;
   wireTrackDragAndLoad(el, trackId);
+  decorateForDecks(el, trackId, track);
   return el;
 }
 
@@ -2344,6 +2587,7 @@ function renderTrackItem(trackId, { inTrash = false } = {}) {
     wireTrashRow(el, trackId);
   } else {
     wireTrackDragAndLoad(el, trackId);
+    decorateForDecks(el, trackId, track);
   }
 
   return el;
@@ -2358,6 +2602,8 @@ function renderVersionRows(trackId) {
   const track = tracks[trackId];
   const versions = Array.isArray(track?.versions) ? track.versions : [];
   if (track?.status !== "done" || versions.length < 2) return [];
+  // Each version row opens the song in the studio, which DJ Mode covers.
+  if (_deckMode) return [];
   const active = versions.some((v) => v.id === track.activeVersion) ? track.activeVersion : versions[0].id;
   return versions.map((v, i) => {
     const el = document.createElement("div");
@@ -2470,7 +2716,7 @@ function renderFolder(folder) {
   const body = document.createElement("div");
   body.className = "folder-body";
 
-  const visibleItems = oldestFirst(folder.items.filter((id) => trackMatchesSearch(tracks[id])));
+  const visibleItems = sortForDecks(oldestFirst(folder.items.filter((id) => trackMatchesSearch(tracks[id]))));
   const childFolders = folders.filter((f) => f.parentId === folder.id);
 
   if (catalogSearchQuery && visibleItems.length === 0 && childFolders.length === 0) {
@@ -2643,6 +2889,12 @@ function render() {
     renderAfterDrag = true;
     return;
   }
+  if (_deckMode) {
+    paintDeckSort();
+    // DJ Mode's Queue shows library songs too: one put in the Trash,
+    // restored, deleted or finished changes it as it changes this list.
+    _deckMode.changed?.();
+  }
 
   list.innerHTML = "";
   if (strip) strip.innerHTML = "";
@@ -2713,9 +2965,9 @@ function render() {
 
   // ── Favorites view ──
   if (isFavoritesView) {
-    const favIds = oldestFirst(Object.entries(tracks)
+    const favIds = sortForDecks(oldestFirst(Object.entries(tracks)
       .filter(([id, t]) => !trashIds.has(id) && t.favorite && trackMatchesSearch(t))
-      .map(([id]) => id));
+      .map(([id]) => id)));
     if (!favIds.length) {
       list.innerHTML = `<span class="folder-empty trash-empty">${esc(catalogSearchQuery ? i18nT("favorites.noSearchMatch") : i18nT("favorites.empty"))}</span>`;
     } else {
@@ -2735,6 +2987,20 @@ function render() {
   // listed (last, since #772). It showed the same track twice for no gain, and
   // with two imports of one song, four times in one panel (#656). Tracks still being
   // processed show that in their own row, which is the useful part of it.
+
+  // DJ Mode's own folders, only while it uses the library: Recently played
+  // and the lists made in DJ Mode, read from the server (app/api/dj.py).
+  let hasDeckCollections = false;
+  if (_deckMode) {
+    const deckSection = makeSectionEl(i18nT("library.deck.section"));
+    for (const c of _deckMode.collections?.() || []) {
+      const el = renderDeckCollection(c, trashIds);
+      if (!el) continue;
+      deckSection.appendChild(el);
+      hasDeckCollections = true;
+    }
+    if (hasDeckCollections) list.appendChild(deckSection);
+  }
 
   // Stem Collections section
   const collectionsSection = makeSectionEl(i18nT("library.stemCollections"));
@@ -2756,7 +3022,7 @@ function render() {
   if (hasCollections) list.appendChild(collectionsSection);
 
   // Empty state when search yields nothing
-  if (catalogSearchQuery && !hasCollections) {
+  if (catalogSearchQuery && !hasCollections && !hasDeckCollections) {
     list.innerHTML = `<span class="folder-empty trash-empty">${esc(i18nT("library.noSearchMatch"))}</span>`;
     return;
   }

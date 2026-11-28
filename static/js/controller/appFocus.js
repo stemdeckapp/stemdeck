@@ -3,8 +3,9 @@
 //
 // Karaoke and Performance swap in their own saved mix, so anything that
 // changes a lane while one of them is open changes that mode's mix, unseen
-// (risk S1). The keyboard rule used to live inside main.js; two copies would
-// drift.
+// (risk S1). DJ Mode covers the Studio with its own decks, so a Studio play,
+// seek or lane change under it would be heard and not seen. The keyboard rule
+// used to live inside main.js; two copies would drift.
 //
 // Pure apart from the providers: main.js wires the modules that own each piece
 // of state (configureAppFocus), and the node test (tests/js/app-focus.test.mjs)
@@ -13,6 +14,7 @@
 let providers = {
   isKaraokeOpen: () => false,
   isStreamerOpen: () => false,
+  isDjOpen: () => false,
   isRecording: () => false,
   isCountInRunning: () => false,
   doc: typeof document === "undefined" ? null : document,
@@ -44,6 +46,7 @@ export function focusState(target = null) {
   return {
     karaokeOpen: Boolean(providers.isKaraokeOpen()),
     streamerOpen: Boolean(providers.isStreamerOpen()),
+    djOpen: Boolean(providers.isDjOpen()),
     dialogOpen: inDialog || modalShowing(doc),
     // helpMode.js marks the page with this class while the Guide is on.
     guideOpen: Boolean(body?.classList.contains("help-mode")),
@@ -55,14 +58,15 @@ export function focusState(target = null) {
 }
 
 /**
- * Whether the Studio may act. Never while Karaoke or Performance is open, a
- * modal dialog shows (Settings included, decision D7), the Guide is on, or
- * MIDI Learn is on (Learn takes every event). For `kind: "seek"` (jumps,
- * seeks, the arrow keys) also not while a take records or a count-in runs.
+ * Whether the Studio may act. Never while Karaoke, Performance or DJ Mode is
+ * open, a modal dialog shows (Settings included, decision D7), the Guide is
+ * on, or MIDI Learn is on (Learn takes every event). For `kind: "seek"`
+ * (jumps, seeks, the arrow keys) also not while a take records or a count-in
+ * runs.
  */
 export function studioMayAct({ kind = "mix", target = null, state = null } = {}) {
   const s = state || focusState(target);
-  if (s.karaokeOpen || s.streamerOpen || s.dialogOpen || s.guideOpen || s.learnOpen) return false;
+  if (s.karaokeOpen || s.streamerOpen || s.djOpen || s.dialogOpen || s.guideOpen || s.learnOpen) return false;
   if (kind === "seek" && (s.recording || s.countIn)) return false;
   return true;
 }

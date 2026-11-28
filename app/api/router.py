@@ -6,6 +6,7 @@ from app.api.backing import router as backing_router
 from app.api.config import router as config_router
 from app.api.controllers import router as controllers_router
 from app.api.discogs import router as discogs_router
+from app.api.dj import router as dj_router
 from app.api.events import router as events_router
 from app.api.jobs import router as jobs_router
 from app.api.midi import router as midi_router
@@ -34,6 +35,7 @@ router.include_router(queue_router, prefix="/queue", tags=["queue"])
 router.include_router(playlist_router, prefix="/playlist", tags=["playlist"])
 router.include_router(search_router, prefix="/search", tags=["search"])
 router.include_router(discogs_router, prefix="/discogs", tags=["discogs"])
+router.include_router(dj_router)
 router.include_router(video_encoders_router, tags=["settings"])
 router.include_router(speed_test_router, tags=["settings"])
 router.include_router(my_models_router, tags=["settings"])
