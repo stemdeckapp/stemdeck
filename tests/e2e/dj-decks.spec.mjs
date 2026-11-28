@@ -812,35 +812,58 @@ test.describe("DJ Mode decks", () => {
     await seekDeck(page, "A", 1);
     await dj(page, ".dj-deck.dj-side-a .dj-pad-play").click();
     await expect.poll(async () => (await deckState(page, "A")).pos).toBeGreaterThan(1.3);
-    // The master's samples from before the Trash to after the stop: a stop
-    // cut short is a step far steeper than the tones ever move.
+    // Every sample of the master, from before the Trash to after the stop,
+    // and where the recording was when the Trash was sent: a stop cut short
+    // is a step far steeper than the tones ever move. The cut can only come
+    // after the mark, as the deck is told of the Trash at that moment.
+    // (An analyser's window was read instead, and held zeros where the song
+    // should have been: it holds only what came in since it was connected.)
     await ev(page, () => {
       const { mixer } = window.__dj.decksDebug();
-      const an = mixer.ctx.createAnalyser();
-      an.fftSize = 32768;
-      mixer.masterNode().connect(an);
-      window.__trashAn = an;
+      const ctx = mixer.ctx;
+      const rec = { chunks: [], length: 0, mark: -1 };
+      const sp = ctx.createScriptProcessor(1024, 1, 1);
+      const mute = ctx.createGain();
+      mute.gain.value = 0;
+      sp.onaudioprocess = (e) => {
+        const x = e.inputBuffer.getChannelData(0);
+        rec.chunks.push(new Float32Array(x));
+        rec.length += x.length;
+      };
+      mixer.masterNode().connect(sp);
+      sp.connect(mute).connect(ctx.destination);
+      document.addEventListener("tracktrashed", () => { rec.mark = rec.length; }, { once: true });
+      window.__trashRec = { rec, sp, mute, rate: ctx.sampleRate };
     });
+    const recorded = () => ev(page, () => window.__trashRec.rec.length / window.__trashRec.rate);
     try {
+      // Half a second of the song playing steadily first.
+      await expect.poll(recorded).toBeGreaterThan(0.5);
       await libraryRow(page, JOB_ID).focus();
       await page.keyboard.press("Delete");
-      await page.waitForTimeout(250);
+      // And half a second past the Trash: the fade, the stop and the silence after.
+      const sent = await ev(page, () => window.__trashRec.rec.mark / window.__trashRec.rate);
+      expect(sent).toBeGreaterThan(0.5);
+      await expect.poll(recorded).toBeGreaterThan(sent + 0.5);
       const steps = await ev(page, () => {
-        const an = window.__trashAn;
-        const x = new Float32Array(an.fftSize);
-        an.getFloatTimeDomainData(x);
-        window.__dj.decksDebug().mixer.masterNode().disconnect(an);
+        const { rec, sp, mute } = window.__trashRec;
+        window.__dj.decksDebug().mixer.masterNode().disconnect(sp);
+        sp.disconnect();
+        mute.disconnect();
+        const x = new Float32Array(rec.length);
+        let at = 0;
+        for (const c of rec.chunks) { x.set(c, at); at += c.length; }
         const steepest = (from, to) => {
           let m = 0;
           for (let i = Math.max(1, from); i < to; i++) m = Math.max(m, Math.abs(x[i] - x[i - 1]));
           return m;
         };
-        // The first 200 ms are the song playing steadily; the rest holds the stop.
-        const steady = Math.round(0.2 * an.context.sampleRate);
-        return { playing: steepest(1, steady), stop: steepest(steady, x.length) };
+        return { playing: steepest(1, rec.mark), stop: steepest(rec.mark, x.length), last: Math.max(...x.subarray(x.length - 2048).map(Math.abs)) };
       });
       expect(steps.playing).toBeGreaterThan(0);
       expect(steps.stop).toBeLessThan(steps.playing * 2.5);
+      // And it did stop: silence at the end.
+      expect(steps.last).toBeLessThan(steps.playing * 0.01);
       for (const L of ["A", "B"]) {
         await expect.poll(() => ev(page, (deck) => {
           const d = window.__dj.decksDebug().decks[deck];
