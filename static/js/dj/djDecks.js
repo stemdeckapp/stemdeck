@@ -951,9 +951,9 @@ export function createDecksView() {
     // Auto-mix waits on this deck for its next song (loading it, or loaded
     // and matched): a song put here now is the next one, and its speed is
     // matched again once it has loaded (autoMatch). It kept the speed
-    // matched for the Queue's song and blended this one in at it. A blend
-    // already started on this deck, or a new song on the deck Auto-mix
-    // blends out of, ends Auto-mix's blend.
+    // matched for the Queue's song and blended this one in at it. A new
+    // song on this deck once its blend has started, or on the deck Auto-mix
+    // blends out of, ends Auto-mix's blend, or its wait for one.
     const a = mix.auto;
     if (a?.into === d.letter && a.phase !== "blend") Object.assign(a, { phase: "loading", track: tr, inReach: false });
     else if (a?.into === d.letter || a?.from === d.letter) cancelAuto();
