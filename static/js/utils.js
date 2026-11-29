@@ -18,6 +18,12 @@ let storeReadyPromise = null;
 let unavailableError = null;
 let unavailableHandler = null;
 
+/** Whether the store is the desktop shell's user-data.json, not this
+ * browser's localStorage. */
+export function usesDesktopStore() {
+  return Boolean(window.__TAURI__?.core?.invoke);
+}
+
 export function isStoreUnavailable(err) {
   return String(err?.message ?? err).startsWith(STORE_UNAVAILABLE);
 }
@@ -27,9 +33,18 @@ export function storeIsUnavailable() {
   return unavailableError !== null;
 }
 
+/** Which sentence the stop shows (main.js, storeStop.js). An error with the
+ * unavailable prefix is the shell saying user-data.json is there but cannot be
+ * read now, the case a virus scanner or a sync app causes. Anything else from
+ * store_ready (a shell that does not know the command, a failed thread) must
+ * not blame them, so it gets the plain sentence. */
+export function storeStopMessageKey(err) {
+  return isStoreUnavailable(err) ? "store.unavailable" : "store.failed";
+}
+
 /** What the page does when the store cannot be reached (main.js shows the
- * error box with Try again). One reported before this is registered is handed
- * over on registration. */
+ * stop overlay with Try again). One reported before this is registered is
+ * handed over on registration. */
 export function onStoreUnavailable(handler) {
   unavailableHandler = handler;
   if (unavailableError !== null) handler(unavailableError);
@@ -183,29 +198,36 @@ export async function runStoreMigrationIfNeeded() {
   if (!window.__TAURI__?.core?.invoke) return;
   await storeReady();
   try {
-    // Check if any critical key is absent from the store but present in localStorage.
-    const needs = await Promise.all(
-      _MIGRATE_KEYS.map(async (k) => {
-        const inStore = await window.__TAURI__.core.invoke("store_get", { key: k });
-        return inStore === null && localStorage.getItem(k) !== null;
-      })
-    ).then((r) => r.some(Boolean));
+    // Every key it copies: the fixed ones and each song's mix
+    // (stemdeck:mix:<jobId>). Each is decided on its own, so a run stopped
+    // partway (the store out of reach, a failed save) copies what is still
+    // missing on the next start, rather than judging by the fixed keys alone
+    // and leaving mixes behind (#1023 review).
+    const keys = [..._MIGRATE_KEYS];
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (k?.startsWith("stemdeck:mix:") && !keys.includes(k)) keys.push(k);
+    }
 
     // Whether every key that needed copying is in the store. The flag below
     // lets the next upgrade clear WebKit's data, localStorage included, so it
     // is written only then: a key that failed to copy is tried again on the
     // next start instead of being cleared away (#1023).
     let copied = true;
-    const migrate = async (k) => {
+    for (const k of keys) {
       const raw = localStorage.getItem(k);
-      if (raw === null) return;
+      if (raw === null) continue;
+      // A key the store already holds is newer than this copy: never
+      // replaced by it. A failed read throws, and nothing is marked done.
+      const inStore = await window.__TAURI__.core.invoke("store_get", { key: k });
+      if (inStore !== null && inStore !== undefined) continue;
       let value;
       try {
         value = JSON.parse(raw);
       } catch (e) {
         // Not readable as it is, so there is nothing to keep.
         console.warn("[store] migration skipped an unreadable key", k, e);
-        return;
+        continue;
       }
       try {
         await window.__TAURI__.core.invoke("store_set", { key: k, value });
@@ -213,17 +235,6 @@ export async function runStoreMigrationIfNeeded() {
         copied = false;
         if (!noteStoreUnavailable(e)) console.warn("[store] migration failed for key", k, e);
       }
-    };
-    if (needs) {
-      // Migrate fixed keys.
-      for (const k of _MIGRATE_KEYS) await migrate(k);
-      // Migrate per-job mix keys (stemdeck:mix:<jobId>).
-      const mixKeys = [];
-      for (let i = 0; i < localStorage.length; i++) {
-        const k = localStorage.key(i);
-        if (k?.startsWith("stemdeck:mix:")) mixKeys.push(k);
-      }
-      for (const k of mixKeys) await migrate(k);
     }
     if (!copied) {
       console.warn("[store] migration incomplete; it runs again on the next start");

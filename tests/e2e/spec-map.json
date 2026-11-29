@@ -68,6 +68,11 @@
 
   "rules": [
     {
+      "why": "The stop shown when the desktop library list cannot be opened (#1023): its own overlay, its message choice, its Guide entry, and Empty Trash when the deletion record cannot be saved",
+      "paths": ["static/js/storeStop.js"],
+      "specs": ["store-unavailable", "help-mode", "trash-persistence"]
+    },
+    {
       "why": "DJ Mode: the decks, their engine, clock and shared audio, the mixer and its effects (the Studio's delay, reverb and chorus pedals), the Queue, the side library as its crate, the lists, Queue and cue points (app/api/dj.py), the reset helper, its styles and its Guide entries; the WAV reading it shares with the chunked engine",
       "paths": ["static/js/dj/**", "static/css/dj.css", "app/api/dj.py", "static/js/chunkedAudioEngine.js", "static/js/capture/captureDevices.js", "static/js/fx/delayPedal.js", "static/js/fx/reverbPedal.js", "static/js/fx/chorusPedal.js", "static/js/controlReset.js"],
       "specs": ["dj-decks", "dj-library", "dj-queue", "dj-reset", "dj-aligned", "dj-play-latency", "dj-effects", "dj-no-click", "dj-online-search", "help-mode", "modes", "playback-memory"]

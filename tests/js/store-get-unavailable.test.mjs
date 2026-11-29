@@ -133,5 +133,26 @@ const load = () => import(`../../static/js/utils.js?case=${++copies}`);
   check('reported once only', seen.length === 1, seen.join(' | '));
 }
 
+// 6. The stop's sentence (#1023 review): only the shell's unavailable answer
+// may mention a virus scanner or a sync app. Any other store_ready failure (a
+// shell that does not know the command, a failed thread) gets the plain one.
+{
+  bridge(() => null);
+  const utils = await load();
+  check('unavailable: the held-file sentence', utils.storeStopMessageKey('user-data-unavailable: locked') === 'store.unavailable');
+  check('unavailable as an Error too', utils.storeStopMessageKey(new Error('user-data-unavailable: x')) === 'store.unavailable');
+  check('an unknown command: the plain sentence', utils.storeStopMessageKey('command store_ready not found') === 'store.failed');
+  check('a failed thread: the plain sentence', utils.storeStopMessageKey('task 12 panicked') === 'store.failed');
+}
+
+// 7. Which store is in use: the desktop one only with the shell's bridge.
+{
+  const utils = await load();
+  window.__TAURI__ = undefined;
+  check('a browser uses localStorage', utils.usesDesktopStore() === false);
+  bridge(() => null);
+  check('the desktop app uses user-data.json', utils.usesDesktopStore() === true);
+}
+
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed) process.exit(1);

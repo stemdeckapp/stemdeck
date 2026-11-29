@@ -16,7 +16,7 @@ import {
   queueCount, queueRowStates, refreshQueue, reorderQueuedJob, runningLabel, startQueue,
   startQueueStream, stopQueuedJob,
 } from "./queue.js";
-import { fmtTime, isReimportableSource, storeGet, storeSet, storeIsUnavailable, noteStoreUnavailable } from "./utils.js";
+import { fmtTime, isReimportableSource, storeGet, storeSet, storeIsUnavailable, noteStoreUnavailable, usesDesktopStore } from "./utils.js";
 import { addedAt, compareOldestFirst } from "./shared/jobs.js";
 import { showTrackNote, takeStemsFromJob } from "./capture/takeLanes.js";
 import { inLibraryList, libraryDeleteTrackId } from "./libraryDeleteKey.js";
@@ -341,8 +341,13 @@ async function markJobsDeleted(ids) {
   // (#521). The backend keeps its own deletion record now, so this is a second
   // line of defence rather than the only one, but it still has to be written
   // before the tracks are dropped from the local index.
-  // storeSet never throws; false is a write that failed (#1023).
-  return storeSet(DELETED_JOBS_KEY, [..._deletedJobIds]);
+  // storeSet never throws; false is a write that failed (#1023). Only the
+  // desktop store's answer can stop the purge. In a browser the record is in
+  // localStorage, a copy beside the backend's own deletion record, and a full
+  // localStorage never stopped the Trash from being emptied: it still does
+  // not (the failed write is logged by storeSet).
+  const saved = await storeSet(DELETED_JOBS_KEY, [..._deletedJobIds]);
+  return saved || !usesDesktopStore();
 }
 
 function normalizeFolderColor(color) {
@@ -3512,9 +3517,10 @@ function wireCatalogRailViews() {
       const toDelete = [...(trash?.items || [])];
       const binned = Object.fromEntries(toDelete.map((id) => [id, tracks[id]]));
       // Awaited: the tombstone has to be on disk before the tracks leave the
-      // local index, or a reload re-imports them (#521). Not on disk, nothing
-      // is purged or deleted, and the songs stay in the Trash (#1023). A store
-      // out of reach has said so already, with its own Try again.
+      // local index, or a reload re-imports them (#521). On the desktop, not
+      // on disk means nothing is purged or deleted, and the songs stay in the
+      // Trash (#1023); a browser goes ahead as it always did (markJobsDeleted).
+      // A store out of reach has said so already, with its own Try again.
       if (!(await markJobsDeleted(toDelete))) {
         for (const id of toDelete) _deletedJobIds.delete(id);
         if (!storeIsUnavailable()) showError(i18nT("library.trashNotEmptied"), null, { retry: false });
