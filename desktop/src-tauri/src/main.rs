@@ -710,8 +710,6 @@ fn main() {
                 dmabuf::clear_on_exit();
                 // Close MIDI ports, bounded in time (src/midiio/mod.rs).
                 midiio::shutdown(&app_handle.state::<midiio::MidiIo>());
-                // The save a command could not make, tried once more.
-                save_unsaved_user_data(app_handle);
             }
             if let tauri::RunEvent::WindowEvent {
                 event: tauri::WindowEvent::CloseRequested { api, .. },
@@ -1006,19 +1004,6 @@ fn report_user_data_problem(line: &str) {
     shell_log(line);
 }
 
-/// At exit, the save a command could not make, tried once more.
-fn save_unsaved_user_data(app: &tauri::AppHandle) {
-    if let Some(Err(e)) = app.state::<store_file::UserData>().save_unsaved() {
-        report_user_data_problem(&format!("could not save user-data.json at exit: {e}"));
-    }
-}
-
-fn save_user_data(store: &mut store_file::OpenStore) -> Result<(), String> {
-    store
-        .save()
-        .map_err(|e| format!("could not save user-data.json: {e}"))
-}
-
 /// How long store_ready keeps trying to open the store, and how long it
 /// waits between tries: long enough for a virus scan or a sync client to let
 /// go of the file, short enough that a page that cannot start says so.
@@ -1081,16 +1066,22 @@ fn get_value(
     data.read(place, report, |store| store.get(key))
 }
 
-/// store_set and store_set_many's body: every key in one save, or none.
-/// Refused whole, starting with store_file::UNAVAILABLE, while the store
-/// cannot be reached or has not been loaded again since it could not.
+/// store_set and store_set_many's body: every key in one save, or none, and
+/// a key whose save failed is not kept to be written by a later one
+/// (store_file::OpenStore::commit). Nothing is written for no keys. Refused
+/// whole, starting with store_file::UNAVAILABLE, while the store cannot be
+/// reached or has not been loaded again since it could not.
 fn set_values(
     data: &store_file::UserData,
     place: store_file::Place,
-    report: impl Fn(&str),
+    report: impl Fn(&str) + Copy,
     entries: serde_json::Map<String, serde_json::Value>,
 ) -> Result<(), String> {
-    data.write(place, report, |store| set_all_then_save(store, entries))?
+    let edits = entries
+        .into_iter()
+        .map(|(key, value)| store_file::Edit::Set(key, value))
+        .collect();
+    data.commit(place, report, edits).map(|_| ())
 }
 
 /// Take `key` out of the store and save, refused the same way as set_values.
@@ -1098,16 +1089,11 @@ fn set_values(
 fn remove_value(
     data: &store_file::UserData,
     place: store_file::Place,
-    report: impl Fn(&str),
+    report: impl Fn(&str) + Copy,
     key: &str,
 ) -> Result<(), String> {
-    data.write(place, report, |store| {
-        if store.remove(key) {
-            save_user_data(store)
-        } else {
-            Ok(())
-        }
-    })?
+    let edits = vec![store_file::Edit::Remove(key.to_string())];
+    data.commit(place, report, edits).map(|_| ())
 }
 
 /// Get a value from the persistent user-data store.
@@ -1139,37 +1125,6 @@ fn store_set(app: tauri::AppHandle, key: String, value: serde_json::Value) -> Re
         report_user_data_problem,
         entries,
     )
-}
-
-/// What store_set_many needs of the store: set a key in memory, and write the
-/// whole file. A trait so its unit test can count the writes.
-trait KeyValueStore {
-    fn set_value(&mut self, key: String, value: serde_json::Value);
-    fn save_file(&mut self) -> Result<(), String>;
-}
-
-impl KeyValueStore for store_file::OpenStore {
-    fn set_value(&mut self, key: String, value: serde_json::Value) {
-        self.set(key, value);
-    }
-    fn save_file(&mut self) -> Result<(), String> {
-        save_user_data(self)
-    }
-}
-
-/// Every key in the store, then one write of the file; nothing written when
-/// there are no keys.
-fn set_all_then_save(
-    store: &mut impl KeyValueStore,
-    entries: serde_json::Map<String, serde_json::Value>,
-) -> Result<(), String> {
-    if entries.is_empty() {
-        return Ok(());
-    }
-    for (key, value) in entries {
-        store.set_value(key, value);
-    }
-    store.save_file()
 }
 
 /// Set several keys in the persistent user-data store and flush to disk once
@@ -10434,43 +10389,41 @@ mod tests {
         assert!(result.is_err(), "a stopped probe reported success");
     }
 
-    /// A store that counts its saves, for store_set_many (#996).
-    #[derive(Default)]
-    struct CountingStore {
-        values: std::cell::RefCell<serde_json::Map<String, serde_json::Value>>,
-        saves: std::cell::Cell<usize>,
-        fail_save: bool,
-    }
-
-    impl super::KeyValueStore for CountingStore {
-        fn set_value(&mut self, key: String, value: serde_json::Value) {
-            self.values.borrow_mut().insert(key, value);
-        }
-        fn save_file(&mut self) -> Result<(), String> {
-            self.saves.set(self.saves.get() + 1);
-            if self.fail_save {
-                Err("disk full".into())
-            } else {
-                Ok(())
-            }
-        }
-    }
-
     fn entries(value: serde_json::Value) -> serde_json::Map<String, serde_json::Value> {
         serde_json::from_value(value).expect("an object")
     }
 
+    fn json_at(path: &Path) -> serde_json::Value {
+        serde_json::from_slice(&fs::read(path).expect("read")).expect("valid JSON")
+    }
+
     /// #996: one store_set per key wrote the whole store file once per key.
-    /// store_set_many puts every key in the store and writes the file once.
+    /// store_set_many puts every key in the store and writes the file once:
+    /// the .bak after it is the file from before the batch, not one holding
+    /// part of it.
     #[test]
     fn store_set_many_sets_every_key_and_saves_once() {
-        let mut store = CountingStore::default();
+        let dir = store_scratch();
+        let path = dir.path().join("user-data.json");
+        let data = super::store_file::UserData::default();
+        let here = || store_place(Ok(path.clone()));
+        super::set_values(
+            &data,
+            here(),
+            |_| {},
+            entries(serde_json::json!({ "z": 0 })),
+        )
+        .expect("saved");
         let given = serde_json::json!({ "a": null, "b": { "voice": "split" }, "c": 3 });
-        super::set_all_then_save(&mut store, entries(given.clone())).expect("saved");
-        assert_eq!(store.saves.get(), 1, "one save for three keys");
+        super::set_values(&data, here(), |_| {}, entries(given)).expect("saved");
         assert_eq!(
-            serde_json::Value::Object(store.values.borrow().clone()),
-            given
+            json_at(&path),
+            serde_json::json!({ "z": 0, "a": null, "b": { "voice": "split" }, "c": 3 })
+        );
+        assert_eq!(
+            json_at(&super::store_file::backup_path(&path)),
+            serde_json::json!({ "z": 0 }),
+            "one save for three keys"
         );
     }
 
@@ -10485,10 +10438,17 @@ mod tests {
 
     #[test]
     fn store_set_many_with_no_keys_writes_nothing() {
-        let mut store = CountingStore::default();
-        super::set_all_then_save(&mut store, entries(serde_json::json!({})))
-            .expect("nothing to do");
-        assert_eq!(store.saves.get(), 0);
+        let dir = store_scratch();
+        let path = dir.path().join("user-data.json");
+        let data = super::store_file::UserData::default();
+        super::set_values(
+            &data,
+            store_place(Ok(path.clone())),
+            |_| {},
+            entries(serde_json::json!({})),
+        )
+        .expect("nothing to do");
+        assert!(!path.exists(), "nothing written");
     }
 
     /// Test stores live under the repo's git-ignored data/, never a library.
@@ -10502,12 +10462,14 @@ mod tests {
         super::store_file::Place { path, legacy: None }
     }
 
-    /// store_get and store_set as the page reaches them, through an
-    /// unreachable jobs folder (#1023): both fail with the unavailable prefix
-    /// the page acts on, nothing is written, and writes stay refused until
-    /// store_ready works.
+    /// store_get and store_set as the page reaches them when the jobs folder
+    /// cannot be created (#1023; documents_store_path's Err): both fail with
+    /// the unavailable prefix the page acts on, nothing is written, and
+    /// writes stay refused until store_ready works. A chosen folder on a
+    /// drive that is not connected never gets here: current_jobs_dir falls
+    /// back to the default folder for it (#354).
     #[test]
-    fn store_commands_report_an_unreachable_store_and_refuse_writes_until_ready() {
+    fn store_commands_report_a_jobs_folder_that_cannot_be_created_and_refuse_writes_until_ready() {
         use super::store_file::{UserData, UNAVAILABLE};
         let dir = store_scratch();
         let path = dir.path().join("user-data.json");
@@ -10613,14 +10575,60 @@ mod tests {
         assert!(started.elapsed() < Duration::from_secs(1));
     }
 
+    /// A save that failed keeps none of its keys (#1023 review): the page was
+    /// told it failed (a crash report consent the switch shows as off, Trash
+    /// tombstones it put back), so a later save of another key must not write
+    /// it. The failure is logged once, not once per try.
     #[test]
-    fn store_set_many_reports_a_failed_save() {
-        let mut store = CountingStore {
-            fail_save: true,
-            ..Default::default()
-        };
-        let result = super::set_all_then_save(&mut store, entries(serde_json::json!({ "a": 1 })));
-        assert_eq!(result, Err("disk full".to_string()));
+    fn a_failed_save_keeps_none_of_its_keys_and_is_logged_once() {
+        let dir = store_scratch();
+        let folder = dir.path().join("jobs");
+        fs::create_dir(&folder).unwrap();
+        let path = folder.join("user-data.json");
+        let data = super::store_file::UserData::default();
+        let here = || store_place(Ok(path.clone()));
+        let logged = std::cell::RefCell::new(Vec::<String>::new());
+        let report = |line: &str| logged.borrow_mut().push(line.to_string());
+        super::set_values(
+            &data,
+            here(),
+            report,
+            entries(serde_json::json!({ "a": 1 })),
+        )
+        .expect("saved");
+
+        // A file where the folder was: every save fails.
+        fs::remove_file(&path).unwrap();
+        fs::remove_dir(&folder).unwrap();
+        fs::write(&folder, "not a folder").unwrap();
+        for _ in 0..2 {
+            let failed = super::set_values(
+                &data,
+                here(),
+                report,
+                entries(serde_json::json!({ "consent": true, "a": 2 })),
+            );
+            assert!(failed.expect_err("not saved").contains("could not save"));
+        }
+        assert_eq!(logged.borrow().len(), 1, "{:?}", logged.borrow());
+        assert!(logged.borrow()[0].contains("could not save"));
+        let read = super::get_value(&data, here(), report, "a");
+        assert_eq!(
+            read,
+            Ok(Some(serde_json::json!(1))),
+            "the failed value is gone"
+        );
+
+        fs::remove_file(&folder).unwrap();
+        fs::create_dir(&folder).unwrap();
+        super::set_values(
+            &data,
+            here(),
+            report,
+            entries(serde_json::json!({ "b": 3 })),
+        )
+        .expect("saved");
+        assert_eq!(json_at(&path), serde_json::json!({ "a": 1, "b": 3 }));
     }
 
     /// Every Tauri command that is not `async` runs on the main thread:

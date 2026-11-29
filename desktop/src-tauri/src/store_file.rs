@@ -293,7 +293,8 @@ fn sync_folder(dir: &Path) {
 ///
 /// When the final rename fails, the previous file is put back. If that fails
 /// as well, the `.tmp` stays: it is the newest complete copy and the next
-/// start reads it.
+/// start reads it. The error then says so, since until that start there is no
+/// `user-data.json`.
 pub fn write_replacing(path: &Path, bytes: &[u8], keep_previous: bool) -> io::Result<()> {
     let dir = path
         .parent()
@@ -317,7 +318,18 @@ pub fn write_replacing(path: &Path, bytes: &[u8], keep_previous: bool) -> io::Re
         };
     if let Err(e) = retrying(|| fs::rename(&temp, path)) {
         if kept {
-            let _ = retrying(|| fs::rename(&backup, path));
+            if let Err(back) = retrying(|| fs::rename(&backup, path)) {
+                return Err(io::Error::new(
+                    e.kind(),
+                    format!(
+                        "{e}; putting {} back as {} failed too ({back}), so the next start \
+                         restores the library list from {}",
+                        backup.display(),
+                        path.display(),
+                        temp.display()
+                    ),
+                ));
+            }
         }
         return Err(e);
     }
@@ -325,21 +337,67 @@ pub fn write_replacing(path: &Path, bytes: &[u8], keep_previous: bool) -> io::Re
     Ok(())
 }
 
-/// Move a damaged store file aside as `<name>.corrupt-<n>`, `n` one above the
-/// highest already there, so the next save does not write over what may
-/// still be repaired by hand. Only the newest `CORRUPT_KEPT` are kept, by
-/// that number, so the one just set aside is never the one removed, whatever
-/// the clock says. Returns the new name.
-fn set_aside(path: &Path) -> io::Result<PathBuf> {
+/// Move `file`, a damaged store file or copy of the store at `path`, aside as
+/// `<name>.corrupt-<n>`, `n` one above the highest already there, so no save
+/// writes over what may still be repaired by hand. Only the newest
+/// `CORRUPT_KEPT` are kept, by that number, so the one just set aside is never
+/// the one removed, whatever the clock says. Returns the new name.
+fn set_aside(path: &Path, file: &Path) -> io::Result<PathBuf> {
     let existing = corrupt_copies(path)?;
     let next = existing.last().map_or(1, |(n, _)| n + 1);
     let aside = with_suffix(path, &format!(".corrupt-{next}"));
-    retrying(|| fs::rename(path, &aside))?;
+    retrying(|| fs::rename(file, &aside))?;
     let surplus = (existing.len() + 1).saturating_sub(CORRUPT_KEPT);
     for (_, old) in existing.iter().take(surplus) {
         let _ = fs::remove_file(old);
     }
     Ok(aside)
+}
+
+/// Set `file` aside as damaged, logging where it went.
+fn set_aside_reported(path: &Path, file: &Path, report: impl Fn(&str)) -> Result<(), String> {
+    let aside = set_aside(path, file).map_err(|e| {
+        format!(
+            "{} is damaged and could not be set aside ({e})",
+            file.display()
+        )
+    })?;
+    report(&format!(
+        "{} could not be opened; kept it as {}",
+        file.display(),
+        aside.display()
+    ));
+    Ok(())
+}
+
+/// Whether this is a first run: no store file of any kind (`no_store_files`),
+/// or nothing but a `.tmp` that is empty or not valid JSON. That `.tmp` is the
+/// first save of an empty store, or a first-run copy, cut short by a crash; it
+/// never held a library. It is set aside (and logged), not left to stop every
+/// later first-run copy. Err when that `.tmp` cannot be read or set aside now.
+fn first_run(path: &Path, report: impl Fn(&str)) -> Result<bool, String> {
+    if no_store_files(path) {
+        return Ok(true);
+    }
+    let absent =
+        |p: &Path| matches!(fs::symlink_metadata(p), Err(e) if e.kind() == io::ErrorKind::NotFound);
+    let temp = temp_path(path);
+    let only_a_tmp = absent(path)
+        && absent(&backup_path(path))
+        && corrupt_copies(path).is_ok_and(|found| found.is_empty())
+        && !absent(&temp);
+    if !only_a_tmp {
+        return Ok(false);
+    }
+    match read_entries(&temp) {
+        Err(Unreadable::Empty | Unreadable::Invalid(_)) => {
+            set_aside_reported(path, &temp, &report)?;
+            Ok(true)
+        }
+        Err(Unreadable::Io(e)) => Err(format!("{} could not be read ({e})", temp.display())),
+        // A complete .tmp is a store, and Missing is a race with nothing left.
+        Ok(_) | Err(Unreadable::Missing) => Ok(false),
+    }
 }
 
 /// The first-run copy of the pre-#403 file into `path`. Written the way a save
@@ -375,7 +433,16 @@ fn copy_legacy_in(legacy: &Path, path: &Path, report: impl Fn(&str)) -> Result<(
     Ok(())
 }
 
-/// The store as it is open in this process.
+/// One change to the store.
+#[derive(Debug)]
+pub enum Edit {
+    Set(String, Value),
+    Remove(String),
+}
+
+/// The store as it is open in this process. Its entries are always what the
+/// file holds: a change reaches them only once it is saved (`commit`), so a
+/// save that failed is never written later by another one.
 pub struct OpenStore {
     path: PathBuf,
     entries: Entries,
@@ -383,10 +450,10 @@ pub struct OpenStore {
     /// save may keep it as the backup. False after an open that recovered from
     /// the backup or started empty, until the first save replaces that file.
     main_good: bool,
-    /// Whether an entry changed since the last save that worked. Every
-    /// command saves at once, so this is only true after a failed save, and
-    /// the exit tries that save once more, as the plugin's exit save did.
-    unsaved: bool,
+    /// The last save error logged, so a save failing the same way again and
+    /// again (a held file, a full disk) is logged once; cleared by a save that
+    /// works.
+    last_failure: Option<String>,
 }
 
 impl OpenStore {
@@ -394,37 +461,37 @@ impl OpenStore {
     /// `report`. Err when the store cannot be opened now; nothing on the disk
     /// has changed then, and opening again later is safe.
     ///
-    /// On a first run (`no_store_files`) the pre-#403 file at `legacy` is
-    /// copied in first, and only then: never into a folder that holds any
-    /// store file, so never over a store that is damaged, locked or open.
+    /// On a first run (`first_run`) the pre-#403 file at `legacy` is copied
+    /// in first, and only then: never into a folder that holds a store file,
+    /// so never over a store that is damaged, locked or open.
     ///
-    /// A damaged file is set aside first. A store recovered from a complete
-    /// `.tmp` is renamed into place at once, so the next save, which writes a
-    /// new `.tmp`, can never truncate the only copy of it.
+    /// A damaged file is set aside first, and so is a damaged `.bak`, which a
+    /// later save would otherwise rename the store over. A store recovered
+    /// from a complete `.tmp` is renamed into place at once, so the next save,
+    /// which writes a new `.tmp`, can never truncate the only copy of it.
     pub fn open(
         path: &Path,
         legacy: Option<&Path>,
         report: impl Fn(&str),
     ) -> Result<OpenStore, String> {
+        let first = first_run(path, &report)?;
         if let Some(legacy) = legacy {
-            if legacy != path && legacy.is_file() && no_store_files(path) {
+            if first && legacy != path && legacy.is_file() {
                 copy_legacy_in(legacy, path, &report)?;
             }
         }
         let (entries, opened) = read_store(path)?;
-        let damaged_main = opened != Opened::Main && path.exists();
-        if damaged_main {
-            let aside = set_aside(path).map_err(|e| {
-                format!(
-                    "{} is damaged and could not be set aside ({e})",
-                    path.display()
-                )
-            })?;
-            report(&format!(
-                "{} could not be opened; kept it as {}",
-                path.display(),
-                aside.display()
-            ));
+        if opened != Opened::Main && path.exists() {
+            set_aside_reported(path, path, &report)?;
+        }
+        if opened != Opened::Main {
+            let backup = backup_path(path);
+            if matches!(
+                read_entries(&backup),
+                Err(Unreadable::Empty | Unreadable::Invalid(_))
+            ) {
+                set_aside_reported(path, &backup, &report)?;
+            }
         }
         let mut main_good = opened == Opened::Main;
         if let Opened::Recovered { from, .. } = &opened {
@@ -444,7 +511,7 @@ impl OpenStore {
             path: path.to_path_buf(),
             entries,
             main_good,
-            unsaved: false,
+            last_failure: None,
         })
     }
 
@@ -452,26 +519,75 @@ impl OpenStore {
         self.entries.get(key).cloned()
     }
 
-    pub fn set(&mut self, key: String, value: Value) {
-        self.entries.insert(key, value);
-        self.unsaved = true;
+    /// Apply `edits` and save them in one write, or keep none of them: when
+    /// the save fails the entries are put back as they were, so what the page
+    /// was told failed is never written later by another save. Ok(false) when
+    /// nothing changed (only removals of keys that are not there), and nothing
+    /// is written. A failed save is passed to `report` once per distinct
+    /// error.
+    pub fn commit(&mut self, edits: Vec<Edit>, report: impl Fn(&str)) -> io::Result<bool> {
+        let mut undo: Vec<(String, Option<Value>)> = Vec::new();
+        for edit in edits {
+            match edit {
+                Edit::Set(key, value) => {
+                    let before = self.entries.insert(key.clone(), value);
+                    undo.push((key, before));
+                }
+                Edit::Remove(key) => {
+                    if let Some(before) = self.entries.remove(&key) {
+                        undo.push((key, Some(before)));
+                    }
+                }
+            }
+        }
+        if undo.is_empty() {
+            return Ok(false);
+        }
+        match self.save_entries(report) {
+            Ok(()) => Ok(true),
+            Err(e) => {
+                // Last change first, so a key set twice in one batch ends up
+                // as it was before the batch.
+                for (key, before) in undo.into_iter().rev() {
+                    match before {
+                        Some(value) => self.entries.insert(key, value),
+                        None => self.entries.remove(&key),
+                    };
+                }
+                Err(e)
+            }
+        }
     }
 
-    /// Take `key` out; false when it was not there, and nothing changed.
-    pub fn remove(&mut self, key: &str) -> bool {
-        let removed = self.entries.remove(key).is_some();
-        self.unsaved |= removed;
-        removed
-    }
-
-    /// Write every entry to the file, through `write_replacing`.
-    pub fn save(&mut self) -> io::Result<()> {
+    /// Write every entry to the file, through `write_replacing`, logging a
+    /// failure once per distinct error.
+    fn save_entries(&mut self, report: impl Fn(&str)) -> io::Result<()> {
         // Pretty, as tauri-plugin-store wrote it, so the file reads the same.
         let bytes = serde_json::to_vec_pretty(&self.entries).map_err(io::Error::other)?;
-        write_replacing(&self.path, &bytes, self.main_good)?;
-        self.main_good = true;
-        self.unsaved = false;
-        Ok(())
+        self.write_logged(&bytes, self.main_good, report)
+    }
+
+    fn write_logged(
+        &mut self,
+        bytes: &[u8],
+        keep_previous: bool,
+        report: impl Fn(&str),
+    ) -> io::Result<()> {
+        match write_replacing(&self.path, bytes, keep_previous) {
+            Ok(()) => {
+                self.main_good = true;
+                self.last_failure = None;
+                Ok(())
+            }
+            Err(e) => {
+                let line = format!("could not save {}: {e}", self.path.display());
+                if self.last_failure.as_deref() != Some(line.as_str()) {
+                    report(&line);
+                    self.last_failure = Some(line);
+                }
+                Err(e)
+            }
+        }
     }
 
     /// Clear the store for a reset (Settings, "Reset app data"). The copies go
@@ -483,7 +599,7 @@ impl OpenStore {
     /// Worst case on the main thread while Windows holds files: four removals
     /// (.bak, .tmp, two set-aside files) and a save of two steps (write the
     /// .tmp, rename it; nothing is kept), 200 ms each, so 1.2 s.
-    pub fn reset(&mut self, report: impl Fn(&str)) -> io::Result<()> {
+    pub fn reset(&mut self, report: impl Fn(&str) + Copy) -> io::Result<()> {
         let mut copies = vec![backup_path(&self.path), temp_path(&self.path)];
         match corrupt_copies(&self.path) {
             Ok(found) => copies.extend(found.into_iter().map(|(_, p)| p)),
@@ -498,10 +614,12 @@ impl OpenStore {
                 _ => {}
             }
         }
+        // Nothing kept: the file replaced is the library being cleared. The
+        // entries change only once the empty store is on the disk.
+        let empty = serde_json::to_vec_pretty(&Entries::new()).map_err(io::Error::other)?;
+        self.write_logged(&empty, false, report)?;
         self.entries.clear();
-        self.unsaved = true;
-        self.main_good = false;
-        self.save()
+        Ok(())
     }
 }
 
@@ -526,9 +644,11 @@ struct State {
     blocked: bool,
 }
 
-/// Where the store is: its path (Err when the jobs folder cannot be reached,
-/// such as a drive that is not mounted) and the pre-#403 file a first run
-/// copies in.
+/// Where the store is: its path, or Err when the jobs folder cannot be
+/// created (`documents_store_path` in main.rs), and the pre-#403 file a first
+/// run copies in. A chosen jobs folder on a drive that is not connected is not
+/// an Err: `current_jobs_dir` then falls back to the default folder (#354), and
+/// the store opened is the one there.
 pub struct Place {
     pub path: Result<PathBuf, String>,
     pub legacy: Option<PathBuf>,
@@ -596,14 +716,16 @@ impl UserData {
         self.run(place, report, false, |store| f(store))
     }
 
-    /// Change the store; refused while blocked.
-    pub fn write<T>(
+    /// Apply `edits` in one save (`OpenStore::commit`); refused while
+    /// blocked. Ok(false) when nothing changed and nothing was written.
+    pub fn commit(
         &self,
         place: Place,
-        report: impl Fn(&str),
-        f: impl FnOnce(&mut OpenStore) -> T,
-    ) -> Result<T, String> {
-        self.run(place, report, true, f)
+        report: impl Fn(&str) + Copy,
+        edits: Vec<Edit>,
+    ) -> Result<bool, String> {
+        self.run(place, report, true, |store| store.commit(edits, report))?
+            .map_err(|e| format!("could not save user-data.json: {e}"))
     }
 
     /// Open the store for a page that is loading, and lift the block on
@@ -620,14 +742,6 @@ impl UserData {
     pub fn reset(&self, place: Place, report: impl Fn(&str) + Copy) -> Result<(), String> {
         self.run(place, report, false, |store| store.reset(report))?
             .map_err(|e| format!("could not save user-data.json: {e}"))
-    }
-
-    /// At exit: save the open store if its last save failed. None when there
-    /// was nothing to save.
-    pub fn save_unsaved(&self) -> Option<io::Result<()>> {
-        let mut state = self.state();
-        let store = state.open.as_mut().filter(|store| store.unsaved)?;
-        Some(store.save())
     }
 }
 
@@ -680,6 +794,16 @@ mod tests {
         reported.iter().any(|line| line.contains(text))
     }
 
+    /// Set `key` and save, as a command does.
+    fn put(store: &mut OpenStore, key: &str, value: Value) {
+        let saved = store.commit(vec![Edit::Set(key.into(), value)], |_| {});
+        assert!(saved.expect("saved"), "a set is a change");
+    }
+
+    fn put_in(data: &UserData, path: &Path, key: &str, value: Value) -> Result<bool, String> {
+        data.commit(place(path), |_| {}, vec![Edit::Set(key.into(), value)])
+    }
+
     #[test]
     fn a_save_writes_the_store_and_keeps_the_previous_one() {
         let dir = scratch();
@@ -687,16 +811,14 @@ mod tests {
         let (mut store, reported) = open(&path);
         assert!(reported.is_empty(), "a first start is not a recovery");
 
-        store.set("a".into(), json!(1));
-        store.save().expect("first save");
+        put(&mut store, "a", json!(1));
         assert_eq!(read_json(&path), json!({ "a": 1 }));
         assert!(
             !backup_path(&path).exists(),
             "nothing before the first save"
         );
 
-        store.set("b".into(), json!({ "voice": "split" }));
-        store.save().expect("second save");
+        put(&mut store, "b", json!({ "voice": "split" }));
         assert_eq!(
             read_json(&path),
             json!({ "a": 1, "b": { "voice": "split" } })
@@ -729,8 +851,7 @@ mod tests {
         assert!(mentions(&reported, ".corrupt-"), "{reported:?}");
 
         // And never moved over the good backup.
-        store.set("songs".into(), json!(["one", "two", "three"]));
-        store.save().expect("save");
+        put(&mut store, "songs", json!(["one", "two", "three"]));
         assert_eq!(
             read_json(&path),
             json!({ "songs": ["one", "two", "three"] })
@@ -778,10 +899,11 @@ mod tests {
         // Readable again, but the page has not loaded again: refused.
         fs::remove_dir(&path).unwrap();
         fs::write(&path, r#"{"a":"new"}"#).unwrap();
-        let refused = data.write(place(&path), report, |s| {
-            s.set("a".into(), json!("stand-in"));
-            s.save()
-        });
+        let refused = data.commit(
+            place(&path),
+            report,
+            vec![Edit::Set("a".into(), json!("stand-in"))],
+        );
         assert!(refused.expect_err("blocked").starts_with(UNAVAILABLE));
         assert_eq!(read_json(&path), json!({ "a": "new" }), "nothing written");
 
@@ -790,23 +912,25 @@ mod tests {
             .read(place(&path), report, |s| s.get("a"))
             .expect("read");
         assert_eq!(got, Some(json!("new")));
-        assert!(data.write(place(&path), report, |_| ()).is_err());
+        assert!(data.commit(place(&path), report, Vec::new()).is_err());
 
         // The page loads again: writes work.
         data.ready(place(&path), report).expect("ready");
-        data.write(place(&path), report, |s| {
-            s.set("a".into(), json!("newer"));
-            s.save()
-        })
-        .expect("open")
+        data.commit(
+            place(&path),
+            report,
+            vec![Edit::Set("a".into(), json!("newer"))],
+        )
         .expect("saved");
         assert_eq!(read_json(&path), json!({ "a": "newer" }));
     }
 
-    /// A jobs folder that cannot be reached (an unmounted drive) is
-    /// unavailable too, and blocks writes the same way.
+    /// A jobs folder that cannot be created (documents_store_path's Err) is
+    /// unavailable too, and blocks writes the same way. A chosen folder on a
+    /// drive that is not connected is not this case: current_jobs_dir falls
+    /// back to the default folder for it (#354).
     #[test]
-    fn an_unreachable_folder_is_unavailable_and_blocks_writes() {
+    fn a_jobs_folder_that_cannot_be_created_is_unavailable_and_blocks_writes() {
         let dir = scratch();
         let path = dir.path().join("user-data.json");
         let data = UserData::default();
@@ -818,9 +942,9 @@ mod tests {
             .read(gone, |_| {}, |s| s.get("a"))
             .expect_err("unavailable");
         assert!(err.starts_with(UNAVAILABLE), "{err}");
-        assert!(data.write(place(&path), |_| {}, |_| ()).is_err(), "blocked");
+        assert!(put_in(&data, &path, "a", json!(1)).is_err(), "blocked");
         data.ready(place(&path), |_| {}).expect("ready");
-        assert!(data.write(place(&path), |_| {}, |_| ()).is_ok());
+        assert_eq!(put_in(&data, &path, "a", json!(1)), Ok(true));
     }
 
     /// The pre-#403 file is copied in on a first run only.
@@ -837,11 +961,10 @@ mod tests {
         fs::create_dir_all(first.parent().unwrap()).unwrap();
         assert_eq!(open_with_legacy(&first).get("from"), Some(json!("legacy")));
 
-        // A complete .tmp, a cut-short .tmp, a .bak or a set-aside file:
-        // not a first run, never copied.
+        // A complete .tmp, a .bak or a set-aside file: not a first run,
+        // never copied.
         for (name, contents) in [
             ("user-data.json.tmp", "{\"a\":1}"),
-            ("user-data.json.tmp", "{\"a\":"),
             ("user-data.json.bak", "{\"a\":1}"),
             ("user-data.json.corrupt-1", "{"),
         ] {
@@ -851,6 +974,33 @@ mod tests {
             let path = folder.join("user-data.json");
             let store = open_with_legacy(&path);
             assert_eq!(store.get("from"), None, "{name} {contents}");
+        }
+
+        // Nothing but a cut-short .tmp (#1023 review): a crash during the
+        // first save, or during a first-run copy. It never held a library, so
+        // it is set aside, logged, and the copy is made; before, it stopped
+        // every later first-run copy and the library opened empty.
+        for contents in ["", "{\"from\":\"leg"] {
+            let path = dir
+                .path()
+                .join(format!("cut-{}", contents.len()))
+                .join("user-data.json");
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(temp_path(&path), contents).unwrap();
+            let reported = RefCell::new(Vec::new());
+            let store = OpenStore::open(&path, Some(&legacy), |line| {
+                reported.borrow_mut().push(line.to_string())
+            })
+            .expect("opened");
+            assert_eq!(store.get("from"), Some(json!("legacy")), "{contents:?}");
+            let set_aside = aside(&path);
+            assert_eq!(set_aside.len(), 1, "{set_aside:?}");
+            assert_eq!(fs::read(&set_aside[0]).unwrap(), contents.as_bytes());
+            assert!(
+                mentions(&reported.borrow(), "user-data.json.tmp could not be opened"),
+                "{:?}",
+                reported.borrow()
+            );
         }
 
         // All three damaged (the Lost state): never copied into the empty
@@ -914,18 +1064,70 @@ mod tests {
     }
 
     #[test]
-    fn remove_takes_a_key_out_and_says_whether_it_was_there() {
+    fn a_removal_is_saved_and_one_of_a_missing_key_writes_nothing() {
         let dir = scratch();
         let path = dir.path().join("user-data.json");
         let (mut store, _) = open(&path);
-        store.set("a".into(), json!(1));
-        store.save().expect("save");
-        assert!(store.remove("a"));
-        assert!(store.unsaved, "a removal is a change to save");
-        store.save().expect("save");
+        put(&mut store, "a", json!(1));
+        let removed = store.commit(vec![Edit::Remove("a".into())], |_| {});
+        assert!(removed.expect("saved"), "a removal is saved");
         assert_eq!(read_json(&path), json!({}));
-        assert!(!store.remove("a"));
-        assert!(!store.unsaved, "nothing changed");
+        assert_eq!(read_json(&backup_path(&path)), json!({ "a": 1 }));
+        let again = store.commit(vec![Edit::Remove("a".into())], |_| {});
+        assert!(!again.expect("nothing to do"), "nothing removed");
+        assert_eq!(
+            read_json(&backup_path(&path)),
+            json!({ "a": 1 }),
+            "no save, so .bak is still the one before"
+        );
+    }
+
+    /// The review finding on #1023: a change whose save failed stayed in the
+    /// entries and the next save wrote it. Now none of it is kept, a key set
+    /// twice in one batch included, and the failure is logged once.
+    #[test]
+    fn a_failed_commit_keeps_none_of_its_edits() {
+        let dir = scratch();
+        let folder = dir.path().join("jobs");
+        fs::create_dir(&folder).unwrap();
+        let path = folder.join("user-data.json");
+        let (mut store, _) = open(&path);
+        put(&mut store, "a", json!(1));
+        put(&mut store, "gone", json!("still here"));
+
+        // A file where the folder was: every save fails. Swapped after the
+        // open, as reading through a file is ENOTDIR on Linux and macOS.
+        fs::remove_file(&path).unwrap();
+        fs::remove_file(backup_path(&path)).unwrap();
+        fs::remove_dir(&folder).unwrap();
+        fs::write(&folder, "not a folder").unwrap();
+        let reported = RefCell::new(Vec::new());
+        let report = |line: &str| reported.borrow_mut().push(line.to_string());
+        for _ in 0..2 {
+            let failed = store.commit(
+                vec![
+                    Edit::Set("a".into(), json!(2)),
+                    Edit::Set("new".into(), json!(true)),
+                    Edit::Set("a".into(), json!(3)),
+                    Edit::Remove("gone".into()),
+                ],
+                report,
+            );
+            assert!(failed.is_err());
+        }
+        assert_eq!(store.get("a"), Some(json!(1)));
+        assert_eq!(store.get("new"), None);
+        assert_eq!(store.get("gone"), Some(json!("still here")));
+        assert_eq!(reported.borrow().len(), 1, "{:?}", reported.borrow());
+        assert!(mentions(&reported.borrow(), "could not save"));
+
+        fs::remove_file(&folder).unwrap();
+        fs::create_dir(&folder).unwrap();
+        put(&mut store, "b", json!(4));
+        assert_eq!(
+            read_json(&path),
+            json!({ "a": 1, "gone": "still here", "b": 4 })
+        );
     }
 
     /// The first-run check looks at whether a store file is there, never
@@ -981,7 +1183,7 @@ mod tests {
         let (mut store, reported) = open(&path);
         assert!(reported.is_empty(), "{reported:?}");
         assert_eq!(store.get("a"), Some(json!(1)));
-        store.save().expect("save");
+        put(&mut store, "a", json!(1));
         assert!(!temp_path(&path).exists());
         assert_eq!(read_json(&backup_path(&path)), json!({ "a": 1 }));
     }
@@ -1010,11 +1212,38 @@ mod tests {
             mentions(&reported, "starting with an empty library list"),
             "{reported:?}"
         );
-        assert_eq!(aside(&path).len(), 1, "the broken file is kept");
+        // The broken file and the broken .bak are both kept, so no save
+        // renames the store over the damaged .bak (#1023 review).
+        let kept: Vec<Vec<u8>> = aside(&path).iter().map(|p| fs::read(p).unwrap()).collect();
+        assert_eq!(kept, [br#"{"a":"#.to_vec(), Vec::new()], "{kept:?}");
+        assert!(!backup_path(&path).exists());
 
-        store.set("a".into(), json!(1));
-        store.save().expect("save");
-        assert_eq!(read_json(&path), json!({ "a": 1 }));
+        put(&mut store, "a", json!(1));
+        put(&mut store, "a", json!(2));
+        assert_eq!(read_json(&path), json!({ "a": 2 }));
+        assert_eq!(read_json(&backup_path(&path)), json!({ "a": 1 }));
+        assert_eq!(aside(&path).len(), 2, "nothing set aside was replaced");
+    }
+
+    /// A damaged .bak beside a store recovered from a complete .tmp is set
+    /// aside as well.
+    #[test]
+    fn a_damaged_backup_is_set_aside_when_the_store_is_recovered() {
+        let dir = scratch();
+        let path = dir.path().join("user-data.json");
+        fs::write(temp_path(&path), r#"{"a":2}"#).unwrap();
+        fs::write(backup_path(&path), "{").unwrap();
+        let (mut store, reported) = open(&path);
+        assert_eq!(store.get("a"), Some(json!(2)));
+        assert!(
+            mentions(&reported, "user-data.json.bak could not be opened"),
+            "{reported:?}"
+        );
+        assert!(!backup_path(&path).exists());
+        put(&mut store, "a", json!(3));
+        assert_eq!(read_json(&backup_path(&path)), json!({ "a": 2 }));
+        let kept: Vec<Vec<u8>> = aside(&path).iter().map(|p| fs::read(p).unwrap()).collect();
+        assert_eq!(kept, [b"{".to_vec()]);
     }
 
     /// Numbered one above the highest already there, and pruned by that
@@ -1059,9 +1288,8 @@ mod tests {
         let dir = scratch();
         let path = dir.path().join("user-data.json");
         let (mut store, _) = open(&path);
-        store.set("songs".into(), json!(["one"]));
-        store.save().unwrap();
-        store.save().unwrap();
+        put(&mut store, "songs", json!(["one"]));
+        put(&mut store, "songs", json!(["one"]));
         fs::write(temp_path(&path), "{").unwrap();
         fs::write(with_suffix(&path, ".corrupt-100"), "{").unwrap();
         assert!(backup_path(&path).exists());
@@ -1115,57 +1343,12 @@ mod tests {
         fs::write(&second, r#"{"where":"two"}"#).unwrap();
 
         let data = UserData::default();
-        data.write(
-            place(&first),
-            |_| {},
-            |s| {
-                s.set("where".into(), json!("one"));
-                s.save()
-            },
-        )
-        .expect("open")
-        .expect("saved");
+        put_in(&data, &first, "where", json!("one")).expect("saved");
         let seen = data
             .read(place(&second), |_| {}, |s| s.get("where"))
             .expect("open");
         assert_eq!(seen, Some(json!("two")));
         assert_eq!(read_json(&first), json!({ "where": "one" }));
-    }
-
-    /// A save that failed is tried again at exit, and only then.
-    #[test]
-    fn the_exit_saves_what_a_failed_save_left_unsaved() {
-        let dir = scratch();
-        let blocker = dir.path().join("jobs");
-        fs::create_dir(&blocker).unwrap();
-        let path = blocker.join("user-data.json");
-
-        let data = UserData::default();
-        assert!(data.save_unsaved().is_none(), "nothing open");
-        let saved = data
-            .write(
-                place(&path),
-                |_| {},
-                |s| {
-                    s.set("a".into(), json!(1));
-                    // Opened; now a file where the store's folder was, so the
-                    // save fails. Swapped after the open because reading
-                    // through a file is ENOTDIR on Linux and macOS, which is
-                    // unavailable, not missing, and the open would refuse.
-                    fs::remove_dir(&blocker).unwrap();
-                    fs::write(&blocker, "not a folder").unwrap();
-                    s.save()
-                },
-            )
-            .expect("open");
-        assert!(saved.is_err(), "the folder cannot be made");
-
-        fs::remove_file(&blocker).unwrap();
-        data.save_unsaved()
-            .expect("unsaved")
-            .expect("saved at exit");
-        assert_eq!(read_json(&path), json!({ "a": 1 }));
-        assert!(data.save_unsaved().is_none(), "saved once");
     }
 
     /// What the fixture below holds: the keys and kinds of value the page
@@ -1203,10 +1386,11 @@ mod tests {
         let dir = scratch();
         let path = dir.path().join("user-data.json");
         let (mut store, _) = open(&path);
-        for (key, value) in plugin_store_entries() {
-            store.set(key, value);
-        }
-        store.save().unwrap();
+        let edits = plugin_store_entries()
+            .into_iter()
+            .map(|(key, value)| Edit::Set(key, value))
+            .collect();
+        store.commit(edits, |_| {}).expect("saved");
         let read: HashMap<String, Value> = serde_json::from_slice(&fs::read(&path).unwrap())
             .expect("the plugin's reader accepts it");
         assert_eq!(read, plugin_store_entries());
@@ -1379,12 +1563,12 @@ mod tests {
             path: path.clone(),
             entries: store,
             main_good: true,
-            unsaved: false,
+            last_failure: None,
         };
         let mut after = Vec::new();
         for _ in 0..RUNS {
             let start = Instant::now();
-            open.save().unwrap();
+            open.save_entries(|_| {}).unwrap();
             after.push(start.elapsed());
         }
         let (b_min, a_min) = (*before.iter().min().unwrap(), *after.iter().min().unwrap());
