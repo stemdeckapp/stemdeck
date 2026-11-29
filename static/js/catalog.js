@@ -16,7 +16,7 @@ import {
   queueCount, queueRowStates, refreshQueue, reorderQueuedJob, runningLabel, startQueue,
   startQueueStream, stopQueuedJob,
 } from "./queue.js";
-import { fmtTime, isReimportableSource, storeGet, storeSet } from "./utils.js";
+import { fmtTime, isReimportableSource, storeGet, storeSet, storeIsUnavailable, noteStoreUnavailable } from "./utils.js";
 import { addedAt, compareOldestFirst } from "./shared/jobs.js";
 import { showTrackNote, takeStemsFromJob } from "./capture/takeLanes.js";
 import { inLibraryList, libraryDeleteTrackId } from "./libraryDeleteKey.js";
@@ -341,13 +341,8 @@ async function markJobsDeleted(ids) {
   // (#521). The backend keeps its own deletion record now, so this is a second
   // line of defence rather than the only one, but it still has to be written
   // before the tracks are dropped from the local index.
-  try {
-    await storeSet(DELETED_JOBS_KEY, [..._deletedJobIds]);
-    return true;
-  } catch (e) {
-    console.warn("[catalog] failed to persist deleted jobs", e);
-    return false;
-  }
+  // storeSet never throws; false is a write that failed (#1023).
+  return storeSet(DELETED_JOBS_KEY, [..._deletedJobIds]);
 }
 
 function normalizeFolderColor(color) {
@@ -3517,8 +3512,14 @@ function wireCatalogRailViews() {
       const toDelete = [...(trash?.items || [])];
       const binned = Object.fromEntries(toDelete.map((id) => [id, tracks[id]]));
       // Awaited: the tombstone has to be on disk before the tracks leave the
-      // local index, or a reload re-imports them (#521).
-      await markJobsDeleted(toDelete);
+      // local index, or a reload re-imports them (#521). Not on disk, nothing
+      // is purged or deleted, and the songs stay in the Trash (#1023). A store
+      // out of reach has said so already, with its own Try again.
+      if (!(await markJobsDeleted(toDelete))) {
+        for (const id of toDelete) _deletedJobIds.delete(id);
+        if (!storeIsUnavailable()) showError(i18nT("library.trashNotEmptied"), null, { retry: false });
+        return;
+      }
       purgeTrash();
       saveState();
       render();
@@ -5074,6 +5075,9 @@ async function wireExportsLocation(overlay) {
       if (picked) show(picked);
     } catch (e) {
       console.warn("[settings] exports folder picker failed:", e);
+      // Not saved because the library list cannot be reached (#1023): the
+      // page-wide message with Try again says so too.
+      noteStoreUnavailable(e);
       if (msg) {
         msg.textContent = i18nT("settings.exportsLocation.pickerFailed");
         msg.className = "exports-location-msg error";
@@ -5140,7 +5144,10 @@ async function wireExternalEditors(overlay) {
       if (status) show(status);
     } catch (e) {
       console.warn("[settings] REAPER picker failed:", e);
-      setMessage(typeof e === "string" && e ? e : i18nT("settings.reaper.pickerFailed"), "error");
+      // A store out of reach (#1023) is reported page-wide; its error is the
+      // shell's own words, never shown here.
+      const unreachable = noteStoreUnavailable(e);
+      setMessage(!unreachable && typeof e === "string" && e ? e : i18nT("settings.reaper.pickerFailed"), "error");
     } finally {
       choose.disabled = false;
     }
@@ -5151,6 +5158,7 @@ async function wireExternalEditors(overlay) {
       show(await invoke("reset_reaper_app"));
     } catch (e) {
       console.warn("[settings] REAPER reset failed:", e);
+      noteStoreUnavailable(e);
     } finally {
       reset.disabled = false;
     }
@@ -5528,6 +5536,7 @@ function wirePrivacySettings(overlay) {
       say(status?.on ? "settings.crashReports.on" : "settings.crashReports.off");
     } catch (e) {
       console.warn("[crash reports] could not save the setting:", e);
+      noteStoreUnavailable(e);
       // Ask again rather than guess: a failed "off" is already off in the
       // shell, a failed "on" is not on.
       await loadCrashReportsView(overlay);

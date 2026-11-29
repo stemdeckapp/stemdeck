@@ -1,15 +1,86 @@
-// ─── Persistent store (tauri-plugin-store via custom commands) ───
+// ─── Persistent store (user-data.json, through the shell's store_* commands) ───
 //
 // Falls back to localStorage when running outside Tauri (browser dev mode).
 // The store is backed by ~/Library/Application Support/app.stemdeck.desktop/user-data.json
 // on macOS — outside WebKit's reach, so WebView resets can never destroy user data.
 
+// The desktop store is opened once, before the first read or write (#1023):
+// store_ready waits up to ten seconds for a user-data.json that a virus
+// scanner or a sync client is holding. When it cannot be opened, or a later
+// command finds it out of reach, every store command fails with this prefix,
+// and the page stops instead of going on with stand-ins for what it could not
+// read: onStoreUnavailable reports it once, and the read or write never
+// settles. The shell refuses every write until the page loads again, so a
+// stand-in is never saved over the real record.
+const STORE_UNAVAILABLE = "user-data-unavailable";
+const NEVER = new Promise(() => {});
+let storeReadyPromise = null;
+let unavailableError = null;
+let unavailableHandler = null;
+
+export function isStoreUnavailable(err) {
+  return String(err?.message ?? err).startsWith(STORE_UNAVAILABLE);
+}
+
+/** Whether the store has been found out of reach since the page loaded. */
+export function storeIsUnavailable() {
+  return unavailableError !== null;
+}
+
+/** What the page does when the store cannot be reached (main.js shows the
+ * error box with Try again). One reported before this is registered is handed
+ * over on registration. */
+export function onStoreUnavailable(handler) {
+  unavailableHandler = handler;
+  if (unavailableError !== null) handler(unavailableError);
+}
+
+/** For a shell command that saves to the store itself (the exports and
+ * REAPER pickers, crash report consent, reset): when its error says the store
+ * cannot be reached, report it as storeGet and storeSet do and return true, so
+ * the caller does not show the shell's own words for it. */
+export function noteStoreUnavailable(err) {
+  if (!isStoreUnavailable(err)) return false;
+  reportUnavailable(err);
+  return true;
+}
+
+function reportUnavailable(err) {
+  if (unavailableError !== null) return;
+  unavailableError = err;
+  console.warn("[store] the library list cannot be reached:", err);
+  if (unavailableHandler) unavailableHandler(err);
+}
+
+/** Resolves once the desktop store is open; never, when it cannot be. */
+export function storeReady() {
+  if (!window.__TAURI__?.core?.invoke) return Promise.resolve();
+  if (!storeReadyPromise) {
+    storeReadyPromise = window.__TAURI__.core.invoke("store_ready").then(
+      () => undefined,
+      (err) => {
+        reportUnavailable(err);
+        return NEVER;
+      },
+    );
+  }
+  return storeReadyPromise;
+}
+
 export async function storeGet(key, fallback = null) {
   if (window.__TAURI__?.core?.invoke) {
+    await storeReady();
     try {
       const val = await window.__TAURI__.core.invoke("store_get", { key });
       return val ?? fallback;
-    } catch (e) { console.warn("[store] get failed for", key, e); return fallback; }
+    } catch (e) {
+      if (isStoreUnavailable(e)) {
+        reportUnavailable(e);
+        return NEVER;
+      }
+      console.warn("[store] get failed for", key, e);
+      return fallback;
+    }
   }
   try {
     const raw = localStorage.getItem(key);
@@ -17,33 +88,58 @@ export async function storeGet(key, fallback = null) {
   } catch (e) { console.warn("[store] localStorage get failed for", key, e); return fallback; }
 }
 
+/** Resolves true once written, false when the write failed (logged, or
+ * reported through onStoreUnavailable). Never throws. */
 export async function storeSet(key, value) {
   if (window.__TAURI__?.core?.invoke) {
+    await storeReady();
     try {
       await window.__TAURI__.core.invoke("store_set", { key, value });
-    } catch (e) { console.warn("[store] set failed for", key, e); }
-    return;
+      return true;
+    } catch (e) {
+      if (isStoreUnavailable(e)) reportUnavailable(e);
+      else console.warn("[store] set failed for", key, e);
+      return false;
+    }
   }
-  try { localStorage.setItem(key, JSON.stringify(value)); } catch (e) { console.warn("[store] localStorage set failed", e); }
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+    return true;
+  } catch (e) {
+    console.warn("[store] localStorage set failed", e);
+    return false;
+  }
 }
 
 /** Write several keys at once: `entries` is { key: value }, null clearing a
  * record as storeSet does. On the desktop it is one store_set_many, which
  * saves the store file once (#996): every store_set saves the whole file,
- * which holds every song's mixes. In a browser each key is written, and one
- * that cannot be does not stop the others. Never throws; failures are logged. */
+ * which holds every song's mixes, and all of the keys are saved or none is.
+ * In a browser each key is written, and one that cannot be does not stop the
+ * others. Resolves true when every key was written. Never throws; failures
+ * are logged. */
 export async function storeSetMany(entries) {
   const keys = Object.keys(entries || {});
-  if (!keys.length) return;
+  if (!keys.length) return true;
   if (window.__TAURI__?.core?.invoke) {
+    await storeReady();
     try {
       await window.__TAURI__.core.invoke("store_set_many", { entries });
-    } catch (e) { console.warn("[store] set failed for", keys.join(", "), e); }
-    return;
+      return true;
+    } catch (e) {
+      if (isStoreUnavailable(e)) reportUnavailable(e);
+      else console.warn("[store] set failed for", keys.join(", "), e);
+      return false;
+    }
   }
+  let all = true;
   for (const key of keys) {
-    try { localStorage.setItem(key, JSON.stringify(entries[key])); } catch (e) { console.warn("[store] localStorage set failed for", key, e); }
+    try { localStorage.setItem(key, JSON.stringify(entries[key])); } catch (e) {
+      console.warn("[store] localStorage set failed for", key, e);
+      all = false;
+    }
   }
+  return all;
 }
 
 // Debounced variant — coalesces rapid writes (e.g. mixer slider moves) into
@@ -85,6 +181,7 @@ const _MIGRATE_KEYS = [
 // the migration flag so future upgrades can safely clear WebKit.
 export async function runStoreMigrationIfNeeded() {
   if (!window.__TAURI__?.core?.invoke) return;
+  await storeReady();
   try {
     // Check if any critical key is absent from the store but present in localStorage.
     const needs = await Promise.all(
@@ -94,36 +191,53 @@ export async function runStoreMigrationIfNeeded() {
       })
     ).then((r) => r.some(Boolean));
 
+    // Whether every key that needed copying is in the store. The flag below
+    // lets the next upgrade clear WebKit's data, localStorage included, so it
+    // is written only then: a key that failed to copy is tried again on the
+    // next start instead of being cleared away (#1023).
+    let copied = true;
+    const migrate = async (k) => {
+      const raw = localStorage.getItem(k);
+      if (raw === null) return;
+      let value;
+      try {
+        value = JSON.parse(raw);
+      } catch (e) {
+        // Not readable as it is, so there is nothing to keep.
+        console.warn("[store] migration skipped an unreadable key", k, e);
+        return;
+      }
+      try {
+        await window.__TAURI__.core.invoke("store_set", { key: k, value });
+      } catch (e) {
+        copied = false;
+        if (!noteStoreUnavailable(e)) console.warn("[store] migration failed for key", k, e);
+      }
+    };
     if (needs) {
       // Migrate fixed keys.
-      for (const k of _MIGRATE_KEYS) {
-        try {
-          const raw = localStorage.getItem(k);
-          if (raw !== null) {
-            await window.__TAURI__.core.invoke("store_set", { key: k, value: JSON.parse(raw) });
-          }
-        } catch (e) { console.warn("[store] migration failed for key", k, e); }
-      }
+      for (const k of _MIGRATE_KEYS) await migrate(k);
       // Migrate per-job mix keys (stemdeck:mix:<jobId>).
+      const mixKeys = [];
       for (let i = 0; i < localStorage.length; i++) {
         const k = localStorage.key(i);
-        if (k?.startsWith("stemdeck:mix:")) {
-          try {
-            const raw = localStorage.getItem(k);
-            if (raw !== null) {
-              await window.__TAURI__.core.invoke("store_set", { key: k, value: JSON.parse(raw) });
-            }
-          } catch (e) { console.warn("[store] migration failed for key", k, e); }
-        }
+        if (k?.startsWith("stemdeck:mix:")) mixKeys.push(k);
       }
+      for (const k of mixKeys) await migrate(k);
+    }
+    if (!copied) {
+      console.warn("[store] migration incomplete; it runs again on the next start");
+      return;
     }
 
-    // Write the flag regardless of whether migration was needed. This covers
-    // fresh installs (no localStorage data) so future upgrades clear WebKit.
+    // Written whether or not migration was needed. This covers fresh installs
+    // (no localStorage data) so future upgrades clear WebKit.
     await window.__TAURI__.core.invoke("mark_store_migration_done").catch((e) =>
       console.warn("[store] mark_store_migration_done failed:", e)
     );
-  } catch (e) { console.warn("[store] migration error:", e); }
+  } catch (e) {
+    if (!noteStoreUnavailable(e)) console.warn("[store] migration error:", e);
+  }
 }
 
 export function fmtTime(s) {
