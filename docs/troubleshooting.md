@@ -47,6 +47,27 @@ To control it yourself, set `STEMDECK_WEBKIT_DMABUF`:
 
 A `WEBKIT_DISABLE_DMABUF_RENDERER` you set yourself always wins over all of this. Each launch writes the choice it made to `logs/setup.log` in the data directory.
 
+## Desktop library list
+
+The desktop app keeps the library list, folders, mixes and takes in `user-data.json` inside the jobs folder. Songs and stems are in the song folders beside it, and nothing below touches them.
+
+A save writes `user-data.json.tmp` first, then keeps the file it replaces as `user-data.json.bak`. You may see these next to `user-data.json`:
+
+- `user-data.json.bak`: the library as it was one save earlier.
+- `user-data.json.tmp`: a save that was interrupted. It is gone after the next save.
+- `user-data.json.corrupt-<number>`: a `user-data.json` that was empty or damaged when the app started, kept so it can be inspected. The two newest are kept.
+
+**The library list came back one change older after a crash:** on start, a `user-data.json` that is missing, empty or not valid JSON is restored from the `.tmp` (when that save was complete) or the `.bak`. `logs/setup.log` in the data directory names the file it restored from. If neither copy can be read, the app starts with an empty library list and `setup.log` says `starting with an empty library list`.
+
+**"StemDeck cannot open your library list right now", with Try again:** `user-data.json` is there but could not be read for ten seconds, often because a virus scanner or a sync client (OneDrive, Dropbox) is holding it, or the jobs folder could not be created. StemDeck stops before showing or changing anything: nothing is restored from a copy and nothing is saved over the file. `setup.log` has the reason, after `user-data-unavailable`. Let the sync finish, then press Try again. A stems folder on a drive that is not connected is a different case: the app then uses the default folder (Documents/StemDeck/jobs) until the drive is back, and the library list on the drive is not touched.
+
+**The library list came from an older folder on a first start:** a jobs folder with no `user-data.json` and none of the copies above takes the library list from `Documents/StemDeck/user-data.json`, where older versions kept it. That happens only when the folder holds no store file of any kind.
+
+**Going back to 0.21.x or earlier:** those versions read and save `user-data.json` as before, but they do not know the copies above:
+
+- They never update the copies, and Reset app data leaves them behind, so the copies go stale. If you later return to a newer version and `user-data.json` is damaged on a start, the library would be restored from the copy made before you went back. After going back, delete `user-data.json.bak`, `user-data.json.tmp` and any `user-data.json.corrupt-*` by hand.
+- Moving the stems folder in those versions refuses a target folder that holds any of these copies ("Pick an empty folder, or one StemDeck already uses"). Delete them from the target folder first.
+
 ## Layout on disk
 
 ```
