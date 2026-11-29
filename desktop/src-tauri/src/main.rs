@@ -17,6 +17,7 @@ mod midiio;
 mod reaper;
 #[cfg(any(target_os = "linux", test))]
 mod requiredlibs;
+mod store_file;
 mod telemetry;
 #[cfg(any(not(target_os = "macos"), test))]
 mod torchswap;
@@ -41,7 +42,6 @@ use std::{
 };
 use tar::{Archive, EntryType};
 use tauri::{Emitter, Manager};
-use tauri_plugin_store::StoreExt;
 #[cfg(windows)]
 use zip::ZipArchive;
 
@@ -473,7 +473,6 @@ fn main() {
 
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_store::Builder::default().build())
         .setup(|app| {
             // A portable folder the user cannot write to (Program Files, say)
             // cannot work at all: setup, the CUDA swap and the updater all
@@ -629,6 +628,7 @@ fn main() {
             Ok(())
         })
         .manage(BackendState::default())
+        .manage(store_file::UserData::default())
         .manage(dropin::DropInbox::default())
         // MIDI controllers (#1151). Dormant: nothing starts until the page asks.
         .manage(midiio::MidiIo::default())
@@ -685,6 +685,7 @@ fn main() {
             crash_report_example,
             set_crash_reports,
             report_web_error,
+            store_ready,
             store_get,
             store_set,
             store_set_many,
@@ -803,22 +804,25 @@ fn current_jobs_dir(app: &tauri::AppHandle) -> PathBuf {
 /// which relocation never touched -- a stems move would "forget" favorites,
 /// folder layout, and per-job mixer state even though the audio moved fine.
 ///
-/// One-time migration: if the new location has nothing yet, copy (not move)
-/// any pre-#403 file found at the old parent-folder path. Copy rather than
-/// delete so a problem here can never lose the only copy of that data.
+/// The one-time copy of a pre-#403 file from the old parent-folder path
+/// happens when the store opens, and only on a first run, when no store file
+/// of any kind is in the jobs folder (store_file::OpenStore::open). Copy
+/// rather than move, so a problem there can never lose the only copy.
 fn documents_store_path(app: &tauri::AppHandle) -> Result<PathBuf, String> {
     let jobs_dir = current_jobs_dir(app);
     fs::create_dir_all(&jobs_dir)
         .map_err(|e| format!("failed to create {}: {e}", jobs_dir.display()))?;
-    let new_path = jobs_dir.join("user-data.json");
-    if !new_path.is_file() {
-        if let Some(old_path) = documents_stemdeck_dir(app).map(|d| d.join("user-data.json")) {
-            if old_path.is_file() && old_path != new_path {
-                let _ = fs::copy(&old_path, &new_path);
-            }
-        }
+    Ok(jobs_dir.join("user-data.json"))
+}
+
+/// Where the user-data store is, for store_file::UserData: its path, or why
+/// the jobs folder cannot be reached, and the pre-#403 file a first run
+/// copies in.
+fn user_data_place(app: &tauri::AppHandle) -> store_file::Place {
+    store_file::Place {
+        path: documents_store_path(app),
+        legacy: documents_stemdeck_dir(app).map(|d| d.join("user-data.json")),
     }
-    Ok(new_path)
 }
 
 /// The DEFAULT stems folder. Does NOT create it -- see documents_stemdeck_dir
@@ -883,10 +887,18 @@ async fn pick_exports_folder(app: tauri::AppHandle) -> Result<Option<String>, St
     };
 
     let chosen = picked.to_string();
-    let store_path = documents_store_path(&app)?;
-    let store = app.store(store_path).map_err(|e| e.to_string())?;
-    store.set(EXPORTS_DIR_KEY, serde_json::Value::String(chosen.clone()));
-    store.save().map_err(|e| e.to_string())?;
+    let mut entries = serde_json::Map::new();
+    entries.insert(
+        EXPORTS_DIR_KEY.to_string(),
+        serde_json::Value::String(chosen.clone()),
+    );
+    let data = app.state::<store_file::UserData>();
+    set_values(
+        &data,
+        user_data_place(&app),
+        report_user_data_problem,
+        entries,
+    )?;
     Ok(Some(chosen))
 }
 
@@ -932,25 +944,31 @@ async fn pick_reaper_app(app: tauri::AppHandle) -> Result<Option<reaper::Status>
     if !reaper::usable(&chosen) {
         return Err("that is not a program StemDeck can open".to_string());
     }
-    let store = app
-        .store(documents_store_path(&app)?)
-        .map_err(|e| e.to_string())?;
-    store.set(
-        reaper::REAPER_PATH_KEY,
+    let mut entries = serde_json::Map::new();
+    entries.insert(
+        reaper::REAPER_PATH_KEY.to_string(),
         serde_json::Value::String(chosen.to_string_lossy().into_owned()),
     );
-    store.save().map_err(|e| e.to_string())?;
+    let data = app.state::<store_file::UserData>();
+    set_values(
+        &data,
+        user_data_place(&app),
+        report_user_data_problem,
+        entries,
+    )?;
     reaper_status(app).await.map(Some)
 }
 
 /// Forget the chosen REAPER and go back to finding it.
 #[tauri::command]
 async fn reset_reaper_app(app: tauri::AppHandle) -> Result<reaper::Status, String> {
-    let store = app
-        .store(documents_store_path(&app)?)
-        .map_err(|e| e.to_string())?;
-    store.delete(reaper::REAPER_PATH_KEY);
-    store.save().map_err(|e| e.to_string())?;
+    let data = app.state::<store_file::UserData>();
+    remove_value(
+        &data,
+        user_data_place(&app),
+        report_user_data_problem,
+        reaper::REAPER_PATH_KEY,
+    )?;
     reaper_status(app).await
 }
 
@@ -963,9 +981,8 @@ fn current_exports_dir(app: tauri::AppHandle) -> Result<String, String> {
 /// Read a string out of the persistent store, or None if it is absent or is
 /// not a string. Never fails the caller: a missing store means "not chosen".
 fn stored_string(app: &tauri::AppHandle, key: &str) -> Option<String> {
-    let path = documents_store_path(app).ok()?;
-    let store = app.store(path).ok()?;
-    let value = store.get(key)?;
+    let data = app.state::<store_file::UserData>();
+    let value = get_value(&data, user_data_place(app), report_user_data_problem, key).ok()??;
     value.as_str().map(|s| s.to_string())
 }
 
@@ -980,12 +997,110 @@ fn exports_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
     Ok(dir)
 }
 
+/// To setup.log (and stderr) through shell_log, the shell log a bug report
+/// carries, so a recovered or emptied library list is never silent. A release
+/// build on Windows has no console, so stderr alone would say nothing there.
+fn report_user_data_problem(line: &str) {
+    shell_log(line);
+}
+
+/// How long store_ready keeps trying to open the store, and how long it
+/// waits between tries: long enough for a virus scan or a sync client to let
+/// go of the file, short enough that a page that cannot start says so.
+const STORE_READY_WAIT: Duration = Duration::from_secs(10);
+const STORE_READY_PAUSE: Duration = Duration::from_millis(500);
+
+/// Called by the page once, before it reads anything from the store
+/// (static/js/utils.js). Opens the store, trying again for up to
+/// STORE_READY_WAIT while it cannot be reached, and lifts the block on writes
+/// that an earlier failure set (store_file::UserData). Err, starting with
+/// store_file::UNAVAILABLE, when it still cannot: the page then stops and
+/// offers to load again instead of going on with stand-ins. Async, and the
+/// waiting runs off the main thread.
+#[tauri::command]
+async fn store_ready(app: tauri::AppHandle) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let data = app.state::<store_file::UserData>();
+        let last = std::cell::RefCell::new(String::new());
+        // Each failed try is logged once, not once per half second.
+        let report = |line: &str| {
+            if *last.borrow() != line {
+                report_user_data_problem(line);
+                *last.borrow_mut() = line.to_string();
+            }
+        };
+        wait_until_ready(
+            || data.ready(user_data_place(&app), report),
+            STORE_READY_WAIT,
+            STORE_READY_PAUSE,
+        )
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Run `attempt` until it works, pausing `pause` between tries, for at most
+/// `budget`; then its last error.
+fn wait_until_ready(
+    mut attempt: impl FnMut() -> Result<(), String>,
+    budget: Duration,
+    pause: Duration,
+) -> Result<(), String> {
+    let deadline = Instant::now() + budget;
+    loop {
+        match attempt() {
+            Ok(()) => return Ok(()),
+            Err(_) if Instant::now() + pause < deadline => thread::sleep(pause),
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+/// store_get's body, apart from the AppHandle so it can be tested.
+fn get_value(
+    data: &store_file::UserData,
+    place: store_file::Place,
+    report: impl Fn(&str),
+    key: &str,
+) -> Result<Option<serde_json::Value>, String> {
+    data.read(place, report, |store| store.get(key))
+}
+
+/// store_set and store_set_many's body: every key in one save, or none, and
+/// a key whose save failed is not kept to be written by a later one
+/// (store_file::OpenStore::commit). Nothing is written for no keys. Refused
+/// whole, starting with store_file::UNAVAILABLE, while the store cannot be
+/// reached or has not been loaded again since it could not.
+fn set_values(
+    data: &store_file::UserData,
+    place: store_file::Place,
+    report: impl Fn(&str) + Copy,
+    entries: serde_json::Map<String, serde_json::Value>,
+) -> Result<(), String> {
+    let edits = entries
+        .into_iter()
+        .map(|(key, value)| store_file::Edit::Set(key, value))
+        .collect();
+    data.commit(place, report, edits).map(|_| ())
+}
+
+/// Take `key` out of the store and save, refused the same way as set_values.
+/// Nothing is written when the key is not there.
+fn remove_value(
+    data: &store_file::UserData,
+    place: store_file::Place,
+    report: impl Fn(&str) + Copy,
+    key: &str,
+) -> Result<(), String> {
+    let edits = vec![store_file::Edit::Remove(key.to_string())];
+    data.commit(place, report, edits).map(|_| ())
+}
+
 /// Get a value from the persistent user-data store.
 #[tauri::command]
 fn store_get(app: tauri::AppHandle, key: String) -> Result<Option<serde_json::Value>, String> {
-    let path = documents_store_path(&app)?;
-    let store = app.store(path).map_err(|e| e.to_string())?;
-    Ok(store.get(&key))
+    let data = app.state::<store_file::UserData>();
+    get_value(&data, user_data_place(&app), report_user_data_problem, &key)
 }
 
 /// Keys the page may not write through store_set: the crash report consent
@@ -1001,48 +1116,23 @@ fn store_set(app: tauri::AppHandle, key: String, value: serde_json::Value) -> Re
     if is_reserved_store_key(&key) {
         return Err("this setting is changed in Settings, Privacy".to_string());
     }
-    let path = documents_store_path(&app)?;
-    let store = app.store(path).map_err(|e| e.to_string())?;
-    store.set(key, value);
-    store.save().map_err(|e| e.to_string())
-}
-
-/// What store_set_many needs of the store: set a key in memory, and write the
-/// whole file. A trait so its unit test can count the writes.
-trait KeyValueStore {
-    fn set_value(&self, key: String, value: serde_json::Value);
-    fn save_file(&self) -> Result<(), String>;
-}
-
-impl<R: tauri::Runtime> KeyValueStore for tauri_plugin_store::Store<R> {
-    fn set_value(&self, key: String, value: serde_json::Value) {
-        self.set(key, value);
-    }
-    fn save_file(&self) -> Result<(), String> {
-        self.save().map_err(|e| e.to_string())
-    }
-}
-
-/// Every key in the store, then one write of the file; nothing written when
-/// there are no keys.
-fn set_all_then_save(
-    store: &impl KeyValueStore,
-    entries: serde_json::Map<String, serde_json::Value>,
-) -> Result<(), String> {
-    if entries.is_empty() {
-        return Ok(());
-    }
-    for (key, value) in entries {
-        store.set_value(key, value);
-    }
-    store.save_file()
+    let mut entries = serde_json::Map::new();
+    entries.insert(key, value);
+    let data = app.state::<store_file::UserData>();
+    set_values(
+        &data,
+        user_data_place(&app),
+        report_user_data_problem,
+        entries,
+    )
 }
 
 /// Set several keys in the persistent user-data store and flush to disk once
 /// (#996). Each save writes the whole store file, which holds every song's
 /// mixes: on a 9 MB store one save took 47 to 83 ms, so a version delete that
 /// cleared its eight records with store_set took 386 to 626 ms. Synchronous
-/// like store_set, so both run in the order the page sent them.
+/// like store_set, so both run in the order the page sent them. All its keys
+/// are saved or none is (set_values).
 #[tauri::command]
 fn store_set_many(
     app: tauri::AppHandle,
@@ -1051,9 +1141,13 @@ fn store_set_many(
     if entries.keys().any(|k| is_reserved_store_key(k)) {
         return Err("this setting is changed in Settings, Privacy".to_string());
     }
-    let path = documents_store_path(&app)?;
-    let store = app.store(path).map_err(|e| e.to_string())?;
-    set_all_then_save(store.as_ref(), entries)
+    let data = app.state::<store_file::UserData>();
+    set_values(
+        &data,
+        user_data_place(&app),
+        report_user_data_problem,
+        entries,
+    )
 }
 
 // ── Crash reports (opt-in; see telemetry.rs and docs/privacy.md) ────────────
@@ -1089,9 +1183,30 @@ fn crash_reports_status_for(app: &tauri::AppHandle) -> CrashReportsStatus {
     }
 }
 
+/// The consent record, or None when there is none or the store cannot be
+/// read now: reports stay off unless a consent is on record.
 fn stored_consent(app: &tauri::AppHandle) -> Option<serde_json::Value> {
-    let store = app.store(documents_store_path(app).ok()?).ok()?;
-    store.get(telemetry::CONSENT_KEY)
+    let data = app.state::<store_file::UserData>();
+    get_value(
+        &data,
+        user_data_place(app),
+        report_user_data_problem,
+        telemetry::CONSENT_KEY,
+    )
+    .ok()?
+}
+
+/// Write the consent record, in one save, through set_values.
+fn save_consent(app: &tauri::AppHandle, record: serde_json::Value) -> Result<(), String> {
+    let mut entries = serde_json::Map::new();
+    entries.insert(telemetry::CONSENT_KEY.to_string(), record);
+    let data = app.state::<store_file::UserData>();
+    set_values(
+        &data,
+        user_data_place(app),
+        report_user_data_problem,
+        entries,
+    )
 }
 
 /// Start the reporter for this build. The GPU class comes from the device
@@ -1174,9 +1289,6 @@ fn set_crash_reports_blocking(
             r.disable();
         }
     }
-    let store = app
-        .store(documents_store_path(app)?)
-        .map_err(|e| e.to_string())?;
     if on {
         // Refused before the consent is written: this build cannot send.
         if !telemetry::available() {
@@ -1185,29 +1297,26 @@ fn set_crash_reports_blocking(
         if version != telemetry::CONSENT_VERSION {
             return Err("the consent text changed; reopen Settings".to_string());
         }
-        store.set(
-            telemetry::CONSENT_KEY,
-            telemetry::consent_record(true, telemetry::now_secs()),
-        );
-        store.save().map_err(|e| e.to_string())?;
+        save_consent(app, telemetry::consent_record(true, telemetry::now_secs()))?;
         if let Err(e) = start_crash_reports() {
             if let Some(r) = telemetry::existing_reporter() {
                 r.disable();
             }
-            store.set(
-                telemetry::CONSENT_KEY,
-                telemetry::consent_record(false, telemetry::now_secs()),
-            );
-            let _ = store.save();
+            // The withdrawal that undoes the consent just written. If it
+            // cannot be saved, the next launch reads that consent and starts
+            // reports, so it is logged rather than dropped.
+            if let Err(save) =
+                save_consent(app, telemetry::consent_record(false, telemetry::now_secs()))
+            {
+                report_user_data_problem(&format!(
+                    "crash reports could not start, and turning the consent back off was not saved: {save}"
+                ));
+            }
             return Err(e);
         }
     } else {
         // Already stopped above; this records the withdrawal.
-        store.set(
-            telemetry::CONSENT_KEY,
-            telemetry::consent_record(false, telemetry::now_secs()),
-        );
-        store.save().map_err(|e| e.to_string())?;
+        save_consent(app, telemetry::consent_record(false, telemetry::now_secs()))?;
     }
     Ok(crash_reports_status_for(app))
 }
@@ -1226,7 +1335,9 @@ async fn report_web_error(report: telemetry::WebReport) -> bool {
 /// "Reset app data"). Complements the backend's own job-data wipe (POST
 /// /api/reset) -- together they fully clear a user's local StemDeck state,
 /// including the per-job mixer-state keys (stemdeck:mix:<job_id>) that have
-/// no fixed enumeration to clear individually.
+/// no fixed enumeration to clear individually. The copies a save keeps go
+/// first (store_file::OpenStore::reset), or a later start that found the store
+/// damaged would bring the old library back from one.
 #[tauri::command]
 fn reset_user_data(app: tauri::AppHandle) -> Result<(), String> {
     // The consent record goes with the rest of the store, so reports stop now.
@@ -1234,10 +1345,8 @@ fn reset_user_data(app: tauri::AppHandle) -> Result<(), String> {
     if let Some(r) = telemetry::existing_reporter() {
         r.disable();
     }
-    let path = documents_store_path(&app)?;
-    let store = app.store(path).map_err(|e| e.to_string())?;
-    store.clear();
-    store.save().map_err(|e| e.to_string())
+    app.state::<store_file::UserData>()
+        .reset(user_data_place(&app), report_user_data_problem)
 }
 
 /// Called by JS after the one-time localStorage → store migration completes.
@@ -10280,43 +10389,41 @@ mod tests {
         assert!(result.is_err(), "a stopped probe reported success");
     }
 
-    /// A store that counts its saves, for store_set_many (#996).
-    #[derive(Default)]
-    struct CountingStore {
-        values: std::cell::RefCell<serde_json::Map<String, serde_json::Value>>,
-        saves: std::cell::Cell<usize>,
-        fail_save: bool,
-    }
-
-    impl super::KeyValueStore for CountingStore {
-        fn set_value(&self, key: String, value: serde_json::Value) {
-            self.values.borrow_mut().insert(key, value);
-        }
-        fn save_file(&self) -> Result<(), String> {
-            self.saves.set(self.saves.get() + 1);
-            if self.fail_save {
-                Err("disk full".into())
-            } else {
-                Ok(())
-            }
-        }
-    }
-
     fn entries(value: serde_json::Value) -> serde_json::Map<String, serde_json::Value> {
         serde_json::from_value(value).expect("an object")
     }
 
+    fn json_at(path: &Path) -> serde_json::Value {
+        serde_json::from_slice(&fs::read(path).expect("read")).expect("valid JSON")
+    }
+
     /// #996: one store_set per key wrote the whole store file once per key.
-    /// store_set_many puts every key in the store and writes the file once.
+    /// store_set_many puts every key in the store and writes the file once:
+    /// the .bak after it is the file from before the batch, not one holding
+    /// part of it.
     #[test]
     fn store_set_many_sets_every_key_and_saves_once() {
-        let store = CountingStore::default();
+        let dir = store_scratch();
+        let path = dir.path().join("user-data.json");
+        let data = super::store_file::UserData::default();
+        let here = || store_place(Ok(path.clone()));
+        super::set_values(
+            &data,
+            here(),
+            |_| {},
+            entries(serde_json::json!({ "z": 0 })),
+        )
+        .expect("saved");
         let given = serde_json::json!({ "a": null, "b": { "voice": "split" }, "c": 3 });
-        super::set_all_then_save(&store, entries(given.clone())).expect("saved");
-        assert_eq!(store.saves.get(), 1, "one save for three keys");
+        super::set_values(&data, here(), |_| {}, entries(given)).expect("saved");
         assert_eq!(
-            serde_json::Value::Object(store.values.borrow().clone()),
-            given
+            json_at(&path),
+            serde_json::json!({ "z": 0, "a": null, "b": { "voice": "split" }, "c": 3 })
+        );
+        assert_eq!(
+            json_at(&super::store_file::backup_path(&path)),
+            serde_json::json!({ "z": 0 }),
+            "one save for three keys"
         );
     }
 
@@ -10331,19 +10438,197 @@ mod tests {
 
     #[test]
     fn store_set_many_with_no_keys_writes_nothing() {
-        let store = CountingStore::default();
-        super::set_all_then_save(&store, entries(serde_json::json!({}))).expect("nothing to do");
-        assert_eq!(store.saves.get(), 0);
+        let dir = store_scratch();
+        let path = dir.path().join("user-data.json");
+        let data = super::store_file::UserData::default();
+        super::set_values(
+            &data,
+            store_place(Ok(path.clone())),
+            |_| {},
+            entries(serde_json::json!({})),
+        )
+        .expect("nothing to do");
+        assert!(!path.exists(), "nothing written");
+    }
+
+    /// Test stores live under the repo's git-ignored data/, never a library.
+    fn store_scratch() -> tempfile::TempDir {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/store-tests");
+        fs::create_dir_all(&root).expect("data/store-tests");
+        tempfile::tempdir_in(root).expect("scratch folder")
+    }
+
+    fn store_place(path: Result<PathBuf, String>) -> super::store_file::Place {
+        super::store_file::Place { path, legacy: None }
+    }
+
+    /// store_get and store_set as the page reaches them when the jobs folder
+    /// cannot be created (#1023; documents_store_path's Err): both fail with
+    /// the unavailable prefix the page acts on, nothing is written, and
+    /// writes stay refused until store_ready works. A chosen folder on a
+    /// drive that is not connected never gets here: current_jobs_dir falls
+    /// back to the default folder for it (#354).
+    #[test]
+    fn store_commands_report_a_jobs_folder_that_cannot_be_created_and_refuse_writes_until_ready() {
+        use super::store_file::{UserData, UNAVAILABLE};
+        let dir = store_scratch();
+        let path = dir.path().join("user-data.json");
+        let data = UserData::default();
+        let unreachable = || store_place(Err("failed to create E:\\jobs: not ready".into()));
+
+        let got = super::get_value(&data, unreachable(), |_| {}, "stemdeck.folders");
+        assert!(got.expect_err("unavailable").starts_with(UNAVAILABLE));
+
+        let set = super::set_values(
+            &data,
+            store_place(Ok(path.clone())),
+            |_| {},
+            entries(serde_json::json!({ "stemdeck.folders": [] })),
+        );
+        assert!(set.expect_err("refused").starts_with(UNAVAILABLE));
+        assert!(!path.exists(), "the stand-in was not written");
+
+        data.ready(store_place(Ok(path.clone())), |_| {})
+            .expect("ready");
+        super::set_values(
+            &data,
+            store_place(Ok(path.clone())),
+            |_| {},
+            entries(serde_json::json!({ "a": 1, "b": 2 })),
+        )
+        .expect("saved");
+        let read = super::get_value(&data, store_place(Ok(path)), |_| {}, "b");
+        assert_eq!(read, Ok(Some(serde_json::json!(2))));
+    }
+
+    /// reset_reaper_app's body (#1023): the key goes in one save, a key that
+    /// is not there writes nothing, and it is refused like any write while
+    /// the store cannot be reached.
+    #[test]
+    fn remove_value_takes_the_key_out_and_is_refused_while_unreachable() {
+        use super::store_file::{UserData, UNAVAILABLE};
+        let dir = store_scratch();
+        let path = dir.path().join("user-data.json");
+        let data = UserData::default();
+        let here = || store_place(Ok(path.clone()));
+        super::set_values(
+            &data,
+            here(),
+            |_| {},
+            entries(serde_json::json!({ "reaper_path": "C:\\REAPER\\reaper.exe", "keep": 1 })),
+        )
+        .expect("saved");
+
+        super::remove_value(&data, here(), |_| {}, "reaper_path").expect("removed");
+        let on_disk: serde_json::Value =
+            serde_json::from_slice(&fs::read(&path).expect("read")).expect("valid");
+        assert_eq!(on_disk, serde_json::json!({ "keep": 1 }));
+
+        // A save would move the file above to .bak; .bak still holds the one
+        // before it, so nothing was saved.
+        super::remove_value(&data, here(), |_| {}, "reaper_path").expect("nothing to do");
+        let backup: serde_json::Value = serde_json::from_slice(
+            &fs::read(super::store_file::backup_path(&path)).expect("read .bak"),
+        )
+        .expect("valid");
+        assert_eq!(
+            backup,
+            serde_json::json!({ "reaper_path": "C:\\REAPER\\reaper.exe", "keep": 1 }),
+            "a key that is not there is not a save"
+        );
+
+        let gone = store_place(Err("failed to create E:\\jobs: not ready".into()));
+        let refused = super::remove_value(&data, gone, |_| {}, "keep");
+        assert!(refused.expect_err("unavailable").starts_with(UNAVAILABLE));
+        let refused = super::remove_value(&data, here(), |_| {}, "keep");
+        assert!(refused.expect_err("blocked").starts_with(UNAVAILABLE));
+        let on_disk: serde_json::Value =
+            serde_json::from_slice(&fs::read(&path).expect("read")).expect("valid");
+        assert_eq!(on_disk, serde_json::json!({ "keep": 1 }), "nothing removed");
     }
 
     #[test]
-    fn store_set_many_reports_a_failed_save() {
-        let store = CountingStore {
-            fail_save: true,
-            ..Default::default()
-        };
-        let result = super::set_all_then_save(&store, entries(serde_json::json!({ "a": 1 })));
-        assert_eq!(result, Err("disk full".to_string()));
+    fn store_ready_tries_again_until_the_store_opens_or_the_wait_ends() {
+        let tries = std::cell::Cell::new(0);
+        let result = super::wait_until_ready(
+            || {
+                tries.set(tries.get() + 1);
+                if tries.get() < 3 {
+                    Err("user-data-unavailable: locked".into())
+                } else {
+                    Ok(())
+                }
+            },
+            Duration::from_secs(5),
+            Duration::from_millis(1),
+        );
+        assert_eq!(result, Ok(()));
+        assert_eq!(tries.get(), 3);
+
+        let started = std::time::Instant::now();
+        let result = super::wait_until_ready(
+            || Err("user-data-unavailable: locked".into()),
+            Duration::from_millis(60),
+            Duration::from_millis(10),
+        );
+        assert_eq!(result, Err("user-data-unavailable: locked".to_string()));
+        assert!(started.elapsed() < Duration::from_secs(1));
+    }
+
+    /// A save that failed keeps none of its keys (#1023 review): the page was
+    /// told it failed (a crash report consent the switch shows as off, Trash
+    /// tombstones it put back), so a later save of another key must not write
+    /// it. The failure is logged once, not once per try.
+    #[test]
+    fn a_failed_save_keeps_none_of_its_keys_and_is_logged_once() {
+        let dir = store_scratch();
+        let folder = dir.path().join("jobs");
+        fs::create_dir(&folder).unwrap();
+        let path = folder.join("user-data.json");
+        let data = super::store_file::UserData::default();
+        let here = || store_place(Ok(path.clone()));
+        let logged = std::cell::RefCell::new(Vec::<String>::new());
+        let report = |line: &str| logged.borrow_mut().push(line.to_string());
+        super::set_values(
+            &data,
+            here(),
+            report,
+            entries(serde_json::json!({ "a": 1 })),
+        )
+        .expect("saved");
+
+        // A file where the folder was: every save fails.
+        fs::remove_file(&path).unwrap();
+        fs::remove_dir(&folder).unwrap();
+        fs::write(&folder, "not a folder").unwrap();
+        for _ in 0..2 {
+            let failed = super::set_values(
+                &data,
+                here(),
+                report,
+                entries(serde_json::json!({ "consent": true, "a": 2 })),
+            );
+            assert!(failed.expect_err("not saved").contains("could not save"));
+        }
+        assert_eq!(logged.borrow().len(), 1, "{:?}", logged.borrow());
+        assert!(logged.borrow()[0].contains("could not save"));
+        let read = super::get_value(&data, here(), report, "a");
+        assert_eq!(
+            read,
+            Ok(Some(serde_json::json!(1))),
+            "the failed value is gone"
+        );
+
+        fs::remove_file(&folder).unwrap();
+        fs::create_dir(&folder).unwrap();
+        super::set_values(
+            &data,
+            here(),
+            report,
+            entries(serde_json::json!({ "b": 3 })),
+        )
+        .expect("saved");
+        assert_eq!(json_at(&path), serde_json::json!({ "a": 1, "b": 3 }));
     }
 
     /// Every Tauri command that is not `async` runs on the main thread:
@@ -10356,7 +10641,13 @@ mod tests {
         // Each is a lock, a constant, a spawn that is never waited on, a read
         // or write of one small file or folder, or one bounded save of the
         // user-data store (store_set, store_set_many, reset_user_data), which
-        // rewrites the whole file: 47 to 83 ms for a 9 MB store (#996).
+        // rewrites the whole file: 47 to 83 ms for a 9 MB store (#996), plus
+        // the sync and renames of #1023. While Windows holds files, each
+        // retried step waits at most 200 ms: a save has at most four (0.8 s),
+        // a reset six (1.2 s, OpenStore::reset), and a command that has to
+        // open the store first adds up to five more (1 s). The page opens it
+        // with store_ready, which is async, so that waiting is normally done
+        // before any of these runs.
         const QUICK: &[&str] = &[
             "current_exports_dir",
             "store_get",

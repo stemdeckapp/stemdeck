@@ -22,7 +22,8 @@ import { setTimelineTagsBridge, seekToTagForKey, shortcutIndex, refreshTagLoopSt
 import { wireStemListControls, laneDragIcon } from "./mixer.js";
 import { initCatalog, collectDiagnostics, wireCatalogControls } from "./catalog.js";
 import { initNotifications, notifyFailure, dismissFailuresByJobId } from "./notifications.js";
-import { runStoreMigrationIfNeeded } from "./utils.js";
+import { runStoreMigrationIfNeeded, onStoreUnavailable, storeStopMessageKey } from "./utils.js";
+import { showStoreStop } from "./storeStop.js";
 import { ignoredByShortcuts } from "./libraryDeleteKey.js";
 import { initI18n, applyTranslations, t, plural, onLanguageChange } from "./i18n.js";
 import { initFooterFit, refitFooter } from "./footerFit.js";
@@ -481,6 +482,21 @@ function wireAllButton() {
 }
 
 // ─── Wire everything up ───
+
+// Registered before anything reads the store. When the desktop store cannot
+// be opened, or is found out of reach later, the page stops (utils.js) and
+// says so here in its own overlay (storeStop.js), which nothing else on the
+// page can close or replace, with Try again loading it afresh, which opens the
+// store again and lifts the shell's block on writes (#1023). Not waiting for
+// i18nReady: it waits on the store itself; t() is already in the browser's
+// language.
+onStoreUnavailable((err) => {
+  showStoreStop({
+    message: t(storeStopMessageKey(err)),
+    retryLabel: t("job.tryAgain"),
+    onRetry: () => window.location.reload(),
+  });
+});
 
 // Applied as early as possible in module execution, ahead of every other
 // top-level call below, to minimize the flash of English before the DOM

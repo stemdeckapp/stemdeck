@@ -1247,6 +1247,42 @@ input, textarea { font-family: inherit; }
 }
 @media (prefers-reduced-motion: reduce) { #error { animation: none; } }
 
+/* The stop shown when the desktop library list cannot be opened
+   (storeStop.js, #1023). Its own overlay, above everything and with no close
+   control: the page beneath has stopped, so it is dimmed and inert, and the
+   one way on is Try again. */
+#store-stop {
+  position: fixed; inset: 0;
+  z-index: 10000;
+  display: grid; place-items: center;
+  padding: 16px;
+  background: rgba(0,0,0,0.6);
+}
+#store-stop .store-stop-card {
+  width: min(460px, 100%);
+  display: flex; flex-direction: column; align-items: flex-start; gap: 14px;
+  padding: 18px 18px 16px;
+  background: var(--panel-2);
+  border: 1px solid rgba(214,90,74,0.45);
+  border-left: 4px solid var(--danger);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-panel);
+  color: var(--fg);
+  font-size: 14px; line-height: 1.5;
+}
+#store-stop .store-stop-msg { margin: 0; overflow-wrap: anywhere; }
+#store-stop .store-retry-btn {
+  height: 30px; padding: 0 14px;
+  background: transparent;
+  border: 1px solid rgba(214,90,74,0.6); border-radius: var(--radius-sm);
+  color: var(--fg); font: inherit; font-size: 13px;
+  cursor: pointer;
+  transition: background var(--t-fast);
+}
+#store-stop .store-retry-btn:hover { background: rgba(214,90,74,0.18); }
+#store-stop .store-retry-btn:focus-visible { outline: 2px solid var(--danger); outline-offset: 1px; }
+#store-stop .store-retry-btn:disabled { opacity: 0.6; cursor: default; }
+
 /* ── Track header ── */
 .daw-track-header {
   display: flex;
