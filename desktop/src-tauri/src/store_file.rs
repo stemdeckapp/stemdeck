@@ -1439,15 +1439,16 @@ mod tests {
         let versions: Vec<Vec<u8>> = (0..2)
             .map(|n| fs::read(dir.join(format!("version-{n}"))).expect("version"))
             .collect();
-        for n in 0usize.. {
-            let bytes = &versions[n % 2];
+        let mut first = true;
+        for bytes in versions.iter().cycle() {
             if mode == "atomic" {
                 write_replacing(&path, bytes, true).expect("save");
             } else {
                 fs::write(&path, bytes).expect("write");
             }
-            if n == 0 {
+            if first {
                 println!("saved");
+                first = false;
             }
         }
     }
