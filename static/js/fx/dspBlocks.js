@@ -67,13 +67,16 @@ function driftBuffer(ctx) {
  * An LFO from -1 to 1 at `rate` Hz, in phase with song time: at song time
  * `songTime` (seconds, at the moment the LFO starts) its phase is
  * frac(songTime * rate), so the same song time gives the same phase in any
- * context. Returns {output (GainNode, the depth), stop()}.
+ * context. `scale`: song time runs that many times faster than the context's
+ * clock (a Studio lane above 1x, fxChain.setSourceScale), so the LFO turns
+ * `rate` times a second of the song, `rate * scale` of the clock. Returns
+ * {output (GainNode, the depth), stop()}.
  */
-export function createLfo(ctx, { rate, depth = 1, songTime = 0, shape = "sine", when = ctx.currentTime }) {
+export function createLfo(ctx, { rate, depth = 1, songTime = 0, shape = "sine", when = ctx.currentTime, scale = 1 }) {
   const src = ctx.createBufferSource();
   src.buffer = lfoBuffer(ctx, shape);
   src.loop = true;
-  src.playbackRate.value = rate;
+  src.playbackRate.value = rate * scale;
   const out = ctx.createGain();
   out.gain.value = depth;
   src.connect(out);
@@ -196,9 +199,11 @@ function duckCurve() {
  * biquads, then the duck mapping. Its output is 0..1 and drives an
  * AudioParam through a GainNode. One low-pass gives equal attack and
  * release; separate times need a worklet. Cutoff 4 Hz (about 40 ms,
- * proposal). Returns {input, output, dispose()}.
+ * proposal), of the song: `scale` times that on the context's clock when
+ * the song runs `scale` times faster through it. Returns {input, output,
+ * dispose()}.
  */
-export function createDuckFollower(ctx) {
+export function createDuckFollower(ctx, scale = 1) {
   const input = ctx.createGain();
   input.channelCount = 1;
   input.channelCountMode = "explicit";
@@ -207,7 +212,7 @@ export function createDuckFollower(ctx) {
   rect.curve = absCurve();
   const lp1 = ctx.createBiquadFilter();
   const lp2 = ctx.createBiquadFilter();
-  for (const lp of [lp1, lp2]) { lp.type = "lowpass"; lp.frequency.value = 4; lp.Q.value = BUTTERWORTH_Q_DB; }
+  for (const lp of [lp1, lp2]) { lp.type = "lowpass"; lp.frequency.value = 4 * scale; lp.Q.value = BUTTERWORTH_Q_DB; }
   const map = ctx.createWaveShaper();
   map.curve = duckCurve();
   input.connect(rect);

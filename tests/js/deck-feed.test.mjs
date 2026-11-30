@@ -91,7 +91,7 @@ function start(p, messages, input, rate, outLength, { sr = SR, rateAt = () => ra
 }
 
 /** Feed `input` block by block from context frame `frame0`; `rate(blockIndex)` gives tempo and feed. */
-function runBlocks(p, input, rate, outLength, frame0, { withFeed = true } = {}) {
+function runBlocks(p, input, rate, outLength, frame0, { withFeed = true, feed = null } = {}) {
   const out = new Float32Array(Math.ceil(outLength / BLOCK) * BLOCK);
   for (let pos = 0, b = 0; pos < out.length; pos += BLOCK, b++) {
     globalThis.currentFrame = frame0 + pos;
@@ -101,7 +101,7 @@ function runBlocks(p, input, rate, outLength, frame0, { withFeed = true } = {}) 
     const l = new Float32Array(BLOCK);
     const r = rate(b);
     const params = { tempo: new Float32Array([r]) };
-    if (withFeed) params.feed = new Float32Array([r]);
+    if (withFeed) params.feed = new Float32Array([feed ?? r]);
     p.process(inputs, [[l, new Float32Array(BLOCK)]], params);
     out.set(l, pos);
   }
@@ -145,20 +145,22 @@ function peakIndex(x, from = 0, to = x.length) {
 const tone = (hz, seconds, sr = SR) => Float32Array.from({ length: Math.round(sr * seconds) }, (_, i) => 0.5 * Math.sin((2 * Math.PI * hz * i) / sr));
 
 // --- the Studio: feed left out is feed at 1 ---
+// Below 1x the Studio sets `feed` to exactly 1 (tempoStage.sourceRate); above
+// it, to its rate, which tests/js/studio-feed.test.mjs covers.
 for (const core of [false, true]) {
   const input = tone(330, 1);
   const without = runBlocks((await create({ core, hold: false })).p, input, () => 0.9, SR, 0, { withFeed: false });
-  const withOne = runBlocks((await create({ core, hold: false })).p, input, () => 0.9, SR, 0);
+  const withOne = runBlocks((await create({ core, hold: false })).p, input, () => 0.9, SR, 0, { feed: 1 });
   check(`${core ? 'Signalsmith' : 'WSOLA'}: feed at 1 is the output without feed, sample for sample`, without.every((v, i) => Object.is(v, withOne[i])));
 }
 
 // --- the Studio never restarts: a restart message is ignored by its stage ---
 {
   const input = tone(330, 1);
-  const plain = runBlocks((await create({ core: true, hold: false })).p, input, () => 0.9, SR, 0);
+  const plain = runBlocks((await create({ core: true, hold: false })).p, input, () => 0.9, SR, 0, { feed: 1 });
   const { p } = await create({ core: true, hold: false });
   globalThis.currentFrame = 0;
-  const flushedOnly = runBlocks(p, input, () => 0.9, SR, 0);
+  const flushedOnly = runBlocks(p, input, () => 0.9, SR, 0, { feed: 1 });
   check('Signalsmith, the Studio: its output does not depend on the deck path', plain.every((v, i) => Object.is(v, flushedOnly[i])));
 }
 

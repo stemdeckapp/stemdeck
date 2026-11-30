@@ -244,7 +244,7 @@
         "static/js/pitchBus.js", "static/js/tempoStage.js", "static/js/tickLoop.js", "static/js/keyLabel.js", "static/js/speedParse.js",
         "static/vendor/signalsmith-stretch.js", "static/vendor/soundtouch-processor.js"
       ],
-      "specs": ["tempo-stage", "speed-control", "performance-speed", "transpose", "transpose-switch-song", "mobile-transpose", "network-transpose-warning", "click-track", "count-in-replay", "key-card", "help-mode", "dj-decks", "dj-play-latency"]
+      "specs": ["tempo-stage", "tempo-feed", "speed-control", "performance-speed", "transpose", "transpose-switch-song", "mobile-transpose", "network-transpose-warning", "click-track", "count-in-replay", "key-card", "help-mode", "dj-decks", "dj-play-latency"]
     },
     {
       "why": "The one speed and its box (setSpeed, stepSpeed, getSpeed, wireSpeedBox): the footer's fader and box, and Performance Mode's steps and box",

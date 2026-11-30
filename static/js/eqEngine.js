@@ -161,6 +161,43 @@ export function getAnalyser(laneId, which = "post", opts) {
   return laneId === MASTER ? audioEngine.getMasterTap(w, opts) : audioEngine.getLaneTap(laneId, w, opts);
 }
 
+/**
+ * The sample rate to read analyser `node`'s bins against, for lane `laneId`.
+ * A lane tap sits ahead of the stretch, where above 1x the song runs
+ * `sourceScale` times faster than it sounds (tempoStage.sourceRate), so its
+ * spectrum is that much higher: read against sampleRate / sourceScale, bin k
+ * is the song's frequency again. The master tap is after the stretch.
+ */
+export function spectrumSampleRate(laneId, node) {
+  const rate = node.context.sampleRate;
+  if (laneId === MASTER) return rate;
+  return rate / (audioEngine?.sourceScale?.() || 1);
+}
+
+/**
+ * The sample rate to draw lane `laneId`'s EQ curve at, and the frequencies
+ * of `freqs` to read it at, so the curve shows what sounds.
+ *
+ * Above 1x a lane's EQ runs on the song read `sourceScale` times faster
+ * (fxChain.js setScale): a band at f Hz of the song sits at f * scale Hz of
+ * the context, and the browser clamps one past its Nyquist frequency there.
+ * Drawn at sampleRate / scale, the descriptor's maths (eqMath.sectionCoefs)
+ * clamps it at the same place. Past sampleRate / (2 * scale) there is no
+ * song at all: the sources read at the rate carry nothing above it. So the
+ * curve is read there at that top, flat to the right, not at a mirror image
+ * of itself. At 1x and below, and for the master, the rate is the live rate
+ * and `at` is `freqs` itself: every frequency drawn (20 kHz at most) is
+ * under it.
+ */
+export function curveBasis(laneId, freqs) {
+  const live = liveSampleRate();
+  const rate = laneId === MASTER ? live : live / (audioEngine?.sourceScale?.() || 1);
+  const top = rate / 2;
+  let past = false;
+  for (const f of freqs) if (f > top) { past = true; break; }
+  return { rate, at: past ? Float64Array.from(freqs, (f) => Math.min(f, top)) : freqs };
+}
+
 export function releaseAnalyser(laneId, which = "post") {
   if (!audioEngine?.supportsEq) return;
   const w = which === "pre" ? "pre" : "post";

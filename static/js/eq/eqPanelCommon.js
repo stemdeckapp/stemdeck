@@ -319,7 +319,9 @@ export function createMiniCurve(canvas, lane) {
       ctx.fillText(`-${range}`, 4, h - 4);
       const cur = eq.getLaneEq(lane);
       const shown = { ...cur, bypass: false };
-      const db = eqResponseDb(shown, freqs, eq.liveSampleRate());
+      // What sounds, above 1x too (eqEngine.curveBasis).
+      const { rate, at } = eq.curveBasis(lane, freqs);
+      const db = eqResponseDb(shown, at, rate);
       ctx.globalAlpha = cur.bypass ? 0.35 : 1;
       ctx.beginPath();
       for (let i = 0; i < freqs.length; i++) {
@@ -331,7 +333,7 @@ export function createMiniCurve(canvas, lane) {
       ctx.stroke();
       ctx.globalAlpha = 1;
       if (ghost) {
-        const gdb = eqResponseDb(ghost, freqs, eq.liveSampleRate());
+        const gdb = eqResponseDb(ghost, at, rate);
         ctx.beginPath();
         for (let i = 0; i < freqs.length; i++) {
           const x = (i / (freqs.length - 1)) * w;
@@ -377,8 +379,10 @@ export function createLiveSpectrum(lane, { columns, onFrame }) {
     }
     const cols = Math.round(columns());
     if (node && cols > 1) {
-      if (!bins || bins.lo.length !== cols || rate !== node.context.sampleRate) {
-        rate = node.context.sampleRate;
+      // The song's rate for this tap: a lane's spectrum is read faster above 1x.
+      const songRate = eq.spectrumSampleRate(lane, node);
+      if (!bins || bins.lo.length !== cols || rate !== songRate) {
+        rate = songRate;
         bins = columnBins(cols, node.frequencyBinCount, rate, { x: 0, y: 0, w: cols, h: 1 }, SPEC_TILT_DB_OCT);
         smooth = new Float32Array(cols).fill(SPEC_MIN_DB);
       }
