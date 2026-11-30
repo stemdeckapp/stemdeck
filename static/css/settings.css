@@ -294,13 +294,17 @@
 }
 .settings-btn:hover:not(:disabled) { border-color: color-mix(in srgb, var(--fg) 30%, var(--border-strong)); background: color-mix(in srgb, var(--fg) 6%, var(--panel-3)); }
 .settings-btn:disabled { opacity: 0.5; cursor: default; }
+/* inline-flex above would otherwise show a button the page hides. */
+.settings-btn[hidden] { display: none; }
 .settings-btn-accent { border-color: color-mix(in srgb, var(--accent) 50%, transparent); background: var(--set-accent-soft); color: var(--accent); }
 .settings-btn-accent:hover:not(:disabled) { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 22%, transparent); }
 .settings-reset-btn { border-color: color-mix(in srgb, var(--danger) 60%, transparent); background: var(--set-danger-soft); color: var(--danger); }
 .settings-reset-btn:hover { background: color-mix(in srgb, var(--danger) 24%, transparent); border-color: var(--danger); }
 
 /* ── Library ── */
-.stems-location { display: flex; align-items: center; gap: 10px; margin-top: 12px; }
+/* Wraps when its buttons do not fit beside the path, as on a phone with
+   "Cancel the move" shown beside "Change". */
+.stems-location { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 12px; }
 .stems-location-path, .exports-location-path, .reaper-app-path {
   flex: 1; min-width: 0; height: var(--set-control-h); box-sizing: border-box;
   display: flex; align-items: center; padding: 0 12px;

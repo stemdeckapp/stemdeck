@@ -25,6 +25,10 @@ rcgen = "0.13"
 # Scrubbing crash reports (src/telemetry.rs). Already in the tree at this
 # version; named here because telemetry.rs uses it directly.
 regex = "1"
+# The OS random source, for the per-launch secret a stems move is sent with
+# (main.rs shell_secret, #1167). Already in the tree at this version; named
+# here because main.rs uses it directly.
+getrandom = "0.3"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "blocking"] }
 # Decoding the drag preview the UI renders for a lane. Already in the tree via
 # reqwest; named here because dragout.rs uses it directly.

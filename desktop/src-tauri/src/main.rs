@@ -229,6 +229,21 @@ struct BackendStateInner {
     /// The close waits for it: cut between two renames, the install would
     /// have no backend/ or no executable.
     swapping: bool,
+    /// While the shell moves the stems folder (StemsMoveGuard, #1167): which
+    /// part. A second move, a backend restart, an app update and the
+    /// window's close wait for all of it (#1167 review): stopped during the
+    /// songs, the next start reads an old folder registry.json has left;
+    /// stopped while the store moves, the backend could still be bringing it
+    /// while the saves held for it went to the old folder.
+    stems_move: Option<StemsMovePhase>,
+    /// A close asked for during the move, made once it has ended.
+    close_after_move: bool,
+    /// How many closes or quits were asked for during the move: the first
+    /// is told it waits, a later one is asked whether to close now.
+    close_requests: u32,
+    /// The person chose to close now (stems_move_close_now): the backend is
+    /// stopped and the held saves are written, so the close goes ahead.
+    close_anyway: bool,
     /// Save destinations the user has picked but not yet downloaded to (#338).
     ///
     /// The export is two commands so the UI can tell "choosing a folder" apart
@@ -678,6 +693,8 @@ fn main() {
             pick_reaper_app,
             reset_reaper_app,
             pick_stems_folder,
+            move_stems_location,
+            stems_move_close_now,
             pick_exports_folder,
             current_exports_dir,
             start_audio_drag,
@@ -686,6 +703,7 @@ fn main() {
             set_crash_reports,
             report_web_error,
             store_ready,
+            store_notice_seen,
             store_get,
             store_set,
             store_set_many,
@@ -710,22 +728,115 @@ fn main() {
                 dmabuf::clear_on_exit();
                 // Close MIDI ports, bounded in time (src/midiio/mod.rs).
                 midiio::shutdown(&app_handle.state::<midiio::MidiIo>());
-            }
-            if let tauri::RunEvent::WindowEvent {
-                event: tauri::WindowEvent::CloseRequested { api, .. },
-                ..
-            } = event
-            {
-                let state = app_handle.state::<BackendState>();
-                if !stop_backend(&state) {
-                    api.prevent_close();
-                    return;
+                // A stems move holds the store's saves while it brings the
+                // store, and the window's close and a quit wait for the whole
+                // move (stop_backend, ExitRequested below), as do an update
+                // and a restart. An exit with a hold still on can then only be
+                // one that bypassed them.
+                // Where the library ends up is not known then, since the
+                // backend may still be bringing the store, so nothing is
+                // written over it, and the log says what was lost (#1167
+                // review).
+                let lost = app_handle.state::<store_file::UserData>().drop_hold();
+                if lost > 0 {
+                    report_user_data_problem(&format!(
+                        "StemDeck quit while the library list moved; the changes held \
+                         for it were not saved (keys: {lost})"
+                    ));
                 }
-                #[cfg(target_os = "linux")]
-                dmabuf::clear_on_exit();
-                app_handle.exit(0);
+            }
+            match event {
+                tauri::RunEvent::WindowEvent {
+                    event: tauri::WindowEvent::CloseRequested { api, .. },
+                    ..
+                } => {
+                    let state = app_handle.state::<BackendState>();
+                    if !stop_backend(&state) {
+                        api.prevent_close();
+                        tell_the_close_waits(app_handle, &state);
+                        return;
+                    }
+                    #[cfg(target_os = "linux")]
+                    dmabuf::clear_on_exit();
+                    app_handle.exit(0);
+                }
+                // A quit that is not a window close: Cmd+Q and the Dock's
+                // Quit on macOS (#1167 review). It waits as the close does.
+                // `code` is set only for an exit StemDeck asked for itself
+                // (app.exit: the close above, the updater's relaunch), which
+                // has its own checks.
+                tauri::RunEvent::ExitRequested {
+                    code: None, api, ..
+                } => {
+                    let state = app_handle.state::<BackendState>();
+                    if !stop_backend(&state) {
+                        api.prevent_exit();
+                        tell_the_close_waits(app_handle, &state);
+                    }
+                }
+                _ => {}
             }
         });
+}
+
+/// The page shows that StemDeck closes once the stems move has finished,
+/// when that is why a close or a quit waits (static/js/main.js).
+fn tell_the_close_waits(app: &tauri::AppHandle, state: &BackendState) {
+    if let Some(event) = close_wait_event(state) {
+        let _ = app.emit(event, ());
+    }
+}
+
+/// Which the page shows for a close that waits for a stems move (#1167
+/// review): the first is told it waits, with the move's progress; a later
+/// one is asked whether to close now (stems_move_close_now), so a stuck move
+/// never leaves a force-kill as the only way out. None when no move is why.
+fn close_wait_event(state: &BackendState) -> Option<&'static str> {
+    let inner = state.inner.lock().ok()?;
+    inner.stems_move?;
+    Some(if inner.close_requests > 1 {
+        "stems-move-close-confirm"
+    } else {
+        "stems-move-close-waiting"
+    })
+}
+
+/// Close StemDeck now, during a stems move (the page's confirmation, #1167
+/// review). The backend is stopped and waited for first, so nothing moves
+/// any more; then the saves held while the store moved are written where
+/// settings.json now puts the library, which is safe once nothing moves (the
+/// store is whole in that folder: move_store copies, and the location is
+/// saved only after it). The next start finds the move in the backend's
+/// pending record and asks for it to be finished, or removes the originals
+/// left when the location was already saved.
+#[tauri::command]
+async fn stems_move_close_now(app: tauri::AppHandle) -> Result<(), String> {
+    let stopping = app.clone();
+    off_main_thread(move || {
+        let state = stopping.state::<BackendState>();
+        {
+            let mut inner = state.inner.lock().map_err(|e| e.to_string())?;
+            if inner.stems_move.is_none() {
+                return Ok(());
+            }
+            inner.close_anyway = true;
+        }
+        if let Err(e) = stop_backend_and_wait(&state, Duration::from_secs(10)) {
+            shell_log(&format!("closing during a stems move: {e}"));
+        }
+        if let Err(e) = stopping
+            .state::<store_file::UserData>()
+            .end_move(user_data_place(&stopping), report_user_data_problem)
+        {
+            shell_log(&format!("closing during a stems move: {e}"));
+        }
+        Ok(())
+    })
+    .await?;
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.close();
+    }
+    Ok(())
 }
 
 /// Returns ~/Documents/StemDeck/ WITHOUT creating it. The Documents
@@ -803,6 +914,8 @@ fn current_jobs_dir(app: &tauri::AppHandle) -> PathBuf {
 /// lived at the jobs folder's *parent* (~/Documents/StemDeck/user-data.json),
 /// which relocation never touched -- a stems move would "forget" favorites,
 /// folder layout, and per-job mixer state even though the audio moved fine.
+/// The store goes last, as one unit, with its saves held while it does
+/// (move_stems_location, #1167), so none lands in the folder it is leaving.
 ///
 /// The one-time copy of a pre-#403 file from the old parent-folder path
 /// happens when the store opens, and only on a first run, when no store file
@@ -863,6 +976,255 @@ async fn pick_stems_folder(app: tauri::AppHandle) -> Result<Option<String>, Stri
         });
     let picked = rx.recv().map_err(|e| e.to_string())?;
     Ok(picked.map(|p| p.to_string()))
+}
+
+/// What move_stems_location hands the page: the backend's answer to the move,
+/// its status and JSON body as fetch would have had them (status 0, body
+/// null, when the backend could not be reached for its last part), and why
+/// the saves held while the store moved could not be written, if they could
+/// not. That failure always reaches the page, whatever the backend said.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct StemsMove {
+    status: u16,
+    body: serde_json::Value,
+    held_error: Option<String>,
+}
+
+/// The parts of a stems move the shell makes (BackendStateInner::stems_move).
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum StemsMovePhase {
+    /// The backend moves the songs; the store stays and is saved as usual.
+    Songs,
+    /// The backend brings the store and saves the new location; the store's
+    /// saves are held and the window's close waits.
+    Store,
+}
+
+/// The start of move_stems_location's error when a move is already running,
+/// which the page tells apart (a page that loaded again during a move).
+const STEMS_MOVE_RUNNING: &str = "stems-move-running";
+
+/// Held for the whole of move_stems_location (`stems_move`). Released on
+/// every way out.
+struct StemsMoveGuard<'a>(&'a BackendState);
+
+impl<'a> StemsMoveGuard<'a> {
+    /// Refused while another move runs, while StemDeck closes, and while the
+    /// backend restarts or an update holds it (`starting`).
+    fn take(state: &'a BackendState) -> Result<Self, String> {
+        let mut inner = state.inner.lock().map_err(|e| e.to_string())?;
+        if inner.stems_move.is_some() {
+            return Err(format!(
+                "{STEMS_MOVE_RUNNING}: the stems folder is already moving"
+            ));
+        }
+        if inner.closing {
+            return Err("StemDeck is closing".to_string());
+        }
+        if inner.starting {
+            return Err("StemDeck is restarting; try again in a moment".to_string());
+        }
+        inner.stems_move = Some(StemsMovePhase::Songs);
+        inner.close_after_move = false;
+        inner.close_requests = 0;
+        inner.close_anyway = false;
+        Ok(Self(state))
+    }
+
+    /// The store is about to move. Err when StemDeck is closing already
+    /// (an exit that bypassed stop_backend).
+    fn store_phase(&self) -> Result<(), String> {
+        let mut inner = self.0.inner.lock().map_err(|e| e.to_string())?;
+        if inner.closing {
+            return Err("StemDeck is closing; the library list was not moved".to_string());
+        }
+        inner.stems_move = Some(StemsMovePhase::Store);
+        Ok(())
+    }
+
+    /// The move is over, and the saves held for it are written. Whether a
+    /// close was asked for while the store moved, for the caller to make.
+    fn finish(self) -> bool {
+        let mut inner = self.0.inner.lock().unwrap_or_else(|e| e.into_inner());
+        inner.stems_move = None;
+        inner.close_requests = 0;
+        std::mem::take(&mut inner.close_after_move)
+    }
+}
+
+impl Drop for StemsMoveGuard<'_> {
+    fn drop(&mut self) {
+        let mut inner = self.0.inner.lock().unwrap_or_else(|e| e.into_inner());
+        inner.stems_move = None;
+        inner.close_after_move = false;
+        inner.close_requests = 0;
+        inner.close_anyway = false;
+    }
+}
+
+/// Move the stems folder (Settings, "StemData location") without a save of
+/// the user-data store landing in the folder it is leaving (#1167).
+///
+/// Two requests, which only the shell can make (shell_secret). First the
+/// backend moves the songs and everything else but the store, and saves
+/// nothing; that can take minutes, and the store's saves go on to the old
+/// folder as usual, on the disk. Then the store's saves are held
+/// (store_file::UserData), and the backend brings the store as one unit
+/// (copied, put back on a failure) and saves the new location in
+/// settings.json, and answers then; the originals go after the answer. The
+/// held saves are written where settings.json puts the library: the new
+/// folder, or the old one when that part failed. So a crash loses at most what
+/// was saved in those seconds, and a failure partway never leaves part of the
+/// store in the new folder. A finish that failed leaves the backend's move
+/// waiting for it; asked again for the same folder, the songs phase answers
+/// what it did and the finish is tried again.
+///
+/// The window's close waits for the whole move, and is made once it has
+/// (StemsMoveGuard): stopped during the songs, the next start would read an
+/// old folder that registry.json has left; stopped while the store moves, the
+/// backend could still be bringing it while the held saves went to the old
+/// folder. The page is told the close waits. A backend restart and an update
+/// are refused for the whole move. The shell makes the requests itself, not
+/// the page, so a page that loads again during the move cannot leave the
+/// saves held or lift the hold early. The browser build has no shell and no
+/// move (the backend refuses it there).
+#[tauri::command]
+async fn move_stems_location(app: tauri::AppHandle, path: String) -> Result<StemsMove, String> {
+    let url = current_backend_url(&app).ok_or_else(|| "the backend is not running".to_string())?;
+    let backend = app.state::<BackendState>();
+    let guard = StemsMoveGuard::take(&backend)?;
+    let moved = run_stems_move(&app, &guard, &url, &path).await;
+    // On every way out, a close asked for meanwhile is made now.
+    if guard.finish() {
+        if let Some(window) = app.get_webview_window("main") {
+            let _ = window.close();
+        }
+    }
+    moved
+}
+
+async fn run_stems_move(
+    app: &tauri::AppHandle,
+    guard: &StemsMoveGuard<'_>,
+    url: &str,
+    path: &str,
+) -> Result<StemsMove, String> {
+    let (status, songs) = post_json(
+        url,
+        "/api/settings/stems-location",
+        serde_json::json!({ "path": path, "phase": "songs" }),
+    )
+    .await?;
+    if !(200..300).contains(&status) {
+        return Ok(StemsMove {
+            status,
+            body: songs,
+            held_error: None,
+        });
+    }
+
+    guard.store_phase()?;
+    let holding = app.clone();
+    let held = off_main_thread(move || {
+        Ok(holding
+            .state::<store_file::UserData>()
+            .begin_move(user_data_place(&holding), report_user_data_problem))
+    })
+    .await?;
+    if let Err(e) = held {
+        // Held all the same (begin_move); writes are refused meanwhile.
+        report_user_data_problem(&format!("stems move: {e}"));
+    }
+    let answer = post_json(
+        url,
+        "/api/settings/stems-location/finish",
+        serde_json::json!({ "path": path }),
+    )
+    .await;
+    // Whatever the answer: a store that did not move leaves settings.json
+    // naming the old folder, and the held saves go there.
+    let ending = app.clone();
+    let written = off_main_thread(move || {
+        ending
+            .state::<store_file::UserData>()
+            .end_move(user_data_place(&ending), report_user_data_problem)
+    })
+    .await;
+    let (status, body) = match answer {
+        Ok(answer) => answer,
+        Err(e) => {
+            shell_log(&format!("stems move: {e}"));
+            unanswered_finish(&current_jobs_dir(app), Path::new(path), &songs)
+        }
+    };
+    Ok(StemsMove {
+        status,
+        body,
+        held_error: written.err(),
+    })
+}
+
+/// What a finish that got no answer did, from settings.json (#1167 review): a
+/// backend that saved the new location and stopped before it answered has
+/// moved the library, and the page should say so rather than "could not reach
+/// the server". 200 with the songs phase's count when the jobs folder now in
+/// use is `target`; status 0 and null otherwise.
+fn unanswered_finish(
+    in_use: &Path,
+    target: &Path,
+    songs: &serde_json::Value,
+) -> (u16, serde_json::Value) {
+    let same = |a: &Path, b: &Path| match (a.canonicalize(), b.canonicalize()) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    };
+    if !same(in_use, target) {
+        return (0, serde_json::Value::Null);
+    }
+    (
+        200,
+        serde_json::json!({
+            "path": target.to_string_lossy(),
+            "moved_entries": songs.get("moved_entries").cloned().unwrap_or(serde_json::json!(0)),
+            "restart_required": true,
+            "persisted": true,
+        }),
+    )
+}
+
+/// POST `body` as JSON to `route` on the backend at `url` and wait for its
+/// answer, with no time limit: moving a large library takes minutes. Not
+/// through a proxy: the backend is on this machine. A body that is not JSON
+/// comes back as null.
+async fn post_json(
+    url: &str,
+    route: &str,
+    body: serde_json::Value,
+) -> Result<(u16, serde_json::Value), String> {
+    let client = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(10))
+        .no_proxy()
+        .build()
+        .map_err(|e| format!("failed to build HTTP client: {e}"))?;
+    let body = serde_json::to_vec(&body).map_err(|e| e.to_string())?;
+    let response = client
+        .post(format!("{url}{route}"))
+        .header(reqwest::header::CONTENT_TYPE, "application/json")
+        .header("X-StemDeck-Shell", shell_secret())
+        .body(body)
+        .send()
+        .await
+        .map_err(|e| format!("could not reach the backend: {e}"))?;
+    let status = response.status().as_u16();
+    let bytes = response
+        .bytes()
+        .await
+        .map_err(|e| format!("could not read the backend's answer: {e}"))?;
+    Ok((
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null),
+    ))
 }
 
 /// Settings key holding the folder the user picked for exports and drags.
@@ -1017,8 +1379,12 @@ const STORE_READY_PAUSE: Duration = Duration::from_millis(500);
 /// store_file::UNAVAILABLE, when it still cannot: the page then stops and
 /// offers to load again instead of going on with stand-ins. Async, and the
 /// waiting runs off the main thread.
+///
+/// Ok holds what the page tells the person when the open restored the
+/// library list from its backup or started it empty (store_file::Notice,
+/// #1169), until store_notice_seen; null otherwise.
 #[tauri::command]
-async fn store_ready(app: tauri::AppHandle) -> Result<(), String> {
+async fn store_ready(app: tauri::AppHandle) -> Result<Option<store_file::Notice>, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let data = app.state::<store_file::UserData>();
         let last = std::cell::RefCell::new(String::new());
@@ -1039,17 +1405,24 @@ async fn store_ready(app: tauri::AppHandle) -> Result<(), String> {
     .map_err(|e| e.to_string())?
 }
 
+/// The person closed the notice store_ready handed over (#1169), so a page
+/// that loads again does not show it again. A lock, nothing more.
+#[tauri::command]
+fn store_notice_seen(app: tauri::AppHandle) {
+    app.state::<store_file::UserData>().notice_seen();
+}
+
 /// Run `attempt` until it works, pausing `pause` between tries, for at most
 /// `budget`; then its last error.
-fn wait_until_ready(
-    mut attempt: impl FnMut() -> Result<(), String>,
+fn wait_until_ready<T>(
+    mut attempt: impl FnMut() -> Result<T, String>,
     budget: Duration,
     pause: Duration,
-) -> Result<(), String> {
+) -> Result<T, String> {
     let deadline = Instant::now() + budget;
     loop {
         match attempt() {
-            Ok(()) => return Ok(()),
+            Ok(done) => return Ok(done),
             Err(_) if Instant::now() + pause < deadline => thread::sleep(pause),
             Err(e) => return Err(e),
         }
@@ -1242,13 +1615,31 @@ fn apply_stored_crash_consent(app: &tauri::AppHandle) {
     if !telemetry::available() {
         return;
     }
-    if telemetry::consent_given(stored_consent(app).as_ref()).is_some() {
+    let stored = stored_consent(app);
+    if let Some(given) = telemetry::consent_given(stored.as_ref()) {
+        CONSENT_GIVEN_AT.fetch_max(given, Ordering::SeqCst);
+    }
+    if consent_holds_at_start(stored.as_ref(), local_data_dir()) {
         if let Err(e) = start_crash_reports() {
             if let Ok(data_dir) = local_data_dir() {
                 append_to_setup_log(&data_dir, &format!("crash reports could not start: {e}"));
             }
         }
     }
+}
+
+/// Whether reports start at launch: a consent of this text version in the
+/// store, and no withdrawal as new as it in the withdrawal file in
+/// `data_dir` (#1170). A data folder that cannot be found reads as a
+/// withdrawal.
+fn consent_holds_at_start(
+    stored: Option<&serde_json::Value>,
+    data_dir: Result<PathBuf, String>,
+) -> bool {
+    let withdrawal = data_dir
+        .map(|dir| telemetry::read_withdrawal(&dir))
+        .unwrap_or(telemetry::Withdrawal::Unreadable);
+    telemetry::consent_in_force(stored, &withdrawal).is_some()
 }
 
 /// Async because the first read of the store loads the whole file.
@@ -1268,7 +1659,8 @@ fn lock_crash_consent() -> std::sync::MutexGuard<'static, ()> {
 /// Turn crash reports on or off. `version` is the consent text the page
 /// showed; a page and a build that disagree on it cannot turn reports on.
 /// Off takes effect before anything else, the store included, so a failed
-/// save never leaves reports running.
+/// save never leaves reports running, and is recorded so that it holds
+/// across a restart, or said when it cannot be (withdraw_consent, #1170).
 #[tauri::command]
 async fn set_crash_reports(
     app: tauri::AppHandle,
@@ -1284,6 +1676,16 @@ fn set_crash_reports_blocking(
     version: u32,
 ) -> Result<CrashReportsStatus, String> {
     let _change = lock_crash_consent();
+    let withdraw = || {
+        withdraw_consent(
+            &app.state::<store_file::UserData>(),
+            || user_data_place(app),
+            report_user_data_problem,
+            local_data_dir(),
+            telemetry::now_secs(),
+            CONSENT_GIVEN_AT.load(Ordering::SeqCst),
+        )
+    };
     if !on {
         if let Some(r) = telemetry::existing_reporter() {
             r.disable();
@@ -1297,28 +1699,143 @@ fn set_crash_reports_blocking(
         if version != telemetry::CONSENT_VERSION {
             return Err("the consent text changed; reopen Settings".to_string());
         }
-        save_consent(app, telemetry::consent_record(true, telemetry::now_secs()))?;
+        let in_store = telemetry::consent_given(stored_consent(app).as_ref()).unwrap_or(0);
+        let given = in_store.max(CONSENT_GIVEN_AT.load(Ordering::SeqCst));
+        let (data_dir, at) =
+            consent_time_to_record(local_data_dir(), telemetry::now_secs(), given)?;
+        save_consent(app, telemetry::consent_record(true, at))?;
+        CONSENT_GIVEN_AT.fetch_max(at, Ordering::SeqCst);
         if let Err(e) = start_crash_reports() {
             if let Some(r) = telemetry::existing_reporter() {
                 r.disable();
             }
-            // The withdrawal that undoes the consent just written. If it
-            // cannot be saved, the next launch reads that consent and starts
-            // reports, so it is logged rather than dropped.
-            if let Err(save) =
-                save_consent(app, telemetry::consent_record(false, telemetry::now_secs()))
-            {
-                report_user_data_problem(&format!(
-                    "crash reports could not start, and turning the consent back off was not saved: {save}"
-                ));
+            // The withdrawal that undoes the consent just written, held the
+            // same way as one the person asks for; logged if it is not.
+            if let Err(kept) = withdraw() {
+                report_user_data_problem(&format!("crash reports could not start: {kept}"));
             }
             return Err(e);
         }
+        // Older than the consent now, so it no longer counts; removed so it
+        // never can. A file that stays is logged and does no harm.
+        if let Err(e) = telemetry::clear_withdrawal(&data_dir) {
+            report_user_data_problem(&format!(
+                "could not remove {}: {e}",
+                telemetry::WITHDRAWAL_FILE
+            ));
+        }
     } else {
         // Already stopped above; this records the withdrawal.
-        save_consent(app, telemetry::consent_record(false, telemetry::now_secs()))?;
+        withdraw()?;
     }
     Ok(crash_reports_status_for(app))
+}
+
+/// When the consent this process knows of was given (Unix seconds; 0 for
+/// none): read at launch, and raised by every "on" saved. A withdrawal is
+/// stamped no older than it (withdraw_consent), even when the store cannot be
+/// read at that moment.
+static CONSENT_GIVEN_AT: AtomicU64 = AtomicU64::new(0);
+
+/// Where and when an "on" is recorded, or why it is refused before anything
+/// is saved (#1170 review): the data folder, and a time past any withdrawal
+/// on record there (telemetry::consent_time), so the next start reads it as
+/// the newer choice. Refused when the data folder cannot be found, or holds a
+/// withdrawal file that cannot be read and cannot be replaced: the next start
+/// would take either as withdrawn, and Settings must never show on while the
+/// next start keeps reports off.
+///
+/// One that cannot be read is replaced by a readable withdrawal first, at the
+/// later of now and `given` (the consent known so far), never removed: if the
+/// consent then fails to save, the next start still reads a withdrawal, as
+/// the unreadable file meant. The new consent goes one second past it, and
+/// the file is removed once the consent is saved (set_crash_reports).
+fn consent_time_to_record(
+    data_dir: Result<PathBuf, String>,
+    now: u64,
+    given: u64,
+) -> Result<(PathBuf, u64), String> {
+    let dir = data_dir.map_err(|e| {
+        format!("crash reports were not turned on: the data folder cannot be found ({e})")
+    })?;
+    let mut withdrawal = telemetry::read_withdrawal(&dir);
+    if withdrawal == telemetry::Withdrawal::Unreadable {
+        let at = telemetry::withdrawal_time(now, given);
+        telemetry::record_withdrawal(&dir, at).map_err(|e| {
+            format!(
+                "crash reports were not turned on: {} cannot be read or replaced ({e})",
+                telemetry::WITHDRAWAL_FILE
+            )
+        })?;
+        withdrawal = telemetry::Withdrawal::At(at);
+    }
+    Ok((dir, telemetry::consent_time(now, &withdrawal)))
+}
+
+/// The start of set_crash_reports's error when turning reports off holds for
+/// this run only (#1170), which the page says in its own words.
+const CONSENT_OFF_NOT_KEPT: &str = "crash-reports-off-not-kept";
+
+/// Record a crash report consent withdrawn at `at` so that it holds across a
+/// restart (#1170): in the withdrawal file in `data_dir`
+/// (telemetry::WITHDRAWAL_FILE), which does not depend on user-data.json,
+/// and in the store. Ok when either is written, as a start honours a
+/// withdrawal in either one (telemetry::consent_in_force). Before, only the
+/// store held it, so a store that could not be written left the old "on" for
+/// the next start, while Settings showed off. Err, starting with
+/// CONSENT_OFF_NOT_KEPT, only when neither could be: reports are off for this
+/// run, and the next start turns them back on, which the page then says.
+///
+/// Stamped at `now`, or at the consent it withdraws when that is later
+/// (telemetry::withdrawal_time, #1170 review): a consent recorded past an
+/// earlier withdrawal can sit in the future, and a withdrawal older than it
+/// would lose to it at the next start. The consent is the one in the store's
+/// entries in memory, or `remembered` (CONSENT_GIVEN_AT) when that is later or
+/// the store cannot be read.
+fn withdraw_consent(
+    data: &store_file::UserData,
+    place: impl Fn() -> store_file::Place,
+    report: impl Fn(&str) + Copy,
+    data_dir: Result<PathBuf, String>,
+    now: u64,
+    remembered: u64,
+) -> Result<(), String> {
+    let in_store = data
+        .read(place(), report, |store| store.get(telemetry::CONSENT_KEY))
+        .ok()
+        .flatten();
+    let given = telemetry::consent_given(in_store.as_ref())
+        .unwrap_or(0)
+        .max(remembered);
+    let at = telemetry::withdrawal_time(now, given);
+    let marked =
+        data_dir.and_then(|dir| telemetry::record_withdrawal(&dir, at).map_err(|e| e.to_string()));
+    let mut record = serde_json::Map::new();
+    record.insert(
+        telemetry::CONSENT_KEY.to_string(),
+        telemetry::consent_record(false, at),
+    );
+    let saved = set_values(data, place(), report, record);
+    match (marked, saved) {
+        (_, Ok(())) => Ok(()),
+        (Ok(()), Err(e)) => {
+            report(&format!(
+                "the crash report consent withdrawn was not saved in user-data.json ({e}); \
+                 {} holds it",
+                telemetry::WITHDRAWAL_FILE
+            ));
+            Ok(())
+        }
+        (Err(marked), Err(saved)) => {
+            let line = format!(
+                "{CONSENT_OFF_NOT_KEPT}: crash reports are off until StemDeck closes only: \
+                 {} could not be written ({marked}), and neither could user-data.json ({saved})",
+                telemetry::WITHDRAWAL_FILE
+            );
+            report(&line);
+            Err(line)
+        }
+    }
 }
 
 /// An error from the web page. Gated here, not only in the page: with
@@ -1338,15 +1855,90 @@ async fn report_web_error(report: telemetry::WebReport) -> bool {
 /// no fixed enumeration to clear individually. The copies a save keeps go
 /// first (store_file::OpenStore::reset), or a later start that found the store
 /// damaged would bring the old library back from one.
+///
+/// Err when the reset did not happen (#1168): the page then says so and keeps
+/// the reset on offer, instead of loading again as if it worked. Async: the
+/// reset takes up to 1.4 s while Windows holds files (OpenStore::reset).
 #[tauri::command]
-fn reset_user_data(app: tauri::AppHandle) -> Result<(), String> {
-    // The consent record goes with the rest of the store, so reports stop now.
-    let _change = lock_crash_consent();
-    if let Some(r) = telemetry::existing_reporter() {
-        r.disable();
+async fn reset_user_data(app: tauri::AppHandle) -> Result<(), String> {
+    off_main_thread(move || {
+        // One consent change at a time, as set_crash_reports does.
+        let _change = lock_crash_consent();
+        reset_withdrawing_consent(
+            &app.state::<store_file::UserData>(),
+            || user_data_place(&app),
+            report_user_data_problem,
+            |at| {
+                local_data_dir().and_then(|dir| {
+                    telemetry::record_withdrawal(&dir, at).map_err(|e| e.to_string())
+                })
+            },
+            || {
+                if let Some(r) = telemetry::existing_reporter() {
+                    r.disable();
+                }
+            },
+        )
+    })
+    .await
+}
+
+/// reset_user_data's body, apart from the AppHandle so it can be tested. The
+/// consent record goes with the rest of the store, so crash reports stop.
+///
+/// The reset is one write of the store as it is after it (#1168 review):
+/// empty, or only the record of the consent withdrawn when one was on record.
+/// Never a save of the entries in memory first: the backend's reset
+/// (registry.reset_all, called before this) has usually removed
+/// user-data.json and its copies already, and such a save would put the whole
+/// old library back on the disk, to stay there if the reset then failed.
+///
+/// A consent on record is also withdrawn in the withdrawal file
+/// (`record_withdrawal`, telemetry::WITHDRAWAL_FILE), as turning reports off
+/// does (withdraw_consent, #1170): written before the reset, it holds across a
+/// restart whether the reset works or not, and reports stop. Without it,
+/// reports follow what the next start would read from the store
+/// (store_file::next_start_value): they stop when it holds no consent, and
+/// stay on when it still does. Either way Settings never shows them off while
+/// the next start turns them back on.
+fn reset_withdrawing_consent(
+    data: &store_file::UserData,
+    place: impl Fn() -> store_file::Place,
+    report: impl Fn(&str) + Copy,
+    record_withdrawal: impl FnOnce(u64) -> Result<(), String>,
+    stop_reports: impl FnOnce(),
+) -> Result<(), String> {
+    let consent = data.read(place(), report, |store| store.get(telemetry::CONSENT_KEY))?;
+    let given = telemetry::consent_given(consent.as_ref());
+    // Never older than the consent it withdraws (withdraw_consent).
+    let at = telemetry::withdrawal_time(telemetry::now_secs(), given.unwrap_or(0));
+    let mut keep = store_file::Entries::new();
+    let mut withdrawn = false;
+    if given.is_some() {
+        keep.insert(
+            telemetry::CONSENT_KEY.to_string(),
+            telemetry::consent_record(false, at),
+        );
+        withdrawn = match record_withdrawal(at) {
+            Ok(()) => true,
+            Err(e) => {
+                report(&format!(
+                    "reset: {} could not be written ({e})",
+                    telemetry::WITHDRAWAL_FILE
+                ));
+                false
+            }
+        };
     }
-    app.state::<store_file::UserData>()
-        .reset(user_data_place(&app), report_user_data_problem)
+    let reset = data.reset(place(), report, keep);
+    let on_disk = place()
+        .path
+        .ok()
+        .and_then(|path| store_file::next_start_value(&path, telemetry::CONSENT_KEY));
+    if withdrawn || telemetry::consent_given(on_disk.as_ref()).is_none() {
+        stop_reports();
+    }
+    reset
 }
 
 /// Called by JS after the one-time localStorage → store migration completes.
@@ -2077,6 +2669,10 @@ impl<'a> UpdateClaim<'a> {
         if inner.starting {
             return Err("StemDeck is restarting; try the update again in a moment".to_string());
         }
+        // The update stops the backend, which would stop the move with it.
+        if inner.stems_move.is_some() {
+            return Err("the stems folder is moving; update once it has finished".to_string());
+        }
         inner.starting = true;
         Ok(UpdateClaim(state))
     }
@@ -2683,18 +3279,28 @@ async fn restart_backend(app_handle: tauri::AppHandle) -> Result<BackendStarted,
     .map_err(|e| format!("the restart did not finish: {e}"))?
 }
 
+/// Take `starting` for a restart, and say which port the backend has now.
+/// Refused while one is starting, and while a stems move runs (#1167): a
+/// restart stops the backend, which would stop the move with it.
+fn claim_restart(state: &BackendState) -> Result<Option<u16>, String> {
+    let mut inner = state.inner.lock().map_err(|e| e.to_string())?;
+    if inner.starting {
+        return Err("Backend startup already in progress".to_string());
+    }
+    if inner.stems_move.is_some() {
+        return Err(
+            "the stems folder is moving; StemDeck restarts once it has finished".to_string(),
+        );
+    }
+    inner.starting = true;
+    Ok(inner.handles.as_ref().map(|h| h.port))
+}
+
 fn restart_backend_blocking(
     app_handle: &tauri::AppHandle,
     state: &BackendState,
 ) -> Result<BackendStarted, String> {
-    let port = {
-        let mut inner = state.inner.lock().map_err(|e| e.to_string())?;
-        if inner.starting {
-            return Err("Backend startup already in progress".to_string());
-        }
-        inner.starting = true;
-        inner.handles.as_ref().map(|h| h.port)
-    };
+    let port = claim_restart(state)?;
     let spawned = stop_backend_and_wait(state, Duration::from_secs(15)).and_then(|()| {
         let port = port.unwrap_or_else(configured_port);
         if !wait_for_port_release(port, Duration::from_secs(5)) {
@@ -2849,6 +3455,9 @@ fn spawn_backend(
         // venv launcher re-execing into python/base (#457), which is why
         // this exists rather than a PID comparison. See wait_for_health.
         .env("STEMDECK_INSTANCE_TOKEN", &instance_token)
+        // What only the shell sends back with a stems move (#1167 review),
+        // so a page cannot ask for one and skip the hold. Never in a page.
+        .env("STEMDECK_SHELL_SECRET", shell_secret())
         .env("PYTHONUNBUFFERED", "1")
         .env("XDG_CACHE_HOME", data_dir.join("cache"))
         .env("TORCH_HOME", data_dir.join("models").join("torch"))
@@ -5564,11 +6173,18 @@ async fn start_audio_drag(
 
 /// Stops everything for the window's close, and says whether StemDeck may
 /// exit now: not while an update's renames run (UpdateSwap), which then
-/// relaunches and exits by itself, or the close can be asked for again.
+/// relaunches and exits by itself, or the close can be asked for again; and
+/// not while a stems move runs (StemsMoveGuard, #1167), which makes the close
+/// itself once it has ended and the held saves are written.
 fn stop_backend(state: &BackendState) -> bool {
     let (handles, setup_child) = match state.inner.lock() {
         Ok(mut guard) => {
             if guard.swapping {
+                return false;
+            }
+            if guard.stems_move.is_some() && !guard.close_anyway {
+                guard.close_after_move = true;
+                guard.close_requests += 1;
                 return false;
             }
             guard.closing = true;
@@ -7166,6 +7782,29 @@ fn new_instance_token() -> String {
     hasher.update(nanos.to_le_bytes());
     hasher.update(SEQUENCE.fetch_add(1, Ordering::Relaxed).to_le_bytes());
     format!("{:x}", hasher.finalize())[..32].to_string()
+}
+
+/// The secret this launch gives every backend it spawns
+/// (`STEMDECK_SHELL_SECRET`) and sends back in the `X-StemDeck-Shell` header
+/// of a stems move (post_json), which the backend accepts from nothing else
+/// (app/main.py _require_shell_request, #1167 review). Unlike the instance
+/// token it must not be guessable, as any page on the backend's origin can
+/// post to it: 32 bytes from the OS's random source (getrandom), in hex.
+/// Never handed to a page and never logged. Should the OS source fail, which
+/// it does not on any platform StemDeck runs on, the secret is empty and the
+/// backend refuses every move rather than accept a guessable one.
+fn shell_secret() -> &'static str {
+    static SECRET: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    SECRET.get_or_init(|| {
+        let mut bytes = [0u8; 32];
+        match getrandom::fill(&mut bytes) {
+            Ok(()) => bytes.iter().map(|b| format!("{b:02x}")).collect(),
+            Err(e) => {
+                shell_log(&format!("no secret for the stems move: {e}"));
+                String::new()
+            }
+        }
+    })
 }
 
 /// Who is answering `/api/health`. Both fields are optional because either can
@@ -10547,6 +11186,385 @@ mod tests {
         assert_eq!(on_disk, serde_json::json!({ "keep": 1 }), "nothing removed");
     }
 
+    /// #1168: a reset is one write of the store as it is after it, and crash
+    /// reports follow what the next start reads from the disk, so Settings
+    /// never shows them off while the next start turns them back on.
+    #[test]
+    fn a_reset_writes_once_and_reports_follow_the_disk() {
+        use super::store_file::{backup_path, UserData};
+        use super::telemetry::{consent_given, consent_record, CONSENT_KEY};
+        let consent_on_disk = |path: &Path| {
+            let json = json_at(path);
+            consent_given(json.get(CONSENT_KEY)).is_some()
+        };
+        let seeded = |dir: &tempfile::TempDir| {
+            let path = dir.path().join("user-data.json");
+            let data = UserData::default();
+            let mut seed = entries(serde_json::json!({ "songs": ["one"] }));
+            seed.insert(CONSENT_KEY.to_string(), consent_record(true, 1));
+            super::set_values(&data, store_place(Ok(path.clone())), |_| {}, seed).expect("seeded");
+            (path, data)
+        };
+
+        // A copy that cannot be removed (a folder where the .bak goes): not
+        // reset, nothing written, and reports stay on, as the disk says.
+        let dir = store_scratch();
+        let (path, data) = seeded(&dir);
+        fs::create_dir(backup_path(&path)).unwrap();
+        let stopped = std::cell::Cell::new(false);
+        let result = super::reset_withdrawing_consent(
+            &data,
+            || store_place(Ok(path.clone())),
+            |_| {},
+            no_withdrawal_file,
+            || stopped.set(true),
+        );
+        assert!(result.expect_err("not reset").contains("could not reset"));
+        assert!(!stopped.get(), "reports stay on, as the disk says");
+        assert!(consent_on_disk(&path));
+        assert_eq!(json_at(&path)["songs"], serde_json::json!(["one"]));
+
+        // Once it can go: one write, holding only the consent withdrawn.
+        fs::remove_dir(backup_path(&path)).unwrap();
+        let stopped = std::cell::Cell::new(false);
+        super::reset_withdrawing_consent(
+            &data,
+            || store_place(Ok(path.clone())),
+            |_| {},
+            no_withdrawal_file,
+            || stopped.set(true),
+        )
+        .expect("reset");
+        assert!(stopped.get());
+        let on_disk = json_at(&path);
+        assert_eq!(
+            on_disk
+                .as_object()
+                .map(|o| o.keys().cloned().collect::<Vec<_>>()),
+            Some(vec![CONSENT_KEY.to_string()])
+        );
+        assert!(!consent_on_disk(&path), "withdrawn");
+        assert!(!backup_path(&path).exists(), "the old library is not kept");
+
+        // No consent on record: an empty store.
+        let dir = store_scratch();
+        let path = dir.path().join("user-data.json");
+        let data = UserData::default();
+        let here = || store_place(Ok(path.clone()));
+        super::set_values(
+            &data,
+            here(),
+            |_| {},
+            entries(serde_json::json!({ "a": 1 })),
+        )
+        .expect("saved");
+        super::reset_withdrawing_consent(&data, here, |_| {}, no_withdrawal_file, || {})
+            .expect("reset");
+        assert_eq!(json_at(&path), serde_json::json!({}));
+    }
+
+    /// #1168 review: the backend's reset (registry.reset_all) removes
+    /// user-data.json and its copies before the shell's runs. A reset that
+    /// saved the entries in memory first, to withdraw the consent, put the
+    /// whole old library back on the disk, to stay there when the reset then
+    /// failed, with every song deleted. Now nothing of it is written: the
+    /// disk stays without a store, and as the next start finds no consent,
+    /// reports stop here too.
+    #[test]
+    fn a_reset_after_the_backend_removed_the_store_never_writes_the_old_library_back() {
+        use super::store_file::{backup_path, UserData};
+        use super::telemetry::{consent_record, CONSENT_KEY};
+        let dir = store_scratch();
+        let path = dir.path().join("user-data.json");
+        let data = UserData::default();
+        let mut seed = entries(serde_json::json!({ "songs": ["one", "two"] }));
+        seed.insert(CONSENT_KEY.to_string(), consent_record(true, 1));
+        super::set_values(&data, store_place(Ok(path.clone())), |_| {}, seed.clone())
+            .expect("seeded");
+        super::set_values(&data, store_place(Ok(path.clone())), |_| {}, seed).expect("again");
+        assert!(backup_path(&path).exists());
+
+        // The backend's half: the store files go. One set-aside file it could
+        // not remove is left, and stops the shell's half.
+        fs::remove_file(&path).unwrap();
+        fs::remove_file(backup_path(&path)).unwrap();
+        fs::create_dir(dir.path().join("user-data.json.corrupt-1")).unwrap();
+        let stopped = std::cell::Cell::new(false);
+        let result = super::reset_withdrawing_consent(
+            &data,
+            || store_place(Ok(path.clone())),
+            |_| {},
+            no_withdrawal_file,
+            || stopped.set(true),
+        );
+        assert!(result.is_err());
+        assert!(!path.exists(), "the old library was not written back");
+        assert!(!backup_path(&path).exists());
+        assert!(
+            stopped.get(),
+            "the next start finds no consent, so off now too"
+        );
+
+        // Once nothing is in the way: the store holds only the withdrawal.
+        fs::remove_dir(dir.path().join("user-data.json.corrupt-1")).unwrap();
+        super::reset_withdrawing_consent(
+            &data,
+            || store_place(Ok(path.clone())),
+            |_| {},
+            no_withdrawal_file,
+            || {},
+        )
+        .expect("reset");
+        let on_disk = json_at(&path);
+        assert!(on_disk.get("songs").is_none(), "{on_disk}");
+        assert!(on_disk.get(CONSENT_KEY).is_some());
+    }
+
+    /// No withdrawal file can be written, for the tests of the store half.
+    fn no_withdrawal_file(_at: u64) -> Result<(), String> {
+        Err("no data folder in this test".to_string())
+    }
+
+    /// #1170, for Reset app data: a consent on record is withdrawn in the
+    /// withdrawal file too, before the reset. A reset that then fails, with
+    /// the store still saying on, stops reports all the same, and the next
+    /// start honours the file.
+    #[test]
+    fn a_failed_reset_still_withdraws_the_consent_through_the_withdrawal_file() {
+        use super::store_file::{backup_path, next_start_value, UserData};
+        use super::telemetry::{consent_in_force, consent_record, read_withdrawal, CONSENT_KEY};
+        let dir = store_scratch();
+        let path = dir.path().join("user-data.json");
+        let data_dir = dir.path().join("data");
+        fs::create_dir(&data_dir).unwrap();
+        let data = UserData::default();
+        let mut seed = entries(serde_json::json!({ "songs": ["one"] }));
+        seed.insert(CONSENT_KEY.to_string(), consent_record(true, 1));
+        super::set_values(&data, store_place(Ok(path.clone())), |_| {}, seed).expect("seeded");
+        fs::create_dir(backup_path(&path)).unwrap();
+
+        let stopped = std::cell::Cell::new(false);
+        let result = super::reset_withdrawing_consent(
+            &data,
+            || store_place(Ok(path.clone())),
+            |_| {},
+            |at| super::telemetry::record_withdrawal(&data_dir, at).map_err(|e| e.to_string()),
+            || stopped.set(true),
+        );
+        assert!(result.is_err(), "not reset");
+        assert!(stopped.get(), "off now");
+        let stored = next_start_value(&path, CONSENT_KEY);
+        assert!(
+            super::telemetry::consent_given(stored.as_ref()).is_some(),
+            "the store says on"
+        );
+        assert_eq!(
+            consent_in_force(stored.as_ref(), &read_withdrawal(&data_dir)),
+            None,
+            "and the next start keeps them off"
+        );
+    }
+
+    /// #1170: turning reports off while user-data.json cannot be written
+    /// left its "on" for the next start, which turned reports back on while
+    /// Settings showed off. The withdrawal is now also written to the
+    /// withdrawal file in the data folder, and holds when either is written;
+    /// only when neither is does it fail, with the prefix the page says in
+    /// its own words.
+    #[test]
+    fn a_withdrawal_holds_when_either_place_is_written_and_says_so_when_neither_is() {
+        use super::store_file::{next_start_value, UserData};
+        use super::telemetry::{
+            consent_given, consent_in_force, consent_record, read_withdrawal, Withdrawal,
+            CONSENT_KEY,
+        };
+        let dir = store_scratch();
+        let folder = dir.path().join("jobs");
+        fs::create_dir(&folder).unwrap();
+        let path = folder.join("user-data.json");
+        let data_dir = dir.path().join("data");
+        fs::create_dir(&data_dir).unwrap();
+        let data = UserData::default();
+        let mut seed = entries(serde_json::json!({ "songs": ["one"] }));
+        seed.insert(CONSENT_KEY.to_string(), consent_record(true, 10));
+        super::set_values(&data, store_place(Ok(path.clone())), |_| {}, seed).expect("seeded");
+
+        // The store cannot be written (a file where its folder was).
+        fs::remove_file(&path).unwrap();
+        fs::remove_dir(&folder).unwrap();
+        fs::write(&folder, "not a folder").unwrap();
+        super::withdraw_consent(
+            &data,
+            || store_place(Ok(path.clone())),
+            |_| {},
+            Ok(data_dir.clone()),
+            20,
+            0,
+        )
+        .expect("held by the withdrawal file");
+        assert_eq!(read_withdrawal(&data_dir), Withdrawal::At(20));
+        let stored = Some(consent_record(true, 10));
+        assert_eq!(
+            consent_in_force(stored.as_ref(), &read_withdrawal(&data_dir)),
+            None
+        );
+        // What the launch decides from it: the store's old "on" no longer
+        // starts reports; a newer consent would.
+        assert!(!super::consent_holds_at_start(
+            stored.as_ref(),
+            Ok(data_dir.clone())
+        ));
+        let newer = consent_record(true, 21);
+        assert!(super::consent_holds_at_start(
+            Some(&newer),
+            Ok(data_dir.clone())
+        ));
+        assert!(!super::consent_holds_at_start(
+            Some(&newer),
+            Err("no data folder".into())
+        ));
+
+        // Neither can be written: said, with the prefix.
+        let gone = dir.path().join("not-a-folder");
+        fs::write(&gone, "x").unwrap();
+        let err = super::withdraw_consent(
+            &data,
+            || store_place(Ok(path.clone())),
+            |_| {},
+            Ok(gone.join("data")),
+            30,
+            0,
+        )
+        .expect_err("not kept");
+        assert!(err.starts_with(super::CONSENT_OFF_NOT_KEPT), "{err}");
+
+        // The store can be written again, the data folder cannot: held by
+        // the store.
+        fs::remove_file(&folder).unwrap();
+        fs::create_dir(&folder).unwrap();
+        super::withdraw_consent(
+            &data,
+            || store_place(Ok(path.clone())),
+            |_| {},
+            Err("no data folder".into()),
+            40,
+            0,
+        )
+        .expect("held by the store");
+        assert!(consent_given(next_start_value(&path, CONSENT_KEY).as_ref()).is_none());
+    }
+
+    /// #1170 review: a consent is recorded past an earlier withdrawal, so it
+    /// can sit in the future (on, off, on within one second, or a clock set
+    /// back). A withdrawal stamped "now" was then older than it, lost to it
+    /// at the next start, and reports started while Settings showed off. It
+    /// is stamped no older than the consent it withdraws: the one in memory,
+    /// or the one remembered when the store cannot be read.
+    #[test]
+    fn a_withdrawal_is_never_older_than_the_consent_it_withdraws() {
+        use super::store_file::UserData;
+        use super::telemetry::{consent_record, read_withdrawal, Withdrawal, CONSENT_KEY};
+        let dir = store_scratch();
+        let folder = dir.path().join("jobs");
+        fs::create_dir(&folder).unwrap();
+        let path = folder.join("user-data.json");
+        let data_dir = dir.path().join("data");
+        fs::create_dir(&data_dir).unwrap();
+        let data = UserData::default();
+        let future = 1_000_000;
+        let mut seed = entries(serde_json::json!({}));
+        seed.insert(CONSENT_KEY.to_string(), consent_record(true, future));
+        super::set_values(&data, store_place(Ok(path.clone())), |_| {}, seed).expect("seeded");
+        // user-data.json cannot be written from here on.
+        fs::remove_file(&path).unwrap();
+        fs::remove_dir(&folder).unwrap();
+        fs::write(&folder, "not a folder").unwrap();
+
+        super::withdraw_consent(
+            &data,
+            || store_place(Ok(path.clone())),
+            |_| {},
+            Ok(data_dir.clone()),
+            500,
+            0,
+        )
+        .expect("held by the withdrawal file");
+        assert_eq!(read_withdrawal(&data_dir), Withdrawal::At(future));
+        let stored = Some(consent_record(true, future));
+        assert!(
+            !super::consent_holds_at_start(stored.as_ref(), Ok(data_dir.clone())),
+            "the next start is off"
+        );
+
+        // The store out of reach: the remembered consent is used.
+        let unread = UserData::default();
+        let later = future + 7;
+        super::withdraw_consent(
+            &unread,
+            || store_place(Err("not ready".into())),
+            |_| {},
+            Ok(data_dir.clone()),
+            500,
+            later,
+        )
+        .expect("held by the withdrawal file");
+        assert_eq!(read_withdrawal(&data_dir), Withdrawal::At(later));
+    }
+
+    /// #1170 review: an "on" is refused, with nothing saved, when the next
+    /// start would take it as withdrawn: no data folder, or a withdrawal file
+    /// that cannot be read or removed. One that cannot be read but can be
+    /// removed is removed first.
+    #[test]
+    fn an_on_that_the_next_start_would_not_honour_is_refused() {
+        use super::telemetry::WITHDRAWAL_FILE;
+        let err = super::consent_time_to_record(Err("no data folder".into()), 100, 0)
+            .expect_err("refused");
+        assert!(err.contains("not turned on"), "{err}");
+
+        let dir = store_scratch();
+        fs::create_dir(dir.path().join(WITHDRAWAL_FILE)).unwrap();
+        fs::write(dir.path().join(WITHDRAWAL_FILE).join("x"), "x").unwrap();
+        let err = super::consent_time_to_record(Ok(dir.path().to_path_buf()), 100, 0)
+            .expect_err("refused");
+        assert!(err.contains("cannot be read or replaced"), "{err}");
+
+        let dir = store_scratch();
+        super::telemetry::record_withdrawal(dir.path(), 300).unwrap();
+        let (_, at) =
+            super::consent_time_to_record(Ok(dir.path().to_path_buf()), 100, 0).expect("recorded");
+        assert_eq!(at, 301, "past the withdrawal");
+    }
+
+    /// #1170 review: an unreadable withdrawal file was removed before the
+    /// consent was saved; when that save then failed (the store unwritable),
+    /// nothing withdrew the old "on" and the next start sent reports. It is
+    /// replaced by a readable withdrawal instead, no older than the consent
+    /// known, and the new consent goes past it.
+    #[test]
+    fn an_unreadable_withdrawal_is_replaced_not_removed_before_the_consent_is_saved() {
+        use super::telemetry::{consent_record, read_withdrawal, Withdrawal, WITHDRAWAL_FILE};
+        let dir = store_scratch();
+        fs::write(dir.path().join(WITHDRAWAL_FILE), "{").unwrap();
+        let old_on = consent_record(true, 150);
+        let (_, at) = super::consent_time_to_record(Ok(dir.path().to_path_buf()), 100, 150)
+            .expect("replaced");
+        assert_eq!(read_withdrawal(dir.path()), Withdrawal::At(150));
+        assert_eq!(at, 151, "the new consent goes past it");
+        // The save of the new consent fails here (the store unwritable): the
+        // store keeps its old "on", and the next start is off all the same.
+        assert!(!super::consent_holds_at_start(
+            Some(&old_on),
+            Ok(dir.path().to_path_buf())
+        ));
+        // Saved, the new consent is in force.
+        let new_on = consent_record(true, at);
+        assert!(super::consent_holds_at_start(
+            Some(&new_on),
+            Ok(dir.path().to_path_buf())
+        ));
+    }
+
     #[test]
     fn store_ready_tries_again_until_the_store_opens_or_the_wait_ends() {
         let tries = std::cell::Cell::new(0);
@@ -10566,13 +11584,214 @@ mod tests {
         assert_eq!(tries.get(), 3);
 
         let started = std::time::Instant::now();
-        let result = super::wait_until_ready(
+        let result: Result<(), String> = super::wait_until_ready(
             || Err("user-data-unavailable: locked".into()),
             Duration::from_millis(60),
             Duration::from_millis(10),
         );
         assert_eq!(result, Err("user-data-unavailable: locked".to_string()));
         assert!(started.elapsed() < Duration::from_secs(1));
+    }
+
+    /// #1167: the move the shell asks for is the page's own request, a JSON
+    /// POST of the path, and the backend's answer comes back as the page
+    /// read it from fetch: status and JSON body, a body that is not JSON as
+    /// null. A stand-in backend on a spare loopback port answers it.
+    #[test]
+    fn the_stems_move_is_posted_to_the_backend_and_its_answer_handed_back() {
+        use std::io::{Read, Write};
+        let serve = |answer: &'static str| {
+            let listener = std::net::TcpListener::bind((super::LOOPBACK, 0)).expect("bound");
+            let port = listener.local_addr().unwrap().port();
+            let handle = std::thread::spawn(move || {
+                let (mut stream, _) = listener.accept().expect("accepted");
+                let mut request = Vec::new();
+                let mut buf = [0u8; 4096];
+                // Until the JSON body has arrived after the headers.
+                while !String::from_utf8_lossy(&request).ends_with('}') {
+                    let n = stream.read(&mut buf).expect("read");
+                    if n == 0 {
+                        break;
+                    }
+                    request.extend_from_slice(&buf[..n]);
+                }
+                stream.write_all(answer.as_bytes()).expect("answered");
+                String::from_utf8_lossy(&request).into_owned()
+            });
+            (format!("http://{}:{port}", super::LOOPBACK), handle)
+        };
+
+        let (url, backend) = serve(
+            "HTTP/1.1 422 Unprocessable Entity\r\nContent-Type: application/json\r\n\
+             Content-Length: 28\r\nConnection: close\r\n\r\n{\"detail\":\"Pick a folder.\"}\n",
+        );
+        let answer = tauri::async_runtime::block_on(super::post_json(
+            &url,
+            "/api/settings/stems-location",
+            serde_json::json!({ "path": "D:\\Stems \"new\"", "phase": "songs" }),
+        ));
+        let request = backend.join().unwrap();
+        assert!(
+            request.starts_with("POST /api/settings/stems-location HTTP/1.1\r\n"),
+            "{request}"
+        );
+        assert!(
+            request
+                .to_ascii_lowercase()
+                .contains("content-type: application/json"),
+            "{request}"
+        );
+        assert!(
+            request
+                .to_ascii_lowercase()
+                .contains(&format!("x-stemdeck-shell: {}", super::shell_secret())),
+            "the shell's secret goes with it: {request}"
+        );
+        let body = request.split("\r\n\r\n").nth(1).unwrap_or_default();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(body).unwrap(),
+            serde_json::json!({ "path": "D:\\Stems \"new\"", "phase": "songs" })
+        );
+        assert_eq!(
+            answer,
+            Ok((422, serde_json::json!({ "detail": "Pick a folder." })))
+        );
+
+        let (url, backend) = serve(
+            "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 4\r\nConnection: close\r\n\r\noops",
+        );
+        let answer = tauri::async_runtime::block_on(super::post_json(
+            &url,
+            "/api/settings/stems-location/finish",
+            serde_json::json!({ "path": "E:\\Stems" }),
+        ));
+        let request = backend.join().unwrap();
+        assert!(
+            request.starts_with("POST /api/settings/stems-location/finish HTTP/1.1\r\n"),
+            "{request}"
+        );
+        assert_eq!(answer, Ok((500, serde_json::Value::Null)));
+    }
+
+    /// #1167 review: the window's close and a quit wait for the whole stems
+    /// move, the songs part included, and the close is made once it has
+    /// ended. A second move, a backend restart and an update are refused for
+    /// all of it. Before, a close between the two parts, or during them,
+    /// left an old folder that registry.json had left, and a close while the
+    /// store moved flushed the held saves to the old folder.
+    #[test]
+    fn a_stems_move_holds_the_close_restart_and_update_until_it_ends() {
+        use super::{BackendState, StemsMoveGuard, STEMS_MOVE_RUNNING};
+        let state = BackendState::default();
+        let guard = StemsMoveGuard::take(&state).expect("moving");
+        let again = StemsMoveGuard::take(&state).err().expect("one at a time");
+        assert!(again.starts_with(STEMS_MOVE_RUNNING), "{again}");
+        let restart = super::claim_restart(&state).expect_err("no restart during a move");
+        assert!(restart.contains("stems folder is moving"), "{restart}");
+        #[cfg(any(windows, target_os = "linux"))]
+        {
+            let update = super::UpdateClaim::take(&state)
+                .err()
+                .expect("no update during a move");
+            assert!(update.contains("stems folder is moving"), "{update}");
+        }
+
+        // The songs part: the close waits.
+        assert!(
+            !super::stop_backend(&state),
+            "the close waits for the songs"
+        );
+        assert!(!state.inner.lock().unwrap().closing);
+        guard.store_phase().expect("store phase");
+        assert!(!super::stop_backend(&state), "and for the store");
+        assert!(guard.finish(), "the close asked for is made after");
+        assert!(state.inner.lock().unwrap().stems_move.is_none());
+        assert_eq!(
+            super::claim_restart(&state),
+            Ok(None),
+            "a restart can go once it ended"
+        );
+
+        // Dropped on any other way out: the next move can start, and a close
+        // asked for then is not made by it.
+        let state = BackendState::default();
+        {
+            let guard = StemsMoveGuard::take(&state).expect("moving");
+            guard.store_phase().expect("store phase");
+            assert!(!super::stop_backend(&state));
+        }
+        let guard = StemsMoveGuard::take(&state).expect("free again");
+        assert!(!guard.finish(), "no close left over");
+
+        // A move is not started while StemDeck closes.
+        let state = BackendState::default();
+        assert!(super::stop_backend(&state));
+        assert!(StemsMoveGuard::take(&state).is_err(), "closing");
+    }
+
+    /// #1167 review: a close during a move had no way out but a force-kill.
+    /// The first close is told it waits; a later one is asked whether to
+    /// close now; closing now lets the close through.
+    #[test]
+    fn a_second_close_during_a_move_is_asked_whether_to_close_now() {
+        use super::{BackendState, StemsMoveGuard};
+        let state = BackendState::default();
+        assert_eq!(
+            super::close_wait_event(&state),
+            None,
+            "no move, nothing to say"
+        );
+        let guard = StemsMoveGuard::take(&state).expect("moving");
+        assert!(!super::stop_backend(&state));
+        assert_eq!(
+            super::close_wait_event(&state),
+            Some("stems-move-close-waiting")
+        );
+        assert!(!super::stop_backend(&state));
+        assert_eq!(
+            super::close_wait_event(&state),
+            Some("stems-move-close-confirm")
+        );
+        // What stems_move_close_now sets once the backend has stopped and the
+        // held saves are written.
+        state.inner.lock().unwrap().close_anyway = true;
+        assert!(super::stop_backend(&state), "the close goes ahead");
+        drop(guard);
+        let inner = state.inner.lock().unwrap();
+        assert_eq!(inner.close_requests, 0);
+        assert!(!inner.close_anyway);
+    }
+
+    /// #1167 review: a finish that saved the new location and stopped before
+    /// it answered had the page say "could not reach the server". From
+    /// settings.json it is known to have worked.
+    #[test]
+    fn a_finish_that_got_no_answer_is_judged_by_where_the_library_is() {
+        let dir = store_scratch();
+        let old = dir.path().join("old");
+        let new = dir.path().join("new");
+        fs::create_dir(&old).unwrap();
+        fs::create_dir(&new).unwrap();
+        let songs = serde_json::json!({ "moved_entries": 4, "phase": "songs" });
+        let (status, body) = super::unanswered_finish(&new, &new, &songs);
+        assert_eq!(status, 200);
+        assert_eq!(body["persisted"], serde_json::json!(true));
+        assert_eq!(body["moved_entries"], serde_json::json!(4));
+        assert_eq!(
+            super::unanswered_finish(&old, &new, &songs),
+            (0, serde_json::Value::Null)
+        );
+    }
+
+    /// The secret is long, the same for the whole launch, and not the
+    /// instance token /api/health echoes to anyone who asks.
+    #[test]
+    fn the_shell_secret_is_long_and_stable_for_the_launch() {
+        let secret = super::shell_secret();
+        assert_eq!(secret.len(), 64);
+        assert!(secret.chars().all(|c| c.is_ascii_hexdigit()));
+        assert_eq!(super::shell_secret(), secret);
+        assert_ne!(secret, super::new_instance_token());
     }
 
     /// A save that failed keeps none of its keys (#1023 review): the page was
@@ -10640,20 +11859,20 @@ mod tests {
     fn no_command_that_can_run_long_holds_the_main_thread() {
         // Each is a lock, a constant, a spawn that is never waited on, a read
         // or write of one small file or folder, or one bounded save of the
-        // user-data store (store_set, store_set_many, reset_user_data), which
-        // rewrites the whole file: 47 to 83 ms for a 9 MB store (#996), plus
-        // the sync and renames of #1023. While Windows holds files, each
-        // retried step waits at most 200 ms: a save has at most four (0.8 s),
-        // a reset six (1.2 s, OpenStore::reset), and a command that has to
-        // open the store first adds up to five more (1 s). The page opens it
-        // with store_ready, which is async, so that waiting is normally done
-        // before any of these runs.
+        // user-data store (store_set, store_set_many), which rewrites the
+        // whole file: 47 to 83 ms for a 9 MB store (#996), plus the sync and
+        // renames of #1023. While Windows holds files, each retried step waits
+        // at most 200 ms: a save has at most four (0.8 s), and a command that
+        // has to open the store first adds up to five more (1 s). The page
+        // opens it with store_ready, which is async, so that waiting is
+        // normally done before any of these runs. reset_user_data, one
+        // reset (1.4 s), is async.
         const QUICK: &[&str] = &[
             "current_exports_dir",
             "store_get",
             "store_set",
             "store_set_many",
-            "reset_user_data",
+            "store_notice_seen",
             "mark_store_migration_done",
             "runtime_pack_status",
             "ensure_workspace",

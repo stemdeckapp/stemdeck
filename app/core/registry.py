@@ -1212,12 +1212,15 @@ def quarantine_dirs(jobs_dir: Path) -> list[Path]:
 # The files reset removes beside the job folders: the registry, its temp and
 # set-aside copies (_write_atomic, quarantine_corrupt, _keep_bad_records), and
 # the desktop shell's store (#403) with the copies its save keeps (#1023): the
-# previous file, a save that stopped partway, and damaged files it set aside.
-# Any of them left behind would bring the old library back on a later start
-# that found the store damaged.
+# previous file, a save that stopped partway, damaged files it set aside, and a
+# first-run copy from the older location that stopped before its rename
+# (#1169). Any of them left behind would bring the old library back on a later
+# start that found the store damaged.
 _OWN_FILE_RE = re.compile(
     r"(registry\.json(\.(corrupt|bad)-[0-9a-f-]+)?|\.registry\.json\.[\w.-]+\.tmp"
-    r"|user-data\.json(\.(bak|tmp|corrupt-[0-9]+))?)\Z"
+    r"|user-data\.json(\.(bak|tmp|copying|corrupt-[0-9]+))?"
+    # A stale copy of the store a stems move set aside (stems_location, #1167).
+    r"|\.user-data\.json(\.[a-z0-9-]+)?\.stale-[0-9]+)\Z"
 )
 
 
