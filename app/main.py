@@ -1076,6 +1076,10 @@ async def set_stems_location(request: Request) -> dict[str, object]:
     except StemsLocationError as e:
         if not resuming:
             abandon_relocation()
+        if e.code:
+            # A target that is the current folder by another name, or one
+            # that cannot be told apart from it: the page's own sentence.
+            return JSONResponse({"detail": str(e), "code": e.code}, status_code=422)
         raise HTTPException(status_code=422, detail=str(e)) from None
     except Exception:
         if not resuming:
@@ -1098,7 +1102,15 @@ async def set_stems_location(request: Request) -> dict[str, object]:
         # and writes open again. Anything did: the library is split, and
         # writes stay refused until the same folder finishes it (#1167
         # review), or the person cancels it once nothing has left.
-        moved = await asyncio.to_thread(cancel_move, JOBS_DIR, target)
+        try:
+            moved = await asyncio.to_thread(cancel_move, JOBS_DIR, target)
+        except OSError:
+            # The new folder cannot be listed: what left for it cannot be
+            # told, so the move stays on.
+            _log.warning(
+                "stems move: %s cannot be listed; the move stays on", target, exc_info=True
+            )
+            moved = [target.name]
         if moved:
             return JSONResponse({"detail": detail, "code": MOVE_UNFINISHED_CODE}, status_code=500)
         raise HTTPException(status_code=500, detail=detail) from None
@@ -1130,6 +1142,9 @@ MOVE_UNFINISHED_CODE = "move_unfinished"
 CLEANUP_RUNNING_CODE = "move_cleanup_running"
 # A cancel refused because the disk shows songs have left the old folder.
 MOVE_SPLIT_CODE = "move_split"
+# A cancel refused because the new folder is there and cannot be listed, so
+# what has left the old folder for it cannot be told.
+MOVE_TARGET_UNREADABLE_CODE = "move_target_unreadable"
 # The new folders a songs phase, a finish or a cancel is working on right now,
 # so none of them races another on the same folders.
 _MOVE_BUSY: set[Path] = set()
@@ -1251,6 +1266,18 @@ async def cancel_stems_location() -> object:
     _MOVE_BUSY.add(target)
     try:
         moved = await asyncio.to_thread(cancel_move, JOBS_DIR, target)
+    except OSError:
+        _log.warning("stems move: %s cannot be listed; not cancelled", target, exc_info=True)
+        return JSONResponse(
+            {
+                "detail": f"{target} cannot be read, so what has left {JOBS_DIR} for it "
+                "cannot be told. The move stays as it is.",
+                "code": MOVE_TARGET_UNREADABLE_CODE,
+                "source": str(JOBS_DIR),
+                "target": str(target),
+            },
+            status_code=409,
+        )
     finally:
         _MOVE_BUSY.discard(target)
     if moved:

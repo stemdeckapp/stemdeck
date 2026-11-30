@@ -35,6 +35,14 @@ export const MOVE_CLEANUP_RUNNING = "move_cleanup_running";
 // The server's code for a cancel it refuses because songs have already left
 // the old folder; the body names both folders (cancel_stems_location).
 export const MOVE_SPLIT = "move_split";
+// The server's codes for a move target that is the current stems folder, or
+// one inside or around it, under another name, and for one that cannot be
+// told apart from it (validate_target in app/core/stems_location.py).
+export const MOVE_SAME_FOLDER = "move_same_folder";
+export const MOVE_FOLDER_UNKNOWN = "move_folder_unknown";
+// The server's code for a cancel it refuses because the new folder is there
+// and cannot be listed; the body names both folders (cancel_stems_location).
+export const MOVE_TARGET_UNREADABLE = "move_target_unreadable";
 
 /** The translated sentence for a code this side knows, or "". */
 export function codeMessage(data) {
@@ -46,6 +54,11 @@ export function codeMessage(data) {
   if (data?.code === MOVE_CLEANUP_RUNNING) return t("settings.stemsLocation.cleanupRunning");
   if (data?.code === MOVE_SPLIT) {
     return t("settings.stemsLocation.moveSplit", { source: data.source ?? "", target: data.target ?? "" });
+  }
+  if (data?.code === MOVE_SAME_FOLDER) return t("settings.stemsLocation.sameFolder");
+  if (data?.code === MOVE_FOLDER_UNKNOWN) return t("settings.stemsLocation.folderUnknown");
+  if (data?.code === MOVE_TARGET_UNREADABLE) {
+    return t("settings.stemsLocation.targetUnreadable", { source: data.source ?? "", target: data.target ?? "" });
   }
   return "";
 }

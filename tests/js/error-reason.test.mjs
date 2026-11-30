@@ -11,7 +11,10 @@ import {
   importFailure,
   JOB_BUSY,
   MOVE_CLEANUP_RUNNING,
+  MOVE_FOLDER_UNKNOWN,
+  MOVE_SAME_FOLDER,
   MOVE_SPLIT,
+  MOVE_TARGET_UNREADABLE,
   RESTART_REQUIRED,
   responseErrorMessage,
 } from "../../static/js/errorReason.js";
@@ -88,7 +91,23 @@ const split = codeMessage({ detail: "server words", code: MOVE_SPLIT, source: "C
 check("a split names the folder the songs went to", split.includes("E:\\New"), split);
 check("a split names the folder the rest stayed in", split.includes("C:\\Old"), split);
 check("a split says nothing of a placeholder", !split.includes("{"), split);
-for (const key of ["settings.stemsLocation.cleanupRunning", "settings.stemsLocation.moveSplit"]) {
+// A move target that is the current folder under another name, one that
+// cannot be told apart from it, and a cancel on a new folder that cannot be
+// read: each its own sentence.
+eq("the same-folder code", MOVE_SAME_FOLDER, "move_same_folder");
+eq("the unknown-folder code", MOVE_FOLDER_UNKNOWN, "move_folder_unknown");
+eq("the unreadable-target code", MOVE_TARGET_UNREADABLE, "move_target_unreadable");
+eq("a same folder gives its sentence", codeMessage({ code: MOVE_SAME_FOLDER }), TRANSLATIONS.en["settings.stemsLocation.sameFolder"]);
+eq("an unknown folder gives its sentence", codeMessage({ code: MOVE_FOLDER_UNKNOWN }), TRANSLATIONS.en["settings.stemsLocation.folderUnknown"]);
+const unreadable = codeMessage({ code: MOVE_TARGET_UNREADABLE, source: "C:\\Old", target: "E:\\New" });
+check("an unreadable target names both folders", unreadable.includes("E:\\New") && unreadable.includes("C:\\Old"), unreadable);
+for (const key of [
+  "settings.stemsLocation.cleanupRunning",
+  "settings.stemsLocation.moveSplit",
+  "settings.stemsLocation.sameFolder",
+  "settings.stemsLocation.folderUnknown",
+  "settings.stemsLocation.targetUnreadable",
+]) {
   for (const lang of ["pl", "ja", "zh-Hans", "de", "pt", "pt-PT", "id", "fr", "es", "ko"]) {
     const text = TRANSLATIONS[lang]?.[key];
     check(`${key} is translated in ${lang}`, typeof text === "string" && text && text !== TRANSLATIONS.en[key]);

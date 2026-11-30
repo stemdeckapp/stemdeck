@@ -31,7 +31,19 @@ logger = logging.getLogger("stemdeck.stems_location")
 
 
 class StemsLocationError(ValueError):
-    """Rejected before anything on disk was touched."""
+    """Rejected before anything on disk was touched. `code`, when set, is the
+    one the page turns into its own translated sentence."""
+
+    def __init__(self, message: str, code: str | None = None) -> None:
+        super().__init__(message)
+        self.code = code
+
+
+# The codes of a target refused because it is the current folder, or a folder
+# inside or around it, by another name (a UNC path, a mapped or subst drive, a
+# junction or a symlink), and of one for which that cannot be told.
+SAME_FOLDER_CODE = "move_same_folder"
+FOLDER_UNKNOWN_CODE = "move_folder_unknown"
 
 
 # JOBS_DIR is bound at import time across the app, so a move leaves this process
@@ -165,15 +177,55 @@ class MoveResult:
 # delete. What fails the check stays, and the log says why.
 
 
+class _Unknown(Exception):
+    """The identity of a path that is there cannot be told."""
+
+
+def _identity(path: Path) -> tuple[int, int] | None:
+    """(device, file id) of `path`, following links as the disk does; None
+    when nothing is there. Raises _Unknown when it is there and cannot be
+    read, or the file system gives no file id (0): two names for one folder
+    could not be told apart then."""
+    try:
+        st = os.stat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+    except OSError as e:
+        raise _Unknown(str(path)) from e
+    if not st.st_ino:
+        raise _Unknown(str(path))
+    return (st.st_dev, st.st_ino)
+
+
+def _same_place(a: Path, b: Path) -> bool:
+    """Whether `a` and `b` are one file or folder by two names (a UNC path, a
+    mapped or subst drive, a junction, a symlink). True when it cannot be
+    told: the callers then keep everything."""
+    try:
+        ida, idb = _identity(a), _identity(b)
+    except _Unknown:
+        return True
+    return ida is not None and ida == idb
+
+
 def _delete_verified(doomed: Path, keeper: Path, why: str) -> bool:
-    """Remove `doomed` when `keeper` holds every byte of it now. Returns
-    whether it went; logs either way."""
+    """Remove `doomed` when `keeper` holds every byte of it now and is not
+    `doomed` itself by another name: a file holds every byte of itself.
+    Returns whether it went; logs either way."""
     try:
         whole = _holds_all_of(keeper, doomed)
     except OSError:
         whole = False
     if not whole:
         logger.warning("stems move: kept %s (%s): %s does not hold all of it", doomed, why, keeper)
+        return False
+    if _same_place(doomed, keeper):
+        logger.warning(
+            "stems move: kept %s (%s): %s is the same file or folder, or cannot be told apart",
+            doomed,
+            why,
+            keeper,
+        )
         return False
     try:
         _remove(doomed)
@@ -186,8 +238,9 @@ def _delete_verified(doomed: Path, keeper: Path, why: str) -> bool:
 def _is_part_of(partial: Path, original: Path) -> bool:
     """Whether every file under `partial` is the start of the same file under
     `original`, byte for byte: what a copy cut short leaves. Its removal then
-    loses nothing the original does not hold."""
-    if _is_link(partial) or _is_link(original):
+    loses nothing the original does not hold. Never the original itself by
+    another name (_same_place)."""
+    if _is_link(partial) or _is_link(original) or _same_place(partial, original):
         return False
 
     def prefix(part: Path, whole: Path) -> bool:
@@ -459,12 +512,15 @@ def resume_pending_move(jobs_dir: Path) -> tuple[Path, Path] | None:
 
 def renamed_out(current: Path, target: Path) -> list[str]:
     """What the disk shows has left the old folder for the new one: entries a
-    move brings that are in the new folder and no longer in the old one. A new
-    folder that cannot be listed shows nothing."""
+    move brings that are in the new folder and no longer in the old one. Only
+    a new folder that is not there shows nothing; one that is there and cannot
+    be listed raises OSError, since what left for it cannot be told. Not
+    os.path.lexists, which reads a folder it may not look at as missing."""
     try:
-        there = [e for e in target.iterdir() if _ours(e) and not _is_store_file(e.name)]
-    except OSError:
+        os.lstat(target)
+    except FileNotFoundError:
         return []
+    there = [e for e in target.iterdir() if _ours(e) and not _is_store_file(e.name)]
     return sorted(e.name for e in there if not os.path.lexists(current / e.name))
 
 
@@ -478,7 +534,11 @@ def cancel_move(current: Path, target: Path) -> list[str]:
     A move that points at the library already in the new folder (decided from
     the disk when it began: the old folder held no song) brought nothing, and
     its songs there were never the old folder's: the move is over, and
-    nothing is removed."""
+    nothing is removed.
+
+    Raises OSError, removing nothing and leaving the move on, when the new
+    folder is there and cannot be listed: what has left the old folder for it
+    cannot be told then (renamed_out)."""
     if adopts_target_store():
         abandon_relocation()
         return []
@@ -511,6 +571,40 @@ def directory_size(path: Path) -> int:
     return total
 
 
+def _refuse_another_name(target: Path, current: Path) -> None:
+    """Refuse a target that is the current folder, or a folder inside or
+    around it, by another name. resolve() does not merge those names
+    (\\\\localhost\\D$\\..., a NAS share also used through a mapped drive, a
+    junction, a subst drive), and every copy there would read as finished, so
+    the cleanup would delete the library through its other name. Compared by
+    file id, against each existing folder on the way to each. When an id
+    cannot be read, nothing is moved."""
+    try:
+        here = _identity(current)
+        if here is None:
+            return
+        for place in (target, *target.parents):
+            if _identity(place) == here:
+                raise StemsLocationError(
+                    "That is the current stems folder, or a folder inside it, under another "
+                    "name. Pick a different folder.",
+                    SAME_FOLDER_CODE,
+                )
+        there = _identity(target)
+        if there is not None and any(_identity(p) == there for p in current.parents):
+            raise StemsLocationError(
+                "The current stems folder is inside that folder, under another name. "
+                "Pick a different folder.",
+                SAME_FOLDER_CODE,
+            )
+    except _Unknown:
+        raise StemsLocationError(
+            "StemDeck cannot tell whether that folder is the current stems folder under "
+            "another name, so it moves nothing there. Pick a different folder.",
+            FOLDER_UNKNOWN_CODE,
+        ) from None
+
+
 def validate_target(target: Path, current: Path, *, resuming: bool = False) -> Path:
     """Check a candidate location before anything is moved into it.
 
@@ -538,6 +632,7 @@ def validate_target(target: Path, current: Path, *, resuming: bool = False) -> P
     if current in target.parents:
         # Moving a directory inside itself would recurse forever.
         raise StemsLocationError("Pick a folder outside the current stems folder.")
+    _refuse_another_name(target, current)
 
     if target.exists():
         if not target.is_dir():

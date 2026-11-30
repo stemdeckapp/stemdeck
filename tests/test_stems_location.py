@@ -2303,3 +2303,284 @@ def test_the_shell_secret_is_taken_out_of_the_environment(tmp_path):
     )
     assert out.returncode == 0, out.stderr[-2000:]
     assert out.stdout.strip().splitlines()[-1] == "s3cret False"
+
+
+# ── one folder by two names (#1167 final review) ────────────────────────────
+#
+# resolve() merges a symlink and a junction, but not \\localhost\D$\..., a NAS
+# share also used through a mapped drive, or a subst drive. Every copy at such
+# a target reads as finished (a file holds every byte of itself), so the
+# cleanup deleted the library through its other name.
+
+
+def _alias(link: Path, to: Path) -> None:
+    """A second name for the folder `to`: a junction on Windows, a symlink
+    elsewhere."""
+    import os
+
+    if os.name == "nt":
+        import _winapi
+
+        _winapi.CreateJunction(str(to), str(link))
+    else:
+        link.symlink_to(to, target_is_directory=True)
+
+
+@pytest.fixture
+def unmerged_names(monkeypatch):
+    """resolve() as it behaves for the names it cannot merge (a UNC path, a
+    mapped or subst drive): the name given, made absolute, links not
+    followed."""
+    import os
+
+    monkeypatch.setattr(Path, "resolve", lambda self, strict=False: Path(os.path.abspath(self)))
+
+
+def _small_library(root: Path) -> Path:
+    _job_dir(root, "aaaaaaaaaaaa")
+    (root / "registry.json").write_text('{"jobs": []}', encoding="utf-8")
+    (root / "user-data.json").write_text('{"mine": 1}', encoding="utf-8")
+    return root
+
+
+def test_the_current_folder_by_another_name_is_refused(tmp_path, unmerged_names):
+    from app.core.stems_location import SAME_FOLDER_CODE
+
+    current = _small_library(tmp_path / "lib")
+    alias = tmp_path / "other-name"
+    _alias(alias, current)
+    try:
+        with pytest.raises(StemsLocationError) as refused:
+            validate_target(alias, current)
+        assert refused.value.code == SAME_FOLDER_CODE
+        with pytest.raises(StemsLocationError) as inside:
+            validate_target(alias / "inner", current)
+        assert inside.value.code == SAME_FOLDER_CODE
+        assert not (current / "inner").exists(), "nothing made inside the library"
+    finally:
+        _remove_alias(alias)
+
+
+def test_a_folder_around_the_current_one_by_another_name_is_refused(tmp_path, unmerged_names):
+    from app.core.stems_location import SAME_FOLDER_CODE
+
+    parent = tmp_path / "parent"
+    current = _small_library(parent / "lib")
+    alias = tmp_path / "parent-by-another-name"
+    _alias(alias, parent)
+    try:
+        with pytest.raises(StemsLocationError) as refused:
+            validate_target(alias, current)
+        assert refused.value.code == SAME_FOLDER_CODE
+    finally:
+        _remove_alias(alias)
+
+
+def _remove_alias(path: Path) -> None:
+    """Remove a junction or a symlink to a folder, never what it points at."""
+    import os
+
+    if os.name == "nt":
+        os.rmdir(path)
+    else:
+        path.unlink()
+
+
+def test_a_move_to_the_library_by_another_name_deletes_nothing(client, tmp_path, unmerged_names):
+    """The reviewer's sequence, through the endpoints: refused at the songs
+    phase with its own code, and the library is whole."""
+    _small_library(client.jobs_dir)
+    before = _snapshot(client.jobs_dir)
+    alias = tmp_path / "other-name"
+    _alias(alias, client.jobs_dir)
+    try:
+        r = _move(client, str(alias))
+        assert r.status_code == 422, r.text
+        assert r.json()["code"] == "move_same_folder"
+    finally:
+        _remove_alias(alias)
+    assert _snapshot(client.jobs_dir) == before
+
+
+def test_a_folder_whose_identity_cannot_be_read_is_refused(tmp_path, monkeypatch):
+    """A file system that gives no file id (0) cannot tell two names for one
+    folder apart: nothing is moved there."""
+    import os
+
+    from app.core import stems_location
+    from app.core.stems_location import FOLDER_UNKNOWN_CODE
+
+    current = _small_library(tmp_path / "lib")
+    target = tmp_path / "nas"
+    target.mkdir()
+    real_stat = os.stat
+
+    class NoId:
+        def __init__(self, st):
+            self._st = st
+
+        def __getattr__(self, name):
+            return 0 if name == "st_ino" else getattr(self._st, name)
+
+    def stat(path, *a, **k):
+        st = real_stat(path, *a, **k)
+        return NoId(st) if Path(path) == target else st
+
+    monkeypatch.setattr(stems_location.os, "stat", stat)
+    with pytest.raises(StemsLocationError) as refused:
+        validate_target(target, current)
+    assert refused.value.code == FOLDER_UNKNOWN_CODE
+
+
+def test_a_file_is_never_deleted_on_its_own_word(tmp_path, caplog):
+    """_delete_verified keeps what its keeper is by another name, or by the
+    same name: a file holds every byte of itself. Covers the cleanup, the
+    cancel and taking the store back."""
+    from app.core.stems_location import _delete_verified, _is_part_of
+
+    current = _small_library(tmp_path / "lib")
+    alias = tmp_path / "other-name"
+    _alias(alias, current)
+    try:
+        with caplog.at_level("WARNING", logger="stemdeck"):
+            assert (
+                _delete_verified(current / "aaaaaaaaaaaa", alias / "aaaaaaaaaaaa", "test") is False
+            )
+            assert (
+                _delete_verified(current / "user-data.json", alias / "user-data.json", "test")
+                is False
+            )
+            assert (
+                _delete_verified(current / "registry.json", current / "registry.json", "test")
+                is False
+            )
+            # Nor is a song taken for a temporary copy of itself.
+            assert _is_part_of(alias / "aaaaaaaaaaaa", current / "aaaaaaaaaaaa") is False
+    finally:
+        _remove_alias(alias)
+    assert (current / "aaaaaaaaaaaa" / "stems" / "vocals.wav").is_file()
+    assert (current / "user-data.json").is_file()
+    assert (current / "registry.json").is_file()
+    assert "is the same file or folder" in caplog.text
+
+
+def test_a_new_folder_that_cannot_be_read_never_shows_nothing_left(tmp_path, monkeypatch):
+    """renamed_out, which the cancel decides on: only a new folder that is
+    not there shows that nothing left the old one. One that is there and
+    cannot be listed, or not even looked at, raises."""
+    import os
+
+    from app.core.stems_location import renamed_out
+
+    current = _small_library(tmp_path / "lib")
+    assert renamed_out(current, tmp_path / "missing") == []
+    target = tmp_path / "denied"
+    _job_dir(target, "bbbbbbbbbbbb")
+    real_iterdir, real_lstat = Path.iterdir, os.lstat
+
+    def iterdir(self):
+        if self == target:
+            raise PermissionError(13, "Access is denied")
+        return real_iterdir(self)
+
+    monkeypatch.setattr(Path, "iterdir", iterdir)
+    with pytest.raises(OSError):
+        renamed_out(current, target)
+
+    def lstat(path, *a, **k):
+        if os.fspath(path) == os.fspath(target):
+            raise PermissionError(13, "Access is denied")
+        return real_lstat(path, *a, **k)
+
+    monkeypatch.setattr(os, "lstat", lstat)
+    with pytest.raises(OSError):
+        renamed_out(current, target)
+
+
+def test_a_cancel_is_refused_when_the_new_folder_cannot_be_listed(
+    client, tmp_path, monkeypatch, other_drive
+):
+    """A new folder that is there and cannot be listed does not show that
+    nothing left the old folder: the cancel is refused with its own code,
+    nothing is removed, and writes stay refused. Only a missing new folder
+    counts as nothing left."""
+    from app.core import stems_location
+
+    _job_dir(client.jobs_dir, "aaaaaaaaaaaa")
+    (client.jobs_dir / "user-data.json").write_text('{"mine": 1}', encoding="utf-8")
+    target = tmp_path / "elsewhere"
+    _fail_on(monkeypatch, "user-data.json")
+    assert _move(client, str(target)).json()["code"] == "store_not_moved"
+
+    # A folder StemDeck may not look at: reading it, or even what it is,
+    # is refused (os.path.lexists and Path.is_dir read that as missing).
+    import os
+
+    real_iterdir, real_stat, real_lstat = Path.iterdir, os.stat, os.lstat
+    denied = str(target.resolve())
+
+    def refuse(path):
+        if os.fspath(path) == denied:
+            raise PermissionError(13, "Access is denied")
+
+    def iterdir(self):
+        refuse(self)
+        return real_iterdir(self)
+
+    def stat(path, *a, **k):
+        refuse(path)
+        return real_stat(path, *a, **k)
+
+    def lstat(path, *a, **k):
+        refuse(path)
+        return real_lstat(path, *a, **k)
+
+    monkeypatch.setattr(Path, "iterdir", iterdir)
+    monkeypatch.setattr(os, "stat", stat)
+    monkeypatch.setattr(os, "lstat", lstat)
+    r = client.post("/api/settings/stems-location/cancel")
+    assert r.status_code == 409, r.text
+    assert r.json()["code"] == "move_target_unreadable"
+    assert r.json()["target"] == str(target.resolve())
+    assert stems_location.is_relocating() is True
+    monkeypatch.setattr(Path, "iterdir", real_iterdir)
+    monkeypatch.setattr(os, "stat", real_stat)
+    monkeypatch.setattr(os, "lstat", real_lstat)
+    assert (target / "aaaaaaaaaaaa").is_dir()
+
+    shutil.rmtree(target)
+    assert client.post("/api/settings/stems-location/cancel").status_code == 200
+    assert stems_location.is_relocating() is False
+
+
+def _admin_share_name(path: Path) -> Path | None:
+    """`path` through the \\\\localhost\\<drive>$ share, which resolve() does
+    not merge with the drive letter; None when that share cannot be reached
+    here."""
+    import os
+
+    drive = path.drive
+    if os.name != "nt" or len(drive) != 2 or drive[1] != ":":
+        return None
+    other = Path(f"\\\\localhost\\{drive[0]}$") / path.relative_to(path.anchor)
+    try:
+        return other if os.path.samefile(other, path) else None
+    except OSError:
+        return None
+
+
+def test_a_move_to_the_library_through_a_unc_share_deletes_nothing(client):
+    """The real second name, no stand-in: the library through the machine's
+    own administrative share."""
+    _small_library(client.jobs_dir)
+    alias = _admin_share_name(client.jobs_dir)
+    if alias is None:
+        pytest.skip("no \\\\localhost\\<drive>$ share here")
+    assert alias.resolve() != client.jobs_dir.resolve(), "resolve() does not merge the names"
+    before = _snapshot(client.jobs_dir)
+    r = _move(client, str(alias))
+    assert r.status_code == 422, r.text
+    assert r.json()["code"] == "move_same_folder"
+    inside = _move(client, str(alias / "inner"))
+    assert inside.status_code == 422, inside.text
+    assert _snapshot(client.jobs_dir) == before
