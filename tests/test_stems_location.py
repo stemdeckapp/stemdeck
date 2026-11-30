@@ -145,16 +145,39 @@ def test_refuses_a_folder_holding_only_a_copy_of_the_user_data_store(tmp_path, n
 
 @pytest.mark.parametrize("name", _STORE_COPIES)
 def test_refuses_a_folder_whose_store_copy_differs_from_ours(tmp_path, name):
-    """A different copy in each folder is another library's (#1023)."""
+    """A different copy in each folder, beside a user-data.json in the
+    target, is another library's (#1023)."""
     current = tmp_path / "old"
     _job_dir(current, "aaaaaaaaaaaa")
+    (current / "user-data.json").write_text("{}", encoding="utf-8")
     (current / name).write_text('{"mine": 1}', encoding="utf-8")
     target = tmp_path / "new"
     _job_dir(target, "abcdefabcdef")
     (target / "registry.json").write_text("{}", encoding="utf-8")
+    (target / "user-data.json").write_text("{}", encoding="utf-8")
     (target / name).write_text('{"theirs": 1}', encoding="utf-8")
     with pytest.raises(StemsLocationError, match="another StemDeck library"):
         validate_target(target, current)
+
+
+@pytest.mark.parametrize("name", _STORE_COPIES)
+def test_store_copies_with_no_user_data_json_beside_them_are_our_leftovers(tmp_path, name):
+    """#1167 review: a store move stopped during its renames, or one whose
+    rollback could not remove them, leaves copies with no user-data.json in
+    the new folder; the old folder's later saves make them differ. They are
+    this library's own leftovers: the retry is accepted and replaces them."""
+    current = tmp_path / "old"
+    _job_dir(current, "aaaaaaaaaaaa")
+    (current / "user-data.json").write_text('{"mine": 2}', encoding="utf-8")
+    (current / name).write_text('{"mine": 1}', encoding="utf-8")
+    target = tmp_path / "new"
+    _job_dir(target, "abcdefabcdef")
+    (target / "registry.json").write_text("{}", encoding="utf-8")
+    (target / name).write_text('{"mine": 0}', encoding="utf-8")
+    assert validate_target(target, current) == target.resolve()
+    _move_all(current, target)
+    assert (target / name).read_text(encoding="utf-8") == '{"mine": 1}'
+    assert (target / "user-data.json").read_text(encoding="utf-8") == '{"mine": 2}'
 
 
 def _move_all(current: Path, target: Path) -> None:
@@ -246,32 +269,140 @@ def test_a_store_move_that_fails_leaves_none_of_it_in_the_target(tmp_path, monke
     assert not (current / "user-data.json").exists()
 
 
-def test_a_store_move_that_fails_at_the_endpoint_saves_nothing_and_can_be_retried(
+def _store_with_copies(tmp_path: Path) -> tuple[Path, Path]:
+    current = tmp_path / "old"
+    _job_dir(current, "aaaaaaaaaaaa")
+    (current / "user-data.json").write_text('{"mine": 2}', encoding="utf-8")
+    (current / "user-data.json.bak").write_text('{"mine": 1}', encoding="utf-8")
+    (current / "user-data.json.corrupt-1").write_text("{", encoding="utf-8")
+    target = tmp_path / "new"
+    target.mkdir()
+    return current, target
+
+
+def test_a_rename_that_fails_after_copies_are_in_place_takes_them_back(tmp_path, monkeypatch):
+    """#1167 review: the renames into place can fail too. When user-data.json
+    cannot be put in place after its copies were, those are taken back, and
+    the target holds no part of the store."""
+    import os
+
+    from app.core import stems_location
+
+    current, target = _store_with_copies(tmp_path)
+    real = os.replace
+
+    def replace(src, dst):
+        if Path(dst).name == "user-data.json":
+            raise OSError(13, "Access is denied")
+        return real(src, dst)
+
+    monkeypatch.setattr(stems_location.os, "replace", replace)
+    with pytest.raises(StemsLocationError, match="still in the old folder"):
+        stems_location.move_store(current, target)
+    monkeypatch.setattr(stems_location.os, "replace", real)
+    assert not any(e.name.startswith(("user-data", ".user-data")) for e in target.iterdir()), [
+        e.name for e in target.iterdir()
+    ]
+    assert (current / "user-data.json").read_text(encoding="utf-8") == '{"mine": 2}'
+
+
+def test_user_data_json_is_put_in_place_last(tmp_path, monkeypatch):
+    """#1167 review: a stop during the renames must never leave our
+    user-data.json in the target without its copies, which would read as the
+    library there. So it is renamed last."""
+    import os
+
+    from app.core import stems_location
+
+    current, target = _store_with_copies(tmp_path)
+    real = os.replace
+    order: list[str] = []
+
+    def replace(src, dst):
+        order.append(Path(dst).name)
+        return real(src, dst)
+
+    monkeypatch.setattr(stems_location.os, "replace", replace)
+    stems_location.move_store(current, target)
+    assert order[-1] == "user-data.json", order
+    assert sorted(order) == ["user-data.json", "user-data.json.bak", "user-data.json.corrupt-1"]
+
+
+def test_a_finish_that_could_not_move_the_store_keeps_the_move_on_until_it_is_finished(
     client, tmp_path, monkeypatch
 ):
-    """The same through the endpoint: a 500 that names the old folder, the
-    location not saved, and the retry finishes the move."""
+    """#1167 review: a finish whose store could not be moved reopened writes
+    while the songs, and on the same drive registry.json, were already in the
+    new folder and JOBS_DIR named the old one: imports and registry changes
+    went to a folder that was no longer the library, and a retry was refused
+    as another library. Now the move stays on, the songs phase stays waiting,
+    other writes stay refused, and the same move, asked again, finishes."""
     import app.core.settings as settings_mod
     from app.core import stems_location
 
     _job_dir(client.jobs_dir, "aaaaaaaaaaaa")
+    (client.jobs_dir / "registry.json").write_text('{"jobs": []}', encoding="utf-8")
     (client.jobs_dir / "user-data.json").write_text('{"mine": 1}', encoding="utf-8")
     (client.jobs_dir / "user-data.json.bak").write_text('{"mine": 0}', encoding="utf-8")
     target = tmp_path / "elsewhere"
     disk = _fail_on(monkeypatch, "user-data.json.bak")
 
-    r = client.post("/api/settings/stems-location", json={"path": str(target)})
+    r = _move(client, str(target))
     assert r.status_code == 500
+    assert r.json()["code"] == "store_not_moved"
     assert "still in the old folder" in r.json()["detail"]
     assert settings_mod.get_jobs_dir() is None
-    assert stems_location.is_relocating() is False
+    assert stems_location.is_relocating() is True, "not reopened: the songs moved"
+    assert stems_location.songs_moved_to(target) is not None
+    assert (target / "registry.json").is_file(), "the songs phase moved it"
     assert not (target / "user-data.json").exists()
     assert (client.jobs_dir / "user-data.json").is_file()
+    # Other writes stay refused, imports included.
+    reset = client.post("/api/reset")
+    assert reset.status_code == 409 and reset.json()["code"] == "restart_required"
+    # Another folder cannot be picked meanwhile.
+    other = client.post(
+        "/api/settings/stems-location", json={"path": str(tmp_path / "x"), "phase": "songs"}
+    )
+    assert other.status_code == 409
 
     disk["fail"] = False
-    r = client.post("/api/settings/stems-location", json={"path": str(target)})
+    r = _move(client, str(target))
     assert r.status_code == 200, r.text
+    assert r.json()["persisted"] is True
     assert (target / "user-data.json").read_text(encoding="utf-8") == '{"mine": 1}'
+    assert settings_mod.get_jobs_dir() == str(target.resolve())
+    assert stems_location.songs_moved() is None
+
+
+def test_a_location_that_could_not_be_saved_takes_the_store_back_from_the_target(
+    client, tmp_path, monkeypatch
+):
+    """#1167 review: a store left in the new folder after the location could
+    not be saved went stale there while the old folder saved on, and a retry
+    took the stale one for the library. It is taken back, and the same move
+    can be finished once the location saves."""
+    import app.core.settings as settings_mod
+    import app.main as main_mod
+
+    _job_dir(client.jobs_dir, "aaaaaaaaaaaa")
+    (client.jobs_dir / "user-data.json").write_text('{"mine": 1}', encoding="utf-8")
+    target = tmp_path / "elsewhere"
+    real = main_mod.set_jobs_dir
+    monkeypatch.setattr(main_mod, "set_jobs_dir", lambda path: (path, False))
+
+    r = _move(client, str(target))
+    assert r.status_code == 200 and r.json()["persisted"] is False
+    assert not (target / "user-data.json").exists(), "taken back"
+    assert (client.jobs_dir / "user-data.json").is_file()
+
+    # The old folder saved on meanwhile.
+    (client.jobs_dir / "user-data.json").write_text('{"mine": 2}', encoding="utf-8")
+    monkeypatch.setattr(main_mod, "set_jobs_dir", real)
+    r = _move(client, str(target))
+    assert r.status_code == 200, r.text
+    assert r.json()["persisted"] is True
+    assert (target / "user-data.json").read_text(encoding="utf-8") == '{"mine": 2}'
     assert settings_mod.get_jobs_dir() == str(target.resolve())
 
 
@@ -540,9 +671,25 @@ def test_directory_size_adds_up(tmp_path):
 # ── the endpoint ─────────────────────────────────────────────────────────────
 
 
+SHELL_SECRET = "test-shell-secret"
+
+
+def _move(client, path: str):
+    """The move as the desktop shell makes it (#1167): the songs, then the
+    finish when they moved. Returns the finish's answer, or the songs phase's
+    when it refused."""
+    r = client.post("/api/settings/stems-location", json={"path": path, "phase": "songs"})
+    if r.status_code != 200:
+        return r
+    return client.post("/api/settings/stems-location/finish", json={"path": path})
+
+
 @pytest.fixture
 def client(tmp_path, monkeypatch):
     monkeypatch.setenv("STEMDECK_DESKTOP", "1")
+    # The secret the shell gives the backend it spawns, and sends back with
+    # every move request (_require_shell_request).
+    monkeypatch.setenv("STEMDECK_SHELL_SECRET", SHELL_SECRET)
     jobs = tmp_path / "current"
     jobs.mkdir()
     import app.core.settings as settings_mod
@@ -557,10 +704,50 @@ def client(tmp_path, monkeypatch):
     monkeypatch.setattr(settings_mod, "_SETTINGS_PATH", tmp_path / "settings.json")
     settings_mod._state = None
 
-    with TestClient(main_mod.app) as c:
+    with TestClient(main_mod.app, headers={"X-StemDeck-Shell": SHELL_SECRET}) as c:
         c.jobs_dir = jobs
         yield c
     settings_mod._state = None
+
+
+@pytest.mark.parametrize("header", ["wrong", "", SHELL_SECRET[:-1]])
+def test_only_the_shell_with_its_secret_can_move(client, tmp_path, header):
+    """#1167 review: a browser tab on a desktop backend could post the move
+    itself and skip the shell's hold. Without the shell's per-launch secret,
+    neither phase is accepted, and nothing moves."""
+    _job_dir(client.jobs_dir, "aaaaaaaaaaaa")
+    as_tab = {"X-StemDeck-Shell": header}
+    target = str(tmp_path / "elsewhere")
+    r = client.post(
+        "/api/settings/stems-location", json={"path": target, "phase": "songs"}, headers=as_tab
+    )
+    assert r.status_code == 403
+    f = client.post("/api/settings/stems-location/finish", json={"path": target}, headers=as_tab)
+    assert f.status_code == 403
+    assert (client.jobs_dir / "aaaaaaaaaaaa").is_dir(), "nothing moved"
+
+
+def test_a_backend_given_no_secret_refuses_every_move(client, tmp_path, monkeypatch):
+    monkeypatch.delenv("STEMDECK_SHELL_SECRET")
+    _job_dir(client.jobs_dir, "aaaaaaaaaaaa")
+    r = _move(client, str(tmp_path / "elsewhere"))
+    assert r.status_code == 403
+
+
+def test_a_move_without_the_songs_phase_is_refused(client, tmp_path):
+    """There is no one-request move: it would move the store with no hold."""
+    _job_dir(client.jobs_dir, "aaaaaaaaaaaa")
+    r = client.post("/api/settings/stems-location", json={"path": str(tmp_path / "x")})
+    assert r.status_code == 422
+    assert (client.jobs_dir / "aaaaaaaaaaaa").is_dir()
+
+
+def test_a_null_byte_in_the_path_is_a_422(client):
+    for route, body in [
+        ("/api/settings/stems-location", {"path": "D:\\a\x00b", "phase": "songs"}),
+        ("/api/settings/stems-location/finish", {"path": "D:\\a\x00b"}),
+    ]:
+        assert client.post(route, json=body).status_code == 422, route
 
 
 def test_reports_the_current_location_and_size(client, tmp_path):
@@ -577,7 +764,7 @@ def test_moving_writes_the_setting_and_asks_for_a_restart(client, tmp_path):
     _job_dir(client.jobs_dir, "aaaaaaaaaaaa")
     target = tmp_path / "elsewhere"
 
-    body = client.post("/api/settings/stems-location", json={"path": str(target)}).json()
+    body = _move(client, str(target)).json()
 
     assert body["path"] == str(target.resolve())
     assert body["moved_entries"] == 1
@@ -601,7 +788,7 @@ def test_persist_failure_is_reported_not_swallowed(client, tmp_path, monkeypatch
     target = tmp_path / "elsewhere"
     monkeypatch.setattr(settings_mod, "_save", lambda: False)
 
-    body = client.post("/api/settings/stems-location", json={"path": str(target)}).json()
+    body = _move(client, str(target)).json()
 
     assert body["moved_entries"] == 1
     assert (target / "aaaaaaaaaaaa").is_dir(), "the move itself must still happen"
@@ -620,7 +807,7 @@ def test_refuses_while_a_job_is_running(client, tmp_path):
     _jobs[job.id] = job
     _job_dir(client.jobs_dir, "bbbbbbbbbbbb")
 
-    r = client.post("/api/settings/stems-location", json={"path": str(tmp_path / "elsewhere")})
+    r = _move(client, str(tmp_path / "elsewhere"))
 
     assert r.status_code == 409
     assert (client.jobs_dir / "bbbbbbbbbbbb").is_dir(), "nothing may move while busy"
@@ -630,7 +817,7 @@ def test_refuses_while_a_job_is_merely_queued(client, tmp_path):
     job = Job(id="aaaaaaaaaaaa")
     job.status = "queued"
     _jobs[job.id] = job
-    r = client.post("/api/settings/stems-location", json={"path": str(tmp_path / "elsewhere")})
+    r = _move(client, str(tmp_path / "elsewhere"))
     assert r.status_code == 409
 
 
@@ -643,7 +830,7 @@ def test_a_rejected_target_leaves_the_setting_alone(client, tmp_path):
     occupied.mkdir()
     (occupied / "holiday.jpg").write_bytes(b"\xff\xd8")
 
-    r = client.post("/api/settings/stems-location", json={"path": str(occupied)})
+    r = _move(client, str(occupied))
 
     assert r.status_code == 422
     assert settings_mod.get_jobs_dir() is None
@@ -684,7 +871,9 @@ def test_not_offered_outside_the_desktop_app(server_client):
 
 def test_cannot_be_moved_outside_the_desktop_app(server_client, tmp_path):
     _job_dir(server_client.jobs_dir, "aaaaaaaaaaaa")
-    r = server_client.post("/api/settings/stems-location", json={"path": str(tmp_path / "new")})
+    r = server_client.post(
+        "/api/settings/stems-location", json={"path": str(tmp_path / "new"), "phase": "songs"}
+    )
     assert r.status_code == 403
     assert (server_client.jobs_dir / "aaaaaaaaaaaa").is_dir(), "nothing may move"
 
@@ -806,7 +995,7 @@ def test_importing_is_refused_until_the_restart(client, tmp_path):
     folder after a move. A track accepted here would be orphaned by the restart:
     on disk, in a directory nothing looks at any more."""
     _job_dir(client.jobs_dir, "aaaaaaaaaaaa")
-    client.post("/api/settings/stems-location", json={"path": str(tmp_path / "elsewhere")})
+    _move(client, str(tmp_path / "elsewhere"))
 
     r = client.post("/api/jobs", json={"url": "https://youtu.be/dQw4w9WgXcQ"})
 
@@ -816,7 +1005,7 @@ def test_importing_is_refused_until_the_restart(client, tmp_path):
 
 
 def test_a_playlist_import_is_refused_too(client, tmp_path):
-    client.post("/api/settings/stems-location", json={"path": str(tmp_path / "elsewhere")})
+    _move(client, str(tmp_path / "elsewhere"))
     r = client.post("/api/playlist", json={"url": "https://www.youtube.com/playlist?list=PLabc"})
     assert r.status_code == 409
 
@@ -835,7 +1024,7 @@ def moved(client, tmp_path, monkeypatch):
     _job_dir(client.jobs_dir, "aaaaaaaaaaaa")
     persist(client.jobs_dir)
     target = tmp_path / "elsewhere"
-    r = client.post("/api/settings/stems-location", json={"path": str(target)})
+    r = _move(client, str(target))
     assert r.status_code == 200, r.text
     return target
 
@@ -932,7 +1121,7 @@ def test_a_second_move_before_the_restart_is_refused_and_keeps_the_door_shut(
     from app.core import stems_location
 
     for path in (client.jobs_dir, tmp_path / "another"):
-        r = client.post("/api/settings/stems-location", json={"path": str(path)})
+        r = _move(client, str(path))
         assert r.status_code == 409
         assert r.json()["code"] == "restart_required"
 
@@ -979,7 +1168,7 @@ def test_a_failed_move_leaves_the_app_usable(client, online_sources_on, tmp_path
     occupied.mkdir()
     (occupied / "holiday.jpg").write_bytes(b"\xff\xd8")
 
-    client.post("/api/settings/stems-location", json={"path": str(occupied)})
+    _move(client, str(occupied))
 
     assert stems_location.is_relocating() is False
     assert client.post("/api/jobs", json={"url": "https://youtu.be/dQw4w9WgXcQ"}).status_code == 200
@@ -991,7 +1180,7 @@ def test_the_panel_shows_the_new_folder_before_the_restart(client, tmp_path):
     from, which reads as the move having failed."""
     _job_dir(client.jobs_dir, "aaaaaaaaaaaa", size=500)
     target = tmp_path / "elsewhere"
-    client.post("/api/settings/stems-location", json={"path": str(target)})
+    _move(client, str(target))
 
     body = client.get("/api/settings/stems-location").json()
 
@@ -1015,7 +1204,7 @@ def test_a_refused_move_reopens_the_door(client, tmp_path):
     job.status = "separating"
     _jobs[job.id] = job
 
-    r = client.post("/api/settings/stems-location", json={"path": str(tmp_path / "elsewhere")})
+    r = _move(client, str(tmp_path / "elsewhere"))
 
     assert r.status_code == 409
     assert stems_location.is_relocating() is False, "imports would be blocked forever"
@@ -1214,7 +1403,7 @@ def test_a_copy_that_fails_keeps_the_old_library_and_the_setting(
     target = tmp_path / "elsewhere"
     _copy_failing_at(monkeypatch, 3, failure)
 
-    r = client.post("/api/settings/stems-location", json={"path": str(target)})
+    r = _move(client, str(target))
 
     assert r.status_code == 500
     detail = r.json()["detail"]
@@ -1235,7 +1424,7 @@ def test_the_originals_are_removed_only_once_the_new_location_is_saved(
     target = tmp_path / "elsewhere"
     monkeypatch.setattr(settings_mod, "_save", lambda: False)
 
-    body = client.post("/api/settings/stems-location", json={"path": str(target)}).json()
+    body = _move(client, str(target)).json()
 
     assert body["persisted"] is False
     assert _snapshot(client.jobs_dir) == before, "a restart reads this folder, so it stays whole"
@@ -1246,7 +1435,7 @@ def test_a_move_across_drives_drains_the_old_folder(client, tmp_path, other_driv
     before = _library(client.jobs_dir)
     target = tmp_path / "elsewhere"
 
-    r = client.post("/api/settings/stems-location", json={"path": str(target)})
+    r = _move(client, str(target))
 
     assert r.status_code == 200, r.text
     assert r.json()["moved_entries"] == 3
@@ -1372,7 +1561,7 @@ def test_a_half_failed_move_names_the_entry_and_keeps_the_setting(client, tmp_pa
     target = tmp_path / "elsewhere"
     _fail_on(monkeypatch, "bbbbbbbbbbbb")
 
-    r = client.post("/api/settings/stems-location", json={"path": str(target)})
+    r = _move(client, str(target))
 
     assert r.status_code == 500
     detail = r.json()["detail"]
@@ -1394,12 +1583,10 @@ def test_a_half_failed_move_can_be_finished_by_trying_again(client, tmp_path, mo
     _job_dir(client.jobs_dir, "bbbbbbbbbbbb")
     target = tmp_path / "elsewhere"
     disk = _fail_on(monkeypatch, "bbbbbbbbbbbb")
-    assert (
-        client.post("/api/settings/stems-location", json={"path": str(target)}).status_code == 500
-    )
+    assert _move(client, str(target)).status_code == 500
     disk["fail"] = False  # the disk has room again
 
-    r = client.post("/api/settings/stems-location", json={"path": str(target)})
+    r = _move(client, str(target))
 
     assert r.status_code == 200, r.text
     assert r.json()["moved_entries"] == 1
@@ -1421,7 +1608,7 @@ def test_an_unexpected_error_while_moving_is_a_500_that_reopens_the_door(
 
     monkeypatch.setattr(main_mod, "move_library", boom)
 
-    r = client.post("/api/settings/stems-location", json={"path": str(tmp_path / "elsewhere")})
+    r = _move(client, str(tmp_path / "elsewhere"))
 
     assert r.status_code == 500
     assert r.json()["detail"] == "Could not move the stems folder"
@@ -1514,7 +1701,7 @@ def test_a_library_can_be_pointed_at_from_a_folder_with_no_songs(client, tmp_pat
     real = _write_registry(library, Job(id="aaaaaaaaaaaa", status="done", favorite=True))
     (library / "user-data.json").write_text('{"real": 1}', encoding="utf-8")
 
-    r = client.post("/api/settings/stems-location", json={"path": str(library)})
+    r = _move(client, str(library))
 
     assert r.status_code == 200, r.text
     assert r.json()["moved_entries"] == 0
@@ -1560,7 +1747,7 @@ def test_a_folder_holding_another_library_is_refused_by_the_endpoint(client, tmp
     _job_dir(other, "cccccccccccc")
     theirs = _write_registry(other, Job(id="cccccccccccc", status="done"))
 
-    r = client.post("/api/settings/stems-location", json={"path": str(other)})
+    r = _move(client, str(other))
 
     assert r.status_code == 422
     assert r.json() == {
@@ -1586,17 +1773,15 @@ def test_a_move_that_failed_after_the_registry_can_still_be_finished(client, tmp
     (client.jobs_dir / "user-data.json").write_text('{"mine": 1}', encoding="utf-8")
     target = tmp_path / "elsewhere"
     disk = _fail_on(monkeypatch, "user-data.json")
-    assert (
-        client.post("/api/settings/stems-location", json={"path": str(target)}).status_code == 500
-    )
+    assert _move(client, str(target)).status_code == 500
     assert (target / "registry.json").is_file()
     assert not (client.jobs_dir / "registry.json").exists()
     disk["fail"] = False
 
-    r = client.post("/api/settings/stems-location", json={"path": str(target)})
+    r = _move(client, str(target))
 
     assert r.status_code == 200, r.text
-    assert r.json()["moved_entries"] == 1
+    assert r.json()["moved_entries"] == 3, "the song and registry.json, then the store"
     assert (target / "registry.json").read_text(encoding="utf-8") == mine
     assert (target / "user-data.json").read_text(encoding="utf-8") == '{"mine": 1}'
     assert list(client.jobs_dir.iterdir()) == []
@@ -1607,7 +1792,7 @@ def test_a_destination_inside_the_library_is_refused_and_nothing_moves(client):
     _job_dir(client.jobs_dir, "aaaaaaaaaaaa")
     inside = client.jobs_dir / "aaaaaaaaaaaa" / "deeper"
 
-    r = client.post("/api/settings/stems-location", json={"path": str(inside)})
+    r = _move(client, str(inside))
 
     assert r.status_code == 422
     assert "outside the current stems folder" in r.json()["detail"]
@@ -1623,7 +1808,7 @@ def test_a_folder_with_our_registry_and_someone_elses_file_is_refused(client, tm
     (mixed / "registry.json").write_text('{"jobs": []}', encoding="utf-8")
     (mixed / "tax-return.pdf").write_bytes(b"%PDF")
 
-    r = client.post("/api/settings/stems-location", json={"path": str(mixed)})
+    r = _move(client, str(mixed))
 
     assert r.status_code == 422
     assert (client.jobs_dir / "aaaaaaaaaaaa").is_dir()
@@ -1641,7 +1826,7 @@ def test_a_body_without_a_path_string_is_a_422(client, body):
 
 
 def test_a_blank_path_is_refused_with_its_own_message(client):
-    r = client.post("/api/settings/stems-location", json={"path": "   "})
+    r = _move(client, "   ")
     assert r.status_code == 422
     assert r.json()["detail"] == "Pick a folder to store stems in."
 

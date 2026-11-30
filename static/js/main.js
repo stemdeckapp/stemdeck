@@ -512,6 +512,13 @@ onStoreUnavailable((err) => {
 // static/index.html always ships pre-rendered in English).
 const i18nReady = initI18n().then(() => applyTranslations(document));
 
+// A close or a quit asked for while the desktop shell moves the stems folder
+// waits for the move to end, then StemDeck closes by itself (#1167 review).
+// Said, so the window does not seem to ignore the close.
+window.__TAURI__?.event?.listen?.("stems-move-close-waiting", () => {
+  showError(t("settings.stemsLocation.closeWaits"), null, { retry: false });
+})?.catch?.((e) => console.warn("[stems move] could not listen for a waiting close:", e));
+
 // When the desktop library list came back from its backup, one save older,
 // or started empty because the backup could not be read either, the shell
 // hands over a notice with every file it set aside (#1169). Shown in the

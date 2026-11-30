@@ -22,12 +22,17 @@ export const ONLINE_SOURCES_OFF = "online_sources_off";
 // off: it is then "stopped", not failed, and waits for Extract
 // (_wait_for_online_sources in app/pipeline/runner.py).
 export const ONLINE_SOURCES_OFF_CAUSE = "online-sources-off";
+// The server's code for a stems move whose songs moved and whose library list
+// could not follow them yet; the same move, asked again, finishes it
+// (finish_stems_location in app/main.py, #1167).
+export const STORE_NOT_MOVED = "store_not_moved";
 
 /** The translated sentence for a code this side knows, or "". */
 export function codeMessage(data) {
   if (data?.code === RESTART_REQUIRED) return t("settings.stemsLocation.restartToSave");
   if (data?.code === JOB_BUSY) return t("library.songBusy");
   if (data?.code === ONLINE_SOURCES_OFF) return t("onlineSources.off");
+  if (data?.code === STORE_NOT_MOVED) return t("settings.stemsLocation.storeNotMoved");
   return "";
 }
 

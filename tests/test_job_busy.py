@@ -20,6 +20,9 @@ from app.core.registry import _jobs, _procs, set_proc
 from app.pipeline import stem_fill as fill_mod
 from app.pipeline.lyrics_retime import cancel_run, claim_run, forget_run
 
+# The desktop shell's secret, sent with its move requests (#1167).
+SHELL = {"X-StemDeck-Shell": "test-shell-secret"}
+
 JOB = "b1b2c3d4e5f6"
 OTHER = "c1b2c3d4e5f6"
 BUSY = ({"stem_fill": "running"}, {"vocal_split": "running"})
@@ -110,10 +113,15 @@ async def test_the_library_move_is_refused_while_a_song_is_busy(
     jobs_dir, client, monkeypatch, tmp_path, running
 ):
     monkeypatch.setenv("STEMDECK_DESKTOP", "1")
+    monkeypatch.setenv("STEMDECK_SHELL_SECRET", SHELL["X-StemDeck-Shell"])
     _song(jobs_dir, **running)
     target = tmp_path / "elsewhere"
     async with client as c:
-        r = await c.post("/api/settings/stems-location", json={"path": str(target)})
+        r = await c.post(
+            "/api/settings/stems-location",
+            json={"path": str(target), "phase": "songs"},
+            headers=SHELL,
+        )
     _assert_busy(r)
     assert (jobs_dir / JOB / "stems" / "vocals.wav").is_file()
     assert not (target / JOB).exists()
@@ -125,10 +133,15 @@ async def test_the_library_move_goes_ahead_when_nothing_runs(
     jobs_dir, client, monkeypatch, tmp_path
 ):
     monkeypatch.setenv("STEMDECK_DESKTOP", "1")
+    monkeypatch.setenv("STEMDECK_SHELL_SECRET", SHELL["X-StemDeck-Shell"])
     _song(jobs_dir, stem_fill="done")
     target = tmp_path / "elsewhere"
     async with client as c:
-        r = await c.post("/api/settings/stems-location", json={"path": str(target)})
+        r = await c.post(
+            "/api/settings/stems-location",
+            json={"path": str(target), "phase": "songs"},
+            headers=SHELL,
+        )
     assert r.status_code == 200, r.text
     assert (target / JOB / "stems" / "vocals.wav").is_file()
 

@@ -54,8 +54,11 @@ def begin_relocation() -> None:
 
 
 def abandon_relocation() -> None:
-    """The move failed, so the library is still where this process thinks it is
-    and the app stays usable."""
+    """The move failed before anything of the library moved (validation, or
+    the songs phase), so the library is still where this process thinks it is
+    and the app stays usable. Never called once a songs phase has moved the
+    songs: the library is then split between the two folders until a finish
+    to the same folder completes it (_songs_moved)."""
     global _relocating, _songs_moved
     _relocating = False
     _songs_moved = None
@@ -63,8 +66,10 @@ def abandon_relocation() -> None:
 
 # A move the desktop shell makes in two requests (#1167): the songs first, while
 # the shell goes on saving user-data.json in the old folder, then the store
-# with the switch of location, while it holds its saves. Between the two this
-# holds what the first one did, for the second to finish.
+# with the switch of location, while it holds its saves. From the first until a
+# finish has saved the new location, this holds what the first one did: a
+# finish that failed (the store not moved, the location not saved) leaves it,
+# and the move stays on (_relocating), so the same move can be finished.
 _songs_moved: MoveResult | None = None
 
 
@@ -73,15 +78,24 @@ def hold_songs_moved(result: MoveResult) -> None:
     _songs_moved = result
 
 
-def take_songs_moved(target: Path) -> MoveResult | None:
-    """What the first request of a two-request move did, when it moved to
-    `target`, and cleared then; None, and kept, for another folder."""
-    global _songs_moved
+def songs_moved() -> MoveResult | None:
+    """The songs phase waiting for its finish, if any."""
+    return _songs_moved
+
+
+def songs_moved_to(target: Path) -> MoveResult | None:
+    """The songs phase waiting for its finish, when it moved to `target`."""
     held = _songs_moved
     if held is None or Path(held.target) != target.expanduser().resolve():
         return None
-    _songs_moved = None
     return held
+
+
+def songs_move_finished() -> None:
+    """The finish saved the new location: nothing is waiting any more. The
+    move itself stays on until the restart (_relocating)."""
+    global _songs_moved
+    _songs_moved = None
 
 
 @dataclass(frozen=True)
@@ -92,6 +106,9 @@ class MoveResult:
     bytes_moved: int
     # Copied rather than renamed: their originals wait for remove_moved.
     copied: tuple[str, ...] = ()
+    # Written into the target by this call (move_store): taken away again
+    # when the new location could not be saved (remove_placed).
+    placed: tuple[str, ...] = ()
 
 
 def directory_size(path: Path) -> int:
@@ -199,10 +216,16 @@ def _holds_another_library(target: Path, current: Path) -> bool:
     entry no longer exists in the source, so a records file present in only one
     place is our own progress. Both exist when a move across drives copied it
     and has not removed the original yet, and then the two files are identical.
-    The copies the shell's save keeps (#1023) count the same way: a different
-    one in each folder is another library's.
+    The copies the shell's save keeps (#1023) count the same way beside a
+    user-data.json in the target: a different one in each folder is another
+    library's. With no user-data.json there they are this library's own
+    leftovers (#1167 review): a move_store stopped during its renames, or one
+    whose rollback could not remove them, leaves copies of the old folder's
+    files, which the old folder's later saves make differ. The retry replaces
+    them; refusing it would leave the move unfinishable.
     """
-    for name in (*_LIBRARY_RECORDS, *_store_copies(target)):
+    copies = _store_copies(target) if os.path.lexists(target / "user-data.json") else []
+    for name in (*_LIBRARY_RECORDS, *copies):
         theirs = target / name
         mine = current / name
         if not os.path.lexists(theirs) or not mine.is_file():
@@ -408,16 +431,44 @@ def move_store(current: Path, target: Path) -> MoveResult:
         for partial, _ in staged:
             with contextlib.suppress(OSError):
                 partial.unlink()
-        for destination in placed:
-            with contextlib.suppress(OSError):
-                destination.unlink()
-        with contextlib.suppress(OSError):
-            fsync_dir(target)
+        left = remove_placed(target, tuple(d.name for d in placed))
+        reason = e.strerror or "it could not be copied"
+        if left:
+            # Only copies of the old folder's files, user-data.json taken away
+            # first; a retry replaces them (_holds_another_library).
+            raise StemsLocationError(
+                f"Could not move {name}: {reason}. The library list is still in the old "
+                f"folder, and some of its copies could not be taken back from the new one: "
+                f"{', '.join(left)}."
+            ) from e
         raise StemsLocationError(
-            f"Could not move {name}: {e.strerror or 'it could not be copied'}. "
-            f"The library list is still in the old folder."
+            f"Could not move {name}: {reason}. The library list is still in the old folder."
         ) from e
-    return MoveResult(str(current), str(target), len(placed), moved_bytes, tuple(copied))
+    return MoveResult(
+        str(current),
+        str(target),
+        len(placed),
+        moved_bytes,
+        tuple(copied),
+        tuple(d.name for d in placed),
+    )
+
+
+def remove_placed(target: Path, names: tuple[str, ...]) -> list[str]:
+    """Take the store files move_store wrote into `target` away again:
+    user-data.json first, so what may be left is copies without it, which a
+    retry treats as this library's own. Returns the names that could not be
+    removed (logged)."""
+    left: list[str] = []
+    for name in sorted(names, key=lambda n: n != "user-data.json"):
+        try:
+            (target / name).unlink(missing_ok=True)
+        except OSError:
+            logger.warning("stems move: could not take %s back from the target", name)
+            left.append(name)
+    with contextlib.suppress(OSError):
+        fsync_dir(target)
+    return left
 
 
 def remove_moved(current: Path, names: tuple[str, ...]) -> None:

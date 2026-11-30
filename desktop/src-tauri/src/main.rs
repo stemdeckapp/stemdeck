@@ -230,12 +230,13 @@ struct BackendStateInner {
     /// have no backend/ or no executable.
     swapping: bool,
     /// While the shell moves the stems folder (StemsMoveGuard, #1167): which
-    /// part. A second move, a backend restart and an app update are refused
-    /// for all of it. The window's close waits only while the store moves,
-    /// for seconds: stopped then, the backend could still be bringing the
-    /// store while the saves held for it were written to the old folder.
+    /// part. A second move, a backend restart, an app update and the
+    /// window's close wait for all of it (#1167 review): stopped during the
+    /// songs, the next start reads an old folder registry.json has left;
+    /// stopped while the store moves, the backend could still be bringing it
+    /// while the saves held for it went to the old folder.
     stems_move: Option<StemsMovePhase>,
-    /// A close asked for while the store moved, made once it has.
+    /// A close asked for during the move, made once it has ended.
     close_after_move: bool,
     /// Save destinations the user has picked but not yet downloaded to (#338).
     ///
@@ -720,10 +721,11 @@ fn main() {
                 dmabuf::clear_on_exit();
                 // Close MIDI ports, bounded in time (src/midiio/mod.rs).
                 midiio::shutdown(&app_handle.state::<midiio::MidiIo>());
-                // A stems move holds the store's saves only while it brings
-                // the store, and the window's close waits for that
-                // (stop_backend), as do an update and a restart. An exit with
-                // a hold still on can then only be one that bypassed them.
+                // A stems move holds the store's saves while it brings the
+                // store, and the window's close and a quit wait for the whole
+                // move (stop_backend, ExitRequested below), as do an update
+                // and a restart. An exit with a hold still on can then only be
+                // one that bypassed them.
                 // Where the library ends up is not known then, since the
                 // backend may still be bringing the store, so nothing is
                 // written over it, and the log says what was lost (#1167
@@ -736,21 +738,51 @@ fn main() {
                     ));
                 }
             }
-            if let tauri::RunEvent::WindowEvent {
-                event: tauri::WindowEvent::CloseRequested { api, .. },
-                ..
-            } = event
-            {
-                let state = app_handle.state::<BackendState>();
-                if !stop_backend(&state) {
-                    api.prevent_close();
-                    return;
+            match event {
+                tauri::RunEvent::WindowEvent {
+                    event: tauri::WindowEvent::CloseRequested { api, .. },
+                    ..
+                } => {
+                    let state = app_handle.state::<BackendState>();
+                    if !stop_backend(&state) {
+                        api.prevent_close();
+                        tell_the_close_waits(app_handle, &state);
+                        return;
+                    }
+                    #[cfg(target_os = "linux")]
+                    dmabuf::clear_on_exit();
+                    app_handle.exit(0);
                 }
-                #[cfg(target_os = "linux")]
-                dmabuf::clear_on_exit();
-                app_handle.exit(0);
+                // A quit that is not a window close: Cmd+Q and the Dock's
+                // Quit on macOS (#1167 review). It waits as the close does.
+                // `code` is set only for an exit StemDeck asked for itself
+                // (app.exit: the close above, the updater's relaunch), which
+                // has its own checks.
+                tauri::RunEvent::ExitRequested {
+                    code: None, api, ..
+                } => {
+                    let state = app_handle.state::<BackendState>();
+                    if !stop_backend(&state) {
+                        api.prevent_exit();
+                        tell_the_close_waits(app_handle, &state);
+                    }
+                }
+                _ => {}
             }
         });
+}
+
+/// The page shows that StemDeck closes once the stems move has finished,
+/// when that is why a close or a quit waits (static/js/main.js).
+fn tell_the_close_waits(app: &tauri::AppHandle, state: &BackendState) {
+    let moving = state
+        .inner
+        .lock()
+        .map(|inner| inner.stems_move.is_some())
+        .unwrap_or(false);
+    if moving {
+        let _ = app.emit("stems-move-close-waiting", ());
+    }
 }
 
 /// Returns ~/Documents/StemDeck/ WITHOUT creating it. The Documents
@@ -944,8 +976,8 @@ impl<'a> StemsMoveGuard<'a> {
         Ok(Self(state))
     }
 
-    /// The store is about to move: from now the window's close waits for the
-    /// end of the move. Err when StemDeck is closing already.
+    /// The store is about to move. Err when StemDeck is closing already
+    /// (an exit that bypassed stop_backend).
     fn store_phase(&self) -> Result<(), String> {
         let mut inner = self.0.inner.lock().map_err(|e| e.to_string())?;
         if inner.closing {
@@ -975,31 +1007,52 @@ impl Drop for StemsMoveGuard<'_> {
 /// Move the stems folder (Settings, "StemData location") without a save of
 /// the user-data store landing in the folder it is leaving (#1167).
 ///
-/// Two requests. First the backend moves the songs and everything else but
-/// the store, and saves nothing; that can take minutes, and the store's saves
-/// go on to the old folder as usual, on the disk. Then the store's saves are
-/// held (store_file::UserData), and the backend brings the store as one unit
+/// Two requests, which only the shell can make (shell_secret). First the
+/// backend moves the songs and everything else but the store, and saves
+/// nothing; that can take minutes, and the store's saves go on to the old
+/// folder as usual, on the disk. Then the store's saves are held
+/// (store_file::UserData), and the backend brings the store as one unit
 /// (copied, put back on a failure) and saves the new location in
-/// settings.json; that takes seconds. The held saves are then written where
-/// settings.json puts the library: the new folder, or the old one when that
-/// part failed. So a crash loses at most what was saved in those seconds, and
-/// a failure partway never leaves part of the store in the new folder.
+/// settings.json, and answers then; the originals go after the answer. The
+/// held saves are written where settings.json puts the library: the new
+/// folder, or the old one when that part failed. So a crash loses at most what
+/// was saved in those seconds, and a failure partway never leaves part of the
+/// store in the new folder. A finish that failed leaves the backend's move
+/// waiting for it; asked again for the same folder, the songs phase answers
+/// what it did and the finish is tried again.
 ///
-/// The window's close waits while the store moves, and is made once it has
-/// (StemsMoveGuard): stopped then, the backend could still be bringing the
-/// store while the held saves went to the old folder. A backend restart and
-/// an update are refused for the whole move. The shell makes the requests
-/// itself, not the page, so a page that loads again during the move cannot
-/// leave the saves held or lift the hold early. The browser build has no
-/// shell, keeps its library in localStorage, and posts the move itself in one
-/// request.
+/// The window's close waits for the whole move, and is made once it has
+/// (StemsMoveGuard): stopped during the songs, the next start would read an
+/// old folder that registry.json has left; stopped while the store moves, the
+/// backend could still be bringing it while the held saves went to the old
+/// folder. The page is told the close waits. A backend restart and an update
+/// are refused for the whole move. The shell makes the requests itself, not
+/// the page, so a page that loads again during the move cannot leave the
+/// saves held or lift the hold early. The browser build has no shell and no
+/// move (the backend refuses it there).
 #[tauri::command]
 async fn move_stems_location(app: tauri::AppHandle, path: String) -> Result<StemsMove, String> {
     let url = current_backend_url(&app).ok_or_else(|| "the backend is not running".to_string())?;
     let backend = app.state::<BackendState>();
     let guard = StemsMoveGuard::take(&backend)?;
-    let (status, body) = post_json(
-        &url,
+    let moved = run_stems_move(&app, &guard, &url, &path).await;
+    // On every way out, a close asked for meanwhile is made now.
+    if guard.finish() {
+        if let Some(window) = app.get_webview_window("main") {
+            let _ = window.close();
+        }
+    }
+    moved
+}
+
+async fn run_stems_move(
+    app: &tauri::AppHandle,
+    guard: &StemsMoveGuard<'_>,
+    url: &str,
+    path: &str,
+) -> Result<StemsMove, String> {
+    let (status, songs) = post_json(
+        url,
         "/api/settings/stems-location",
         serde_json::json!({ "path": path, "phase": "songs" }),
     )
@@ -1007,7 +1060,7 @@ async fn move_stems_location(app: tauri::AppHandle, path: String) -> Result<Stem
     if !(200..300).contains(&status) {
         return Ok(StemsMove {
             status,
-            body,
+            body: songs,
             held_error: None,
         });
     }
@@ -1025,7 +1078,7 @@ async fn move_stems_location(app: tauri::AppHandle, path: String) -> Result<Stem
         report_user_data_problem(&format!("stems move: {e}"));
     }
     let answer = post_json(
-        &url,
+        url,
         "/api/settings/stems-location/finish",
         serde_json::json!({ "path": path }),
     )
@@ -1039,20 +1092,46 @@ async fn move_stems_location(app: tauri::AppHandle, path: String) -> Result<Stem
             .end_move(user_data_place(&ending), report_user_data_problem)
     })
     .await;
-    if guard.finish() {
-        if let Some(window) = app.get_webview_window("main") {
-            let _ = window.close();
+    let (status, body) = match answer {
+        Ok(answer) => answer,
+        Err(e) => {
+            shell_log(&format!("stems move: {e}"));
+            unanswered_finish(&current_jobs_dir(app), Path::new(path), &songs)
         }
-    }
-    let (status, body) = answer.unwrap_or_else(|e| {
-        shell_log(&format!("stems move: {e}"));
-        (0, serde_json::Value::Null)
-    });
+    };
     Ok(StemsMove {
         status,
         body,
         held_error: written.err(),
     })
+}
+
+/// What a finish that got no answer did, from settings.json (#1167 review): a
+/// backend that saved the new location and stopped before it answered has
+/// moved the library, and the page should say so rather than "could not reach
+/// the server". 200 with the songs phase's count when the jobs folder now in
+/// use is `target`; status 0 and null otherwise.
+fn unanswered_finish(
+    in_use: &Path,
+    target: &Path,
+    songs: &serde_json::Value,
+) -> (u16, serde_json::Value) {
+    let same = |a: &Path, b: &Path| match (a.canonicalize(), b.canonicalize()) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    };
+    if !same(in_use, target) {
+        return (0, serde_json::Value::Null);
+    }
+    (
+        200,
+        serde_json::json!({
+            "path": target.to_string_lossy(),
+            "moved_entries": songs.get("moved_entries").cloned().unwrap_or(serde_json::json!(0)),
+            "restart_required": true,
+            "persisted": true,
+        }),
+    )
 }
 
 /// POST `body` as JSON to `route` on the backend at `url` and wait for its
@@ -1073,6 +1152,7 @@ async fn post_json(
     let response = client
         .post(format!("{url}{route}"))
         .header(reqwest::header::CONTENT_TYPE, "application/json")
+        .header("X-StemDeck-Shell", shell_secret())
         .body(body)
         .send()
         .await
@@ -3130,24 +3210,28 @@ async fn restart_backend(app_handle: tauri::AppHandle) -> Result<BackendStarted,
     .map_err(|e| format!("the restart did not finish: {e}"))?
 }
 
+/// Take `starting` for a restart, and say which port the backend has now.
+/// Refused while one is starting, and while a stems move runs (#1167): a
+/// restart stops the backend, which would stop the move with it.
+fn claim_restart(state: &BackendState) -> Result<Option<u16>, String> {
+    let mut inner = state.inner.lock().map_err(|e| e.to_string())?;
+    if inner.starting {
+        return Err("Backend startup already in progress".to_string());
+    }
+    if inner.stems_move.is_some() {
+        return Err(
+            "the stems folder is moving; StemDeck restarts once it has finished".to_string(),
+        );
+    }
+    inner.starting = true;
+    Ok(inner.handles.as_ref().map(|h| h.port))
+}
+
 fn restart_backend_blocking(
     app_handle: &tauri::AppHandle,
     state: &BackendState,
 ) -> Result<BackendStarted, String> {
-    let port = {
-        let mut inner = state.inner.lock().map_err(|e| e.to_string())?;
-        if inner.starting {
-            return Err("Backend startup already in progress".to_string());
-        }
-        // A restart stops the backend, which would stop the move with it.
-        if inner.stems_move.is_some() {
-            return Err(
-                "the stems folder is moving; StemDeck restarts once it has finished".to_string(),
-            );
-        }
-        inner.starting = true;
-        inner.handles.as_ref().map(|h| h.port)
-    };
+    let port = claim_restart(state)?;
     let spawned = stop_backend_and_wait(state, Duration::from_secs(15)).and_then(|()| {
         let port = port.unwrap_or_else(configured_port);
         if !wait_for_port_release(port, Duration::from_secs(5)) {
@@ -3302,6 +3386,9 @@ fn spawn_backend(
         // venv launcher re-execing into python/base (#457), which is why
         // this exists rather than a PID comparison. See wait_for_health.
         .env("STEMDECK_INSTANCE_TOKEN", &instance_token)
+        // What only the shell sends back with a stems move (#1167 review),
+        // so a page cannot ask for one and skip the hold. Never in a page.
+        .env("STEMDECK_SHELL_SECRET", shell_secret())
         .env("PYTHONUNBUFFERED", "1")
         .env("XDG_CACHE_HOME", data_dir.join("cache"))
         .env("TORCH_HOME", data_dir.join("models").join("torch"))
@@ -6018,15 +6105,15 @@ async fn start_audio_drag(
 /// Stops everything for the window's close, and says whether StemDeck may
 /// exit now: not while an update's renames run (UpdateSwap), which then
 /// relaunches and exits by itself, or the close can be asked for again; and
-/// not while a stems move brings the store (StemsMoveGuard, #1167), which
-/// makes the close itself once the held saves are written.
+/// not while a stems move runs (StemsMoveGuard, #1167), which makes the close
+/// itself once it has ended and the held saves are written.
 fn stop_backend(state: &BackendState) -> bool {
     let (handles, setup_child) = match state.inner.lock() {
         Ok(mut guard) => {
             if guard.swapping {
                 return false;
             }
-            if guard.stems_move == Some(StemsMovePhase::Store) {
+            if guard.stems_move.is_some() {
                 guard.close_after_move = true;
                 return false;
             }
@@ -7625,6 +7712,35 @@ fn new_instance_token() -> String {
     hasher.update(nanos.to_le_bytes());
     hasher.update(SEQUENCE.fetch_add(1, Ordering::Relaxed).to_le_bytes());
     format!("{:x}", hasher.finalize())[..32].to_string()
+}
+
+/// The secret this launch gives every backend it spawns
+/// (`STEMDECK_SHELL_SECRET`) and sends back in the `X-StemDeck-Shell` header
+/// of a stems move (post_json), which the backend accepts from nothing else
+/// (app/main.py _require_shell_request, #1167 review). Unlike the instance
+/// token it must not be guessable, as any page on the backend's origin can
+/// post to it: a SHA-256 of hashes keyed by std's RandomState, whose keys come
+/// from the OS's random source (128 bits, the randomness HashMap relies on
+/// against collision attacks), with the clock and the pid, so the shell takes
+/// no RNG dependency. Never handed to a page and never logged.
+fn shell_secret() -> &'static str {
+    use std::hash::{BuildHasher, Hasher};
+    static SECRET: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    SECRET.get_or_init(|| {
+        let mut digest = Sha256::new();
+        for round in 0..8u64 {
+            let mut keyed = std::collections::hash_map::RandomState::new().build_hasher();
+            keyed.write_u64(round);
+            digest.update(keyed.finish().to_le_bytes());
+        }
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        digest.update(nanos.to_le_bytes());
+        digest.update(std::process::id().to_le_bytes());
+        format!("{:x}", digest.finalize())
+    })
 }
 
 /// Who is answering `/api/health`. Both fields are optional because either can
@@ -11438,6 +11554,12 @@ mod tests {
                 .contains("content-type: application/json"),
             "{request}"
         );
+        assert!(
+            request
+                .to_ascii_lowercase()
+                .contains(&format!("x-stemdeck-shell: {}", super::shell_secret())),
+            "the shell's secret goes with it: {request}"
+        );
         let body = request.split("\r\n\r\n").nth(1).unwrap_or_default();
         assert_eq!(
             serde_json::from_str::<serde_json::Value>(body).unwrap(),
@@ -11464,38 +11586,44 @@ mod tests {
         assert_eq!(answer, Ok((500, serde_json::Value::Null)));
     }
 
-    /// #1167 review: the window's close waits while a stems move brings the
-    /// store, and is made once it has; during the songs part it goes ahead.
-    /// A second move, a backend restart and an update are refused for the
-    /// whole move. Before, a close mid-move flushed the held saves at exit to
-    /// the old folder while the backend was still bringing the store.
+    /// #1167 review: the window's close and a quit wait for the whole stems
+    /// move, the songs part included, and the close is made once it has
+    /// ended. A second move, a backend restart and an update are refused for
+    /// all of it. Before, a close between the two parts, or during them,
+    /// left an old folder that registry.json had left, and a close while the
+    /// store moved flushed the held saves to the old folder.
     #[test]
-    fn a_stems_move_holds_the_close_only_while_the_store_moves() {
+    fn a_stems_move_holds_the_close_restart_and_update_until_it_ends() {
         use super::{BackendState, StemsMoveGuard, STEMS_MOVE_RUNNING};
         let state = BackendState::default();
         let guard = StemsMoveGuard::take(&state).expect("moving");
         let again = StemsMoveGuard::take(&state).err().expect("one at a time");
         assert!(again.starts_with(STEMS_MOVE_RUNNING), "{again}");
-        let restart = {
-            let inner = state.inner.lock().unwrap();
-            inner.stems_move.is_some()
-        };
-        assert!(restart, "restart_backend and UpdateClaim refuse on this");
+        let restart = super::claim_restart(&state).expect_err("no restart during a move");
+        assert!(restart.contains("stems folder is moving"), "{restart}");
+        #[cfg(any(windows, target_os = "linux"))]
+        {
+            let update = super::UpdateClaim::take(&state)
+                .err()
+                .expect("no update during a move");
+            assert!(update.contains("stems folder is moving"), "{update}");
+        }
 
-        guard.store_phase().expect("store phase");
-        assert!(!super::stop_backend(&state), "the close waits");
+        // The songs part: the close waits.
+        assert!(
+            !super::stop_backend(&state),
+            "the close waits for the songs"
+        );
         assert!(!state.inner.lock().unwrap().closing);
+        guard.store_phase().expect("store phase");
+        assert!(!super::stop_backend(&state), "and for the store");
         assert!(guard.finish(), "the close asked for is made after");
         assert!(state.inner.lock().unwrap().stems_move.is_none());
-
-        // The songs part: the close goes ahead, and the store part is not
-        // started once StemDeck is closing.
-        let state = BackendState::default();
-        let guard = StemsMoveGuard::take(&state).expect("moving");
-        assert!(super::stop_backend(&state), "closes");
-        assert!(guard.store_phase().is_err());
-        drop(guard);
-        assert!(StemsMoveGuard::take(&state).is_err(), "closing");
+        assert_eq!(
+            super::claim_restart(&state),
+            Ok(None),
+            "a restart can go once it ended"
+        );
 
         // Dropped on any other way out: the next move can start, and a close
         // asked for then is not made by it.
@@ -11507,6 +11635,43 @@ mod tests {
         }
         let guard = StemsMoveGuard::take(&state).expect("free again");
         assert!(!guard.finish(), "no close left over");
+
+        // A move is not started while StemDeck closes.
+        let state = BackendState::default();
+        assert!(super::stop_backend(&state));
+        assert!(StemsMoveGuard::take(&state).is_err(), "closing");
+    }
+
+    /// #1167 review: a finish that saved the new location and stopped before
+    /// it answered had the page say "could not reach the server". From
+    /// settings.json it is known to have worked.
+    #[test]
+    fn a_finish_that_got_no_answer_is_judged_by_where_the_library_is() {
+        let dir = store_scratch();
+        let old = dir.path().join("old");
+        let new = dir.path().join("new");
+        fs::create_dir(&old).unwrap();
+        fs::create_dir(&new).unwrap();
+        let songs = serde_json::json!({ "moved_entries": 4, "phase": "songs" });
+        let (status, body) = super::unanswered_finish(&new, &new, &songs);
+        assert_eq!(status, 200);
+        assert_eq!(body["persisted"], serde_json::json!(true));
+        assert_eq!(body["moved_entries"], serde_json::json!(4));
+        assert_eq!(
+            super::unanswered_finish(&old, &new, &songs),
+            (0, serde_json::Value::Null)
+        );
+    }
+
+    /// The secret is long, the same for the whole launch, and not the
+    /// instance token /api/health echoes to anyone who asks.
+    #[test]
+    fn the_shell_secret_is_long_and_stable_for_the_launch() {
+        let secret = super::shell_secret();
+        assert_eq!(secret.len(), 64);
+        assert!(secret.chars().all(|c| c.is_ascii_hexdigit()));
+        assert_eq!(super::shell_secret(), secret);
+        assert_ne!(secret, super::new_instance_token());
     }
 
     /// A save that failed keeps none of its keys (#1023 review): the page was

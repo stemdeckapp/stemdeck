@@ -203,6 +203,27 @@ test("a move whose last part could not reach the backend still says the held cha
   await expect(msg).toHaveClass(/\berror\b/);
 });
 
+test("a move whose library list could not follow the songs says to pick the same folder again", async ({ page }) => {
+  // #1167 review: the backend keeps that move on, and the same folder
+  // finishes it.
+  await stubStemsLocation(page, { get: DESKTOP_GET, post: { json: {} } });
+  await stubShellMove(page, {
+    picked: "D:\\StemDeckData",
+    moved: {
+      status: 500,
+      body: { detail: "Could not move user-data.json.bak: Access is denied.", code: "store_not_moved" },
+      heldError: null,
+    },
+  });
+  await openSettings(page, "library");
+  await page.locator(".set-stems-location").click();
+  const msg = page.locator(".stems-location-msg");
+  await expect(msg).toHaveText(
+    "The songs are in the new folder, but the library list could not be moved with them. Press Change and pick the same folder again to finish the move.",
+  );
+  await expect(msg).toHaveClass(/\berror\b/);
+});
+
 test("a move already running, started before the page loaded, says so", async ({ page }) => {
   await stubStemsLocation(page, { get: DESKTOP_GET, post: { json: {} } });
   await stubShellMove(page, {
