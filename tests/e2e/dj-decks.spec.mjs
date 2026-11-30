@@ -377,11 +377,6 @@ test.describe("DJ Mode decks", () => {
       await r.fulfill({ response: res, json: jobs });
     });
     await openDj(page);
-    // A cover that fails to load anywhere raises the start-up failure banner
-    // (boot-diagnostics.js treats every failed resource as one); it is not
-    // what this checks, so it is put away.
-    const banner = page.locator("#boot-failure button");
-    if (await banner.isVisible()) await banner.click();
     const art = (L) => ev(page, (deck) => {
       const a = document.querySelector(`#djMode .dj-deck.dj-side-${deck} .dj-platter-art`);
       const cover = a.querySelector(".dj-platter-cover");
@@ -402,6 +397,9 @@ test.describe("DJ Mode decks", () => {
     await load(page, "B", SIBLING_JOB_ID);
     await page.waitForTimeout(300);
     expect(await art("b")).toEqual({ isLogo: true, cover: false, logo: true, inDisc: true });
+    // The failed cover is handled by the logo, and it is not a start-up
+    // failure: the start-up banner must not appear for it (#1146).
+    await expect(page.locator("#boot-failure")).toHaveCount(0);
 
     // And back to a song with a cover: the logo goes.
     await load(page, "B", JOB_ID);
