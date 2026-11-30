@@ -784,16 +784,30 @@ impl OpenStore {
 /// until `ready` works again, every write is refused: the page may be holding
 /// stand-ins for what it could not read, and those must never be saved over
 /// the real records. `ready` is what the page calls when it loads again.
+///
+/// While the stems folder moves (`begin_move` to `end_move`, #1167), nothing
+/// is written: the backend is moving the store's files, and a save to the old
+/// folder after `user-data.json` left it would make a new one there, while the
+/// moved one, which the next start reads, is a change older. Saves are held,
+/// read back by `read`, and written in one save where the library is once the
+/// move ends. The move can take minutes; a save never waits for it.
 #[derive(Default)]
 pub struct UserData {
     state: Mutex<State>,
 }
+
+/// Changes saved while the stems folder moves, by key: a value, or None for
+/// a removal.
+type Held = std::collections::BTreeMap<String, Option<Value>>;
 
 #[derive(Default)]
 struct State {
     open: Option<OpenStore>,
     /// Set when the store could not be reached; cleared by `ready`.
     blocked: bool,
+    /// Some while the stems folder moves: the changes held until it ends.
+    /// The store stays open where it was, whatever the place says by then.
+    held: Option<Held>,
     /// What the page tells the person about the last open that did not find
     /// the store whole, until they close it (`notice_seen`). Kept here, not
     /// handed over once, so a page that loads again before then shows it
@@ -818,11 +832,7 @@ impl UserData {
     }
 
     /// Run `f` on the store at `place`, holding it for the whole call so two
-    /// saves never share the `.tmp` file. A store open at another path is
-    /// closed first without a save: the library has moved, and writing to the
-    /// old folder would leave a stale copy there. Err, starting with
-    /// `UNAVAILABLE`, when the store cannot be reached now, which blocks every
-    /// write until `ready`. With `write`, also Err while blocked.
+    /// saves never share the `.tmp` file (`open_in`).
     fn run<T>(
         &self,
         place: Place,
@@ -831,11 +841,34 @@ impl UserData {
         f: impl FnOnce(&mut OpenStore) -> T,
     ) -> Result<T, String> {
         let mut state = self.state();
+        Self::open_in(&mut state, place, report, write)?;
+        match state.open.as_mut() {
+            Some(store) => Ok(f(store)),
+            None => Err(format!("{UNAVAILABLE}: not open")),
+        }
+    }
+
+    /// Make sure the store at `place` is the one open in `state`. A store
+    /// open at another path is closed first without a save: the library has
+    /// moved, and writing to the old folder would leave a stale copy there.
+    /// While the stems folder moves, the open store stays as it is (`held`).
+    /// Err, starting with `UNAVAILABLE`, when the store cannot be reached now,
+    /// which blocks every write until `ready`. With `write`, also Err while
+    /// blocked.
+    fn open_in(
+        state: &mut State,
+        place: Place,
+        report: impl Fn(&str),
+        write: bool,
+    ) -> Result<(), String> {
         if write && state.blocked {
             return Err(format!(
                 "{UNAVAILABLE}: not saved: the library list could not be read earlier, \
                  so it has to be loaded again first"
             ));
+        }
+        if state.held.is_some() && state.open.is_some() {
+            return Ok(());
         }
         let path = match place.path {
             Ok(path) => path,
@@ -863,32 +896,106 @@ impl UserData {
                 }
             }
         }
-        match state.open.as_mut() {
-            Some(store) => Ok(f(store)),
-            None => Err(format!("{UNAVAILABLE}: not open")),
-        }
+        Ok(())
     }
 
-    /// Read from the store.
+    /// Read from the store, with the changes held during a stems move.
     pub fn read<T>(
         &self,
         place: Place,
         report: impl Fn(&str),
-        f: impl FnOnce(&OpenStore) -> T,
+        f: impl FnOnce(&View) -> T,
     ) -> Result<T, String> {
-        self.run(place, report, false, |store| f(store))
+        let mut state = self.state();
+        Self::open_in(&mut state, place, report, false)?;
+        let state = &*state;
+        match state.open.as_ref() {
+            Some(store) => Ok(f(&View {
+                store,
+                held: state.held.as_ref(),
+            })),
+            None => Err(format!("{UNAVAILABLE}: not open")),
+        }
     }
 
     /// Apply `edits` in one save (`OpenStore::commit`); refused while
     /// blocked. Ok(false) when nothing changed and nothing was written.
+    /// While the stems folder moves they are held instead (`end_move`).
     pub fn commit(
         &self,
         place: Place,
         report: impl Fn(&str) + Copy,
         edits: Vec<Edit>,
     ) -> Result<bool, String> {
-        self.run(place, report, true, |store| store.commit(edits, report))?
+        let mut state = self.state();
+        Self::open_in(&mut state, place, report, true)?;
+        let state = &mut *state;
+        let Some(store) = state.open.as_mut() else {
+            return Err(format!("{UNAVAILABLE}: not open"));
+        };
+        if let Some(held) = state.held.as_mut() {
+            return Ok(hold(held, store, edits));
+        }
+        store
+            .commit(edits, report)
             .map_err(|e| format!("could not save user-data.json: {e}"))
+    }
+
+    /// The stems folder starts to move (#1167): from now until `end_move`,
+    /// nothing is written and saves are held. The store is opened first, so
+    /// what is held is held against it. Err when it cannot be opened, or a
+    /// move is already running; nothing is held then.
+    pub fn begin_move(&self, place: Place, report: impl Fn(&str)) -> Result<(), String> {
+        let mut state = self.state();
+        if state.held.is_some() {
+            return Err("the stems folder is already moving".to_string());
+        }
+        Self::open_in(&mut state, place, report, false)?;
+        state.held = Some(Held::new());
+        Ok(())
+    }
+
+    /// The move ended, however it ended: the changes held since `begin_move`
+    /// are written in one save to the store at `place`, which is the new
+    /// folder when the move saved it and the old one when it did not. Ok with
+    /// how many keys were written; Ok(0) when there was no move or nothing
+    /// was held. Err, logged with the count, when they could not be saved:
+    /// the page then says so, and they are not kept to be written by a later
+    /// save, as for any failed save.
+    pub fn end_move(&self, place: Place, report: impl Fn(&str) + Copy) -> Result<usize, String> {
+        let mut state = self.state();
+        let Some(held) = state.held.take() else {
+            return Ok(0);
+        };
+        if held.is_empty() {
+            // The next command opens the store wherever the place says.
+            return Ok(0);
+        }
+        let count = held.len();
+        let edits = held
+            .into_iter()
+            .map(|(key, value)| match value {
+                Some(value) => Edit::Set(key, value),
+                None => Edit::Remove(key),
+            })
+            .collect();
+        let saved = Self::open_in(&mut state, place, report, true).and_then(|()| {
+            match state.open.as_mut() {
+                Some(store) => store
+                    .commit(edits, report)
+                    .map_err(|e| format!("could not save user-data.json: {e}")),
+                None => Err(format!("{UNAVAILABLE}: not open")),
+            }
+        });
+        match saved {
+            Ok(_) => Ok(count),
+            Err(e) => {
+                report(&format!(
+                    "the changes made while the stems folder moved were not saved (keys: {count}): {e}"
+                ));
+                Err(e)
+            }
+        }
     }
 
     /// Open the store for a page that is loading, and lift the block on
@@ -909,11 +1016,67 @@ impl UserData {
 
     /// Clear the store (Settings, "Reset app data"), or Err with it as it was
     /// (`OpenStore::reset`). Not refused while blocked: nothing the page holds
-    /// is written, and the page loads again right after.
+    /// is written, and the page loads again right after. Refused while the
+    /// stems folder moves, as every write is held then.
     pub fn reset(&self, place: Place, report: impl Fn(&str) + Copy) -> Result<(), String> {
-        self.run(place, report, false, |store| store.reset(report))?
-            .map_err(|e| format!("could not reset user-data.json: {e}"))
+        let mut state = self.state();
+        if state.held.is_some() {
+            return Err(
+                "could not reset user-data.json: the stems folder is moving; \
+                 reset once it has finished"
+                    .to_string(),
+            );
+        }
+        Self::open_in(&mut state, place, report, false)?;
+        match state.open.as_mut() {
+            Some(store) => store
+                .reset(report)
+                .map_err(|e| format!("could not reset user-data.json: {e}")),
+            None => Err(format!("{UNAVAILABLE}: not open")),
+        }
     }
+}
+
+/// The store as `UserData::read` shows it: what is on the disk, with the
+/// changes held during a stems move over it.
+pub struct View<'a> {
+    store: &'a OpenStore,
+    held: Option<&'a Held>,
+}
+
+impl View<'_> {
+    pub fn get(&self, key: &str) -> Option<Value> {
+        match self.held.and_then(|held| held.get(key)) {
+            Some(value) => value.clone(),
+            None => self.store.get(key),
+        }
+    }
+}
+
+/// Hold `edits` while the stems folder moves, over what `store` holds.
+/// Whether anything changed, as `OpenStore::commit` says it: a set always, a
+/// removal only of a key that is there.
+fn hold(held: &mut Held, store: &OpenStore, edits: Vec<Edit>) -> bool {
+    let mut changed = false;
+    for edit in edits {
+        match edit {
+            Edit::Set(key, value) => {
+                held.insert(key, Some(value));
+                changed = true;
+            }
+            Edit::Remove(key) => {
+                let there = match held.get(&key) {
+                    Some(value) => value.is_some(),
+                    None => store.get(&key).is_some(),
+                };
+                if there {
+                    held.insert(key, None);
+                    changed = true;
+                }
+            }
+        }
+    }
+    changed
 }
 
 #[cfg(test)]
@@ -1688,6 +1851,126 @@ mod tests {
             .expect("open");
         assert_eq!(seen, Some(json!("two")));
         assert_eq!(read_json(&first), json!({ "where": "one" }));
+    }
+
+    /// #1167: while the stems folder moves, saves are held, not written to
+    /// the folder the backend is moving the store out of. They read back,
+    /// and once the move ends they are written in one save where the library
+    /// is, the new folder, even though the store was open in the old one.
+    #[test]
+    fn saves_during_a_stems_move_are_held_and_written_where_the_library_went() {
+        let dir = scratch();
+        let old = dir.path().join("old").join("user-data.json");
+        let new = dir.path().join("new").join("user-data.json");
+        fs::create_dir_all(old.parent().unwrap()).unwrap();
+        fs::create_dir_all(new.parent().unwrap()).unwrap();
+        let data = UserData::default();
+        data.commit(
+            place(&old),
+            |_| {},
+            vec![
+                Edit::Set("a".into(), json!(1)),
+                Edit::Set("gone".into(), json!("x")),
+            ],
+        )
+        .expect("saved");
+
+        data.begin_move(place(&old), |_| {}).expect("moving");
+        assert!(
+            data.begin_move(place(&old), |_| {}).is_err(),
+            "one move at a time"
+        );
+        let changed = data.commit(
+            place(&old),
+            |_| {},
+            vec![
+                Edit::Set("a".into(), json!(2)),
+                Edit::Remove("gone".into()),
+                Edit::Set("new".into(), json!(true)),
+            ],
+        );
+        assert_eq!(changed, Ok(true));
+        let nothing = data.commit(place(&old), |_| {}, vec![Edit::Remove("gone".into())]);
+        assert_eq!(nothing, Ok(false), "removed already");
+        assert_eq!(
+            read_json(&old),
+            json!({ "a": 1, "gone": "x" }),
+            "nothing written"
+        );
+        let seen = data
+            .read(
+                place(&old),
+                |_| {},
+                |s| (s.get("a"), s.get("gone"), s.get("new")),
+            )
+            .expect("read");
+        assert_eq!(seen, (Some(json!(2)), None, Some(json!(true))));
+
+        // The backend moves the store, then saves the new folder as the
+        // place; a save after that is held too, and nothing reaches either
+        // folder.
+        fs::rename(&old, &new).unwrap();
+        let after = data.commit(place(&new), |_| {}, vec![Edit::Set("b".into(), json!(3))]);
+        assert_eq!(after, Ok(true));
+        assert!(
+            !old.exists(),
+            "no user-data.json made again in the old folder"
+        );
+        assert_eq!(read_json(&new), json!({ "a": 1, "gone": "x" }));
+        assert!(
+            data.reset(place(&new), |_| {}).is_err(),
+            "no reset while moving"
+        );
+
+        assert_eq!(data.end_move(place(&new), |_| {}), Ok(4));
+        assert_eq!(read_json(&new), json!({ "a": 2, "new": true, "b": 3 }));
+        assert!(!old.exists());
+        assert_eq!(data.end_move(place(&new), |_| {}), Ok(0), "ended once");
+        data.commit(place(&new), |_| {}, vec![Edit::Set("c".into(), json!(4))])
+            .expect("saved");
+        assert_eq!(read_json(&new)["c"], json!(4), "saves go on as before");
+    }
+
+    /// A move that failed leaves the place where it was: the held saves go
+    /// to the old folder. One that cannot be saved is logged with how many
+    /// changes it lost and is not kept for a later save.
+    #[test]
+    fn held_saves_go_to_the_old_folder_after_a_failed_move_or_are_reported() {
+        let dir = scratch();
+        let folder = dir.path().join("jobs");
+        fs::create_dir(&folder).unwrap();
+        let path = folder.join("user-data.json");
+        let data = UserData::default();
+        put_in(&data, &path, "a", json!(1)).expect("saved");
+
+        data.begin_move(place(&path), |_| {}).expect("moving");
+        put_in(&data, &path, "a", json!(2)).expect("held");
+        assert_eq!(data.end_move(place(&path), |_| {}), Ok(1));
+        assert_eq!(read_json(&path), json!({ "a": 2 }));
+
+        data.begin_move(place(&path), |_| {}).expect("moving");
+        put_in(&data, &path, "a", json!(3)).expect("held");
+        // A file where the folder was: the save fails.
+        fs::remove_file(&path).unwrap();
+        fs::remove_file(backup_path(&path)).unwrap();
+        fs::remove_dir(&folder).unwrap();
+        fs::write(&folder, "not a folder").unwrap();
+        let reported = RefCell::new(Vec::new());
+        let report = |line: &str| reported.borrow_mut().push(line.to_string());
+        assert!(data.end_move(place(&path), report).is_err());
+        assert!(
+            mentions(&reported.borrow(), "moved were not saved (keys: 1)"),
+            "{:?}",
+            reported.borrow()
+        );
+        fs::remove_file(&folder).unwrap();
+        fs::create_dir(&folder).unwrap();
+        put_in(&data, &path, "b", json!(4)).expect("saved");
+        assert_eq!(
+            read_json(&path),
+            json!({ "a": 2, "b": 4 }),
+            "3 was not kept"
+        );
     }
 
     /// What the fixture below holds: the keys and kinds of value the page

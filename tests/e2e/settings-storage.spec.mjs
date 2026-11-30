@@ -164,6 +164,86 @@ test("reopening Settings after a move, before the restart, still says to restart
   await expect(page.locator(".stems-location-msg")).toHaveText("Restart StemDeck to finish switching over.");
 });
 
+// The desktop app asks the shell for the move (#1167): the shell holds the
+// library list's saves while the backend moves user-data.json, then writes
+// them where the library went. A save in that time used to land in the old
+// folder. The shell half is in desktop/src-tauri
+// (saves_during_a_stems_move_are_held_and_written_where_the_library_went,
+// the_stems_move_is_posted_to_the_backend_and_its_answer_handed_back).
+
+/** The shell's folder picker picks `picked`; its move answers `moved`. */
+async function stubShellMove(page, { picked, moved }) {
+  await stubTauri(page);
+  await page.addInitScript(([path, answer]) => {
+    const invoke = window.__TAURI__.core.invoke;
+    window.__TAURI__.core.invoke = (cmd, args) => {
+      if (cmd === "pick_stems_folder") return Promise.resolve(path);
+      if (cmd === "move_stems_location") {
+        window.__e2e.calls.push({ cmd, args });
+        return Promise.resolve(answer);
+      }
+      return invoke(cmd, args);
+    };
+  }, [picked, moved]);
+}
+
+test("on the desktop the shell makes the move, not the page", async ({ page }) => {
+  const target = "D:\\StemDeckData";
+  const posts = await stubStemsLocation(page, { get: DESKTOP_GET, post: { json: {} } });
+  await stubShellMove(page, {
+    picked: target,
+    moved: {
+      status: 200,
+      body: { path: target, moved_entries: 3, bytes_moved: 1024, restart_required: true, persisted: true },
+      heldError: null,
+    },
+  });
+  await openSettings(page, "library");
+  await page.locator(".set-stems-location").click();
+
+  const msg = page.locator(".stems-location-msg");
+  await expect(msg).toHaveText("Moved 3 items. Restart StemDeck to finish switching over.");
+  await expect(msg).toHaveClass(/\bok\b/);
+  expect(posts).toEqual([]);
+  const calls = await page.evaluate(() => window.__e2e.callsFor("move_stems_location"));
+  expect(calls).toEqual([{ cmd: "move_stems_location", args: { path: target } }]);
+  await expect(page.locator(".set-stems-location")).toBeEnabled();
+});
+
+test("on the desktop a refused move shows the server's reason", async ({ page }) => {
+  const reason = "Pick an empty folder, or one StemDeck already uses.";
+  await stubStemsLocation(page, { get: DESKTOP_GET, post: { json: {} } });
+  await stubShellMove(page, {
+    picked: "C:\\Users\\someone\\Desktop",
+    moved: { status: 422, body: { detail: reason }, heldError: null },
+  });
+  await openSettings(page, "library");
+  await page.locator(".set-stems-location").click();
+  const msg = page.locator(".stems-location-msg");
+  await expect(msg).toHaveText(reason);
+  await expect(msg).toHaveClass(/\berror\b/);
+});
+
+test("changes held during the move that could not be saved are said, after the move", async ({ page }) => {
+  const target = "D:\\StemDeckData";
+  await stubStemsLocation(page, { get: DESKTOP_GET, post: { json: {} } });
+  await stubShellMove(page, {
+    picked: target,
+    moved: {
+      status: 200,
+      body: { path: target, moved_entries: 1, bytes_moved: 5, restart_required: true, persisted: true },
+      heldError: "could not save user-data.json: disk full",
+    },
+  });
+  await openSettings(page, "library");
+  await page.locator(".set-stems-location").click();
+  const msg = page.locator(".stems-location-msg");
+  await expect(msg).toHaveText(
+    "Moved 1 item. Restart StemDeck to finish switching over. Changes made to the library while the stems moved could not be saved.",
+  );
+  await expect(msg).toHaveClass(/\berror\b/);
+});
+
 // ── Exports folder (desktop only) ───────────────────────────────────────────
 
 async function stubExportsFolder(page, { current, picked }) {

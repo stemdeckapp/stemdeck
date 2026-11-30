@@ -678,6 +678,7 @@ fn main() {
             pick_reaper_app,
             reset_reaper_app,
             pick_stems_folder,
+            move_stems_location,
             pick_exports_folder,
             current_exports_dir,
             start_audio_drag,
@@ -711,6 +712,14 @@ fn main() {
                 dmabuf::clear_on_exit();
                 // Close MIDI ports, bounded in time (src/midiio/mod.rs).
                 midiio::shutdown(&app_handle.state::<midiio::MidiIo>());
+                // Quit during a stems move (#1167). On a window close the
+                // backend, and so the move, has stopped by now (stop_backend
+                // below). The saves held since the move began go where
+                // settings.json now puts the library, rather than being lost
+                // with this process. Nothing when no move runs.
+                let _ = app_handle
+                    .state::<store_file::UserData>()
+                    .end_move(user_data_place(app_handle), report_user_data_problem);
             }
             if let tauri::RunEvent::WindowEvent {
                 event: tauri::WindowEvent::CloseRequested { api, .. },
@@ -804,6 +813,8 @@ fn current_jobs_dir(app: &tauri::AppHandle) -> PathBuf {
 /// lived at the jobs folder's *parent* (~/Documents/StemDeck/user-data.json),
 /// which relocation never touched -- a stems move would "forget" favorites,
 /// folder layout, and per-job mixer state even though the audio moved fine.
+/// While that move runs, the store's saves are held (move_stems_location,
+/// #1167), so none lands in the folder the file is leaving.
 ///
 /// The one-time copy of a pre-#403 file from the old parent-folder path
 /// happens when the store opens, and only on a first run, when no store file
@@ -864,6 +875,87 @@ async fn pick_stems_folder(app: tauri::AppHandle) -> Result<Option<String>, Stri
         });
     let picked = rx.recv().map_err(|e| e.to_string())?;
     Ok(picked.map(|p| p.to_string()))
+}
+
+/// What move_stems_location hands the page: the backend's answer to the move
+/// (POST /api/settings/stems-location), its status and JSON body as fetch
+/// would have had them, and why the saves held during the move could not be
+/// written, if they could not.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct StemsMove {
+    status: u16,
+    body: serde_json::Value,
+    held_error: Option<String>,
+}
+
+/// Move the stems folder (Settings, "StemData location") with the user-data
+/// store held still (#1167). The backend moves every entry of the jobs folder,
+/// user-data.json and its copies with them, and saves the new place in
+/// settings.json only at the end, which can be minutes later. A save to the
+/// store in that time went to the old folder, and once user-data.json had
+/// moved it made a new one there, so the library in the new folder was a
+/// change older and nothing said so. So the shell asks for the move itself
+/// and holds every save for as long as it runs (store_file::UserData), then
+/// writes them where the library is once it ends: the new folder, or the old
+/// one when the move failed. Held here rather than by the page, so a page
+/// that loads again during the move cannot leave the saves held, or lift the
+/// hold early. The browser build has no shell, keeps its library in
+/// localStorage, and still posts the move itself.
+#[tauri::command]
+async fn move_stems_location(app: tauri::AppHandle, path: String) -> Result<StemsMove, String> {
+    let url = current_backend_url(&app).ok_or_else(|| "the backend is not running".to_string())?;
+    let opening = app.clone();
+    off_main_thread(move || {
+        opening
+            .state::<store_file::UserData>()
+            .begin_move(user_data_place(&opening), report_user_data_problem)
+    })
+    .await?;
+    let answer = post_stems_move(&url, &path).await;
+    // Whatever the answer: a move that failed leaves the place where it was.
+    let ending = app.clone();
+    let held = off_main_thread(move || {
+        ending
+            .state::<store_file::UserData>()
+            .end_move(user_data_place(&ending), report_user_data_problem)
+    })
+    .await;
+    let (status, body) = answer?;
+    Ok(StemsMove {
+        status,
+        body,
+        held_error: held.err(),
+    })
+}
+
+/// POST the move to the backend and wait for its answer, with no time limit:
+/// a large library takes minutes. Not through a proxy: the backend is on
+/// this machine. A body that is not JSON comes back as null.
+async fn post_stems_move(url: &str, path: &str) -> Result<(u16, serde_json::Value), String> {
+    let client = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(10))
+        .no_proxy()
+        .build()
+        .map_err(|e| format!("failed to build HTTP client: {e}"))?;
+    let body =
+        serde_json::to_vec(&serde_json::json!({ "path": path })).map_err(|e| e.to_string())?;
+    let response = client
+        .post(format!("{url}/api/settings/stems-location"))
+        .header(reqwest::header::CONTENT_TYPE, "application/json")
+        .body(body)
+        .send()
+        .await
+        .map_err(|e| format!("could not reach the backend: {e}"))?;
+    let status = response.status().as_u16();
+    let bytes = response
+        .bytes()
+        .await
+        .map_err(|e| format!("could not read the backend's answer: {e}"))?;
+    Ok((
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null),
+    ))
 }
 
 /// Settings key holding the folder the user picked for exports and drags.
@@ -10712,6 +10804,69 @@ mod tests {
         );
         assert_eq!(result, Err("user-data-unavailable: locked".to_string()));
         assert!(started.elapsed() < Duration::from_secs(1));
+    }
+
+    /// #1167: the move the shell asks for is the page's own request, a JSON
+    /// POST of the path, and the backend's answer comes back as the page
+    /// read it from fetch: status and JSON body, a body that is not JSON as
+    /// null. A stand-in backend on a spare loopback port answers it.
+    #[test]
+    fn the_stems_move_is_posted_to_the_backend_and_its_answer_handed_back() {
+        use std::io::{Read, Write};
+        let serve = |answer: &'static str| {
+            let listener = std::net::TcpListener::bind((super::LOOPBACK, 0)).expect("bound");
+            let port = listener.local_addr().unwrap().port();
+            let handle = std::thread::spawn(move || {
+                let (mut stream, _) = listener.accept().expect("accepted");
+                let mut request = Vec::new();
+                let mut buf = [0u8; 4096];
+                // Until the JSON body has arrived after the headers.
+                while !String::from_utf8_lossy(&request).ends_with('}') {
+                    let n = stream.read(&mut buf).expect("read");
+                    if n == 0 {
+                        break;
+                    }
+                    request.extend_from_slice(&buf[..n]);
+                }
+                stream.write_all(answer.as_bytes()).expect("answered");
+                String::from_utf8_lossy(&request).into_owned()
+            });
+            (format!("http://{}:{port}", super::LOOPBACK), handle)
+        };
+
+        let (url, backend) = serve(
+            "HTTP/1.1 422 Unprocessable Entity\r\nContent-Type: application/json\r\n\
+             Content-Length: 28\r\nConnection: close\r\n\r\n{\"detail\":\"Pick a folder.\"}\n",
+        );
+        let answer =
+            tauri::async_runtime::block_on(super::post_stems_move(&url, "D:\\Stems \"new\""));
+        let request = backend.join().unwrap();
+        assert!(
+            request.starts_with("POST /api/settings/stems-location HTTP/1.1\r\n"),
+            "{request}"
+        );
+        assert!(
+            request
+                .to_ascii_lowercase()
+                .contains("content-type: application/json"),
+            "{request}"
+        );
+        let body = request.split("\r\n\r\n").nth(1).unwrap_or_default();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(body).unwrap(),
+            serde_json::json!({ "path": "D:\\Stems \"new\"" })
+        );
+        assert_eq!(
+            answer,
+            Ok((422, serde_json::json!({ "detail": "Pick a folder." })))
+        );
+
+        let (url, backend) = serve(
+            "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 4\r\nConnection: close\r\n\r\noops",
+        );
+        let answer = tauri::async_runtime::block_on(super::post_stems_move(&url, "E:\\Stems"));
+        backend.join().unwrap();
+        assert_eq!(answer, Ok((500, serde_json::Value::Null)));
     }
 
     /// A save that failed keeps none of its keys (#1023 review): the page was

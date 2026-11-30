@@ -5244,14 +5244,36 @@ async function wireStemsLocation(overlay) {
     btn.disabled = true;
     setMessage(i18nT("settings.stemsLocation.moving"));
     try {
-      const r = await fetch("/api/settings/stems-location", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ path: picked }),
-      });
-      const data = await r.json();
-      if (!r.ok) {
-        setMessage(codeMessage(data) || data.detail || i18nT("settings.stemsLocation.moveFailed"), "error");
+      let ok;
+      let data;
+      // The changes made to the library while the stems moved could not be
+      // saved (desktop only), said after what the move itself did.
+      let heldNotSaved = "";
+      if (invoke) {
+        // On the desktop the shell asks for the move itself, and holds the
+        // library list's saves while it runs: the backend is moving
+        // user-data.json, and a save in that time used to land in the old
+        // folder (#1167). The answer is the backend's, as fetch had it.
+        const moved = await invoke("move_stems_location", { path: picked });
+        ok = moved.status >= 200 && moved.status < 300;
+        data = moved.body && typeof moved.body === "object" ? moved.body : {};
+        if (moved.heldError) {
+          console.warn("[settings] changes held during the move were not saved:", moved.heldError);
+          heldNotSaved = i18nT("settings.stemsLocation.heldNotSaved");
+        }
+      } else {
+        const r = await fetch("/api/settings/stems-location", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ path: picked }),
+        });
+        ok = r.ok;
+        data = await r.json();
+      }
+      const say = (text, kind) =>
+        setMessage([text, heldNotSaved].filter(Boolean).join(" "), heldNotSaved ? "error" : kind);
+      if (!ok) {
+        say(codeMessage(data) || data.detail || i18nT("settings.stemsLocation.moveFailed"), "error");
         return;
       }
       // Re-read rather than trust the POST: the GET reports where the stems
@@ -5269,9 +5291,9 @@ async function wireStemsLocation(overlay) {
         // but settings.json didn't take the new path, so a restart right now
         // would read the OLD default back while the library sits at the new
         // folder (#403). Say so plainly rather than the usual "ok" message.
-        setMessage(i18nPlural("settings.stemsLocation.movedPersistFailed", data.moved_entries), "error");
+        say(i18nPlural("settings.stemsLocation.movedPersistFailed", data.moved_entries), "error");
       } else {
-        setMessage(i18nPlural("settings.stemsLocation.movedOk", data.moved_entries), "ok");
+        say(i18nPlural("settings.stemsLocation.movedOk", data.moved_entries), "ok");
       }
     } catch (e) {
       console.warn("[settings] move failed:", e);

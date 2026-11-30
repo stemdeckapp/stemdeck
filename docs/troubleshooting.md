@@ -64,6 +64,8 @@ A save writes `user-data.json.tmp` first, then keeps the file it replaces as `us
 
 **"The songs were deleted, but the library list could not be cleared" after Reset app data:** the songs are gone, but `user-data.json` or one of its copies could not be removed or replaced, often because a sync client or a virus scanner is holding it, or the disk is full. Nothing in the library list was cleared, and crash reports are as Settings, Privacy shows them. `setup.log` names the file, after `reset:`. Let the sync finish, then run Reset app data again.
 
+**Changes made while the stems folder moves:** during a move (Settings, StemData location) the library list is not written, since its file is being moved with the songs. Favourites, folder changes and mixes made in that time are saved in one go when the move ends, in the new folder, or in the old one if the move failed. If that save fails, the Settings message says "Changes made to the library while the stems moved could not be saved", and `setup.log` has the reason.
+
 **The library list came from an older folder on a first start:** a jobs folder with no `user-data.json` and none of the copies above takes the library list from `Documents/StemDeck/user-data.json`, where older versions kept it. That happens only when the folder holds no store file of any kind.
 
 **Going back to 0.21.x or earlier:** those versions read and save `user-data.json` as before, but they do not know the copies above:

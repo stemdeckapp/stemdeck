@@ -234,6 +234,12 @@ def move_library(current: Path, target: Path) -> MoveResult:
 
     On a failure partway, whatever has already moved stays moved and the error
     names the entry that stopped it. A retry picks up where this stopped.
+
+    The desktop shell writes user-data.json, and it holds those saves for as
+    long as this runs (move_stems_location in desktop/src-tauri/src/main.rs,
+    #1167): it asks for the move itself, and writes them where the library is
+    once the answer is back. So the listing taken once at the start is the
+    store as it stays until the end.
     """
     current = current.expanduser().resolve()
     target = target.expanduser().resolve()
@@ -267,7 +273,10 @@ def move_library(current: Path, target: Path) -> MoveResult:
             size = directory_size(entry) if entry.is_dir() else entry.stat().st_size
         except FileNotFoundError:
             # Gone since the listing: the shell renames its .tmp away at the end
-            # of every save (#1023).
+            # of every save (#1023). The desktop shell now holds its saves
+            # until a save in progress has ended and the move has too
+            # (move_stems_location, #1167), so this is a guard, not a path it
+            # takes.
             continue
         try:
             if os.path.lexists(destination):
