@@ -21,6 +21,7 @@
 //! are `cfg!` branches every platform compiles. `fs::rename` replaces an
 //! existing file on Windows, macOS and Linux alike.
 
+use serde::Serialize;
 use serde_json::{Map, Value};
 use std::{
     fs, io,
@@ -51,6 +52,12 @@ pub fn temp_path(path: &Path) -> PathBuf {
 /// The copy of the file as it was before the last save.
 pub fn backup_path(path: &Path) -> PathBuf {
     with_suffix(path, ".bak")
+}
+
+/// The file the first-run copy of the pre-#403 file writes before it renames
+/// it into place (`copy_legacy_in`).
+pub fn copying_path(path: &Path) -> PathBuf {
+    with_suffix(path, ".copying")
 }
 
 fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
@@ -134,6 +141,47 @@ impl Opened {
                 path.display()
             )),
         }
+    }
+}
+
+/// What the page tells the person after an open that did not find the store
+/// whole (#1169): the library list came back from the backup, one save older,
+/// or started empty because the backup could not be read either. Before, only
+/// logs/setup.log said so. `kept` is every damaged file this open set aside,
+/// in full, so the person can send it in or repair it by hand.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Notice {
+    pub kind: NoticeKind,
+    pub kept: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum NoticeKind {
+    /// Restored from `.bak`.
+    Restored,
+    /// Started empty: no copy could be read.
+    Empty,
+}
+
+impl Notice {
+    /// The notice for an open, or None when the person lost nothing: the store
+    /// file itself, a first start, or a store recovered from a complete
+    /// `.tmp`, which holds the newest save.
+    fn for_open(path: &Path, opened: &Opened, kept: &[PathBuf]) -> Option<Notice> {
+        let kind = match opened {
+            Opened::Recovered { from, .. } if *from == backup_path(path) => NoticeKind::Restored,
+            Opened::Lost { .. } => NoticeKind::Empty,
+            _ => return None,
+        };
+        Some(Notice {
+            kind,
+            kept: kept
+                .iter()
+                .map(|p| p.to_string_lossy().into_owned())
+                .collect(),
+        })
     }
 }
 
@@ -354,8 +402,8 @@ fn set_aside(path: &Path, file: &Path) -> io::Result<PathBuf> {
     Ok(aside)
 }
 
-/// Set `file` aside as damaged, logging where it went.
-fn set_aside_reported(path: &Path, file: &Path, report: impl Fn(&str)) -> Result<(), String> {
+/// Set `file` aside as damaged, logging where it went. Returns the new name.
+fn set_aside_reported(path: &Path, file: &Path, report: impl Fn(&str)) -> Result<PathBuf, String> {
     let aside = set_aside(path, file).map_err(|e| {
         format!(
             "{} is damaged and could not be set aside ({e})",
@@ -367,20 +415,69 @@ fn set_aside_reported(path: &Path, file: &Path, report: impl Fn(&str)) -> Result
         file.display(),
         aside.display()
     ));
+    Ok(aside)
+}
+
+fn absent(p: &Path) -> bool {
+    matches!(fs::symlink_metadata(p), Err(e) if e.kind() == io::ErrorKind::NotFound)
+}
+
+/// What a first-run copy of the pre-#403 file (`copy_legacy_in`) left when it
+/// stopped before its rename (#1169). That file is only ever a copy of the
+/// legacy file, which StemDeck never moves or deletes, so it is never the only
+/// copy of anything. A complete one, in a folder that still holds no store
+/// file, is put in place, as the copy would have been. Any other is removed:
+/// one cut short is not a store (set aside as damaged, it would count as a
+/// store file and stop every later first-run copy, and the list would open
+/// empty while the legacy file is still on the disk), and a complete one
+/// beside a store is a copy of a file the store replaced. Err when it cannot
+/// be read or removed now.
+fn finish_legacy_copy(path: &Path, report: impl Fn(&str)) -> Result<(), String> {
+    let copying = copying_path(path);
+    if absent(&copying) {
+        return Ok(());
+    }
+    match read_entries(&copying) {
+        Ok(_) if no_store_files(path) => {
+            retrying(|| fs::rename(&copying, path))
+                .map_err(|e| format!("{} could not be put in place ({e})", copying.display()))?;
+            if let Some(dir) = path.parent() {
+                sync_folder(dir);
+            }
+            report(&format!(
+                "put {} in place: a first-run copy that stopped before its last step",
+                copying.display()
+            ));
+        }
+        Err(Unreadable::Io(e)) => {
+            return Err(format!("{} could not be read ({e})", copying.display()));
+        }
+        _ => {
+            match retrying(|| fs::remove_file(&copying)) {
+                Err(e) if e.kind() != io::ErrorKind::NotFound => {
+                    return Err(format!("{} could not be removed ({e})", copying.display()));
+                }
+                _ => {}
+            }
+            report(&format!(
+                "removed {}: a first-run copy that was not put in place",
+                copying.display()
+            ));
+        }
+    }
     Ok(())
 }
 
 /// Whether this is a first run: no store file of any kind (`no_store_files`),
 /// or nothing but a `.tmp` that is empty or not valid JSON. That `.tmp` is the
-/// first save of an empty store, or a first-run copy, cut short by a crash; it
-/// never held a library. It is set aside (and logged), not left to stop every
-/// later first-run copy. Err when that `.tmp` cannot be read or set aside now.
+/// first save of an empty store cut short by a crash; it never held a library.
+/// It is set aside (and logged), not left to stop every later first-run copy.
+/// Err when that `.tmp` cannot be read or set aside now. (The first-run copy
+/// itself writes `.copying`, not `.tmp`: `finish_legacy_copy`.)
 fn first_run(path: &Path, report: impl Fn(&str)) -> Result<bool, String> {
     if no_store_files(path) {
         return Ok(true);
     }
-    let absent =
-        |p: &Path| matches!(fs::symlink_metadata(p), Err(e) if e.kind() == io::ErrorKind::NotFound);
     let temp = temp_path(path);
     let only_a_tmp = absent(path)
         && absent(&backup_path(path))
@@ -400,13 +497,17 @@ fn first_run(path: &Path, report: impl Fn(&str)) -> Result<bool, String> {
     }
 }
 
-/// The first-run copy of the pre-#403 file into `path`. Written the way a save
-/// is (`write_replacing`), so a crash during the copy leaves either no store or
-/// a complete one, never a cut-short file that the next start would set aside
-/// as damaged with the legacy copy then never tried again. A legacy file that
-/// is empty or not valid JSON is left where it is and not copied: the store
-/// starts empty and the log says why. Err when the legacy file is there but
-/// cannot be read now, so the first run is not spent on an empty store.
+/// The first-run copy of the pre-#403 file into `path`: written to
+/// `.copying` and synced, then renamed into place, so a crash during the copy
+/// leaves either no store or a complete one. Its own name, not the `.tmp` a
+/// save writes, so what a crash leaves is known for a copy of a file still on
+/// the disk, which the next start removes and copies again
+/// (`finish_legacy_copy`), however many times it is stopped (#1169). A
+/// `.tmp` cut short would be set aside as damaged, and once one is, the copy
+/// is never tried again. A legacy file that is empty or not valid JSON is left
+/// where it is and not copied: the store starts empty and the log says why.
+/// Err when the legacy file is there but cannot be read now, so the first run
+/// is not spent on an empty store.
 fn copy_legacy_in(legacy: &Path, path: &Path, report: impl Fn(&str)) -> Result<(), String> {
     let checked = read_bytes(legacy).and_then(|bytes| parse_entries(&bytes).map(|_| bytes));
     let bytes = match checked {
@@ -424,8 +525,22 @@ fn copy_legacy_in(legacy: &Path, path: &Path, report: impl Fn(&str)) -> Result<(
         }
     };
     // The bytes as they are, so the copy is the file exactly as it was.
-    write_replacing(path, &bytes, false)
-        .map_err(|e| format!("{} could not be copied in ({e})", legacy.display()))?;
+    let copying = copying_path(path);
+    let copied = path
+        .parent()
+        .ok_or_else(|| io::Error::other(format!("{} has no folder", path.display())))
+        .and_then(|dir| {
+            fs::create_dir_all(dir)?;
+            write_synced(&copying, &bytes)?;
+            // No store file is there (first_run), so nothing is replaced.
+            retrying(|| fs::rename(&copying, path))?;
+            sync_folder(dir);
+            Ok(())
+        });
+    if let Err(e) = copied {
+        let _ = fs::remove_file(&copying);
+        return Err(format!("{} could not be copied in ({e})", legacy.display()));
+    }
     report(&format!(
         "copied the library list from {} (first run)",
         legacy.display()
@@ -454,6 +569,9 @@ pub struct OpenStore {
     /// again (a held file, a full disk) is logged once; cleared by a save that
     /// works.
     last_failure: Option<String>,
+    /// What the page tells the person about this open (`Notice`), until
+    /// `UserData` takes it.
+    notice: Option<Notice>,
 }
 
 impl OpenStore {
@@ -463,17 +581,21 @@ impl OpenStore {
     ///
     /// On a first run (`first_run`) the pre-#403 file at `legacy` is copied
     /// in first, and only then: never into a folder that holds a store file,
-    /// so never over a store that is damaged, locked or open.
+    /// so never over a store that is damaged, locked or open. What an earlier
+    /// copy left when it was stopped is dealt with before that
+    /// (`finish_legacy_copy`).
     ///
     /// A damaged file is set aside first, and so is a damaged `.bak`, which a
     /// later save would otherwise rename the store over. A store recovered
     /// from a complete `.tmp` is renamed into place at once, so the next save,
-    /// which writes a new `.tmp`, can never truncate the only copy of it.
+    /// which writes a new `.tmp`, can never truncate the only copy of it. An
+    /// open from the `.bak` or to an empty store leaves a `Notice`.
     pub fn open(
         path: &Path,
         legacy: Option<&Path>,
         report: impl Fn(&str),
     ) -> Result<OpenStore, String> {
+        finish_legacy_copy(path, &report)?;
         let first = first_run(path, &report)?;
         if let Some(legacy) = legacy {
             if first && legacy != path && legacy.is_file() {
@@ -481,8 +603,9 @@ impl OpenStore {
             }
         }
         let (entries, opened) = read_store(path)?;
+        let mut kept = Vec::new();
         if opened != Opened::Main && path.exists() {
-            set_aside_reported(path, path, &report)?;
+            kept.push(set_aside_reported(path, path, &report)?);
         }
         if opened != Opened::Main {
             let backup = backup_path(path);
@@ -490,9 +613,10 @@ impl OpenStore {
                 read_entries(&backup),
                 Err(Unreadable::Empty | Unreadable::Invalid(_))
             ) {
-                set_aside_reported(path, &backup, &report)?;
+                kept.push(set_aside_reported(path, &backup, &report)?);
             }
         }
+        let notice = Notice::for_open(path, &opened, &kept);
         let mut main_good = opened == Opened::Main;
         if let Opened::Recovered { from, .. } = &opened {
             if *from == temp_path(path) {
@@ -512,11 +636,17 @@ impl OpenStore {
             entries,
             main_good,
             last_failure: None,
+            notice,
         })
     }
 
     pub fn get(&self, key: &str) -> Option<Value> {
         self.entries.get(key).cloned()
+    }
+
+    /// What the page tells the person about this open, once.
+    pub fn take_notice(&mut self) -> Option<Notice> {
+        self.notice.take()
     }
 
     /// Apply `edits` and save them in one write, or keep none of them: when
@@ -603,12 +733,16 @@ impl OpenStore {
     /// The copies already removed by then are copies only; the store file
     /// still holds the library.
     ///
-    /// Worst case while Windows holds files: four removals (.bak, .tmp, two
-    /// set-aside files) and a save of two steps (write the .tmp, rename it;
-    /// nothing is kept), 200 ms each, so 1.2 s. reset_user_data runs it off
-    /// the main thread.
+    /// Worst case while Windows holds files: five removals (.bak, .tmp,
+    /// .copying, two set-aside files) and a save of two steps (write the
+    /// .tmp, rename it; nothing is kept), 200 ms each, so 1.4 s.
+    /// reset_user_data runs it off the main thread.
     pub fn reset(&mut self, report: impl Fn(&str) + Copy) -> io::Result<()> {
-        let mut copies = vec![backup_path(&self.path), temp_path(&self.path)];
+        let mut copies = vec![
+            backup_path(&self.path),
+            temp_path(&self.path),
+            copying_path(&self.path),
+        ];
         let found = corrupt_copies(&self.path).map_err(|e| {
             report(&format!(
                 "reset: could not list the set-aside files ({e}); nothing was reset"
@@ -660,6 +794,12 @@ struct State {
     open: Option<OpenStore>,
     /// Set when the store could not be reached; cleared by `ready`.
     blocked: bool,
+    /// What the page tells the person about the last open that did not find
+    /// the store whole, until they close it (`notice_seen`). Kept here, not
+    /// handed over once, so a page that loads again before then shows it
+    /// again: the open is usually made before the page asks, by the launch
+    /// reading the crash report consent.
+    notice: Option<Notice>,
 }
 
 /// Where the store is: its path, or Err when the jobs folder cannot be
@@ -709,7 +849,12 @@ impl UserData {
         }
         if state.open.is_none() {
             match OpenStore::open(&path, place.legacy.as_deref(), &report) {
-                Ok(store) => state.open = Some(store),
+                Ok(mut store) => {
+                    if let Some(notice) = store.take_notice() {
+                        state.notice = Some(notice);
+                    }
+                    state.open = Some(store);
+                }
                 Err(e) => {
                     state.blocked = true;
                     let error = format!("{UNAVAILABLE}: {e}");
@@ -747,11 +892,19 @@ impl UserData {
     }
 
     /// Open the store for a page that is loading, and lift the block on
-    /// writes once it is open.
-    pub fn ready(&self, place: Place, report: impl Fn(&str)) -> Result<(), String> {
+    /// writes once it is open. Returns the notice the page shows (#1169),
+    /// until `notice_seen`.
+    pub fn ready(&self, place: Place, report: impl Fn(&str)) -> Result<Option<Notice>, String> {
         self.run(place, report, false, |_| ())?;
-        self.state().blocked = false;
-        Ok(())
+        let mut state = self.state();
+        state.blocked = false;
+        Ok(state.notice.clone())
+    }
+
+    /// The person closed the notice: a page that loads again does not show
+    /// it again.
+    pub fn notice_seen(&self) {
+        self.state().notice = None;
     }
 
     /// Clear the store (Settings, "Reset app data"), or Err with it as it was
@@ -1079,6 +1232,142 @@ mod tests {
                 reported.borrow()
             );
         }
+    }
+
+    /// #1169: a crash during the first-run copy, then another during the
+    /// retry. Each leaves a cut-short `.copying`, which the next start
+    /// removes before it copies again, so nothing is ever set aside and the
+    /// copy is made on the third start. Before, the copy wrote `.tmp`: the
+    /// second cut-short one was set aside beside the first `.corrupt-1`, and
+    /// from then on the list opened empty with the legacy file still there.
+    #[test]
+    fn a_first_run_copy_stopped_twice_is_made_on_the_next_start() {
+        let dir = scratch();
+        let legacy = dir.path().join("legacy.json");
+        let bytes = b"{\"from\":\"legacy\"}";
+        fs::write(&legacy, bytes).unwrap();
+        let path = dir.path().join("jobs").join("user-data.json");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+
+        // Start 1 is stopped during its copy. Start 2 clears what it left,
+        // is still a first run, and is stopped during its copy too.
+        fs::write(copying_path(&path), &bytes[..7]).unwrap();
+        finish_legacy_copy(&path, |_| {}).expect("cleared");
+        assert!(!copying_path(&path).exists());
+        assert_eq!(first_run(&path, |_| {}), Ok(true));
+        fs::write(copying_path(&path), &bytes[..7]).unwrap();
+        assert!(no_store_files(&path), "a .copying is not a store file");
+        // Start 3.
+        let reported = RefCell::new(Vec::new());
+        let mut store = OpenStore::open(&path, Some(&legacy), |line| {
+            reported.borrow_mut().push(line.to_string())
+        })
+        .expect("opened");
+        assert_eq!(store.get("from"), Some(json!("legacy")));
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+        assert!(!copying_path(&path).exists());
+        assert!(aside(&path).is_empty(), "nothing set aside");
+        assert_eq!(store.take_notice(), None, "nothing lost, nothing to say");
+        assert!(
+            mentions(&reported.borrow(), "user-data.json.copying"),
+            "{:?}",
+            reported.borrow()
+        );
+
+        // A copy that was complete but not renamed is put in place, legacy
+        // file or not.
+        let path = dir.path().join("complete").join("user-data.json");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(copying_path(&path), bytes).unwrap();
+        let store = OpenStore::open(&path, None, |_| {}).expect("opened");
+        assert_eq!(store.get("from"), Some(json!("legacy")));
+        assert!(!copying_path(&path).exists());
+
+        // Beside a store, a .copying is a copy of a file the store replaced:
+        // removed, the store untouched.
+        let path = dir.path().join("beside").join("user-data.json");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, r#"{"a":1}"#).unwrap();
+        fs::write(copying_path(&path), bytes).unwrap();
+        let store = OpenStore::open(&path, Some(&legacy), |_| {}).expect("opened");
+        assert_eq!(store.get("a"), Some(json!(1)));
+        assert_eq!(store.get("from"), None);
+        assert!(!copying_path(&path).exists());
+    }
+
+    /// #1169: the page is told when the library came back from the backup or
+    /// started empty, with every file set aside named in full, and not when
+    /// nothing was lost.
+    #[test]
+    fn an_open_from_the_backup_or_to_an_empty_store_leaves_a_notice() {
+        let dir = scratch();
+        let restored = dir.path().join("restored").join("user-data.json");
+        fs::create_dir_all(restored.parent().unwrap()).unwrap();
+        fs::write(&restored, r#"{"a":"#).unwrap();
+        fs::write(backup_path(&restored), r#"{"a":1}"#).unwrap();
+        let (mut store, _) = open(&restored);
+        let notice = store.take_notice().expect("a notice");
+        assert_eq!(notice.kind, NoticeKind::Restored);
+        assert_eq!(
+            notice.kept,
+            [aside(&restored)[0].to_string_lossy().into_owned()]
+        );
+        assert_eq!(store.take_notice(), None, "taken once");
+
+        // The store missing, the backup good: restored, nothing set aside.
+        let missing = dir.path().join("missing").join("user-data.json");
+        fs::create_dir_all(missing.parent().unwrap()).unwrap();
+        fs::write(backup_path(&missing), r#"{"a":1}"#).unwrap();
+        let (mut store, _) = open(&missing);
+        let notice = store.take_notice().expect("a notice");
+        assert_eq!(notice.kind, NoticeKind::Restored);
+        assert!(notice.kept.is_empty());
+
+        // Both damaged: empty, both named.
+        let lost = dir.path().join("lost").join("user-data.json");
+        fs::create_dir_all(lost.parent().unwrap()).unwrap();
+        fs::write(&lost, "{").unwrap();
+        fs::write(backup_path(&lost), "").unwrap();
+        let (mut store, _) = open(&lost);
+        let notice = store.take_notice().expect("a notice");
+        assert_eq!(notice.kind, NoticeKind::Empty);
+        let named: Vec<String> = aside(&lost)
+            .iter()
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(notice.kept.len(), 2);
+        assert!(notice.kept.iter().all(|k| named.contains(k)), "{notice:?}");
+
+        // Nothing lost: the store itself, a first start, a complete .tmp.
+        let fine = dir.path().join("fine").join("user-data.json");
+        fs::create_dir_all(fine.parent().unwrap()).unwrap();
+        assert_eq!(open(&fine).0.take_notice(), None);
+        fs::write(&fine, r#"{"a":1}"#).unwrap();
+        assert_eq!(open(&fine).0.take_notice(), None);
+        let newest = dir.path().join("newest").join("user-data.json");
+        fs::create_dir_all(newest.parent().unwrap()).unwrap();
+        fs::write(temp_path(&newest), r#"{"a":2}"#).unwrap();
+        fs::write(backup_path(&newest), r#"{"a":1}"#).unwrap();
+        assert_eq!(open(&newest).0.take_notice(), None);
+    }
+
+    /// The notice reaches every page that loads, until the person closes it.
+    #[test]
+    fn ready_hands_the_notice_over_until_it_is_seen() {
+        let dir = scratch();
+        let path = dir.path().join("user-data.json");
+        fs::write(&path, "").unwrap();
+        fs::write(backup_path(&path), r#"{"a":1}"#).unwrap();
+        let data = UserData::default();
+        // The launch reads the store first, before the page asks.
+        data.read(place(&path), |_| {}, |s| s.get("a"))
+            .expect("read");
+        for _ in 0..2 {
+            let notice = data.ready(place(&path), |_| {}).expect("ready");
+            assert_eq!(notice.map(|n| n.kind), Some(NoticeKind::Restored));
+        }
+        data.notice_seen();
+        assert_eq!(data.ready(place(&path), |_| {}).expect("ready"), None);
     }
 
     #[test]
@@ -1615,6 +1904,7 @@ mod tests {
             entries: store,
             main_good: true,
             last_failure: None,
+            notice: None,
         };
         let mut after = Vec::new();
         for _ in 0..RUNS {

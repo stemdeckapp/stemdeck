@@ -108,7 +108,12 @@ def test_accepts_a_folder_with_the_desktop_shells_user_data_store(tmp_path):
     assert validate_target(target, current) == target.resolve()
 
 
-_STORE_COPIES = ["user-data.json.bak", "user-data.json.tmp", "user-data.json.corrupt-1"]
+_STORE_COPIES = [
+    "user-data.json.bak",
+    "user-data.json.tmp",
+    "user-data.json.copying",
+    "user-data.json.corrupt-1",
+]
 
 
 @pytest.mark.parametrize("name", _STORE_COPIES)

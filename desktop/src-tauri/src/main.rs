@@ -686,6 +686,7 @@ fn main() {
             set_crash_reports,
             report_web_error,
             store_ready,
+            store_notice_seen,
             store_get,
             store_set,
             store_set_many,
@@ -1017,8 +1018,12 @@ const STORE_READY_PAUSE: Duration = Duration::from_millis(500);
 /// store_file::UNAVAILABLE, when it still cannot: the page then stops and
 /// offers to load again instead of going on with stand-ins. Async, and the
 /// waiting runs off the main thread.
+///
+/// Ok holds what the page tells the person when the open restored the
+/// library list from its backup or started it empty (store_file::Notice,
+/// #1169), until store_notice_seen; null otherwise.
 #[tauri::command]
-async fn store_ready(app: tauri::AppHandle) -> Result<(), String> {
+async fn store_ready(app: tauri::AppHandle) -> Result<Option<store_file::Notice>, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let data = app.state::<store_file::UserData>();
         let last = std::cell::RefCell::new(String::new());
@@ -1039,17 +1044,24 @@ async fn store_ready(app: tauri::AppHandle) -> Result<(), String> {
     .map_err(|e| e.to_string())?
 }
 
+/// The person closed the notice store_ready handed over (#1169), so a page
+/// that loads again does not show it again. A lock, nothing more.
+#[tauri::command]
+fn store_notice_seen(app: tauri::AppHandle) {
+    app.state::<store_file::UserData>().notice_seen();
+}
+
 /// Run `attempt` until it works, pausing `pause` between tries, for at most
 /// `budget`; then its last error.
-fn wait_until_ready(
-    mut attempt: impl FnMut() -> Result<(), String>,
+fn wait_until_ready<T>(
+    mut attempt: impl FnMut() -> Result<T, String>,
     budget: Duration,
     pause: Duration,
-) -> Result<(), String> {
+) -> Result<T, String> {
     let deadline = Instant::now() + budget;
     loop {
         match attempt() {
-            Ok(()) => return Ok(()),
+            Ok(done) => return Ok(done),
             Err(_) if Instant::now() + pause < deadline => thread::sleep(pause),
             Err(e) => return Err(e),
         }
@@ -10693,7 +10705,7 @@ mod tests {
         assert_eq!(tries.get(), 3);
 
         let started = std::time::Instant::now();
-        let result = super::wait_until_ready(
+        let result: Result<(), String> = super::wait_until_ready(
             || Err("user-data-unavailable: locked".into()),
             Duration::from_millis(60),
             Duration::from_millis(10),
@@ -10780,6 +10792,7 @@ mod tests {
             "store_get",
             "store_set",
             "store_set_many",
+            "store_notice_seen",
             "mark_store_migration_done",
             "runtime_pack_status",
             "ensure_workspace",

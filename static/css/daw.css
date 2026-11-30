@@ -1283,6 +1283,42 @@ input, textarea { font-family: inherit; }
 #store-stop .store-retry-btn:focus-visible { outline: 2px solid var(--danger); outline-offset: 1px; }
 #store-stop .store-retry-btn:disabled { opacity: 0.6; cursor: default; }
 
+/* The notice shown when the desktop library list came back from its backup or
+   started empty (storeNotice.js, #1169). The page works on beneath it, so it
+   is a card at the top, not an overlay, and stays until OK. Below the stop. */
+#store-notice {
+  position: fixed; top: 16px; left: 50%;
+  transform: translateX(-50%);
+  z-index: 9000;
+  width: min(520px, calc(100% - 32px));
+  display: flex; flex-direction: column; align-items: flex-start; gap: 10px;
+  padding: 16px 18px 14px;
+  background: var(--panel-2);
+  border: 1px solid rgba(244,183,64,0.45);
+  border-left: 4px solid var(--accent);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-panel);
+  color: var(--fg);
+  font-size: 14px; line-height: 1.5;
+}
+#store-notice .store-notice-title { margin: 0; font-size: 15px; font-weight: 600; }
+#store-notice .store-notice-msg,
+#store-notice .store-notice-kept { margin: 0; overflow-wrap: anywhere; }
+#store-notice .store-notice-files { margin: 0; padding-left: 18px; max-width: 100%; }
+#store-notice .store-notice-files code {
+  font-size: 12.5px; overflow-wrap: anywhere; user-select: all;
+}
+#store-notice .store-notice-ok {
+  height: 30px; padding: 0 14px;
+  background: transparent;
+  border: 1px solid rgba(244,183,64,0.6); border-radius: var(--radius-sm);
+  color: var(--fg); font: inherit; font-size: 13px;
+  cursor: pointer;
+  transition: background var(--t-fast);
+}
+#store-notice .store-notice-ok:hover { background: rgba(244,183,64,0.18); }
+#store-notice .store-notice-ok:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+
 /* ── Track header ── */
 .daw-track-header {
   display: flex;

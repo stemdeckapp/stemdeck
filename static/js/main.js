@@ -22,8 +22,16 @@ import { setTimelineTagsBridge, seekToTagForKey, shortcutIndex, refreshTagLoopSt
 import { wireStemListControls, laneDragIcon } from "./mixer.js";
 import { initCatalog, collectDiagnostics, wireCatalogControls } from "./catalog.js";
 import { initNotifications, notifyFailure, dismissFailuresByJobId } from "./notifications.js";
-import { runStoreMigrationIfNeeded, onStoreUnavailable, storeStopMessageKey } from "./utils.js";
+import {
+  runStoreMigrationIfNeeded,
+  onStoreUnavailable,
+  storeStopMessageKey,
+  storeReady,
+  storeOpenNotice,
+  dismissStoreNotice,
+} from "./utils.js";
 import { showStoreStop } from "./storeStop.js";
+import { showStoreNotice } from "./storeNotice.js";
 import { ignoredByShortcuts } from "./libraryDeleteKey.js";
 import { initI18n, applyTranslations, t, plural, onLanguageChange } from "./i18n.js";
 import { initFooterFit, refitFooter } from "./footerFit.js";
@@ -503,6 +511,28 @@ onStoreUnavailable((err) => {
 // gets its real language (unavoidable without server-side rendering, since
 // static/index.html always ships pre-rendered in English).
 const i18nReady = initI18n().then(() => applyTranslations(document));
+
+// When the desktop library list came back from its backup, one save older,
+// or started empty because the backup could not be read either, the shell
+// hands over a notice with every file it set aside (#1169). Shown in the
+// interface language, until OK; the page works on beneath it.
+storeReady()
+  .then(() => {
+    const notice = storeOpenNotice();
+    if (!notice) return undefined;
+    return i18nReady.then(() => {
+      const restored = notice.kind === "restored";
+      showStoreNotice({
+        title: t(restored ? "store.notice.titleRestored" : "store.notice.titleEmpty"),
+        message: t(restored ? "store.notice.restored" : "store.notice.empty"),
+        keptLabel: t("store.notice.kept"),
+        kept: Array.isArray(notice.kept) ? notice.kept.map(String) : [],
+        okLabel: t("store.notice.ok"),
+        onClose: () => dismissStoreNotice(),
+      });
+    });
+  })
+  .catch((e) => console.warn("[store] the library list notice could not be shown:", e));
 
 syncStemNamesFromAPI().then(() => buildStripStems());
 wireJobForm();

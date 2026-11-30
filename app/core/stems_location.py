@@ -150,9 +150,10 @@ def validate_target(target: Path, current: Path) -> Path:
 _LIBRARY_RECORDS = ("registry.json", "user-data.json")
 
 # The copies the desktop shell's save keeps beside user-data.json (#1023): the
-# previous file (.bak), a save that stopped partway (.tmp), and damaged files it
-# set aside (.corrupt-<n>, numbered up).
-_STORE_COPY_RE = re.compile(r"user-data\.json\.(bak|tmp|corrupt-[0-9]+)\Z")
+# previous file (.bak), a save that stopped partway (.tmp), damaged files it
+# set aside (.corrupt-<n>, numbered up), and a first-run copy from the older
+# location that stopped before its rename (.copying, #1169).
+_STORE_COPY_RE = re.compile(r"user-data\.json\.(bak|tmp|copying|corrupt-[0-9]+)\Z")
 
 
 def _is_store_copy(name: str) -> bool:
