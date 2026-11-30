@@ -17,6 +17,7 @@ import {
   readCatalogState,
   seedCatalogState,
   seedLibrary,
+  stubTauri,
   stubUpdateCheck,
 } from "./helpers.mjs";
 
