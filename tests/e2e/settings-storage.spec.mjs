@@ -171,21 +171,62 @@ test("reopening Settings after a move, before the restart, still says to restart
 // (saves_during_a_stems_move_are_held_and_written_where_the_library_went,
 // the_stems_move_is_posted_to_the_backend_and_its_answer_handed_back).
 
-/** The shell's folder picker picks `picked`; its move answers `moved`. */
-async function stubShellMove(page, { picked, moved }) {
+/** The shell's folder picker picks `picked`; its move answers `moved`, or
+ * rejects with `refused`. */
+async function stubShellMove(page, { picked, moved, refused }) {
   await stubTauri(page);
-  await page.addInitScript(([path, answer]) => {
+  await page.addInitScript(([path, answer, error]) => {
     const invoke = window.__TAURI__.core.invoke;
     window.__TAURI__.core.invoke = (cmd, args) => {
       if (cmd === "pick_stems_folder") return Promise.resolve(path);
       if (cmd === "move_stems_location") {
         window.__e2e.calls.push({ cmd, args });
-        return Promise.resolve(answer);
+        return error ? Promise.reject(error) : Promise.resolve(answer);
       }
       return invoke(cmd, args);
     };
-  }, [picked, moved]);
+  }, [picked, moved ?? null, refused ?? null]);
 }
+
+test("a move whose last part could not reach the backend still says the held changes were lost", async ({ page }) => {
+  await stubStemsLocation(page, { get: DESKTOP_GET, post: { json: {} } });
+  await stubShellMove(page, {
+    picked: "D:\\StemDeckData",
+    moved: { status: 0, body: null, heldError: "could not save user-data.json: disk full" },
+  });
+  await openSettings(page, "library");
+  await page.locator(".set-stems-location").click();
+  const msg = page.locator(".stems-location-msg");
+  await expect(msg).toHaveText(
+    "Could not reach the server. Changes made to the library while the stems moved could not be saved.",
+  );
+  await expect(msg).toHaveClass(/\berror\b/);
+});
+
+test("a move already running, started before the page loaded, says so", async ({ page }) => {
+  await stubStemsLocation(page, { get: DESKTOP_GET, post: { json: {} } });
+  await stubShellMove(page, {
+    picked: "D:\\StemDeckData",
+    refused: "stems-move-running: the stems folder is already moving",
+  });
+  await openSettings(page, "library");
+  await page.locator(".set-stems-location").click();
+  await expect(page.locator(".stems-location-msg")).toHaveText(
+    "The stems folder is already moving. Wait until it has finished.",
+  );
+});
+
+test("a move refused because the library list cannot be reached stops the page", async ({ page }) => {
+  await stubStemsLocation(page, { get: DESKTOP_GET, post: { json: {} } });
+  await stubShellMove(page, {
+    picked: "D:\\StemDeckData",
+    refused: "user-data-unavailable: user-data.json could not be read (locked)",
+  });
+  await openSettings(page, "library");
+  await page.locator(".set-stems-location").click();
+  await expect(page.locator("#store-stop")).toBeVisible();
+  await expect(page.locator(".stems-location-msg")).toHaveText("");
+});
 
 test("on the desktop the shell makes the move, not the page", async ({ page }) => {
   const target = "D:\\StemDeckData";

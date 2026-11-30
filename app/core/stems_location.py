@@ -56,8 +56,32 @@ def begin_relocation() -> None:
 def abandon_relocation() -> None:
     """The move failed, so the library is still where this process thinks it is
     and the app stays usable."""
-    global _relocating
+    global _relocating, _songs_moved
     _relocating = False
+    _songs_moved = None
+
+
+# A move the desktop shell makes in two requests (#1167): the songs first, while
+# the shell goes on saving user-data.json in the old folder, then the store
+# with the switch of location, while it holds its saves. Between the two this
+# holds what the first one did, for the second to finish.
+_songs_moved: MoveResult | None = None
+
+
+def hold_songs_moved(result: MoveResult) -> None:
+    global _songs_moved
+    _songs_moved = result
+
+
+def take_songs_moved(target: Path) -> MoveResult | None:
+    """What the first request of a two-request move did, when it moved to
+    `target`, and cleared then; None, and kept, for another folder."""
+    global _songs_moved
+    held = _songs_moved
+    if held is None or Path(held.target) != target.expanduser().resolve():
+        return None
+    _songs_moved = None
+    return held
 
 
 @dataclass(frozen=True)
@@ -215,14 +239,18 @@ def _holds_songs(folder: Path) -> bool:
     return folder.is_dir() and any(_looks_like_job_dir(e) for e in folder.iterdir())
 
 
+def _is_store_file(name: str) -> bool:
+    """The desktop shell's store, user-data.json, or one of its copies."""
+    return name == "user-data.json" or _is_store_copy(name)
+
+
 def move_library(current: Path, target: Path) -> MoveResult:
-    """Move every stem directory (and top-level file, e.g. registry.json and
-    the desktop shell's user-data.json, #403) from `current` into `target`.
+    """Move every stem directory and top-level file (registry.json, failed/)
+    from `current` into `target`: all but the desktop shell's store, which
+    `move_store` brings as one unit after them (#1167).
 
     Entry by entry rather than moving the folder itself: the folder may be one
-    the user picked in a native dialog and expects to keep. This also means
-    nothing here needs to know about user-data.json specifically -- it lives
-    inside the jobs folder like any other entry, so it comes along for free.
+    the user picked in a native dialog and expects to keep.
 
     On the same drive an entry is renamed, which is atomic. Across drives it is
     copied under a temporary name, checked against the original, put on the
@@ -233,13 +261,10 @@ def move_library(current: Path, target: Path) -> MoveResult:
     whole and is still the one a restart reads.
 
     On a failure partway, whatever has already moved stays moved and the error
-    names the entry that stopped it. A retry picks up where this stopped.
-
-    The desktop shell writes user-data.json, and it holds those saves for as
-    long as this runs (move_stems_location in desktop/src-tauri/src/main.rs,
-    #1167): it asks for the move itself, and writes them where the library is
-    once the answer is back. So the listing taken once at the start is the
-    store as it stays until the end.
+    names the entry that stopped it. A retry picks up where this stopped. The
+    store is never touched here, so until `move_store` the old folder's
+    user-data.json stays whole, the desktop shell goes on saving to it, and a
+    restart reads it.
     """
     current = current.expanduser().resolve()
     target = target.expanduser().resolve()
@@ -262,36 +287,22 @@ def move_library(current: Path, target: Path) -> MoveResult:
         if _partial_copy(leftover.name, current):
             _remove(leftover)
 
-    # Whether this run put our user-data.json at the target (moved, copied, or
-    # found already copied whole). Sorted, it comes before its copies, which
-    # replace different ones at the target only then (_replaces_stale_copy).
-    store_placed = False
     for entry in sorted(current.iterdir()):
+        if _is_store_file(entry.name):
+            continue
         destination = target / entry.name
-        is_store = entry.name == "user-data.json"
         try:
             size = directory_size(entry) if entry.is_dir() else entry.stat().st_size
         except FileNotFoundError:
-            # Gone since the listing: the shell renames its .tmp away at the end
-            # of every save (#1023). The desktop shell now holds its saves
-            # until a save in progress has ended and the move has too
-            # (move_stems_location, #1167), so this is a guard, not a path it
-            # takes.
+            # Gone since the listing: nothing left to bring.
             continue
         try:
             if os.path.lexists(destination):
                 if _holds_all_of(destination, entry):
                     # An earlier attempt finished this one.
                     copied.append(entry.name)
-                    store_placed = store_placed or is_store
                     continue
-                if store_placed and _replaces_stale_copy(entry, destination):
-                    _remove(destination)
-                    if _renamed(entry, destination):
-                        moved += 1
-                        moved_bytes += size
-                        continue
-                elif _is_link(entry) or not _looks_like_job_dir(entry):
+                if _is_link(entry) or not _looks_like_job_dir(entry):
                     # Such as the target's own .DS_Store: never written over.
                     logger.info("stems move: a different %s is at the target", entry.name)
                     continue
@@ -299,7 +310,6 @@ def move_library(current: Path, target: Path) -> MoveResult:
             elif _renamed(entry, destination):
                 moved += 1
                 moved_bytes += size
-                store_placed = store_placed or is_store
                 continue
             _copy_verified(entry, destination)
         except FileNotFoundError:
@@ -308,8 +318,7 @@ def move_library(current: Path, target: Path) -> MoveResult:
                     f"Could not move {entry.name}: a file in it is missing. "
                     f"Anything already moved is in the new folder."
                 ) from None
-            # Gone between the size check and the move, as the shell's .tmp can
-            # be (#1023): nothing left to bring.
+            # Gone between the size check and the move: nothing left to bring.
             continue
         except OSError as e:
             # strerror only: str(e) of some OSErrors (shutil.SpecialFileError)
@@ -321,22 +330,94 @@ def move_library(current: Path, target: Path) -> MoveResult:
         copied.append(entry.name)
         moved += 1
         moved_bytes += size
-        store_placed = store_placed or is_store
 
     return MoveResult(str(current), str(target), moved, moved_bytes, tuple(copied))
 
 
-def _replaces_stale_copy(entry: Path, destination: Path) -> bool:
-    """Whether the source's copy of user-data.json (#1023) may replace a
-    different one at the target. move_library asks only once this run has put
-    our user-data.json at the target: the copies belong with the file they
-    were made from, and the target's one is then a leftover that nothing reads
-    but a recovery, which would restore the wrong library from it. A source
-    without a user-data.json of its own (a store that stopped partway through a
-    save) never replaces anything, and neither does a link on either side."""
-    if not _is_store_copy(entry.name) or _is_link(entry) or _is_link(destination):
-        return False
-    return destination.is_file()
+def move_store(current: Path, target: Path) -> MoveResult:
+    """Bring the desktop shell's store (user-data.json and the copies its save
+    keeps, #1023) from `current` into `target` as one unit, after the songs
+    (#1167).
+
+    Copied, on the same drive too, never renamed: until the caller has saved
+    the new location and calls remove_moved with `copied`, the old folder
+    keeps its whole store, the one a restart reads. Each file is copied under
+    a temporary name, checked byte for byte, put on the disk and renamed into
+    place (`_copy_verified`). When one cannot be, every file this call put at
+    the target is taken away again before the error is raised, so the target
+    never holds part of the store: the old folder stays the library, and a
+    retry is not refused as "another library".
+
+    The target's own copies are replaced only when our user-data.json goes
+    there with them, as they belong with the file they were made from. A
+    target whose user-data.json differs from ours is another library's (a
+    folder with no songs pointing at a library, which validate_target lets
+    through), and nothing is brought. Neither is a copy over a different one
+    when we have no user-data.json of our own to put beside it.
+    """
+    current = current.expanduser().resolve()
+    target = target.expanduser().resolve()
+    nothing = MoveResult(str(current), str(target), 0, 0)
+    if not current.is_dir():
+        return nothing
+    names = sorted(e.name for e in current.iterdir() if _is_store_file(e.name))
+    if not names:
+        return nothing
+    target.mkdir(parents=True, exist_ok=True)
+    ours = current / "user-data.json"
+    theirs = target / "user-data.json"
+    has_ours = ours.is_file() and not _is_link(ours)
+    if os.path.lexists(theirs) and not (has_ours and _holds_all_of(theirs, ours)):
+        logger.info("stems move: the target has a user-data.json of its own; ours stays")
+        return nothing
+
+    # Every file is copied under its temporary name first, and only then are
+    # they renamed into place, user-data.json last. A stop during the copies
+    # leaves only temporary names, which validate_target accepts and the next
+    # move clears; one during the renames (a few milliseconds) leaves copies
+    # with no user-data.json of ours among them, which a later save in the
+    # old folder can make differ from it.
+    staged: list[tuple[Path, Path]] = []
+    placed: list[Path] = []
+    copied: list[str] = []
+    moved_bytes = 0
+    name = ""
+    try:
+        for name in sorted(names, key=lambda n: n == "user-data.json"):
+            entry, destination = current / name, target / name
+            try:
+                size = entry.stat().st_size
+            except FileNotFoundError:
+                continue
+            if os.path.lexists(destination):
+                if _holds_all_of(destination, entry):
+                    copied.append(name)
+                    continue
+                if not has_ours or _is_link(destination) or not destination.is_file():
+                    logger.info("stems move: a different %s is at the target", name)
+                    continue
+            staged.append((_copy_staged(entry, destination), destination))
+            copied.append(name)
+            moved_bytes += size
+        for partial, destination in staged:
+            name = destination.name
+            os.replace(partial, destination)
+            placed.append(destination)
+        fsync_dir(target)
+    except OSError as e:
+        for partial, _ in staged:
+            with contextlib.suppress(OSError):
+                partial.unlink()
+        for destination in placed:
+            with contextlib.suppress(OSError):
+                destination.unlink()
+        with contextlib.suppress(OSError):
+            fsync_dir(target)
+        raise StemsLocationError(
+            f"Could not move {name}: {e.strerror or 'it could not be copied'}. "
+            f"The library list is still in the old folder."
+        ) from e
+    return MoveResult(str(current), str(target), len(placed), moved_bytes, tuple(copied))
 
 
 def remove_moved(current: Path, names: tuple[str, ...]) -> None:
@@ -459,6 +540,25 @@ def _copy_verified(entry: Path, destination: Path) -> None:
     either no copy under that name or a complete one on the disk. Sizes are
     checked for a folder, every byte for a file (registry.json,
     user-data.json)."""
+    partial = _copy_staged(entry, destination)
+    try:
+        # A folder in the way (a song cut short) has to go first.
+        if destination.is_dir() and not _is_link(destination):
+            shutil.rmtree(destination)
+        os.replace(partial, destination)
+    except OSError:
+        with contextlib.suppress(OSError):
+            _remove(partial)
+        raise
+    fsync_dir(destination.parent)
+
+
+def _copy_staged(entry: Path, destination: Path) -> Path:
+    """Copy `entry` beside `destination` under its temporary name
+    (`.<name>.moving`), checked against the original and on the disk, and
+    return that name. Nothing is at `destination` yet. On a failure the
+    temporary copy is removed (a next attempt clears one left by a crash
+    too) and the error raised."""
     if _is_link(entry):
         raise OSError(errno.ELOOP, _LINK_REFUSED)
     partial = destination.with_name(f".{destination.name}{_PARTIAL}")
@@ -471,13 +571,9 @@ def _copy_verified(entry: Path, destination: Path) -> None:
             matches = filecmp.cmp(entry, partial, shallow=False)
         if not matches:
             raise OSError(errno.EIO, "the copy does not match the original")
-        if os.path.lexists(destination):
-            shutil.rmtree(destination)
-        os.replace(partial, destination)
     except OSError:
-        # The next attempt clears it too; the error that stopped the copy is
-        # the one to report.
+        # The error that stopped the copy is the one to report.
         with contextlib.suppress(OSError):
             _remove(partial)
         raise
-    fsync_dir(destination.parent)
+    return partial

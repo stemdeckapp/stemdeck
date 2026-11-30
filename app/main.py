@@ -126,13 +126,17 @@ from app.core.settings import (
     stem_models_reason,
 )
 from app.core.stems_location import (
+    MoveResult,
     StemsLocationError,
     abandon_relocation,
     begin_relocation,
     directory_size,
+    hold_songs_moved,
     is_relocating,
     move_library,
+    move_store,
     remove_moved,
+    take_songs_moved,
     validate_target,
 )
 from app.pipeline.audio_encoders import (
@@ -926,6 +930,16 @@ async def set_stems_location(request: Request) -> dict[str, object]:
 
     Takes effect fully on the next start -- JOBS_DIR is bound at import time
     across the app -- which is why the response says so.
+
+    The desktop shell's store (user-data.json and its copies) goes last, as
+    one unit, and is copied, so it is whole in one folder or the other at
+    every moment and a failure leaves none of it in the target (move_store,
+    #1167). The shell asks in two requests: this one with `"phase": "songs"`
+    moves the rest and saves nothing, while the shell goes on saving to the
+    old folder, then POST /api/settings/stems-location/finish brings the store
+    and saves the new location, while the shell holds its saves: for seconds,
+    not for the whole move. With no phase, one request does both, as the page
+    in a browser asks.
     """
     _require_desktop_shell()
     try:
@@ -937,6 +951,9 @@ async def set_stems_location(request: Request) -> dict[str, object]:
     raw = body.get("path")
     if not isinstance(raw, str):
         raise HTTPException(status_code=422, detail="path is required")
+    phase = body.get("phase")
+    if phase not in (None, "songs"):
+        raise HTTPException(status_code=422, detail="phase must be songs")
 
     # Close the door first. Validation touches the disk (it creates the target
     # and lists it), and an import accepted during that would have its directory
@@ -970,7 +987,7 @@ async def set_stems_location(request: Request) -> dict[str, object]:
         raise
 
     try:
-        result = await asyncio.to_thread(move_library, JOBS_DIR, target)
+        songs = await asyncio.to_thread(move_library, JOBS_DIR, target)
     except StemsLocationError as e:
         abandon_relocation()
         raise HTTPException(status_code=500, detail=str(e)) from None
@@ -979,16 +996,66 @@ async def set_stems_location(request: Request) -> dict[str, object]:
         _log.exception("moving the stems library failed")
         raise HTTPException(status_code=500, detail="Could not move the stems folder") from None
 
+    if phase == "songs":
+        # Still relocating: imports stay refused until the store phase, or
+        # the restart.
+        hold_songs_moved(songs)
+        return {
+            "path": str(target),
+            "moved_entries": songs.moved_entries,
+            "bytes_moved": songs.bytes_moved,
+            "phase": "songs",
+        }
+    return await _finish_stems_move(target, songs)
+
+
+@app.post("/api/settings/stems-location/finish", tags=["settings"])
+async def finish_stems_location(request: Request) -> dict[str, object]:
+    """The second request of the desktop shell's move (#1167): bring the store
+    after the songs that `"phase": "songs"` moved to the same folder, and save
+    the new location. Answered as the one-request move is. 409 when no songs
+    phase to that folder is waiting. Let through while relocating
+    (refuse_writes_until_restart): it is the end of that move."""
+    _require_desktop_shell()
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    raw = body.get("path") if isinstance(body, dict) else None
+    if not isinstance(raw, str) or not raw.strip():
+        raise HTTPException(status_code=422, detail="path is required")
+    target = Path(raw).expanduser().resolve()
+    songs = take_songs_moved(target) if is_relocating() else None
+    if songs is None:
+        raise HTTPException(status_code=409, detail="There is no stems move to finish")
+    return await _finish_stems_move(target, songs)
+
+
+async def _finish_stems_move(target: Path, songs: MoveResult) -> dict[str, object]:
+    """Bring the store after the songs, then save the new location and remove
+    the originals that were copied (set_stems_location)."""
+    try:
+        store = await asyncio.to_thread(move_store, JOBS_DIR, target)
+    except StemsLocationError as e:
+        abandon_relocation()
+        raise HTTPException(status_code=500, detail=str(e)) from None
+    except Exception:
+        abandon_relocation()
+        _log.exception("moving the library list failed")
+        raise HTTPException(status_code=500, detail="Could not move the stems folder") from None
+
+    moved_entries = songs.moved_entries + store.moved_entries
+    bytes_moved = songs.bytes_moved + store.bytes_moved
     _, persisted = set_jobs_dir(str(target))
     if persisted:
         # Not before: until the new location is saved, a restart reads the old
         # folder, so it has to stay whole.
-        await asyncio.to_thread(remove_moved, JOBS_DIR, result.copied)
+        await asyncio.to_thread(remove_moved, JOBS_DIR, songs.copied + store.copied)
     _log.info(
         "stems library moved to %s (%d entries, %d bytes, persisted=%s)",
         target,
-        result.moved_entries,
-        result.bytes_moved,
+        moved_entries,
+        bytes_moved,
         persisted,
     )
     if not persisted:
@@ -1004,8 +1071,8 @@ async def set_stems_location(request: Request) -> dict[str, object]:
         )
     return {
         "path": str(target),
-        "moved_entries": result.moved_entries,
-        "bytes_moved": result.bytes_moved,
+        "moved_entries": moved_entries,
+        "bytes_moved": bytes_moved,
         "restart_required": True,
         "persisted": persisted,
     }
@@ -1395,7 +1462,17 @@ async def limit_json_body_size(request: Request, call_next):
 # UI translates, except the settings, which live outside the library, and the
 # lookups that POST only to carry a body. A second move is refused too: it would
 # move nothing out of the emptied folder, and a failed one would reopen the door.
-_WRITES_ALLOWED_DURING_MOVE = frozenset({"/api/settings", "/api/search", "/api/playlist/preview"})
+# The second request of the desktop shell's two-request move (#1167) ends the
+# move, so it is let through as well; it is refused there unless a first one
+# is waiting.
+_WRITES_ALLOWED_DURING_MOVE = frozenset(
+    {
+        "/api/settings",
+        "/api/search",
+        "/api/playlist/preview",
+        "/api/settings/stems-location/finish",
+    }
+)
 
 
 @app.middleware("http")

@@ -5250,17 +5250,42 @@ async function wireStemsLocation(overlay) {
       // saved (desktop only), said after what the move itself did.
       let heldNotSaved = "";
       if (invoke) {
-        // On the desktop the shell asks for the move itself, and holds the
-        // library list's saves while it runs: the backend is moving
-        // user-data.json, and a save in that time used to land in the old
-        // folder (#1167). The answer is the backend's, as fetch had it.
-        const moved = await invoke("move_stems_location", { path: picked });
-        ok = moved.status >= 200 && moved.status < 300;
-        data = moved.body && typeof moved.body === "object" ? moved.body : {};
+        // On the desktop the shell asks for the move itself: the songs, then
+        // the library list as one unit while it holds the list's saves, which
+        // used to land in the old folder (#1167). The answer is the
+        // backend's, as fetch had it; status 0 when its last part could not
+        // reach the backend. Saves held that could not be written are said
+        // whatever the answer.
+        let moved;
+        try {
+          moved = await invoke("move_stems_location", { path: picked });
+        } catch (e) {
+          console.warn("[settings] move failed:", e);
+          // The library list cannot be reached: the page stops and says so
+          // (main.js), as for any store command.
+          if (noteStoreUnavailable(e)) {
+            setMessage("");
+          } else if (String(e?.message ?? e).startsWith("stems-move-running")) {
+            // A move this page did not start: one begun before it loaded.
+            setMessage(i18nT("settings.stemsLocation.alreadyMoving"), "error");
+          } else {
+            setMessage(i18nT("settings.stemsLocation.serverUnreachable"), "error");
+          }
+          return;
+        }
         if (moved.heldError) {
           console.warn("[settings] changes held during the move were not saved:", moved.heldError);
           heldNotSaved = i18nT("settings.stemsLocation.heldNotSaved");
         }
+        if (!moved.status) {
+          setMessage(
+            [i18nT("settings.stemsLocation.serverUnreachable"), heldNotSaved].filter(Boolean).join(" "),
+            "error",
+          );
+          return;
+        }
+        ok = moved.status >= 200 && moved.status < 300;
+        data = moved.body && typeof moved.body === "object" ? moved.body : {};
       } else {
         const r = await fetch("/api/settings/stems-location", {
           method: "POST",

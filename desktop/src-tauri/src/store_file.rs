@@ -956,18 +956,27 @@ impl UserData {
             .map_err(|e| format!("could not save user-data.json: {e}"))
     }
 
-    /// The stems folder starts to move (#1167): from now until `end_move`,
-    /// nothing is written and saves are held. The store is opened first, so
-    /// what is held is held against it. Err when it cannot be opened, or a
-    /// move is already running; nothing is held then.
+    /// The store is about to move (#1167): from now until `end_move`, nothing
+    /// is written and saves are held. The store is opened first, so what is
+    /// held is held against it. The hold starts even when it cannot be opened
+    /// (Err then, for the log): writes are refused while it is out of reach,
+    /// and a page that loads again and opens it before `end_move` must still
+    /// find them held. Err too when a hold is already on.
     pub fn begin_move(&self, place: Place, report: impl Fn(&str)) -> Result<(), String> {
         let mut state = self.state();
         if state.held.is_some() {
-            return Err("the stems folder is already moving".to_string());
+            return Err("the library list is already held for a move".to_string());
         }
-        Self::open_in(&mut state, place, report, false)?;
+        let opened = Self::open_in(&mut state, place, report, false);
         state.held = Some(Held::new());
-        Ok(())
+        opened
+    }
+
+    /// Drop the hold without writing, and say how many keys it held: for a
+    /// quit with a move still running, when where the library ends up is not
+    /// known (main.rs, RunEvent::Exit).
+    pub fn drop_hold(&self) -> usize {
+        self.state().held.take().map_or(0, |held| held.len())
     }
 
     /// The move ended, however it ended: the changes held since `begin_move`
@@ -1604,6 +1613,27 @@ mod tests {
         assert_eq!(read_json(&path), json!({ "from": "legacy" }));
         assert!(temp_path(&path).is_dir(), "the .tmp place was not used");
         assert!(!copying_path(&path).exists());
+    }
+
+    /// A store that cannot be opened when the move begins is held all the
+    /// same: writes are refused while it is out of reach, and a page that
+    /// opens it again before the move ends still has its saves held.
+    #[test]
+    fn a_move_that_begins_while_the_store_is_out_of_reach_still_holds() {
+        let dir = scratch();
+        let path = dir.path().join("user-data.json");
+        let data = UserData::default();
+        let gone = Place {
+            path: Err("failed to create E:\\jobs: not ready".into()),
+            legacy: None,
+        };
+        assert!(data.begin_move(gone, |_| {}).is_err());
+        assert!(put_in(&data, &path, "a", json!(1)).is_err(), "blocked");
+        data.ready(place(&path), |_| {}).expect("ready");
+        assert_eq!(put_in(&data, &path, "a", json!(1)), Ok(true));
+        assert!(!path.exists(), "held, not written");
+        assert_eq!(data.end_move(place(&path), |_| {}), Ok(1));
+        assert_eq!(read_json(&path), json!({ "a": 1 }));
     }
 
     #[test]

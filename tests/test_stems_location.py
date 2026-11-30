@@ -157,6 +157,16 @@ def test_refuses_a_folder_whose_store_copy_differs_from_ours(tmp_path, name):
         validate_target(target, current)
 
 
+def _move_all(current: Path, target: Path) -> None:
+    """The whole move as the endpoint makes it: the songs, then the store,
+    then the originals that were copied, once the new place is saved."""
+    from app.core.stems_location import move_store, remove_moved
+
+    songs = move_library(current, target)
+    store = move_store(current, target)
+    remove_moved(current, songs.copied + store.copied)
+
+
 def test_a_move_takes_the_store_copies_along(tmp_path):
     """user-data.json and every copy the shell's save keeps (#1023) end up
     together in the new folder, none left in the old one."""
@@ -169,11 +179,139 @@ def test_a_move_takes_the_store_copies_along(tmp_path):
     target.mkdir()
 
     validate_target(target, current)
-    move_library(current, target)
+    _move_all(current, target)
 
     for name in names:
         assert (target / name).read_text(encoding="utf-8") == f'{{"{name}": 1}}'
         assert not (current / name).exists(), name
+
+
+def test_the_songs_move_without_the_store_and_the_store_comes_last(tmp_path):
+    """#1167: move_library leaves the store where it is, so the desktop shell
+    can go on saving to the old folder while the songs move; move_store then
+    copies it, and the old folder keeps it whole until remove_moved."""
+    from app.core.stems_location import move_store
+
+    current = tmp_path / "old"
+    _job_dir(current, "aaaaaaaaaaaa")
+    (current / "user-data.json").write_text('{"mine": 1}', encoding="utf-8")
+    (current / "user-data.json.bak").write_text('{"mine": 0}', encoding="utf-8")
+    target = tmp_path / "new"
+    target.mkdir()
+
+    songs = move_library(current, target)
+    assert (target / "aaaaaaaaaaaa").is_dir()
+    assert not (target / "user-data.json").exists()
+    assert (current / "user-data.json").read_text(encoding="utf-8") == '{"mine": 1}'
+
+    store = move_store(current, target)
+    assert sorted(store.copied) == ["user-data.json", "user-data.json.bak"]
+    assert store.moved_entries == 2
+    assert (target / "user-data.json").read_text(encoding="utf-8") == '{"mine": 1}'
+    assert (current / "user-data.json").read_text(encoding="utf-8") == '{"mine": 1}'
+    assert songs.copied == ()
+
+
+@pytest.mark.parametrize("failing", ["user-data.json", "user-data.json.bak"])
+def test_a_store_move_that_fails_leaves_none_of_it_in_the_target(tmp_path, monkeypatch, failing):
+    """#1167 review: a move that failed after user-data.json was in the new
+    folder left it there while settings.json still named the old one; the
+    shell then wrote a new one in the old folder, and a retry was refused as
+    "another StemDeck library". Now the store is copied as one unit and what
+    reached the target is taken away again: the old folder is whole, the
+    target holds no part of it, and the retry goes through."""
+    from app.core.stems_location import move_store
+
+    current = tmp_path / "old"
+    _job_dir(current, "aaaaaaaaaaaa")
+    (current / "user-data.json").write_text('{"mine": 1}', encoding="utf-8")
+    (current / "user-data.json.bak").write_text('{"mine": 0}', encoding="utf-8")
+    target = tmp_path / "new"
+    target.mkdir()
+    move_library(current, target)
+
+    disk = _fail_on(monkeypatch, failing)
+    with pytest.raises(StemsLocationError, match="still in the old folder"):
+        move_store(current, target)
+    assert not any(e.name.startswith(("user-data", ".user-data")) for e in target.iterdir())
+    assert (current / "user-data.json").read_text(encoding="utf-8") == '{"mine": 1}'
+    assert (current / "user-data.json.bak").read_text(encoding="utf-8") == '{"mine": 0}'
+
+    disk["fail"] = False
+    # The shell saved to the old folder meanwhile: still not another library.
+    (current / "user-data.json").write_text('{"mine": 2}', encoding="utf-8")
+    assert validate_target(target, current) == target.resolve()
+    _move_all(current, target)
+    assert (target / "user-data.json").read_text(encoding="utf-8") == '{"mine": 2}'
+    assert not (current / "user-data.json").exists()
+
+
+def test_a_store_move_that_fails_at_the_endpoint_saves_nothing_and_can_be_retried(
+    client, tmp_path, monkeypatch
+):
+    """The same through the endpoint: a 500 that names the old folder, the
+    location not saved, and the retry finishes the move."""
+    import app.core.settings as settings_mod
+    from app.core import stems_location
+
+    _job_dir(client.jobs_dir, "aaaaaaaaaaaa")
+    (client.jobs_dir / "user-data.json").write_text('{"mine": 1}', encoding="utf-8")
+    (client.jobs_dir / "user-data.json.bak").write_text('{"mine": 0}', encoding="utf-8")
+    target = tmp_path / "elsewhere"
+    disk = _fail_on(monkeypatch, "user-data.json.bak")
+
+    r = client.post("/api/settings/stems-location", json={"path": str(target)})
+    assert r.status_code == 500
+    assert "still in the old folder" in r.json()["detail"]
+    assert settings_mod.get_jobs_dir() is None
+    assert stems_location.is_relocating() is False
+    assert not (target / "user-data.json").exists()
+    assert (client.jobs_dir / "user-data.json").is_file()
+
+    disk["fail"] = False
+    r = client.post("/api/settings/stems-location", json={"path": str(target)})
+    assert r.status_code == 200, r.text
+    assert (target / "user-data.json").read_text(encoding="utf-8") == '{"mine": 1}'
+    assert settings_mod.get_jobs_dir() == str(target.resolve())
+
+
+def test_the_shell_moves_in_two_requests(client, tmp_path):
+    """#1167: "songs" moves the rest and saves nothing; /finish brings the
+    store and saves the new location. A finish with no "songs" before it, or
+    for another folder, is refused, and the waiting move can still finish."""
+    import app.core.settings as settings_mod
+    from app.core import stems_location
+
+    _job_dir(client.jobs_dir, "aaaaaaaaaaaa")
+    (client.jobs_dir / "user-data.json").write_text('{"mine": 1}', encoding="utf-8")
+    target = tmp_path / "elsewhere"
+
+    bad = client.post("/api/settings/stems-location", json={"path": str(target), "phase": "x"})
+    assert bad.status_code == 422
+    early = client.post("/api/settings/stems-location/finish", json={"path": str(target)})
+    assert early.status_code == 409
+
+    r = client.post("/api/settings/stems-location", json={"path": str(target), "phase": "songs"})
+    assert r.status_code == 200, r.text
+    assert r.json()["phase"] == "songs"
+    assert r.json()["moved_entries"] == 1
+    assert settings_mod.get_jobs_dir() is None
+    assert stems_location.is_relocating() is True, "imports stay refused in between"
+    assert not (target / "user-data.json").exists()
+    assert (client.jobs_dir / "user-data.json").is_file()
+
+    other = client.post("/api/settings/stems-location/finish", json={"path": str(tmp_path / "x")})
+    assert other.status_code == 409
+
+    r = client.post("/api/settings/stems-location/finish", json={"path": str(target)})
+    assert r.status_code == 200, r.text
+    assert r.json()["persisted"] is True
+    assert r.json()["moved_entries"] == 2, "the song from the first request, and the store"
+    assert (target / "user-data.json").read_text(encoding="utf-8") == '{"mine": 1}'
+    assert not (client.jobs_dir / "user-data.json").exists()
+    assert settings_mod.get_jobs_dir() == str(target.resolve())
+    again = client.post("/api/settings/stems-location/finish", json={"path": str(target)})
+    assert again.status_code == 409, "finished once"
 
 
 def test_a_move_replaces_a_stale_store_copy_at_the_target(tmp_path):
@@ -189,7 +327,7 @@ def test_a_move_replaces_a_stale_store_copy_at_the_target(tmp_path):
     target.mkdir()
     (target / "user-data.json.bak").write_text('{"stale": 1}', encoding="utf-8")
 
-    move_library(current, target)
+    _move_all(current, target)
 
     assert (target / "user-data.json").read_text(encoding="utf-8") == '{"mine": 2}'
     assert (target / "user-data.json.bak").read_text(encoding="utf-8") == '{"mine": 1}'
@@ -208,7 +346,7 @@ def test_a_move_keeps_the_target_copy_when_our_store_did_not_get_there(tmp_path)
     (target / "user-data.json").write_text('{"theirs": 2}', encoding="utf-8")
     (target / "user-data.json.bak").write_text('{"theirs": 1}', encoding="utf-8")
 
-    move_library(current, target)
+    _move_all(current, target)
 
     assert (target / "user-data.json.bak").read_text(encoding="utf-8") == '{"theirs": 1}'
     assert (current / "user-data.json.bak").read_text(encoding="utf-8") == '{"mine": 1}'
@@ -227,42 +365,39 @@ def test_a_source_with_only_store_copies_never_replaces_the_target_copies(tmp_pa
     (target / "user-data.json").write_text('{"theirs": 2}', encoding="utf-8")
     (target / "user-data.json.bak").write_text('{"theirs": 1}', encoding="utf-8")
 
-    move_library(current, target)
+    _move_all(current, target)
 
     assert (target / "user-data.json.bak").read_text(encoding="utf-8") == '{"theirs": 1}'
     assert (current / "user-data.json.bak").read_text(encoding="utf-8") == '{"mine": 1}'
 
 
-def test_a_move_skips_an_entry_that_vanishes_before_its_rename(tmp_path, monkeypatch):
-    """The .tmp can also go between the size check and the move itself."""
-    from app.core import stems_location
-
+def test_the_songs_move_never_touches_the_store(tmp_path):
+    """#1167: the desktop shell saves user-data.json while the songs move, so
+    move_library leaves every store file, its .tmp included, where it is."""
     current = tmp_path / "old"
     _job_dir(current, "aaaaaaaaaaaa")
-    (current / "user-data.json.tmp").write_text("{}", encoding="utf-8")
+    for name in ["user-data.json", *_STORE_COPIES]:
+        (current / name).write_text("{}", encoding="utf-8")
     target = tmp_path / "new"
     target.mkdir()
 
-    real_renamed = stems_location._renamed
-
-    def vanishing_renamed(entry, destination):
-        if entry.name == "user-data.json.tmp":
-            entry.unlink()
-            return False  # as a rename refused across drives: the copy follows
-        return real_renamed(entry, destination)
-
-    monkeypatch.setattr(stems_location, "_renamed", vanishing_renamed)
-    move_library(current, target)
+    result = move_library(current, target)
 
     assert (target / "aaaaaaaaaaaa" / "stems" / "vocals.wav").is_file()
-    assert not (target / "user-data.json.tmp").exists()
+    assert result.moved_entries == 1
+    for name in ["user-data.json", *_STORE_COPIES]:
+        assert (current / name).is_file(), name
+        assert not (target / name).exists(), name
 
 
-def test_a_move_skips_an_entry_that_vanished_since_the_listing(tmp_path, monkeypatch):
-    """The shell renames its .tmp away at the end of every save (#1023), so it
-    can be gone between the listing and its turn: skipped, not a failed move."""
+def test_a_store_move_skips_a_file_that_vanished_since_the_listing(tmp_path, monkeypatch):
+    """A save that stopped before the move began can leave a .tmp that goes
+    between the listing and its turn: skipped, not a failed move."""
+    from app.core.stems_location import move_store
+
     current = tmp_path / "old"
-    _job_dir(current, "aaaaaaaaaaaa")
+    current.mkdir()
+    (current / "user-data.json").write_text("{}", encoding="utf-8")
     (current / "user-data.json.tmp").write_text("{}", encoding="utf-8")
     target = tmp_path / "new"
     target.mkdir()
@@ -276,10 +411,11 @@ def test_a_move_skips_an_entry_that_vanished_since_the_listing(tmp_path, monkeyp
         return real_stat(self, *args, **kwargs)
 
     monkeypatch.setattr(Path, "stat", vanishing_stat)
-    move_library(current, target)
+    result = move_store(current, target)
     monkeypatch.setattr(Path, "stat", real_stat)
 
-    assert (target / "aaaaaaaaaaaa" / "stems" / "vocals.wav").is_file()
+    assert result.copied == ("user-data.json",)
+    assert (target / "user-data.json").is_file()
     assert not (target / "user-data.json.tmp").exists()
 
 
