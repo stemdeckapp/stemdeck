@@ -17,6 +17,7 @@ mod midiio;
 mod reaper;
 #[cfg(any(target_os = "linux", test))]
 mod requiredlibs;
+mod single_instance;
 mod store_file;
 mod telemetry;
 #[cfg(any(not(target_os = "macos"), test))]
@@ -462,6 +463,13 @@ fn main() {
         return;
     }
 
+    // An in-app update starts this executable before the old one exits. Wait
+    // for it here, before the single-instance guard below and before the data
+    // folder is touched, or the guard would hand this launch to the exiting
+    // window and the updated app would never open (#1166).
+    let launch_args: Vec<String> = env::args().skip(1).collect();
+    single_instance::wait_for_previous_instance(&launch_args, single_instance::RELAUNCH_WAIT);
+
     // Before Tauri, GTK and WebKit start, and before any other thread
     // exists: the WebKit renderer switch is read once at WebKit init (#780).
     #[cfg(target_os = "linux")]
@@ -471,7 +479,15 @@ fn main() {
     // reporter and passes straight to the previous hook.
     telemetry::install_panic_hook();
 
-    tauri::Builder::default()
+    // One StemDeck at a time (#1166), in release builds. First on the
+    // builder: a second launch exits from inside it.
+    let builder = tauri::Builder::default();
+    let builder = if single_instance::enforced() {
+        single_instance::register(builder)
+    } else {
+        builder
+    };
+    builder
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             // A portable folder the user cannot write to (Program Files, say)
@@ -561,13 +577,15 @@ fn main() {
             // in place, so these are only ever the old version's leftovers.
             //
             // Runs on EVERY launch, not just a version change. apply_app_update
-            // relaunches and then exits, so on the very first launch of the new
-            // build the outgoing process is usually still alive and Windows
-            // still holds StemDeck.exe.old open -- the delete fails silently
-            // and, gated on a version change that has already happened, would
-            // never be retried. Verified: after a real self-update both
-            // backend.old and StemDeck.exe.old were still on disk. Three path
-            // checks per launch is nothing; leaking ~30 MB forever is not.
+            // relaunches and then exits. The new build now waits for the
+            // outgoing process before it gets here (single_instance, #1166),
+            // but a wait that ran out finds it still alive with Windows still
+            // holding StemDeck.exe.old open -- the delete fails silently and,
+            // gated on a version change that has already happened, would
+            // never be retried. Verified before that wait existed: after a
+            // real self-update both backend.old and StemDeck.exe.old were
+            // still on disk. Three path checks per launch is nothing; leaking
+            // ~30 MB forever is not.
             if let Ok(root) = app_root() {
                 sweep_update_leftovers(&root);
             }
@@ -710,6 +728,14 @@ fn main() {
                 dmabuf::clear_on_exit();
                 // Close MIDI ports, bounded in time (src/midiio/mod.rs).
                 midiio::shutdown(&app_handle.state::<midiio::MidiIo>());
+            }
+            // macOS starts no second process for a second launch from Finder
+            // or the Dock: it reopens this one. Bring the window forward as
+            // a second launch does elsewhere, a minimised one included,
+            // which AppKit leaves in the Dock on its own.
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Reopen { .. } = event {
+                single_instance::bring_forward(app_handle);
             }
             if let tauri::RunEvent::WindowEvent {
                 event: tauri::WindowEvent::CloseRequested { api, .. },
@@ -2263,8 +2289,11 @@ fn apply_app_update_blocking(
         // Relaunch the new exe detached, then exit. The old exe, renamed aside
         // above, keeps running under its own open handle until this process
         // actually exits; the *.old siblings are swept up on the next launch by
-        // setup()'s post-update cleanup.
+        // setup()'s post-update cleanup. This process still holds the
+        // single-instance lock, so the new one is told to wait for it to exit
+        // first (single_instance::relaunch_args, #1166).
         childproc::gui_command(&exe_path)
+            .args(single_instance::relaunch_args(std::process::id()))
             .current_dir(&root)
             .spawn()
             .map_err(|e| format!("failed to relaunch the updated app: {e}"))?;

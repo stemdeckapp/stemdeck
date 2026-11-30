@@ -47,6 +47,12 @@ To control it yourself, set `STEMDECK_WEBKIT_DMABUF`:
 
 A `WEBKIT_DISABLE_DMABUF_RENDERER` you set yourself always wins over all of this. Each launch writes the choice it made to `logs/setup.log` in the data directory.
 
+## One desktop app at a time
+
+**Starting StemDeck again shows the window that is already open:** only one StemDeck desktop app runs at a time, because two would both save the library list (`user-data.json`) and one save could overwrite the other. A second start, from the Start menu, a shortcut or the portable folder, brings the open window to the front, restores it if it is minimised, and starts nothing new. The installed app and the Windows portable zip count as the same app, so one of each cannot run together either: quit one to start the other. After an in-app update, the new version waits for the old one to close before it opens, at most 30 seconds.
+
+On Linux the check goes through the D-Bus session bus. Without one (some minimal window managers start none), StemDeck still starts, but nothing stops a second copy, and `logs/setup.log` says so when the bus address cannot be read. A debug build from source (`cargo tauri dev`) skips the check, so it can run next to an installed app.
+
 ## Desktop library list
 
 The desktop app keeps the library list, folders, mixes and takes in `user-data.json` inside the jobs folder. Songs and stems are in the song folders beside it, and nothing below touches them.
