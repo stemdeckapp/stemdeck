@@ -54,13 +54,38 @@ export function showStoreNotice({ title, message, keptLabel, kept = [], okLabel,
   ok.type = "button";
   ok.className = "store-notice-ok";
   ok.textContent = okLabel;
+  let release = () => {};
   ok.addEventListener("click", () => {
+    release();
     notice.remove();
     shown = null;
     onClose?.();
   });
   notice.append(ok);
   doc.body.append(notice);
+  release = reserveSpace(notice, doc);
   shown = notice;
   return notice;
+}
+
+/**
+ * The notice sits where the #error box does, top right, and the box moves
+ * down by the notice's height (--store-notice-space, daw.css), so neither
+ * covers the other at any window width. Kept up to date as the notice's
+ * height changes. Returns what gives the space back.
+ */
+function reserveSpace(notice, doc) {
+  const root = doc.documentElement;
+  if (!root?.style || typeof notice.getBoundingClientRect !== "function") return () => {};
+  const GAP = 10;
+  const update = () =>
+    root.style.setProperty("--store-notice-space", `${Math.ceil(notice.getBoundingClientRect().height) + GAP}px`);
+  update();
+  const Observer = doc.defaultView?.ResizeObserver;
+  const observer = Observer ? new Observer(update) : null;
+  observer?.observe(notice);
+  return () => {
+    observer?.disconnect();
+    root.style.removeProperty("--store-notice-space");
+  };
 }

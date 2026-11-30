@@ -47,6 +47,7 @@ class Element {
   addEventListener(type, fn) { (this.listeners[type] ||= []).push(fn); }
   click() { for (const fn of this.listeners.click || []) fn({ currentTarget: this }); }
   all() { return [this, ...this.children.flatMap((c) => c.all())]; }
+  getBoundingClientRect() { return { height: 123.4 }; }
 }
 
 function makeDocument() {
@@ -54,8 +55,17 @@ function makeDocument() {
   const app = new Element('div');
   app.id = 'app';
   body.append(app);
+  const props = {};
   return {
     body,
+    // The root's style, where the space for the #error box below is kept.
+    documentElement: {
+      style: {
+        props,
+        setProperty: (name, value) => { props[name] = value; },
+        removeProperty: (name) => { delete props[name]; },
+      },
+    },
     createElement: (tag) => new Element(tag),
     getElementById: (id) => body.all().find((e) => e.id === id) ?? null,
   };
@@ -87,8 +97,13 @@ const codes = inside.filter((e) => e.tagName === 'CODE').map((e) => e.textConten
 check('every kept file is named in full', JSON.stringify(codes) === JSON.stringify(KEPT), codes.join());
 check('one button: OK, the Guide row', buttons.length === 1 && buttons[0].className === 'store-notice-ok' && buttons[0].textContent === 'OK');
 check('shown once', showStoreNotice({ title: 'x', message: 'y', okLabel: 'z' }, doc) === notice);
+// #1169 review: it takes the #error box's place, and the box moves below it
+// by its height (daw.css), so neither hides the other at any width.
+check('the #error box is moved below it', doc.documentElement.style.props['--store-notice-space'] === '134px',
+  JSON.stringify(doc.documentElement.style.props));
 buttons[0].click();
 check('OK removes it', doc.getElementById('store-notice') === null);
+check('and gives the space back', !('--store-notice-space' in doc.documentElement.style.props));
 check('and calls back once', closed === 1);
 
 const { showStoreNotice: showAgain } = await import('../../static/js/storeNotice.js?case=2');

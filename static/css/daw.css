@@ -1195,7 +1195,9 @@ input, textarea { font-family: inherit; }
    everything, with its own close button (showError in job.js). */
 #error {
   position: fixed;
-  top: 16px; right: 16px;
+  /* Below the library list notice while it shows (storeNotice.js sets the
+     space it takes), so neither covers the other at any width. */
+  top: calc(16px + var(--store-notice-space, 0px)); right: 16px;
   width: min(440px, calc(100vw - 32px));
   z-index: 1000;
   display: flex; align-items: flex-start; gap: 12px;
@@ -1285,12 +1287,14 @@ input, textarea { font-family: inherit; }
 
 /* The notice shown when the desktop library list came back from its backup or
    started empty (storeNotice.js, #1169). The page works on beneath it, so it
-   is a card at the top, not an overlay, and stays until OK. Below the stop. */
+   is a card, not an overlay, and stays until OK. It takes the #error box's
+   place, top right at the same width and layer, and the box moves down by
+   its height (--store-notice-space), so neither hides the other. Below the
+   stop. */
 #store-notice {
-  position: fixed; top: 16px; left: 50%;
-  transform: translateX(-50%);
-  z-index: 9000;
-  width: min(520px, calc(100% - 32px));
+  position: fixed; top: 16px; right: 16px;
+  z-index: 1000;
+  width: min(440px, calc(100vw - 32px));
   display: flex; flex-direction: column; align-items: flex-start; gap: 10px;
   padding: 16px 18px 14px;
   background: var(--panel-2);

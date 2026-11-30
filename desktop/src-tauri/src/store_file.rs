@@ -1559,6 +1559,53 @@ mod tests {
         assert_eq!(data.ready(place(&path), |_| {}).expect("ready"), None);
     }
 
+    /// #1169 review: a reset clears the notice with the library it was
+    /// about, so the page that loads after it never names deleted files. A
+    /// reset that failed leaves it, as the library is still there.
+    #[test]
+    fn a_reset_clears_the_notice_and_a_failed_one_keeps_it() {
+        let dir = scratch();
+        let path = dir.path().join("user-data.json");
+        fs::write(&path, "").unwrap();
+        fs::write(backup_path(&path), r#"{"a":1}"#).unwrap();
+        let data = UserData::default();
+        assert!(data.ready(place(&path), |_| {}).expect("ready").is_some());
+
+        let blocker = with_suffix(&path, ".corrupt-9");
+        fs::remove_file(&blocker).ok();
+        fs::create_dir(&blocker).unwrap();
+        assert!(data.reset(place(&path), |_| {}, Entries::new()).is_err());
+        assert!(data.ready(place(&path), |_| {}).expect("ready").is_some());
+
+        fs::remove_dir(&blocker).unwrap();
+        data.reset(place(&path), |_| {}, Entries::new())
+            .expect("reset");
+        assert_eq!(data.ready(place(&path), |_| {}).expect("ready"), None);
+    }
+
+    /// #1169 review: the first-run copy writes `.copying`, never the `.tmp`
+    /// a save writes, which a crash would leave to be set aside as damaged.
+    /// A folder in the `.copying` place makes the copy fail; one in the
+    /// `.tmp` place does not touch it, and leaves the `.tmp` place alone.
+    #[test]
+    fn the_first_run_copy_writes_copying_and_never_tmp() {
+        let dir = scratch();
+        let legacy = dir.path().join("legacy.json");
+        fs::write(&legacy, r#"{"from":"legacy"}"#).unwrap();
+
+        let path = dir.path().join("blocked").join("user-data.json");
+        fs::create_dir_all(copying_path(&path)).unwrap();
+        assert!(copy_legacy_in(&legacy, &path, |_| {}).is_err());
+        assert!(!path.exists(), "nothing copied in");
+
+        let path = dir.path().join("tmp-taken").join("user-data.json");
+        fs::create_dir_all(temp_path(&path)).unwrap();
+        copy_legacy_in(&legacy, &path, |_| {}).expect("copied");
+        assert_eq!(read_json(&path), json!({ "from": "legacy" }));
+        assert!(temp_path(&path).is_dir(), "the .tmp place was not used");
+        assert!(!copying_path(&path).exists());
+    }
+
     #[test]
     fn a_removal_is_saved_and_one_of_a_missing_key_writes_nothing() {
         let dir = scratch();

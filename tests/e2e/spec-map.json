@@ -73,9 +73,19 @@
       "specs": ["store-unavailable", "help-mode", "trash-persistence"]
     },
     {
-      "why": "The notice shown when the desktop library list came back from its backup or started empty (#1169): its text, the kept file paths, OK and its Guide entries",
-      "paths": ["static/js/storeNotice.js"],
+      "why": "The notice shown when the desktop library list came back from its backup or started empty (#1169): its text, the kept file paths, OK and its Guide entries; what store_ready hands over (utils.js), where main.js shows it, and its place beside the #error box (daw.css)",
+      "paths": ["static/js/storeNotice.js", "static/js/utils.js", "static/js/main.js", "static/css/daw.css"],
       "specs": ["store-notice", "help-mode"]
+    },
+    {
+      "why": "Reset app data (catalog.js): the confirmation, a reset the server refuses, and a desktop reset whose library list could not be cleared (#1168)",
+      "paths": ["static/js/catalog.js"],
+      "specs": ["reset-app-data", "job-busy", "settings-nav"]
+    },
+    {
+      "why": "The StemData location row (catalog.js): the browser move, and the desktop move the shell makes with the library list's saves held (#1167)",
+      "paths": ["static/js/catalog.js", "app/core/stems_location.py"],
+      "specs": ["settings-storage", "job-busy"]
     },
     {
       "why": "DJ Mode: the decks, their engine, clock and shared audio, the mixer and its effects (the Studio's delay, reverb and chorus pedals), the Queue, the side library as its crate, the lists, Queue and cue points (app/api/dj.py), the reset helper, its styles and its Guide entries; the WAV reading it shares with the chunked engine",

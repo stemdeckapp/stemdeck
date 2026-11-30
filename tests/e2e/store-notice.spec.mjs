@@ -86,6 +86,30 @@ test("a library list restored from its backup says so, in the interface language
   await expect(notice.locator(".store-notice-files")).toHaveCount(0);
 });
 
+test("the notice and the error box never cover each other, on a narrow window too", async ({ page }) => {
+  // #1169 review: the notice was centred and 520 px wide, and covered the
+  // #error box (top right, 440 px) on windows narrower than about 1432 px.
+  await page.setViewportSize({ width: 900, height: 800 });
+  await stubTauri(page);
+  await stubUpdateCheck(page);
+  await seedLibrary(page);
+  await shellNotice(page, { kind: "empty", kept: KEPT });
+  await page.goto("/");
+  const notice = page.locator("#store-notice");
+  await expect(notice).toBeVisible();
+  await page.evaluate(() => import("/js/job.js").then((m) => m.showError("Something else went wrong.", null, { retry: false })));
+  const error = page.locator("#error");
+  await expect(error).toBeVisible();
+  const a = await notice.boundingBox();
+  const b = await error.boundingBox();
+  const overlap = a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
+  expect(overlap, JSON.stringify({ notice: a, error: b })).toBe(false);
+
+  // Closed, the box goes back to the top.
+  await notice.locator(".store-notice-ok").click();
+  await expect.poll(async () => (await error.boundingBox()).y).toBe(16);
+});
+
 test("an open that lost nothing shows no notice", async ({ page }) => {
   await stubTauri(page);
   await stubUpdateCheck(page);
