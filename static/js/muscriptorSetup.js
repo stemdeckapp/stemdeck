@@ -13,6 +13,7 @@
 
 import { t, onLanguageChange } from "./i18n.js";
 import { TRANSCRIBE_STATUS_CHANGED_EVENT } from "./laneMidiView.js";
+import { untilGone } from "./domKeep.js";
 import {
   MAX_FOLDER_CHARS, TERMS_KEYS, canSave, errorText, isSetupAnswer, placeholder, refusalCode, saveBody,
   stateLine, whereLine,
@@ -34,11 +35,12 @@ function tauriInvoke() {
 }
 
 /**
- * The setup panel, built once and kept across the list's repaints (the
- * caller moves the same node into each new row), so what the person typed
- * and ticked stays. ``onChanged`` runs after a save or a forget.
+ * The setup panel, built once and kept in place across the list's
+ * repaints (modelsSettings.js never moves it), so what the person typed and
+ * ticked, and the focus, stay. ``overlay`` is the Settings dialog it lives
+ * in; ``onChanged`` runs after a save or a forget.
  */
-export function buildMuscriptorSetup({ onChanged } = {}) {
+export function buildMuscriptorSetup({ overlay = null, onChanged } = {}) {
   const box = el("div", "models-muscriptor");
   const terms = el("div", "models-muscriptor-terms");
   terms.id = "modelsMuscriptorTerms";
@@ -199,7 +201,9 @@ export function buildMuscriptorSetup({ onChanged } = {}) {
     }
     paint();
   });
-  onLanguageChange(paint);
+  // Repainted in a new language while its Settings dialog is open; the
+  // dialog is built again on each opening, so the listener leaves with it.
+  untilGone(overlay || box, onLanguageChange, paint);
 
   paint();
   read();

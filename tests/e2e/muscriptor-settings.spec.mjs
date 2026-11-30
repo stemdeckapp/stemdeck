@@ -122,6 +122,33 @@ test("from another device the row says where the folder must be", async ({ page 
   await expect(row.locator(".models-muscriptor-folder")).toHaveAttribute("placeholder", "For example /data/models/muscriptor");
 });
 
+test("typing the folder keeps its focus and every key while a download repaints the list", async ({ page }) => {
+  await stubServer(page);
+  // A built-in model downloading: the list repaints every half second.
+  let bytes = 0;
+  const running = () => ({ state: "running", model: "ymt3", phase: "download", bytes: (bytes += 1_000_000), total: 561_544_628, error_code: null });
+  await page.unroute("**/api/models");
+  await page.route("**/api/models", (route) => route.fulfill({
+    json: {
+      models: [
+        { ...MU_ENTRY },
+        { ...MU_ENTRY, id: "ymt3", use: "midi_multi", name: "YourMT3+", license: "Apache-2.0", state: "not_downloaded", download_bytes: 561_544_628, downloadable: true },
+      ],
+      remove: false,
+      download: running(),
+    },
+  }));
+  await page.route("**/api/models/download", (route) => route.fulfill({ json: running() }));
+  const row = await openModels(page);
+  const input = row.locator(".models-muscriptor-folder");
+  await input.click();
+  // Slower than the polls: several repaints happen while it is typed.
+  await input.pressSequentially("/models/muscriptor-small", { delay: 120 });
+  await expect(input).toHaveValue("/models/muscriptor-small");
+  await expect(input).toBeFocused();
+  expect(bytes).toBeGreaterThan(3_000_000);
+});
+
 test("the desktop app's Choose folder fills the field from the system's picker", async ({ page }) => {
   await stubTauri(page);
   await page.addInitScript(() => {

@@ -1,5 +1,5 @@
 {
-  "id": "541458c3fb0b52da",
+  "id": "5341f130d590fa77",
   "name": "MuScriptor",
   "source": {
     "repo": "https://github.com/muscriptor/muscriptor",
@@ -156,7 +156,7 @@
         "sha256": "f94fc4a836e2686bcd6b19239123e70c98a33aef082ca7f4299b71cfdbfe21d1"
       },
       "shim/safetensors/torch.py": {
-        "sha256": "06028ea8ae4f2f12a6740a502e2bd7c30d2177aa72f2aba55904f37a0732af94"
+        "sha256": "68b6e669fc03143bbc95a9f9d8282fe6cc7374562e8f12532d4b288403fe1206"
       }
     }
   },

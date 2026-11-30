@@ -19,6 +19,7 @@ import struct
 import subprocess
 import sys
 import textwrap
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -62,9 +63,8 @@ def test_a_mapped_read_gives_back_every_tensor_exactly(tmp_path):
 
 
 def test_a_mapped_tensor_is_a_view_of_the_file_not_a_copy(tmp_path):
-    """The 5.47 GB model is not read into memory beside the model it loads
-    into: each tensor's memory is the map of the file. And a write to one
-    stays in this process (copy-on-write), never reaching the person's file."""
+    """The 5.47 GB model is not read into this process's memory beside the
+    model it loads into: each tensor's memory is the map of the file."""
     path = tmp_path / "model.safetensors"
     tensor_file.write(path, {"a": torch.ones(1024), "b": torch.full((1024,), 2.0)})
     before = path.read_bytes()
@@ -74,10 +74,56 @@ def test_a_mapped_tensor_is_a_view_of_the_file_not_a_copy(tmp_path):
     # map itself. Two copies would be two allocations, never back to back.
     assert b.data_ptr() - a.data_ptr() == 1024 * 4
     assert float(a[0]) == 1.0 and float(b[-1]) == 2.0
-    a.mul_(3)
-    assert float(a[0]) == 3.0
+    # What a load does with them: copy each into the model's own memory.
+    model = torch.zeros(1024)
+    model.copy_(b)
+    assert float(model[7]) == 2.0
     del back, a, b
     assert path.read_bytes() == before
+
+
+def test_the_map_is_read_only_and_says_nothing(tmp_path, monkeypatch):
+    """ACCESS_READ, never ACCESS_COPY: a copy-on-write map (FILE_MAP_COPY on
+    Windows) charges the whole file to the commit limit at once, which fails
+    the large model on a capped page file (WinError 1455). torch's warning
+    that the buffer is read-only is expected there and kept out of the log."""
+    import mmap
+    import warnings
+
+    path = tmp_path / "model.safetensors"
+    tensor_file.write(path, {"a": torch.ones(8)})
+    seen = []
+    real = mmap.mmap
+
+    def spy(fileno, length, **kwargs):
+        seen.append(kwargs.get("access"))
+        return real(fileno, length, **kwargs)
+
+    monkeypatch.setattr(mmap, "mmap", spy)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        back, _ = tensor_file.read_mapped(path)
+    assert seen == [mmap.ACCESS_READ]
+    assert float(back["a"].sum()) == 8.0
+
+
+def test_a_header_of_huge_numbers_is_refused_at_once(tmp_path):
+    """1600 shape numbers of 4000 digits each took two minutes before (a
+    product of big integers, digit by digit). Refused as they are read."""
+    big = "9" * 4000
+    shape = ",".join([big] * 1600)
+    header = ('{"x":{"dtype":"F32","shape":[' + shape + '],"data_offsets":[0,4]}}').encode()
+    path = _raw(tmp_path / "huge.safetensors", header, b"\0" * 4)
+    started = time.monotonic()
+    with pytest.raises(tensor_file.TensorFileError):
+        tensor_file.header_of(path)
+    # Many small numbers whose product passes the data stop at once too.
+    shape = ",".join(["9999999999"] * 1600)
+    header = ('{"x":{"dtype":"F32","shape":[' + shape + '],"data_offsets":[0,4]}}').encode()
+    path = _raw(tmp_path / "many.safetensors", header, b"\0" * 4)
+    with pytest.raises(tensor_file.TensorFileError):
+        tensor_file.header_of(path)
+    assert time.monotonic() - started < 2.0
 
 
 def test_the_header_is_read_without_the_tensors(tmp_path):
@@ -163,12 +209,25 @@ def test_an_unaligned_tensor_is_copied_out_and_still_exact(tmp_path):
 # -- the weights folder
 
 
-def _folder(path: Path, size: str = "small", config: object | None = None) -> Path:
-    """A folder as Hugging Face hands it out: model.safetensors and
-    config.json. The weights here are one tiny tensor: the folder check reads
+def _weights(size: str) -> dict:
+    """Weights whose header is ``size``'s architecture as the folder check
+    reads it: the token embedding (card + 1 by dim) and one tensor per
+    transformer layer. In half precision and nothing else: the check reads
     the header only, and a real load (strict) is the worker's."""
+    arch = MUSCRIPTOR_SIZES[size]
+    out = {"emb.weight": torch.zeros(arch["card"] + 1, arch["dim"], dtype=torch.float16)}
+    for i in range(arch["num_layers"]):
+        out[f"transformer.layers.{i}.norm2.weight"] = torch.zeros(1, dtype=torch.float16)
+    return out
+
+
+def _folder(
+    path: Path, size: str = "small", config: object | None = None, weights: str | None = None
+) -> Path:
+    """A folder as Hugging Face hands it out: model.safetensors and
+    config.json, the weights of ``weights`` (``size`` when None)."""
     path.mkdir(parents=True, exist_ok=True)
-    tensor_file.write(path / "model.safetensors", {"emb.weight": torch.zeros(4, 2)})
+    tensor_file.write(path / "model.safetensors", _weights(weights or size))
     data = config if config is not None else {**MUSCRIPTOR_SIZES[size], "model_type": "x"}
     (path / "config.json").write_text(json.dumps(data), encoding="utf-8")
     return path
@@ -200,6 +259,73 @@ def test_a_config_that_is_not_a_published_size_is_refused(tmp_path, config):
     with pytest.raises(muscriptor_weights.WeightsError) as err:
         muscriptor_weights.check(str(folder), root=None)
     assert err.value.code == "bad_config"
+
+
+@pytest.mark.parametrize(
+    "config_size, weights_size",
+    [("medium", "large"), ("large", "medium"), ("small", "medium")],
+)
+def test_weights_of_another_size_than_config_json_are_refused(tmp_path, config_size, weights_size):
+    """Before, a medium config.json beside the large weights read as ready,
+    and every run then failed after loading 5 GB (twice: GPU, then CPU)."""
+    folder = _folder(tmp_path / "m", config_size, weights=weights_size)
+    with pytest.raises(muscriptor_weights.WeightsError) as err:
+        muscriptor_weights.check(str(folder), root=None)
+    assert err.value.code == "bad_config"
+
+
+def test_weights_with_a_layer_missing_are_refused(tmp_path):
+    folder = _folder(tmp_path / "m", "small")
+    tensors = _weights("small")
+    del tensors["transformer.layers.13.norm2.weight"]
+    tensor_file.write(folder / "model.safetensors", tensors)
+    with pytest.raises(muscriptor_weights.WeightsError) as err:
+        muscriptor_weights.check(str(folder), root=None)
+    assert err.value.code == "bad_config"
+
+
+def test_the_older_embedding_name_is_read_too(tmp_path):
+    folder = _folder(tmp_path / "m", "small")
+    tensors = _weights("small")
+    tensors["emb.0.weight"] = tensors.pop("emb.weight")
+    tensor_file.write(folder / "model.safetensors", tensors)
+    assert muscriptor_weights.check(str(folder), root=None).size == "small"
+
+
+def test_a_folder_that_resolves_to_a_network_share_is_refused_before_it_is_kept(
+    tmp_path, monkeypatch
+):
+    """A mapped network drive (Z:\\muscriptor) passes by name and resolves to
+    \\\\server\\share\\muscriptor. Before, that was kept, then refused as a
+    network path on every later check while settings.json still held it."""
+    folder = _folder(tmp_path / "mapped")
+    real_resolve = Path.resolve
+
+    def resolve(self, strict=False):
+        if self == folder:
+            return Path("//server/share/muscriptor")
+        return real_resolve(self, strict=strict)
+
+    monkeypatch.setattr(Path, "resolve", resolve)
+    with pytest.raises(muscriptor_weights.WeightsError) as err:
+        settings.set_muscriptor_dir(str(folder), root=None)
+    assert err.value.code == "network"
+    assert settings.get_muscriptor_dir() is None
+
+
+@pytest.mark.parametrize(
+    "path, network",
+    [
+        ("\\\\server\\share\\m", True),
+        ("//server/share/m", True),
+        ("\\\\?\\UNC\\server\\share\\m", True),
+        ("\\\\?\\C:\\models\\m", False),
+        ("C:\\models\\m", False),
+        ("/data/models/m", False),
+    ],
+)
+def test_what_is_a_network_location(path, network):
+    assert muscriptor_weights._is_network(path) is network
 
 
 def test_a_huge_config_is_refused_before_it_is_parsed(tmp_path):
@@ -566,6 +692,34 @@ async def test_a_run_is_refused_until_it_is_set_up(client, tmp_path):
     async with client as c:
         r = await c.post(f"/api/jobs/{JOB}/midi", json={"stem": "bass"})
     assert (r.status_code, r.json()["code"]) == (503, "engine_unavailable")
+
+
+async def test_a_run_reads_the_weights_folder_off_the_event_loop(client, monkeypatch):
+    """Whether MuScriptor can run reads the person's folder (config.json and
+    the weights' header); on the event loop a disk that has spun down would
+    hold every request and SSE stream. Each read of it in the routes runs in
+    the thread pool."""
+    import threading
+
+    _song()
+    settings.set_midi_setting("transcribe_bass_engine", "muscriptor")
+    loop_thread = threading.current_thread()
+    seen = []
+    real_weights = muscriptor.weights
+
+    def weights():
+        seen.append(threading.current_thread())
+        return real_weights()
+
+    monkeypatch.setattr(muscriptor, "weights", weights)
+    async with client as c:
+        r = await c.post(f"/api/jobs/{JOB}/midi", json={"stem": "bass"})
+        assert (r.status_code, r.json()["code"]) == (503, "engine_unavailable")
+        await c.get("/api/transcribe/status")
+        await c.get("/api/transcribe/muscriptor")
+        await c.get("/api/models")
+    assert seen, "the folder was never read"
+    assert all(t is not loop_thread for t in seen)
 
 
 async def test_a_run_writes_which_weights_made_the_file(client, tmp_path, monkeypatch):

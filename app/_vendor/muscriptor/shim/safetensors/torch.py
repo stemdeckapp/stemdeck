@@ -3,9 +3,10 @@
 Written for StemDeck; no code of the safetensors package is copied. The file
 is read by app/core/tensor_file.read_mapped: the header is checked strictly
 (offsets in bounds, contiguous, no overlap, known dtypes, a bounded header)
-before any tensor is made, and the tensors are views of a private,
-copy-on-write map of the file, so a 5.47 GB file is not read into memory a
-second time beside the model it is loaded into.
+before any tensor is made, and the tensors are views of a read-only map of
+the file: file cache, not this process's memory, and never charged against
+the commit limit, so the 5.47 GB file is this process's only once, in the
+model it is loaded into. The tensors are read-only and only ever copied.
 
 ``device`` is accepted and not used: the tensors stay on the CPU, backed by
 the file, and MuScriptor's own ``model.load_state_dict`` copies each one into

@@ -20,7 +20,8 @@ tensors always give the same bytes (and so the same SHA-256). read() checks
 everything the format promises before it makes a tensor of any of it.
 read_mapped() does the same for a file too large to read into memory (the
 MuScriptor weights a person brings, up to 5.47 GB): the tensors are views of
-a map of the file. header_of() checks a file's header without its tensors.
+a read-only map of the file, file cache rather than this process's memory.
+header_of() checks a file's header without its tensors.
 
 Torch is imported only when a function is called: the server imports this
 module without it.
@@ -131,6 +132,18 @@ def _no_duplicates(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     return out
 
 
+# The most digits a whole number in a header may have: every shape and
+# offset of a real file fits a signed 64-bit integer (19 digits). A longer
+# one is refused as it is read, before Python makes a big integer of it.
+_MAX_INT_DIGITS = 19
+
+
+def _small_int(text: str) -> int:
+    if len(text.lstrip("-")) > _MAX_INT_DIGITS:
+        raise TensorFileError("a number in the header is too long")
+    return int(text)
+
+
 def _parse_header(raw: bytes, body: int) -> tuple[dict[str, Any], dict[str, str]]:
     """(tensor entries, metadata) of the JSON header ``raw``, with ``body``
     bytes of tensor data after it, every promise of the format checked: a
@@ -141,7 +154,9 @@ def _parse_header(raw: bytes, body: int) -> tuple[dict[str, Any], dict[str, str]
     if not raw.startswith(b"{"):
         raise TensorFileError("header is not an object")
     try:
-        header = json.loads(raw.decode("utf-8"), object_pairs_hook=_no_duplicates)
+        header = json.loads(
+            raw.decode("utf-8"), object_pairs_hook=_no_duplicates, parse_int=_small_int
+        )
     except TensorFileError:
         raise
     except (UnicodeDecodeError, ValueError, RecursionError) as exc:
@@ -173,10 +188,17 @@ def _parse_header(raw: bytes, body: int) -> tuple[dict[str, Any], dict[str, str]
         ):
             raise TensorFileError(f"{name}: bad offsets")
         begin, end = offsets
-        count = 1
+        if not 0 <= begin <= end <= body:
+            raise TensorFileError(f"{name}: offsets do not fit its shape")
+        # The byte count of the shape, stopped the moment it passes the
+        # data there is: a crafted shape of many large numbers would
+        # otherwise make one enormous product, digit by digit.
+        size = _DTYPES[dtype]
         for n in shape:
-            count *= n
-        if not 0 <= begin <= end <= body or end - begin != count * _DTYPES[dtype]:
+            size *= n
+            if size > body:
+                raise TensorFileError(f"{name}: offsets do not fit its shape")
+        if end - begin != size:
             raise TensorFileError(f"{name}: offsets do not fit its shape")
         spans.append((begin, end))
     spans.sort()
@@ -256,12 +278,22 @@ def read(path: Path) -> tuple[dict[str, Any], dict[str, str]]:
 
 def read_mapped(path: Path) -> tuple[dict[str, Any], dict[str, str]]:
     """({name: tensor}, metadata) of the file at ``path``, each tensor a
-    view of a private copy-on-write map of the file (mmap ACCESS_COPY), on
-    the CPU. Nothing is read until a tensor's pages are touched, and those
-    pages are the operating system's file cache, which it can drop again,
-    not memory this process holds: loading a 5.47 GB file into a model so
-    keeps the model's own copy and no second one. A write to a tensor stays
-    in this process and never reaches the file.
+    view of a read-only map of the file (mmap ACCESS_READ), on the CPU.
+
+    Memory: the mapped pages are the operating system's file cache, read
+    when a tensor is first touched and dropped again under pressure; they
+    are not this process's private memory and are not charged against the
+    commit limit (the page file on Windows). Loading into a model copies
+    each tensor into the model's own memory, so while it loads the weights
+    are in two places, the model and the file cache, and only the model's
+    copy is this process's. A copy-on-write map (ACCESS_COPY, FILE_MAP_COPY
+    on Windows) would instead charge the whole file to the commit limit at
+    once, which on a computer with a capped page file fails the 5.47 GB
+    model (WinError 1455) before anything is read.
+
+    The tensors are read-only memory: they are for copying into a model
+    (load_state_dict) and nothing else, and a write to one is an access
+    violation, never a change to the file.
 
     The header is checked first (as header_of), against the size of the
     file as it was opened, and the map must be that size. A tensor whose
@@ -270,6 +302,7 @@ def read_mapped(path: Path) -> tuple[dict[str, Any], dict[str, str]]:
     out instead of viewed. The map stays open while any tensor uses it.
     Raises OSError or TensorFileError."""
     import mmap
+    import warnings
 
     import torch
 
@@ -278,7 +311,7 @@ def read_mapped(path: Path) -> tuple[dict[str, Any], dict[str, str]]:
         header, metadata, start, total = _open_header(handle)
         if not header:
             raise TensorFileError("no tensors")
-        mapped = mmap.mmap(handle.fileno(), 0, access=mmap.ACCESS_COPY)
+        mapped = mmap.mmap(handle.fileno(), 0, access=mmap.ACCESS_READ)
     if len(mapped) != total:
         mapped.close()
         raise TensorFileError("the file changed while it was read")
@@ -291,9 +324,15 @@ def read_mapped(path: Path) -> tuple[dict[str, Any], dict[str, str]]:
             out[name] = torch.empty(entry["shape"], dtype=dtype)
             continue
         size = _DTYPES[entry["dtype"]]
-        tensor = torch.frombuffer(
-            mapped, dtype=dtype, count=(end - begin) // size, offset=start + begin
-        ).reshape(entry["shape"])
+        with warnings.catch_warnings():
+            # torch warns that the buffer is read-only, which is the point:
+            # these tensors are only read (the docstring).
+            warnings.filterwarnings(
+                "ignore", message="The given buffer is not writable", category=UserWarning
+            )
+            tensor = torch.frombuffer(
+                mapped, dtype=dtype, count=(end - begin) // size, offset=start + begin
+            ).reshape(entry["shape"])
         if (start + begin) % size:
             tensor = tensor.clone()
         out[name] = tensor

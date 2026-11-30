@@ -203,6 +203,31 @@ test("MuScriptor set up says its terms and the size of the weights on disk", asy
   await expect(note(pane, "bass")).toContainText("412 MB");
 });
 
+test("Use folder then Forget folder at once: the tab keeps the later answer", async ({ page }) => {
+  await stubServer(page, { status: withMu(), fields: { transcribe_bass_engine: "muscriptor" } });
+  const pane = await openTab(page);
+  await expect(note(pane, "bass")).toContainText("MuScriptor is not set up yet.");
+  // The next two reads: the first (after Use this folder) answers ready, but
+  // late; the second (after Forget folder) answers not set up, at once.
+  let reads = 0;
+  await page.unroute("**/api/transcribe/status");
+  await page.route("**/api/transcribe/status", async (route) => {
+    reads += 1;
+    if (reads === 1) {
+      await new Promise((resolve) => setTimeout(resolve, 800));
+      return route.fulfill({ json: withMu({ available: true, reason: null, model: "downloaded", disk_bytes: 412_000_000 }) });
+    }
+    return route.fulfill({ json: withMu() });
+  });
+  await page.evaluate(() => {
+    document.dispatchEvent(new CustomEvent("stemdeck:transcribe-status-changed"));
+    setTimeout(() => document.dispatchEvent(new CustomEvent("stemdeck:transcribe-status-changed")), 50);
+  });
+  await expect.poll(() => reads).toBe(2);
+  await page.waitForTimeout(1200);
+  await expect(note(pane, "bass")).toContainText("MuScriptor is not set up yet.");
+});
+
 test("a change is saved to the server and shown", async ({ page }) => {
   const server = await stubServer(page, { fields: { transcribe_bass: "off" } });
   const pane = await openTab(page);

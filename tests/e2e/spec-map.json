@@ -410,7 +410,7 @@
     },
     {
       "why": "Settings > Transcription: each lane's Auto or Off and engine selects (only the engines that can take the lane), the engine's download, size and speed note, the Detail select and the engines it does not change, the notice and the engine lines from /api/transcribe/status, and the settings-applied event the lanes' MIDI chips follow",
-      "paths": ["static/js/transcriptionSettings.js", "static/js/laneMidiView.js", "static/js/catalog.js", "static/css/settings.css"],
+      "paths": ["static/js/transcriptionSettings.js", "static/js/laneMidiView.js", "static/js/domKeep.js", "static/js/catalog.js", "static/css/settings.css"],
       "specs": ["transcription-settings", "lane-midi", "settings-nav", "settings-scroll", "help-mode"]
     },
     {
@@ -430,7 +430,7 @@
     },
     {
       "why": "Settings > Models: the built-in models by purpose and their pure view (grouping, Used for, the Source line and its link, the state badge and size, the Download button and its Cancel), the read-only /api/models route and inventory behind it, and the links from Separation and Transcription; My models lives in this tab",
-      "paths": ["static/js/modelsSettings.js", "static/js/modelsView.js", "static/js/sourceLink.js", "static/js/muscriptorSetup.js", "static/js/muscriptorView.js", "app/core/model_inventory.py", "app/core/model_get.py", "app/pipeline/model_get_worker.py", "app/api/config.py", "static/js/catalog.js", "static/css/settings.css"],
+      "paths": ["static/js/modelsSettings.js", "static/js/modelsView.js", "static/js/sourceLink.js", "static/js/muscriptorSetup.js", "static/js/muscriptorView.js", "static/js/domKeep.js", "app/core/model_inventory.py", "app/core/model_get.py", "app/pipeline/model_get_worker.py", "app/api/config.py", "static/js/catalog.js", "static/css/settings.css"],
       "specs": ["models-settings", "muscriptor-settings", "my-models", "settings-nav", "help-mode"]
     },
     {

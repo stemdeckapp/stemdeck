@@ -54,9 +54,11 @@ else was:
 The safetensors stand-in reads the file with app/core/tensor_file.py: the
 header is checked strictly (offsets in bounds, contiguous, no overlap, no name
 twice, known dtypes, a bounded header) before any tensor is made, and the
-tensors are views of a private copy-on-write map of the file, so the 5.47 GB
-large model is not read into memory a second time beside the model it is
-loaded into. Its `device` argument is not used: the tensors stay on the CPU,
+tensors are views of a read-only map of the file: file cache, not this
+process's memory, and not charged against the commit limit (a copy-on-write
+map would charge the whole 5.47 GB at once, and fail on a capped page file),
+so the large model is this process's only once, in the model it is loaded
+into. Its `device` argument is not used: the tensors stay on the CPU,
 and MuScriptor's own `load_state_dict` copies each into the model on its
 device, so the weights are never held twice in GPU memory.
 

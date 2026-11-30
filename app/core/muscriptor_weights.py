@@ -23,7 +23,10 @@ check() is the one gate for such a path, a user-supplied path on the server
   num_layers and card are exactly one of the three published sizes (anything
   else is refused, so a crafted file cannot make the worker build a model of
   any size); model.safetensors's header checked against the format
-  (tensor_file.header_of, the header only, never the tensors).
+  (tensor_file.header_of, the header only, never the tensors) and against
+  that size: its token embedding's shape and its number of layers.
+- Not a network location once resolved either: a mapped network drive
+  resolves to \\\\server\\share, and is refused before it is kept.
 
 Pure Python and file reads: the server imports this without torch.
 """
@@ -81,7 +84,7 @@ def _named(value: object) -> Path:
     text = value.strip()
     if not text or len(text) > MAX_PATH_CHARS or "\0" in text:
         raise WeightsError("not_a_folder")
-    if text.startswith(("\\\\", "//")):
+    if _is_network(text):
         raise WeightsError("network")
     try:
         path = Path(text).expanduser()
@@ -90,14 +93,49 @@ def _named(value: object) -> Path:
         raise WeightsError("not_a_folder") from None
     if not path.is_absolute():
         raise WeightsError("not_a_folder")
-    drive = os.path.splitdrive(str(path))[0]
-    if drive.startswith(("\\\\", "//")):
+    if _is_network(path):
         raise WeightsError("network")
     return Path(os.path.normpath(path))
 
 
+def _is_network(path: str | Path) -> bool:
+    """Whether ``path`` is a network location: \\\\host\\share or
+    //host/share, or the long form \\\\?\\UNC\\host\\share, by name or by its
+    drive. A local long path (\\\\?\\C:\\...) is not."""
+    text = str(path)
+    for name in (text, os.path.splitdrive(text)[0]):
+        if name.upper().startswith(("\\\\?\\UNC\\", "//?/UNC/")):
+            return True
+        if name.startswith(("\\\\?\\", "//?/")):
+            continue
+        if name.startswith(("\\\\", "//")):
+            return True
+    return False
+
+
 def _inside(path: Path, root: Path | None) -> bool:
     return root is None or path.is_relative_to(root)
+
+
+def _matches(header: dict, size: str) -> bool:
+    """Whether the weights' header is the architecture of ``size``: the token
+    embedding (card + 1 rows of dim, as LMModel builds it; "emb.0.weight" in
+    the older layout the package still reads) and exactly num_layers
+    transformer layers. A config.json of one size beside the weights of
+    another would otherwise read as ready and fail every run, after loading
+    the whole file."""
+    arch = MUSCRIPTOR_SIZES[size]
+    emb = header.get("emb.weight") or header.get("emb.0.weight")
+    if not isinstance(emb, dict) or emb.get("shape") != [arch["card"] + 1, arch["dim"]]:
+        return False
+    layers = set()
+    for name in header:
+        parts = name.split(".")
+        if len(parts) > 3 and parts[0] == "transformer" and parts[1] == "layers":
+            if not parts[2].isdigit():
+                return False
+            layers.add(int(parts[2]))
+    return layers == set(range(arch["num_layers"]))
 
 
 def size_of_config(path: Path) -> str:
@@ -141,6 +179,10 @@ def check(value: object, *, root: Path | None) -> Weights:
         real_root = root.resolve() if root is not None else None
     except (OSError, RuntimeError, ValueError):
         raise WeightsError("not_a_folder") from None
+    # A mapped network drive (Z:\...) resolves to \\server\share: refused
+    # here, before it is kept, not on every later check.
+    if _is_network(folder):
+        raise WeightsError("network")
     if not _inside(folder, real_root):
         raise WeightsError("outside")
     try:
@@ -156,6 +198,8 @@ def check(value: object, *, root: Path | None) -> Weights:
     except (OSError, RuntimeError):
         # Not ValueError: WeightsError is one, and the two above must stay.
         raise WeightsError("not_a_folder") from None
+    if _is_network(real_model) or _is_network(real_config):
+        raise WeightsError("network")
     if not _inside(real_model, real_root) or not _inside(real_config, real_root):
         raise WeightsError("outside")
     size = size_of_config(real_config)
@@ -165,6 +209,9 @@ def check(value: object, *, root: Path | None) -> Weights:
         raise WeightsError("bad_weights") from None
     if not header:
         raise WeightsError("bad_weights")
+    if not _matches(header, size):
+        # config.json names one size, the weights are another (or none).
+        raise WeightsError("bad_config")
     try:
         config_bytes = real_config.stat().st_size
     except OSError:

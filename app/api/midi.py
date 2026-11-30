@@ -189,7 +189,11 @@ async def start_midi(job_id: str, body: MidiBody) -> JSONResponse:
         return _refusal("bad_detail")
     # Read per request: a change in Settings applies to the next run.
     engine = midi_run.engine_for(stem)
-    if not midi_run.engine_availability(engine)[0]:
+    # In the thread pool: for weights the person brings it reads their folder
+    # (config.json, the weights' header), and a disk that has spun down
+    # would hold the event loop, every SSE stream with it. Everything that
+    # can change during the await is checked again just before the claim.
+    if not (await asyncio.to_thread(midi_run.engine_availability, engine))[0]:
         return _refusal("engine_unavailable")
     if not midi_stem_enabled(stem):
         return _refusal("disabled")

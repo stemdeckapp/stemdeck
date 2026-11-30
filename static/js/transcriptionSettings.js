@@ -19,6 +19,7 @@
 import { t, getLanguage, onLanguageChange } from "./i18n.js";
 import { SETTINGS_APPLIED_EVENT } from "./separationSettings.js";
 import { formatSize, listText } from "./myModelsView.js";
+import { latestOnly, untilGone } from "./domKeep.js";
 import {
   DETAIL_FIELD, ENGINE_FIELDS, MIDI_LANES, SETTING_FIELDS, TRANSCRIBE_STATUS_CHANGED_EVENT, detailChoice, engineAvailable, engineLine, engineName,
   engineNoteText, hasTranscriptionFields, isStatus, laneChoice, laneEngine, laneEngines, laneNameKey, settingsPatch,
@@ -172,8 +173,13 @@ export async function wireTranscriptionSettings(overlay) {
 
   // Any settings answer the dialog applied (its own first read included).
   overlay.addEventListener(SETTINGS_APPLIED_EVENT, (e) => take(e.detail));
-  // The sentences painted here carry a lane's or an engine's name.
-  onLanguageChange(() => paintStatus());
+  // The sentences painted here carry a lane's or an engine's name. The
+  // dialog is built again on each opening: the listener leaves with it.
+  untilGone(overlay, onLanguageChange, () => paintStatus());
+  // Every read of the status takes a ticket, and only the latest one's
+  // answer is kept: a Use this folder then a Forget folder in quick
+  // succession must not leave the tab showing the first answer.
+  const statusReads = latestOnly();
   // MuScriptor's weights set up or forgotten in Settings, Models: what each
   // lane's engine can do changed, so the status is read again.
   const onStatusChanged = async () => {
@@ -181,27 +187,34 @@ export async function wireTranscriptionSettings(overlay) {
       document.removeEventListener(TRANSCRIBE_STATUS_CHANGED_EVENT, onStatusChanged);
       return;
     }
+    const ticket = statusReads.ticket();
+    let d = null;
     try {
       const r = await fetch("/api/transcribe/status", { cache: "no-store" });
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
-      const d = await r.json();
-      if (isStatus(d)) status = d;
+      d = await r.json();
     } catch (e) {
       console.warn("[transcription] reading whether transcription can run failed:", e);
     }
+    if (!statusReads.isLatest(ticket)) return;
+    if (isStatus(d)) status = d;
     paintStatus();
   };
   document.addEventListener(TRANSCRIBE_STATUS_CHANGED_EVENT, onStatusChanged);
 
   paintStatus();
+  const firstRead = statusReads.ticket();
   const [settingsRes, statusRes] = await Promise.allSettled([
     fetch("/api/settings", { cache: "no-store" }).then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`)))),
     fetch("/api/transcribe/status", { cache: "no-store" }).then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`)))),
   ]);
   if (settingsRes.status === "fulfilled") take(settingsRes.value);
   else console.warn("[transcription] reading the settings failed:", settingsRes.reason);
-  if (statusRes.status === "fulfilled" && isStatus(statusRes.value)) status = statusRes.value;
-  else console.warn("[transcription] reading whether transcription can run failed:", statusRes.reason ?? statusRes.value);
+  // A read the status change started meanwhile has the newer answer.
+  if (statusReads.isLatest(firstRead)) {
+    if (statusRes.status === "fulfilled" && isStatus(statusRes.value)) status = statusRes.value;
+    else console.warn("[transcription] reading whether transcription can run failed:", statusRes.reason ?? statusRes.value);
+  }
   statusRead = true;
   paintStatus();
 }

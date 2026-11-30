@@ -43,6 +43,7 @@ import {
 } from "./modelsView.js";
 import { linkedLine } from "./sourceLink.js";
 import { buildMuscriptorSetup } from "./muscriptorSetup.js";
+import { placeChildren } from "./domKeep.js";
 
 function el(tag, className, text) {
   const node = document.createElement(tag);
@@ -64,24 +65,34 @@ export async function wireModelsSettings(overlay) {
   let refused = null; // { id, text }
   let pollTimer = null;
   let pollFails = 0;
-  // MuScriptor's setup (muscriptorSetup.js), built with its row.
+  // MuScriptor's setup (muscriptorSetup.js), and the row and text block
+  // that hold it. These three nodes, and the section and card around them
+  // (sections), are kept across repaints and never moved (placeChildren):
+  // a download's progress repaints the list every half second, and the
+  // folder field being typed in must keep its focus and caret.
   let muscriptorPanel = null;
+  let muscriptorRow = null;
+  let muscriptorText = null;
+  const sections = new Map(); // group id -> { section, title, card }
 
   // One row per model. Every word is text: a name a deployment set (a
   // Karaoke model's file name) is never read as HTML.
   const buildRow = (m) => {
     const locale = getLanguage();
-    const row = el("div", "settings-row models-row");
+    const keep = m.use === "midi_user";
+    const row = keep ? (muscriptorRow ??= el("div")) : el("div");
+    row.className = "settings-row models-row";
     row.dataset.model = m.id;
     row.dataset.group = m.group;
-    const text = el("div", "settings-row-text");
-    text.append(
+    const text = keep ? (muscriptorText ??= el("div")) : el("div");
+    text.className = "settings-row-text";
+    const parts = [
       el("div", "settings-row-title models-name", m.name),
       el("div", "settings-row-desc models-purpose", purposeLine(m, t, locale)),
       el("div", "settings-row-desc models-licence", licenceLine(m, t)),
       linkedLine("settings-row-desc models-source", sourceView(m, t)),
       el("div", "settings-row-desc models-used", usedForLine(m, settings, t, locale)),
-    );
+    ];
     const live = downloadView(m, dl, t, locale);
     const view = live?.active ? { state: "downloading", text: live.text } : stateView(m, t, locale);
     const badge = el("span", "models-state", view.text);
@@ -108,15 +119,34 @@ export async function wireModelsSettings(overlay) {
     note.setAttribute("role", "status");
     note.setAttribute("aria-live", "polite");
     note.textContent = refused?.id === m.id ? refused.text : live?.error || "";
-    text.append(note);
+    parts.push(note);
     // MuScriptor: its terms and the folder of weights the person brings.
-    // One panel, moved into each repaint's row, so what is typed stays.
-    if (m.use === "midi_user") {
-      muscriptorPanel ??= buildMuscriptorSetup({ onChanged: reload });
-      text.append(muscriptorPanel);
+    if (keep) {
+      muscriptorPanel ??= buildMuscriptorSetup({ overlay, onChanged: reload });
+      parts.push(muscriptorPanel);
     }
-    row.append(text, side);
+    placeChildren(text, parts);
+    placeChildren(row, [text, side]);
     return row;
+  };
+
+  // A group's section, title and card: kept, so a row kept in it stays put.
+  const sectionFor = (g) => {
+    let s = sections.get(g.id);
+    if (!s) {
+      const section = el("div", "models-section");
+      section.dataset.group = g.id;
+      const title = el("h5", "models-group-title");
+      title.id = `modelsGroup-${g.id}`;
+      const card = el("div", "settings-section");
+      card.setAttribute("role", "group");
+      card.setAttribute("aria-labelledby", title.id);
+      section.append(title, card);
+      s = { section, title, card };
+      sections.set(g.id, s);
+    }
+    s.title.textContent = t(g.title);
+    return s;
   };
 
   const render = () => {
@@ -127,17 +157,9 @@ export async function wireModelsSettings(overlay) {
       ? focused.closest(".models-row")?.dataset.model
       : null;
     const groups = groupByPurpose(answer);
-    list.replaceChildren(...groups.map((g) => {
-      const section = el("div", "models-section");
-      section.dataset.group = g.id;
-      const id = `modelsGroup-${g.id}`;
-      const title = el("h5", "models-group-title", t(g.title));
-      title.id = id;
-      const card = el("div", "settings-section");
-      card.setAttribute("role", "group");
-      card.setAttribute("aria-labelledby", id);
-      card.append(...g.models.map(buildRow));
-      section.append(title, card);
+    placeChildren(list, groups.map((g) => {
+      const { section, card } = sectionFor(g);
+      placeChildren(card, g.models.map(buildRow));
       return section;
     }));
     group.hidden = groups.length === 0;
