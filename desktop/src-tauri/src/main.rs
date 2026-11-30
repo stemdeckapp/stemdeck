@@ -488,7 +488,7 @@ fn main() {
     // take over: that one only says so below, and must not be handed to the
     // old process it is waiting for.
     #[cfg(not(windows))]
-    let builder = if single_instance::ENFORCED && launch == single_instance::Launch::Run {
+    let builder = if single_instance::uses_plugin(launch) {
         single_instance::register(builder)
     } else {
         builder
