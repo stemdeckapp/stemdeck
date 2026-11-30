@@ -3676,6 +3676,7 @@ dependencies = [
  "base64 0.22.1",
  "drag",
  "flate2",
+ "getrandom 0.3.4",
  "libc",
  "local-ip-address",
  "midir",

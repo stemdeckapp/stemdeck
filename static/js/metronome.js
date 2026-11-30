@@ -311,11 +311,24 @@ export function createMetronome(
     countInQueued = [];
   }
 
+  // The click joins the lanes ahead of the stretch, where above 1x the song
+  // runs `scale` times faster than it sounds (the engine reads its sources at
+  // the rate, tempoStage.sourceRate). So it is rendered as if at sampleRate /
+  // scale: played at sampleRate it is the click sped up by `scale`, exactly
+  // as the stems are, and comes out at its own pitch and length, as it does
+  // at 1x and below. A speed change starts a new epoch, so every click
+  // queued after it takes the new voice. 1 at 1x and below: the voice as it
+  // always was.
+  let _voiceScale = 1;
   function _voice(level) {
-    const key = `${_sound}|${level}`;
+    const scale = engine.sourceScale?.() || 1;
+    // Only the voices of the current speed are kept: clicks already queued
+    // hold their own buffers.
+    if (scale !== _voiceScale) { _voices.clear(); _voiceScale = scale; }
+    const key = `${_sound}|${level}|${scale}`;
     let buf = _voices.get(key);
     if (!buf) {
-      const samples = Float32Array.from(renderVoice(_sound, level, ctx.sampleRate));
+      const samples = Float32Array.from(renderVoice(_sound, level, ctx.sampleRate / scale));
       buf = ctx.createBuffer(1, samples.length, ctx.sampleRate);
       buf.copyToChannel(samples, 0);
       _voices.set(key, buf);

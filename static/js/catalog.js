@@ -5175,13 +5175,12 @@ async function wireStemsLocation(overlay) {
   const pathEl = overlay.querySelector(".stems-location-path");
   const sizeEl = overlay.querySelector(".stems-location-size");
   const btn = overlay.querySelector(".set-stems-location");
+  const cancelBtn = overlay.querySelector(".cancel-stems-move");
   const msg = overlay.querySelector(".stems-location-msg");
   if (!pathEl || !btn) return;
 
   const hideRow = () =>
     overlay.querySelector(".stems-location")?.closest(".settings-row")?.remove();
-
-  let current = null;
 
   const setMessage = (text, kind = "") => {
     if (!msg) return;
@@ -5190,20 +5189,48 @@ async function wireStemsLocation(overlay) {
   };
 
   const apply = (d) => {
-    current = d.path;
     pathEl.textContent = shortenPath(d.path);
     pathEl.title = d.path;
     if (sizeEl) sizeEl.textContent = formatSize(d.bytes);
     // Reopening Settings after a move, before the restart, should still say so.
     if (d.restart_required) setMessage(i18nT("settings.stemsLocation.restartNote"), "ok");
+    // A move that started and has not finished, this run or before the last
+    // quit (#1167 review): the same folder finishes it.
+    if (d.unfinished) setMessage(i18nT("settings.stemsLocation.unfinished", { path: d.unfinished }), "error");
+    // Offered while such a move waits; the backend decides from the disk
+    // whether it can still be cancelled, and says which folder holds what
+    // when it cannot.
+    if (cancelBtn) cancelBtn.hidden = !d.unfinished;
   };
+
+  // Read where the stems are again rather than trust the answer that changed
+  // it: the GET reports the size and any move still waiting.
+  const refresh = async (fallbackPath) => {
+    try {
+      const again = await fetch("/api/settings/stems-location", { cache: "no-store" });
+      if (again.ok) {
+        apply(await again.json());
+        return;
+      }
+    } catch (e) {
+      console.warn("[settings] refresh failed:", e);
+    }
+    apply({ path: fallbackPath, bytes: 0 });
+  };
+
+  // Only the desktop shell can move the library (#1167 review): it holds the
+  // library list's saves while the list moves, and the backend accepts the
+  // move from nothing else. With no shell there is nothing to offer.
+  const invoke = window.__TAURI__?.core?.invoke;
+  if (!invoke) {
+    hideRow();
+    return;
+  }
 
   // The backend decides whether this setting exists at all -- it is false on a
   // server, Docker or Unraid deployment, where storage comes from a mounted
   // volume the operator chose and moving it from inside the app would fight the
-  // mount. Asking it, rather than sniffing for Tauri, keeps that judgement in
-  // one place and means the row is testable in a browser against a desktop
-  // backend.
+  // mount. Asking it keeps that judgement in one place.
   try {
     const r = await fetch("/api/settings/stems-location", { cache: "no-store" });
     if (!r.ok) {
@@ -5224,60 +5251,104 @@ async function wireStemsLocation(overlay) {
 
   btn.addEventListener("click", async () => {
     let picked = null;
-    const invoke = window.__TAURI__?.core?.invoke;
-    if (invoke) {
-      try {
-        picked = await invoke("pick_stems_folder");
-      } catch (e) {
-        console.warn("[settings] folder picker failed:", e);
-        setMessage(i18nT("settings.stemsLocation.pickerFailed"), "error");
-        return;
-      }
-    } else {
-      // No native picker outside the desktop shell. Only reachable when a
-      // desktop-mode backend is being driven from a browser, which is a
-      // development setup -- in the shipped app invoke is always there.
-      picked = window.prompt("Full path to the folder for extracted stems:", current || "");
+    try {
+      picked = await invoke("pick_stems_folder");
+    } catch (e) {
+      console.warn("[settings] folder picker failed:", e);
+      setMessage(i18nT("settings.stemsLocation.pickerFailed"), "error");
+      return;
     }
     if (!picked) return; // cancelled
 
     btn.disabled = true;
     setMessage(i18nT("settings.stemsLocation.moving"));
     try {
-      const r = await fetch("/api/settings/stems-location", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ path: picked }),
-      });
-      const data = await r.json();
-      if (!r.ok) {
-        setMessage(codeMessage(data) || data.detail || i18nT("settings.stemsLocation.moveFailed"), "error");
+      // The changes made to the library while the stems moved could not be
+      // saved, said after what the move itself did.
+      let heldNotSaved = "";
+      // The shell asks for the move itself: the songs, then the library list
+      // as one unit while it holds the list's saves, which used to land in
+      // the old folder (#1167). The answer is the backend's, as fetch had it;
+      // status 0 when its last part could not reach the backend. Saves held
+      // that could not be written are said whatever the answer.
+      let moved;
+      try {
+        moved = await invoke("move_stems_location", { path: picked });
+      } catch (e) {
+        console.warn("[settings] move failed:", e);
+        // The library list cannot be reached: the page stops and says so
+        // (main.js), as for any store command.
+        if (noteStoreUnavailable(e)) {
+          setMessage("");
+        } else if (String(e?.message ?? e).startsWith("stems-move-running")) {
+          // A move this page did not start: one begun before it loaded.
+          setMessage(i18nT("settings.stemsLocation.alreadyMoving"), "error");
+        } else {
+          setMessage(i18nT("settings.stemsLocation.serverUnreachable"), "error");
+        }
         return;
       }
-      // Re-read rather than trust the POST: the GET reports where the stems
-      // actually are now, including the size at the new location.
-      try {
-        const again = await fetch("/api/settings/stems-location", { cache: "no-store" });
-        if (again.ok) apply(await again.json());
-        else apply({ path: data.path, bytes: 0 });
-      } catch (e) {
-        console.warn("[settings] refresh failed:", e);
-        apply({ path: data.path, bytes: 0 });
+      if (moved.heldError) {
+        console.warn("[settings] changes held during the move were not saved:", moved.heldError);
+        heldNotSaved = i18nT("settings.stemsLocation.heldNotSaved");
       }
+      if (!moved.status) {
+        setMessage(
+          [i18nT("settings.stemsLocation.serverUnreachable"), heldNotSaved].filter(Boolean).join(" "),
+          "error",
+        );
+        return;
+      }
+      const ok = moved.status >= 200 && moved.status < 300;
+      const data = moved.body && typeof moved.body === "object" ? moved.body : {};
+      const say = (text, kind) =>
+        setMessage([text, heldNotSaved].filter(Boolean).join(" "), heldNotSaved ? "error" : kind);
+      if (!ok) {
+        // A move left waiting now offers its cancel without reopening
+        // Settings; the failure is said after.
+        await refresh(pathEl.title);
+        say(codeMessage(data) || data.detail || i18nT("settings.stemsLocation.moveFailed"), "error");
+        return;
+      }
+      await refresh(data.path);
       if (data.persisted === false) {
         // The physical move genuinely succeeded (moved_entries is real) --
         // but settings.json didn't take the new path, so a restart right now
         // would read the OLD default back while the library sits at the new
         // folder (#403). Say so plainly rather than the usual "ok" message.
-        setMessage(i18nPlural("settings.stemsLocation.movedPersistFailed", data.moved_entries), "error");
+        say(i18nPlural("settings.stemsLocation.movedPersistFailed", data.moved_entries), "error");
       } else {
-        setMessage(i18nPlural("settings.stemsLocation.movedOk", data.moved_entries), "ok");
+        say(i18nPlural("settings.stemsLocation.movedOk", data.moved_entries), "ok");
       }
     } catch (e) {
       console.warn("[settings] move failed:", e);
       setMessage(i18nT("settings.stemsLocation.serverUnreachable"), "error");
     } finally {
       btn.disabled = false;
+    }
+  });
+
+  // A move that waits to be finished, cancelled when the disk shows no song
+  // has left the old folder (#1167 review). The backend removes only the
+  // copies the old folder holds whole, and refuses while a move runs.
+  cancelBtn?.addEventListener("click", async () => {
+    btn.disabled = true;
+    cancelBtn.disabled = true;
+    try {
+      const r = await fetch("/api/settings/stems-location/cancel", { method: "POST" });
+      const data = await r.json().catch(() => ({}));
+      if (!r.ok) {
+        setMessage(codeMessage(data) || data.detail || i18nT("settings.stemsLocation.moveFailed"), "error");
+        return;
+      }
+      await refresh(data.path);
+      setMessage(i18nT("settings.stemsLocation.cancelled", { path: data.path }), "ok");
+    } catch (e) {
+      console.warn("[settings] cancelling the move failed:", e);
+      setMessage(i18nT("settings.stemsLocation.serverUnreachable"), "error");
+    } finally {
+      btn.disabled = false;
+      cancelBtn.disabled = false;
     }
   });
 }
@@ -5546,7 +5617,11 @@ function wirePrivacySettings(overlay) {
       // Ask again rather than guess: a failed "off" is already off in the
       // shell, a failed "on" is not on.
       await loadCrashReportsView(overlay);
-      say("settings.crashReports.saveFailed", true);
+      // An "off" the shell could record nowhere holds for this run only, and
+      // the next start turns reports back on (#1170): said in those words.
+      // One it could record in either place has not failed at all.
+      const offNotKept = String(e?.message ?? e).startsWith("crash-reports-off-not-kept");
+      say(offNotKept ? "settings.crashReports.offNotKept" : "settings.crashReports.saveFailed", true);
     } finally {
       // Stays disabled in a build that cannot send (paintCrashReports).
       const note = overlay.querySelector(".crash-reports-unavailable");
@@ -6353,7 +6428,16 @@ function openResetConfirm() {
         try {
           await window.__TAURI__.core.invoke("reset_user_data");
         } catch (err) {
+          // The library list is as it was, and would come back on the next
+          // start (#1168). Say the reset is not finished and keep it on
+          // offer: run again, the server half has nothing left to delete and
+          // the list is cleared then. Nothing else is cleared and the page
+          // does not load again, which would look like a reset that worked.
           console.warn("reset_user_data failed:", err);
+          msg.textContent = i18nT("resetConfirm.libraryNotCleared");
+          goBtn.disabled = false;
+          input.disabled = false;
+          return;
         }
       }
       try { localStorage.clear(); } catch (err) { console.warn("localStorage.clear failed:", err); }
@@ -6779,6 +6863,7 @@ ${transcriptionLaneRows()}
                 <code class="stems-location-path" title=""></code>
                 <span class="stems-location-size"></span>
                 <button class="settings-btn set-stems-location" type="button" data-i18n="settings.stemsLocation.change">Change…</button>
+                <button class="settings-btn cancel-stems-move" type="button" hidden data-i18n="settings.stemsLocation.cancelMove">Cancel the move</button>
               </div>
               <div class="stems-location-msg" role="status" aria-live="polite"></div>
             </div>

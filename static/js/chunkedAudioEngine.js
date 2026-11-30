@@ -236,7 +236,7 @@ import {
 } from "./pitchBus.js";
 import { createPlaybackContext } from "./audioContext.js";
 import { createTickLoop } from "./tickLoop.js";
-import { loadStretchWorklet, disposeStretchNode, pipelineLatencySeconds as stretchLatency } from "./tempoStage.js";
+import { loadStretchWorklet, disposeStretchNode, pipelineLatencySeconds as stretchLatency, sourceRate } from "./tempoStage.js";
 import { createEngineFx, engineFxApi } from "./fxChain.js";
 import { reachedEnd } from "./playbackEnd.js";
 import { altSourceStart, laneSourceMode, sourceOn } from "./altSource.js";
@@ -324,6 +324,8 @@ export function createChunkedAudioEngine(stems, { onTime, onEnded, context } = {
         // The worklet loads asynchronously, so anything set before it arrived
         // would otherwise be dropped. Re-apply the current value now.
         stNode.parameters.get('tempo').value = _playbackRate;
+        stNode.parameters.get('feed').value = _feedRate();
+        fx.setSourceScale(_feedRate());
         // Lanes were routed before the worklet arrived (see the stem loop
         // below), so wire whichever pitch buses they already occupy.
         buses[ZERO_INPUT].connect(stNode, 0, ZERO_INPUT);
@@ -508,10 +510,19 @@ export function createChunkedAudioEngine(stems, { onTime, onEnded, context } = {
     );
   }
 
-  // Rate at which source nodes consume their buffers -- 1.0 whenever SoundTouch
-  // is doing the stretching, _playbackRate only in the tape-effect fallback.
-  // Mirrors `playFactor` in _scheduleNext, which must stay in step with this.
-  const _srcRate = () => (stNode ? 1 : _playbackRate);
+  // How fast the worklet is fed (its `feed`, tempoStage.sourceRate): 1 at 1x
+  // and below, the rate above it, and how many times faster than it sounds
+  // the song runs through the lanes' effects (fx.setSourceScale). Without a
+  // worklet nothing is stretched, so nothing is scaled. A declaration, as the
+  // worklet's load reads it.
+  function _feedRate() {
+    return stNode ? sourceRate(_playbackRate) : 1;
+  }
+
+  // Rate at which source nodes consume their buffers: _feedRate whenever
+  // SoundTouch is doing the stretching, _playbackRate in the tape-effect
+  // fallback. _scheduleNext, _startNode and the count-in lead all use it.
+  const _srcRate = () => (stNode ? _feedRate() : _playbackRate);
 
   // Inverse of the chunk scheduling: the AudioContext time at which media time
   // `t` enters the graph. A click scheduled here shares a sample frame with the
@@ -602,7 +613,9 @@ export function createChunkedAudioEngine(stems, { onTime, onEnded, context } = {
   function _startNode(member, buffer, when, offset) {
     const node = ctx.createBufferSource();
     node.buffer = buffer;
-    if (!stNode) node.playbackRate.value = _playbackRate; // tape-effect fallback
+    // Above 1x, or the tape-effect fallback (_srcRate).
+    const rate = _srcRate();
+    if (rate !== 1) node.playbackRate.value = rate;
     node.connect(fx.sourceInput(member));
     node.start(when, offset);
     member.activeNodes.push(node);
@@ -665,10 +678,10 @@ export function createChunkedAudioEngine(stems, { onTime, onEnded, context } = {
     if (!playing || destroyed) return;
     if (!buffers || buffers.size === 0) return; // past end; tick() handles onEnded
 
-    // With SoundTouch, sources play at 1.0x so scheduled wall-clock time equals
-    // audio time. With tape-effect (_playbackRate != 1, no stNode), sources play
-    // faster/slower so wall-clock time = audio seconds / _playbackRate.
-    const playFactor = stNode ? 1.0 : _playbackRate;
+    // Sources play at _srcRate, so wall-clock time = audio seconds / _srcRate:
+    // 1 with SoundTouch at 1x and below, the rate above it (the worklet is fed
+    // what it consumes) and in the tape-effect fallback.
+    const playFactor = _srcRate();
     const idealWhen = _startCtxTime + (_scheduledTo - _startOffset) / playFactor;
     const when = Math.max(idealWhen, ctx.currentTime + 0.01);
     // If we're late (slow network), skip the audio portion that already "passed".
@@ -1121,6 +1134,10 @@ export function createChunkedAudioEngine(stems, { onTime, onEnded, context } = {
       _playbackRate = rate;
       if (stNode) {
         stNode.parameters.get('tempo').value = rate;
+        stNode.parameters.get('feed').value = _feedRate();
+        // Before the sources restart, so they start into effects already set
+        // for the speed they are read at. seek() flushes the chains too.
+        fx.setSourceScale(_feedRate());
         if (playing) seek(t);
         else {
           _resetProcessor();

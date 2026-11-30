@@ -73,6 +73,26 @@
       "specs": ["store-unavailable", "help-mode", "trash-persistence"]
     },
     {
+      "why": "The notice shown when the desktop library list came back from its backup or started empty (#1169): its text, the kept file paths, OK and its Guide entries; what store_ready hands over (utils.js), where main.js shows it, and its place beside the #error box (daw.css)",
+      "paths": ["static/js/storeNotice.js", "static/js/utils.js", "static/js/main.js", "static/css/daw.css"],
+      "specs": ["store-notice", "help-mode"]
+    },
+    {
+      "why": "A close during a stems move (#1167): the waiting notice with its progress, the question a second close asks, its Guide entries, and where main.js wires them",
+      "paths": ["static/js/stemsMoveClose.js", "static/js/main.js", "static/css/daw.css"],
+      "specs": ["stems-move-close", "help-mode"]
+    },
+    {
+      "why": "Reset app data (catalog.js): the confirmation, a reset the server refuses, and a desktop reset whose library list could not be cleared (#1168)",
+      "paths": ["static/js/catalog.js"],
+      "specs": ["reset-app-data", "job-busy", "settings-nav"]
+    },
+    {
+      "why": "The StemData location row (catalog.js): the browser move, and the desktop move the shell makes with the library list's saves held (#1167)",
+      "paths": ["static/js/catalog.js", "app/core/stems_location.py"],
+      "specs": ["settings-storage", "job-busy"]
+    },
+    {
       "why": "DJ Mode: the decks, their engine, clock and shared audio, the mixer and its effects (the Studio's delay, reverb and chorus pedals), the Queue, the side library as its crate, the lists, Queue and cue points (app/api/dj.py), the reset helper, its styles and its Guide entries; the WAV reading it shares with the chunked engine",
       "paths": ["static/js/dj/**", "static/css/dj.css", "app/api/dj.py", "static/js/chunkedAudioEngine.js", "static/js/capture/captureDevices.js", "static/js/fx/delayPedal.js", "static/js/fx/reverbPedal.js", "static/js/fx/chorusPedal.js", "static/js/controlReset.js"],
       "specs": ["dj-decks", "dj-library", "dj-queue", "dj-reset", "dj-aligned", "dj-play-latency", "dj-effects", "dj-no-click", "dj-online-search", "help-mode", "modes", "playback-memory"]
@@ -244,7 +264,7 @@
         "static/js/pitchBus.js", "static/js/tempoStage.js", "static/js/tickLoop.js", "static/js/keyLabel.js", "static/js/speedParse.js",
         "static/vendor/signalsmith-stretch.js", "static/vendor/soundtouch-processor.js"
       ],
-      "specs": ["tempo-stage", "speed-control", "performance-speed", "transpose", "transpose-switch-song", "mobile-transpose", "network-transpose-warning", "click-track", "count-in-replay", "key-card", "help-mode", "dj-decks", "dj-play-latency"]
+      "specs": ["tempo-stage", "tempo-feed", "speed-control", "performance-speed", "transpose", "transpose-switch-song", "mobile-transpose", "network-transpose-warning", "click-track", "count-in-replay", "key-card", "help-mode", "dj-decks", "dj-play-latency"]
     },
     {
       "why": "The one speed and its box (setSpeed, stepSpeed, getSpeed, wireSpeedBox): the footer's fader and box, and Performance Mode's steps and box",
@@ -371,7 +391,7 @@
     {
       "why": "The boot failure screen",
       "paths": ["static/js/boot-diagnostics.js"],
-      "specs": ["boot-failure"]
+      "specs": ["boot-failure", "dj-decks"]
     },
     {
       "why": "The reason a failed request shows in the error box",

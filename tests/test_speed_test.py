@@ -731,12 +731,17 @@ def test_a_library_move_waits_for_a_running_test(tmp_path, monkeypatch):
     import app.main as main_mod
 
     monkeypatch.setenv("STEMDECK_DESKTOP", "1")
+    monkeypatch.setattr(main_mod, "_SHELL_SECRET", "test-shell-secret")
     jobs = tmp_path / "current"
     (jobs / "aaaaaaaaaaaa").mkdir(parents=True)
     monkeypatch.setattr(main_mod, "JOBS_DIR", jobs)
     with TestClient(app) as client:
         api._state["state"] = "running"
-        r = client.post("/api/settings/stems-location", json={"path": str(tmp_path / "new")})
+        r = client.post(
+            "/api/settings/stems-location",
+            json={"path": str(tmp_path / "new"), "phase": "songs"},
+            headers={"X-StemDeck-Shell": "test-shell-secret"},
+        )
         api._state["state"] = "idle"
         assert r.status_code == 409
         assert r.json()["detail"] == (

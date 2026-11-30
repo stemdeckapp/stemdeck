@@ -48,12 +48,19 @@ export function createFxSlot(ctx) {
   let disposed = false;
   // Old branches still fading out: timer id -> the function that drops them.
   const pending = new Map();
+  // How many times faster than it sounds the song runs through this slot
+  // (setScale): a lane slot above 1x, where the sources are read at the rate
+  // (tempoStage.sourceRate). A band at f Hz of the song is then at f * scale
+  // Hz here. Exactly 1 otherwise, and f * 1 is f.
+  let scale = 1;
+  // The sections the branch was last set to, unscaled, for setScale.
+  let sections = [];
 
-  function buildBranch(sections) {
-    const nodes = sections.map((s) => {
+  function buildBranch(next) {
+    const nodes = next.map((s) => {
       const node = ctx.createBiquadFilter();
       node.type = s.type;
-      node.frequency.value = s.f;
+      node.frequency.value = s.f * scale;
       node.Q.value = nodeQ(s);
       node.gain.value = s.g;
       return node;
@@ -64,7 +71,7 @@ export function createFxSlot(ctx) {
     for (const node of nodes) { prev.connect(node); prev = node; }
     prev.connect(wet);
     wet.connect(out);
-    return { sig: signature(sections), nodes, wet };
+    return { sig: signature(next), nodes, wet };
   }
 
   function releaseBranch(old, immediate) {
@@ -93,12 +100,12 @@ export function createFxSlot(ctx) {
     if (disposed) return;
     if (immediate) flushPending();
     // Sections ignoring bypass: a bypassed EQ keeps its filters warm.
-    const sections = eq ? eqSections({ ...eq, bypass: false }) : [];
+    sections = eq ? eqSections({ ...eq, bypass: false }) : [];
     const sig = signature(sections);
     if (branch && branch.sig === sig && sections.length) {
       sections.forEach((s, i) => {
         const node = branch.nodes[i];
-        rampTo(node.frequency, s.f, ctx, immediate);
+        rampTo(node.frequency, s.f * scale, ctx, immediate);
         rampTo(node.Q, nodeQ(s), ctx, immediate);
         rampTo(node.gain, s.g, ctx, immediate);
       });
@@ -119,12 +126,29 @@ export function createFxSlot(ctx) {
   }
 
   /**
+   * The song runs `next` times faster than it sounds through this slot.
+   * Every band moves to its frequency times `next`, so the EQ keeps acting
+   * where it did in the song; its Q and gain are ratios and stay. Set at
+   * once, not ramped: a speed change restarts the sources and flushes the
+   * worklet, so nothing a ramp would smooth is heard. A band that lands past
+   * the context's Nyquist frequency is clamped there by the browser, which
+   * is where the song read at `next` ends (eqEngine.curveBasis draws it so).
+   */
+  function setScale(next) {
+    if (disposed || next === scale) return;
+    scale = next;
+    if (!branch) return;
+    sections.forEach((s, i) => rampTo(branch.nodes[i].frequency, s.f * scale, ctx, true));
+  }
+
+  /**
    * The response of the filters that are actually in the graph now, read
    * from the nodes themselves (BiquadFilterNode.getFrequencyResponse), in dB,
-   * output gain included. Used to check the maths against the browser.
+   * output gain included. Used to check the maths against the browser. At
+   * song frequency f: read at f * scale, where the band now sits.
    */
   function getNodeResponseDb(freqs) {
-    const f32 = Float32Array.from(freqs);
+    const f32 = Float32Array.from(freqs, (f) => f * scale);
     const db = new Float64Array(f32.length);
     const outGain = out.gain.value;
     for (let i = 0; i < db.length; i++) db[i] = 20 * Math.log10(outGain || 1e-12);
@@ -150,6 +174,7 @@ export function createFxSlot(ctx) {
     input,
     output: out,
     setEq,
+    setScale,
     getNodeResponseDb,
     sectionCount: () => branch?.nodes.length || 0,
     dispose,
@@ -203,6 +228,11 @@ export function createEngineFx(ctx, membersOf, {
   // signal that has settled. The straight path stays at exactly 1 meanwhile,
   // so the output is still bit-identical to the master EQ's.
   let warmWanted = false;
+  // How many times faster than it sounds the song runs through the lanes:
+  // the engine's sourceRate (tempoStage.js), 1 at 1x and below. The lane
+  // slots and chains are scaled by it; the master slot is after the stretch
+  // and never is.
+  let sourceScale = 1;
 
   function makeMfx(params) {
     const effect = createMasterEffect(ctx);
@@ -240,6 +270,7 @@ export function createEngineFx(ctx, membersOf, {
      */
     attachSource(source, gain, analyser) {
       const slot = createFxSlot(ctx);
+      slot.setScale(sourceScale);
       const dip = createDip(ctx);
       gain.connect(dip);
       dip.connect(slot.input);
@@ -253,6 +284,20 @@ export function createEngineFx(ctx, membersOf, {
     },
     /** The node a playback source of `member` connects to. */
     sourceInput: (member) => chains.inputOf(member),
+    /**
+     * The sources are now read `scale` times faster than real time
+     * (tempoStage.sourceRate), so the song runs that much faster through
+     * every lane than it sounds: each lane's EQ and chain are moved to keep
+     * acting where they did in the song. Called before the sources restart
+     * at a speed change. 1 to 1 does nothing at all.
+     */
+    setSourceScale(scale) {
+      if (!(scale > 0) || scale === sourceScale) return;
+      sourceScale = scale;
+      for (const m of members()) m.fx?.setScale(scale);
+      chains.setScale(scale);
+    },
+    sourceScale: () => sourceScale,
     /** A lane's effects chain spec (fx/chainHost.js), or null for none. */
     setLaneChain: (name, spec, opts) => chains.setLane(name, spec, opts),
     /** Song time `offset` enters the graph at ctx time `when` (play start). */
@@ -408,6 +453,9 @@ export function createTapRegistry(ctx) {
 export function engineFxApi(fx) {
   return {
     supportsEq: true,
+    // How many times faster than it sounds the song runs through the lanes
+    // (setSourceScale): a lane tap's spectrum is that much higher.
+    sourceScale: () => fx.sourceScale(),
     setLaneEq: (name, eq, opts) => fx.setLaneEq(name, eq, opts),
     setMasterEq: (eq, opts) => fx.setMasterEq(eq, opts),
     getLaneTap: (name, which, opts) => fx.getLaneTap(name, which, opts),

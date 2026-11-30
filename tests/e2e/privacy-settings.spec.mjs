@@ -114,3 +114,52 @@ test("server: the pane is only the sentence that says a server sends nothing", a
   await expect(pane.locator(".crash-reports-list").first()).toBeHidden();
   await expect(pane.locator(".crash-reports-last")).toBeHidden();
 });
+
+// #1170: turning reports off when the shell could record the withdrawal
+// nowhere (user-data.json and the withdrawal file both refused). The switch
+// shows off, as the shell has stopped them, and the message says plainly that
+// this lasts until StemDeck closes. Any other failure keeps the plain sentence.
+// The shell half (the withdrawal file, the launch check) is tested in
+// desktop/src-tauri (a_withdrawal_holds_when_either_place_is_written_and_says_so_when_neither_is).
+async function stubTurningOff(page, error) {
+  await stubTauri(page);
+  await page.addInitScript((answer) => {
+    const invoke = window.__TAURI__.core.invoke;
+    let on = true;
+    window.__TAURI__.core.invoke = (cmd, args) => {
+      if (cmd === "crash_reports_status") {
+        window.__e2e.calls.push({ cmd });
+        return Promise.resolve({ available: true, on, version: 1, givenAt: 1, lastReport: null });
+      }
+      if (cmd === "set_crash_reports") {
+        window.__e2e.calls.push({ cmd, args });
+        on = false; // the shell stops reports first, whatever the save does
+        return Promise.reject(answer);
+      }
+      return invoke(cmd, args);
+    };
+  }, error);
+}
+
+test("desktop: an off that could not be recorded anywhere says it lasts until StemDeck closes", async ({ page }) => {
+  await stubTurningOff(
+    page,
+    "crash-reports-off-not-kept: crash reports are off until StemDeck closes only: the withdrawal file could not be written",
+  );
+  await openPrivacy(page);
+  const sw = page.locator(".crash-reports-input");
+  await expect(sw).toBeChecked();
+  await sw.click({ force: true });
+  await expect(page.locator(".crash-reports-msg")).toHaveText(
+    "Crash reports are off until StemDeck closes, but this choice could not be saved, so they are on again at the next start. Try again.",
+  );
+  await expect(page.locator(".crash-reports-msg")).toHaveClass(/\berror\b/);
+  await expect(sw).not.toBeChecked();
+});
+
+test("desktop: another failed save keeps the plain sentence", async ({ page }) => {
+  await stubTurningOff(page, "the consent text changed; reopen Settings");
+  await openPrivacy(page);
+  await page.locator(".crash-reports-input").click({ force: true });
+  await expect(page.locator(".crash-reports-msg")).toHaveText("This choice could not be saved. Try again.");
+});

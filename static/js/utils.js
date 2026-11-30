@@ -67,12 +67,34 @@ function reportUnavailable(err) {
   if (unavailableHandler) unavailableHandler(err);
 }
 
+// What store_ready said about the open (#1169): { kind: "restored" | "empty",
+// kept: [full paths] } when the library list came back from its backup or
+// started empty, null otherwise. main.js shows it (storeNotice.js).
+let openNotice = null;
+
+/** The notice store_ready handed over, or null. Read once the store is ready. */
+export function storeOpenNotice() {
+  return openNotice;
+}
+
+/** The person closed the notice: the shell forgets it, so a page that loads
+ * again does not show it again. */
+export function dismissStoreNotice() {
+  openNotice = null;
+  if (!window.__TAURI__?.core?.invoke) return Promise.resolve();
+  return Promise.resolve(window.__TAURI__.core.invoke("store_notice_seen")).catch((e) =>
+    console.warn("[store] store_notice_seen failed:", e),
+  );
+}
+
 /** Resolves once the desktop store is open; never, when it cannot be. */
 export function storeReady() {
   if (!window.__TAURI__?.core?.invoke) return Promise.resolve();
   if (!storeReadyPromise) {
     storeReadyPromise = window.__TAURI__.core.invoke("store_ready").then(
-      () => undefined,
+      (notice) => {
+        openNotice = notice && typeof notice === "object" ? notice : null;
+      },
       (err) => {
         reportUnavailable(err);
         return NEVER;

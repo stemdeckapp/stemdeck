@@ -88,6 +88,15 @@ const HELP = [
   // Try again on the stop shown when the desktop library list cannot be
   // opened (storeStop.js, #1023). Its own overlay, not the #error box.
   [".store-retry-btn", "help.storeRetry"],
+  // The notice shown when the desktop library list came back from its backup
+  // or started empty (storeNotice.js, #1169): its OK, then the notice itself.
+  ["#store-notice .store-notice-ok", "help.storeNoticeOk"],
+  ["#store-notice", "help.storeNotice"],
+  // The question a second close asks while the stems folder moves
+  // (stemsMoveClose.js, #1167 review), and the waiting notice before it.
+  ["#stems-move-close-confirm .stems-close-now", "help.stemsCloseNow"],
+  ["#stems-move-close-confirm .stems-keep-moving", "help.stemsKeepMoving"],
+  ["#stems-move-wait", "help.stemsMoveWait"],
   ["#error .retry-btn", "help.errorRetry"],
   ["#error .error-close", "help.errorClose"],
   ["#fav-btn", "help.favorite"],
@@ -665,6 +674,8 @@ const SETTINGS = [
   ]],
   ["settings.tab.library", [
     ["settings.stemsLocation.title", "help.set.stemsLocation"],
+    // Shown only while a move waits to be finished (#1167 review).
+    ["settings.stemsLocation.cancelMove", "help.set.stemsCancelMove"],
     ["settings.exportsLocation.title", "help.set.exportsLocation"],
     ["settings.reaper.title", "help.set.reaper"],
     ["settings.stemFormat.title", "help.set.stemFormat"],

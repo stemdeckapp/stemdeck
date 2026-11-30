@@ -22,12 +22,44 @@ export const ONLINE_SOURCES_OFF = "online_sources_off";
 // off: it is then "stopped", not failed, and waits for Extract
 // (_wait_for_online_sources in app/pipeline/runner.py).
 export const ONLINE_SOURCES_OFF_CAUSE = "online-sources-off";
+// The server's code for a stems move whose songs moved and whose library list
+// could not follow them yet; the same move, asked again, finishes it
+// (finish_stems_location in app/main.py, #1167).
+export const STORE_NOT_MOVED = "store_not_moved";
+// The server's code for a write it refuses while a stems move that started,
+// this run or before the last quit, waits to be finished (#1167 review).
+export const MOVE_UNFINISHED = "move_unfinished";
+// The server's code for a stems move asked for while the last move's cleanup
+// still removes the originals it copied (run_cleanup, #1167 review).
+export const MOVE_CLEANUP_RUNNING = "move_cleanup_running";
+// The server's code for a cancel it refuses because songs have already left
+// the old folder; the body names both folders (cancel_stems_location).
+export const MOVE_SPLIT = "move_split";
+// The server's codes for a move target that is the current stems folder, or
+// one inside or around it, under another name, and for one that cannot be
+// told apart from it (validate_target in app/core/stems_location.py).
+export const MOVE_SAME_FOLDER = "move_same_folder";
+export const MOVE_FOLDER_UNKNOWN = "move_folder_unknown";
+// The server's code for a cancel it refuses because the new folder is there
+// and cannot be listed; the body names both folders (cancel_stems_location).
+export const MOVE_TARGET_UNREADABLE = "move_target_unreadable";
 
 /** The translated sentence for a code this side knows, or "". */
 export function codeMessage(data) {
   if (data?.code === RESTART_REQUIRED) return t("settings.stemsLocation.restartToSave");
   if (data?.code === JOB_BUSY) return t("library.songBusy");
   if (data?.code === ONLINE_SOURCES_OFF) return t("onlineSources.off");
+  if (data?.code === STORE_NOT_MOVED) return t("settings.stemsLocation.storeNotMoved");
+  if (data?.code === MOVE_UNFINISHED) return t("settings.stemsLocation.moveUnfinished");
+  if (data?.code === MOVE_CLEANUP_RUNNING) return t("settings.stemsLocation.cleanupRunning");
+  if (data?.code === MOVE_SPLIT) {
+    return t("settings.stemsLocation.moveSplit", { source: data.source ?? "", target: data.target ?? "" });
+  }
+  if (data?.code === MOVE_SAME_FOLDER) return t("settings.stemsLocation.sameFolder");
+  if (data?.code === MOVE_FOLDER_UNKNOWN) return t("settings.stemsLocation.folderUnknown");
+  if (data?.code === MOVE_TARGET_UNREADABLE) {
+    return t("settings.stemsLocation.targetUnreadable", { source: data.source ?? "", target: data.target ?? "" });
+  }
   return "";
 }
 
