@@ -161,6 +161,19 @@ export function getAnalyser(laneId, which = "post", opts) {
   return laneId === MASTER ? audioEngine.getMasterTap(w, opts) : audioEngine.getLaneTap(laneId, w, opts);
 }
 
+/**
+ * The sample rate to read analyser `node`'s bins against, for lane `laneId`.
+ * A lane tap sits ahead of the stretch, where above 1x the song runs
+ * `sourceScale` times faster than it sounds (tempoStage.sourceRate), so its
+ * spectrum is that much higher: read against sampleRate / sourceScale, bin k
+ * is the song's frequency again. The master tap is after the stretch.
+ */
+export function spectrumSampleRate(laneId, node) {
+  const rate = node.context.sampleRate;
+  if (laneId === MASTER) return rate;
+  return rate / (audioEngine?.sourceScale?.() || 1);
+}
+
 export function releaseAnalyser(laneId, which = "post") {
   if (!audioEngine?.supportsEq) return;
   const w = which === "pre" ? "pre" : "post";

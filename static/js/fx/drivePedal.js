@@ -64,9 +64,13 @@ const CABS = {
 
 const db = (v) => (v === 0 ? 1 : 10 ** (v / 20));
 
+// env.scale: as the delay pedal's (delayPedal.js), for every filter here,
+// the cabinet's and the DC blocker's included. Absent, 1. The shaper's
+// latency is the browser's, in real time, and is not scaled.
 export function createDrivePedal(ctx, pedal, env) {
   const p = pedal.p;
   const sr = ctx.sampleRate;
+  const sc = env.scale ?? 1;
   // A live input's Low latency switch (inputFx.js): no oversampling, so no
   // resampling filters and no latency, at the cost of aliasing on high
   // notes (measured in tests/e2e/fx-chain-dsp.spec.mjs). Stem lanes and the
@@ -83,10 +87,11 @@ export function createDrivePedal(ctx, pedal, env) {
     nodes.push(d);
     return d;
   };
+  // `f` in Hz of the song.
   const bq = (type, f, q, gain = 0) => {
     const b = ctx.createBiquadFilter();
     b.type = type;
-    b.frequency.value = f;
+    b.frequency.value = f * sc;
     b.Q.value = q;
     b.gain.value = gain;
     nodes.push(b);
@@ -106,7 +111,7 @@ export function createDrivePedal(ctx, pedal, env) {
   let xover = null;
   let hi = feed;
   if (p.xover > 30 + 1e-9) {
-    xover = createCrossover(ctx, p.xover, rampTo);
+    xover = createCrossover(ctx, p.xover * sc, rampTo);
     nodes.push(...xover.nodes);
     feed.connect(xover.input);
     const lowAlign = align();
@@ -157,14 +162,14 @@ export function createDrivePedal(ctx, pedal, env) {
   function update(next, nextEnv, immediate = false) {
     const np = next.p;
     const m = pedalMix({ ...next, p: { ...np, mix: np.blend } }, nextEnv.inst);
-    rampTo(lowcut.frequency, np.lowcut, ctx, immediate);
-    rampTo(mid.frequency, np.midf, ctx, immediate);
+    rampTo(lowcut.frequency, np.lowcut * sc, ctx, immediate);
+    rampTo(mid.frequency, np.midf * sc, ctx, immediate);
     rampTo(mid.gain, np.midg, ctx, immediate);
     rampTo(drive.gain, db(np.drive) / K, ctx, immediate);
-    rampTo(treble.frequency, np.highcut, ctx, immediate);
+    rampTo(treble.frequency, np.highcut * sc, ctx, immediate);
     rampTo(lowShelf.gain, np.low || 0, ctx, immediate);
     rampTo(level.gain, db(np.level), ctx, immediate);
-    if (xover) xover.setFreq(np.xover, immediate);
+    if (xover) xover.setFreq(np.xover * sc, immediate);
     rampTo(clean.gain, m.dry, ctx, immediate);
     rampTo(wet.gain, m.wet, ctx, immediate);
     setOn(next.on, immediate);

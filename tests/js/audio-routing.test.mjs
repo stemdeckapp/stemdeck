@@ -172,7 +172,7 @@ class FakeWorkletNode extends FakeNode {
     super(ctx, 'worklet');
     this.name = name;
     this.options = options;
-    this.parameters = new Map([['tempo', new FakeParam(1)]]);
+    this.parameters = new Map([['tempo', new FakeParam(1)], ['feed', new FakeParam(1)]]);
     this.messages = [];
     this.port = { postMessage: (message) => this.messages.push(message) };
     // The real processor reports its buffering the moment it is constructed,

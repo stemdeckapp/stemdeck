@@ -810,8 +810,10 @@ export function mountPanel({ lane, kind, body, controls }) {
     const node = analyzer.node;
     colors ||= readColors(wrap);
     const cols = Math.max(2, Math.round(r.w));
-    if (!spec.bins || spec.bins.lo.length !== cols || spec.rate !== node.context.sampleRate) {
-      spec.rate = node.context.sampleRate;
+    // The song's rate for this tap: a lane's spectrum is read faster above 1x.
+    const rate = eq.spectrumSampleRate(lane, node);
+    if (!spec.bins || spec.bins.lo.length !== cols || spec.rate !== rate) {
+      spec.rate = rate;
       spec.bins = columnBins(cols, node.frequencyBinCount, spec.rate, r, SPEC_TILT_DB_OCT);
       analyzer.smooth = new Float32Array(cols).fill(SPEC_MIN_DB);
     }

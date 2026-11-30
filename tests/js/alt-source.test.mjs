@@ -147,7 +147,7 @@ class FakeContext {
 class FakeWorkletNode extends FakeNode {
   constructor(ctx) {
     super(ctx, 'worklet');
-    this.parameters = new Map([['tempo', new FakeParam(1)]]);
+    this.parameters = new Map([['tempo', new FakeParam(1)], ['feed', new FakeParam(1)]]);
     this.port = { postMessage() {} };
   }
 }
@@ -198,6 +198,7 @@ globalThis.fetch = async (_url, options = {}) => {
 };
 
 const { createChunkedAudioEngine } = await import('../../static/js/chunkedAudioEngine.js');
+const { sourceRate } = await import('../../static/js/tempoStage.js');
 
 const settle = async () => {
   for (let i = 0; i < 6; i++) await new Promise((resolve) => setImmediate(resolve));
@@ -248,7 +249,9 @@ async function verify(label, { worklet, rate = 1 }) {
   check(`${label}: ready`, await engine.ready);
   check(`${label}: says it takes an alternate source`, engine.supportsAltSource === true);
   if (rate !== 1) engine.setPlaybackRate(rate);
-  const srcRate = worklet ? 1 : rate;
+  // With the tempo stage the sources run at 1x up to 1x and at the rate
+  // above it, where the worklet is fed what it consumes (#1141).
+  const srcRate = worklet ? sourceRate(rate) : rate;
 
   const alt = ctx.createBuffer(1, TRACK_SEC * ctx.sampleRate, ctx.sampleRate);
   check(`${label}: a lane without a stem takes none`, engine.addAltSource('piano', alt) === false);
@@ -286,9 +289,10 @@ async function verify(label, { worklet, rate = 1 }) {
   engine.setLoop(false, 0, 0);
 
   // A speed change while playing.
-  engine.setPlaybackRate(rate === 1 ? 0.8 : 1.25);
+  const nextRate = rate === 1 ? 0.8 : rate > 1 ? 0.9 : 1.25;
+  engine.setPlaybackRate(nextRate);
   await settle();
-  const newSrcRate = worklet ? 1 : (rate === 1 ? 0.8 : 1.25);
+  const newSrcRate = worklet ? sourceRate(nextRate) : nextRate;
   s = syncState(ctx, alt);
   check(`${label}: after a speed change the MIDI is on the chunks' line`, s.ok, s.detail);
   check(`${label}: and reads at the new source rate`, s.node?.playbackRate.value === newSrcRate);
@@ -322,6 +326,7 @@ async function verify(label, { worklet, rate = 1 }) {
 
 await verify('tempo stage, 1x', { worklet: true });
 await verify('tempo stage, 0.75x', { worklet: true, rate: 0.75 });
+await verify('tempo stage, 1.5x', { worklet: true, rate: 1.5 });
 await verify('tape effect, 0.75x', { worklet: false, rate: 0.75 });
 
 // ─── Stem / MIDI / Both, volume and mute ───

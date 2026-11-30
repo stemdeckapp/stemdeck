@@ -101,9 +101,12 @@ export function createChainHost(ctx) {
   const fading = [];
   let spec = null;
   let disposed = false;
+  // How many times faster than it sounds the song runs through this host
+  // (setScale, the engine's sourceRate): every pedal is built for it.
+  let scale = 1;
 
   function build(sp, { songTime, when }, feedNow) {
-    const env = { inst: sp.inst, bpm: sp.bpm, loopExtra: sp.loopExtra, lowLatency: !!sp.lowLatency, songTime, when };
+    const env = { inst: sp.inst, bpm: sp.bpm, loopExtra: sp.loopExtra, lowLatency: !!sp.lowLatency, songTime, when, scale };
     const series = createSeries(ctx, sp.desc, env);
     const feed = mk(feedNow);
     const out = mk(1);
@@ -198,6 +201,18 @@ export function createChainHost(ctx) {
       if (active) fadeOut(active, false);
       active = build(spec, timing, 1);
     },
+    /**
+     * The song now runs `next` times faster than it sounds through this host
+     * (a speed change across or above 1x). Flushed as a seek is, with every
+     * pedal built for the new scale: what the old chains still hold was read
+     * at the old speed, and fed on at the new one its echoes would come back
+     * at the wrong pitch. The speed change restarts the sources anyway.
+     */
+    setScale(next, timing) {
+      if (next === scale) return;
+      scale = next;
+      this.flush(timing);
+    },
     /** The latency compensation in front of the output, in frames. */
     setCompensation(frames) {
       const n = Math.max(0, Math.round(frames));
@@ -249,8 +264,11 @@ export function createChainHosts(ctx, {
   let compFrames = 0;
   // Called when a lane's hosts change, so a meter tap can re-attach.
   let onHostsChanged = null;
+  // The sources are read this many times faster than real time (setScale),
+  // so song time runs that much faster than the context's clock here.
+  let scale = 1;
 
-  const songTimeAt = (t) => (anchor.playing ? anchor.offset + (t - anchor.when) : anchor.offset);
+  const songTimeAt = (t) => (anchor.playing ? anchor.offset + (t - anchor.when) * scale : anchor.offset);
   const timing = () => ({ songTime: songTimeAt(ctx.currentTime), when: ctx.currentTime });
 
   // A short dip with the rewire at its bottom, on the member's dip node
@@ -270,6 +288,8 @@ export function createChainHosts(ctx, {
 
   function addHost(member, immediate) {
     const host = createChainHost(ctx);
+    // Before any chain is built on it, so nothing is flushed.
+    host.setScale(scale, timing());
     host.output.connect(member.gain);
     member.chainHost = host;
     duck(member, () => rewire(member, member.gain, host.input), immediate);
@@ -352,6 +372,18 @@ export function createChainHosts(ctx, {
     seek(songTime) {
       anchor = { offset: songTime, when: ctx.currentTime, playing: false };
       for (const m of members()) m.chainHost?.flush(timing());
+    },
+    /**
+     * The sources are read `next` times faster than real time from now on
+     * (fxChain.setSourceScale): every host is rebuilt for it. The LFO phase
+     * of the rebuilt chains is the song time reached under the old scale.
+     */
+    setScale(next) {
+      if (next === scale) return;
+      const at = timing();
+      if (anchor.playing) anchor = { offset: at.songTime, when: at.when, playing: true };
+      scale = next;
+      for (const m of members()) m.chainHost?.setScale(next, at);
     },
     latencySec: () => compFrames / ctx.sampleRate,
     /** How many sources have a host now (0 outside Advanced mode). */

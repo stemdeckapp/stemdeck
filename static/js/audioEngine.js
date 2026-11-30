@@ -25,7 +25,7 @@ import {
 } from "./pitchBus.js";
 import { createPlaybackContext } from "./audioContext.js";
 import { createTickLoop } from "./tickLoop.js";
-import { loadStretchWorklet, disposeStretchNode, pipelineLatencySeconds as stretchLatency } from "./tempoStage.js";
+import { loadStretchWorklet, disposeStretchNode, pipelineLatencySeconds as stretchLatency, sourceRate } from "./tempoStage.js";
 import { createEngineFx, engineFxApi } from "./fxChain.js";
 import { reachedEnd } from "./playbackEnd.js";
 import { altSourceStart, laneSourceMode, sourceOn } from "./altSource.js";
@@ -104,6 +104,8 @@ export function createAudioEngine(stems, { onTime, onEnded, context } = {}) {
         // The worklet loads asynchronously, so anything set before it arrived
         // would otherwise be dropped. Re-apply the current value now.
         stNode.parameters.get('tempo').value = _playbackRate;
+        stNode.parameters.get('feed').value = feedRate();
+        fx.setSourceScale(feedRate());
         // Tracks decoded before the worklet arrived are already routed, so
         // wire whichever pitch buses they occupy.
         buses[ZERO_INPUT].connect(stNode, 0, ZERO_INPUT);
@@ -307,9 +309,12 @@ export function createAudioEngine(stems, { onTime, onEnded, context } = {}) {
       if (t.visualOnly) continue;
       const src = ctx.createBufferSource();
       src.buffer = t.buffer;
-      // SoundTouch handles time-stretch; playbackRate stays 1.0.
-      // Falls back to tape-effect only when the worklet is unavailable.
-      if (!stNode) src.playbackRate.value = _playbackRate;
+      // SoundTouch handles time-stretch: playbackRate stays 1.0 at 1x and
+      // below, and is the rate above it, where the worklet has to be fed
+      // what it consumes (srcRate). The tape-effect fallback, without a
+      // worklet, resamples the sources themselves.
+      const rate = srcRate();
+      if (rate !== 1) src.playbackRate.value = rate;
       src.connect(fx.sourceInput(t));
       src.start(when, Math.max(0, Math.min(offset, t.buffer.duration)));
       t.source = src;
@@ -320,10 +325,18 @@ export function createAudioEngine(stems, { onTime, onEnded, context } = {}) {
     fx.transportStart(offset, when);
   }
 
+  // How fast the worklet is fed (its `feed`, tempoStage.sourceRate): 1 at
+  // 1x and below, the rate above it. Also how many times faster than it
+  // sounds the song runs through the lanes' effects (fx.setSourceScale).
+  // Without a worklet nothing is stretched, so nothing is scaled.
+  function feedRate() {
+    return stNode ? sourceRate(_playbackRate) : 1;
+  }
+
   // Rate at which the source nodes consume their buffers. With SoundTouch
-  // mounted they always run at 1.0 and the worklet does the stretching; the
-  // tape-effect fallback resamples the sources themselves.
-  const srcRate = () => (stNode ? 1 : _playbackRate);
+  // mounted, feedRate: the worklet does the stretching. The tape-effect
+  // fallback resamples the sources themselves.
+  const srcRate = () => (stNode ? feedRate() : _playbackRate);
 
   // Inverse of the scheduling in startSources: the AudioContext time at which
   // media time `t` is fed into the graph. Scheduling a click here puts it in
@@ -531,7 +544,8 @@ export function createAudioEngine(stems, { onTime, onEnded, context } = {}) {
       if (at) {
         const src = ctx.createBufferSource();
         src.buffer = buffer;
-        if (!stNode) src.playbackRate.value = _playbackRate;
+        const rate = srcRate();
+        if (rate !== 1) src.playbackRate.value = rate;
         src.connect(fx.sourceInput(track));
         src.start(at.when, at.offset);
         track.source = src;
@@ -689,6 +703,10 @@ export function createAudioEngine(stems, { onTime, onEnded, context } = {}) {
         const t = now();
         _playbackRate = rate;
         stNode.parameters.get('tempo').value = rate;
+        stNode.parameters.get('feed').value = feedRate();
+        // Before the sources restart, so they start into effects already
+        // set for the speed they are read at.
+        fx.setSourceScale(feedRate());
         if (playing) {
           stopSources();
           startSources(Math.max(0, Math.min(t, duration)));

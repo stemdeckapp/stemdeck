@@ -377,8 +377,10 @@ export function createLiveSpectrum(lane, { columns, onFrame }) {
     }
     const cols = Math.round(columns());
     if (node && cols > 1) {
-      if (!bins || bins.lo.length !== cols || rate !== node.context.sampleRate) {
-        rate = node.context.sampleRate;
+      // The song's rate for this tap: a lane's spectrum is read faster above 1x.
+      const songRate = eq.spectrumSampleRate(lane, node);
+      if (!bins || bins.lo.length !== cols || rate !== songRate) {
+        rate = songRate;
         bins = columnBins(cols, node.frequencyBinCount, rate, { x: 0, y: 0, w: cols, h: 1 }, SPEC_TILT_DB_OCT);
         smooth = new Float32Array(cols).fill(SPEC_MIN_DB);
       }
