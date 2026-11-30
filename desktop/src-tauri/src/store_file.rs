@@ -389,6 +389,10 @@ pub fn write_replacing(path: &Path, bytes: &[u8], keep_previous: bool) -> io::Re
                 ));
             }
         }
+        // The previous file is in place, so the .tmp is only the save that
+        // failed: removed, not left to sit beside the store until the next
+        // save (#1168 review: a reset on a locked file left one).
+        let _ = fs::remove_file(&temp);
         return Err(e);
     }
     sync_folder(dir);
@@ -1885,6 +1889,22 @@ mod tests {
     /// the .bak, which no file removal takes on any platform) holds the old
     /// library, so the reset fails whole: the store file and the entries are
     /// as they were, and the empty store is never written.
+    /// Seen in a real run (#1168 review): a reset on a locked user-data.json
+    /// left its 2-byte .tmp beside the store until the next save. A save whose
+    /// last rename fails takes its .tmp away, the file in place untouched.
+    /// Here a folder in the store's place, which no rename of a file replaces
+    /// on any platform.
+    #[test]
+    fn a_save_whose_rename_fails_leaves_no_tmp() {
+        let dir = scratch();
+        let path = dir.path().join("user-data.json");
+        fs::create_dir(&path).unwrap();
+        fs::write(path.join("inside"), "x").unwrap();
+        assert!(write_replacing(&path, b"{}", false).is_err());
+        assert!(!temp_path(&path).exists(), "no .tmp left");
+        assert!(path.join("inside").is_file(), "the file in place untouched");
+    }
+
     #[test]
     fn a_reset_that_cannot_remove_a_copy_fails_and_clears_nothing() {
         let dir = scratch();
