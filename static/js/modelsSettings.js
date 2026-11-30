@@ -1,7 +1,9 @@
 // Settings > Models, "Built-in models": every model StemDeck comes with,
 // grouped by what it is for (Separation, Transcription, Lyrics and beat grid),
 // with its licence, its source, whether it is downloaded and the space it
-// takes, and what it is used for now. A model that is not (all) downloaded
+// takes, and what it is used for now. MuScriptor, whose weights the person
+// downloads themselves, is listed with Transcription, and its row holds its
+// terms and the folder of those weights (muscriptorSetup.js). A model that is not (all) downloaded
 // has a Download button beside its state; while it runs the state says
 // "Downloading X of Y MB" and the button is Cancel (app/core/model_get.py
 // does the download, one at a time). Nothing here removes a model.
@@ -40,6 +42,7 @@ import {
   usedForLine,
 } from "./modelsView.js";
 import { linkedLine } from "./sourceLink.js";
+import { buildMuscriptorSetup } from "./muscriptorSetup.js";
 
 function el(tag, className, text) {
   const node = document.createElement(tag);
@@ -61,6 +64,8 @@ export async function wireModelsSettings(overlay) {
   let refused = null; // { id, text }
   let pollTimer = null;
   let pollFails = 0;
+  // MuScriptor's setup (muscriptorSetup.js), built with its row.
+  let muscriptorPanel = null;
 
   // One row per model. Every word is text: a name a deployment set (a
   // Karaoke model's file name) is never read as HTML.
@@ -104,6 +109,12 @@ export async function wireModelsSettings(overlay) {
     note.setAttribute("aria-live", "polite");
     note.textContent = refused?.id === m.id ? refused.text : live?.error || "";
     text.append(note);
+    // MuScriptor: its terms and the folder of weights the person brings.
+    // One panel, moved into each repaint's row, so what is typed stays.
+    if (m.use === "midi_user") {
+      muscriptorPanel ??= buildMuscriptorSetup({ onChanged: reload });
+      text.append(muscriptorPanel);
+    }
     row.append(text, side);
     return row;
   };

@@ -7,8 +7,11 @@
     GET    /api/jobs/{id}/stems/{stem}.mid
     GET    /api/jobs/{id}/midi/{stem}/notes     the file's notes, for the piano roll,
                                                 and the stem's level, for the sound
+    GET    /api/transcribe/muscriptor           the MuScriptor weights the person set up
+    POST   /api/transcribe/muscriptor           {"folder", "accept_terms": true}
+    DELETE /api/transcribe/muscriptor           forget the folder (its files stay)
 
-Its own router rather than more of jobs.py (2900 lines): the five routes, the
+Its own router rather than more of jobs.py (2900 lines): the routes, the
 refusal table and the run task are one feature. Every refusal is
 {"detail": <fixed sentence>, "code": <code>}, checked in this order: the job
 (404 job_not_found), the body (400 stem_not_supported, bad_detail), whether
@@ -26,23 +29,28 @@ import asyncio
 import logging
 from pathlib import Path
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Request
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field
 
 from app.api.jobs import _keep_saved_fields, _write_metadata_fields
 from app.api.stems import _stem_download_name
-from app.core import model_get
+from app.core import model_get, muscriptor_weights
 from app.core.config import JOB_ID_RE, JOBS_DIR, MIDI_DETAILS, MIDI_STEMS, TRANSCRIBE_MAX_SECONDS
 from app.core.models import FINISHED_STATUSES, Job, clean_midi
 from app.core.registry import get as registry_get
 from app.core.registry import metadata_lock
 from app.core.registry import operation as registry_operation
 from app.core.registry import persist as registry_persist
-from app.core.settings import get_transcribe_detail, midi_stem_enabled
+from app.core.settings import (
+    get_transcribe_detail,
+    midi_stem_enabled,
+    set_muscriptor_dir,
+    set_muscriptor_terms,
+)
 from app.core.stem_files import stem_path
 from app.core.stems_location import is_relocating
-from app.pipeline import jobqueue, midi_file, stem_level
+from app.pipeline import jobqueue, midi_file, muscriptor, stem_level
 from app.pipeline import midi as midi_run
 
 logger = logging.getLogger("stemdeck.api.midi")
@@ -342,6 +350,106 @@ async def get_midi_notes(job_id: str, stem: str) -> JSONResponse:
         # A run replaces the file in place under the same URL.
         headers={"Cache-Control": "no-cache"},
     )
+
+
+# -- MuScriptor's weights (app/core/muscriptor_weights.py, app/pipeline/muscriptor.py)
+#
+# The person points StemDeck at the folder of weights they downloaded from
+# Hugging Face. A user-supplied path on the server (the security skill), so:
+# from another device only a folder inside the models folder (the data
+# volume of a Docker or Unraid install); from the computer StemDeck runs on
+# (its own webview, a browser on that computer) any local folder, which on
+# the desktop app the native folder picker fills in. Network paths never.
+# The terms are accepted with every folder that is set: the request carries
+# accept_terms true, or nothing is kept. Every refusal is a fixed sentence
+# and a code; none names the path.
+
+_MUSCRIPTOR_REFUSALS: dict[str, tuple[int, str]] = {
+    "terms": (400, "Accept the MuScriptor weights' terms to use them."),
+    "outside": (
+        403,
+        "From another device, only a folder inside StemDeck's models folder can be chosen.",
+    ),
+    "network": (422, "Choose a folder on this computer, not a network location."),
+    "not_a_folder": (422, "That folder does not exist."),
+    "missing_files": (422, "The folder must hold model.safetensors and config.json."),
+    "bad_config": (422, "config.json is not one of the published MuScriptor models."),
+    "bad_weights": (422, "model.safetensors is not a weights file StemDeck can read."),
+}
+
+
+class MuscriptorBody(BaseModel):
+    folder: str = Field(min_length=1, max_length=muscriptor_weights.MAX_PATH_CHARS)
+    accept_terms: bool = False
+
+
+def _from_host(request: Request) -> bool:
+    """Whether the request comes from the computer StemDeck runs on: the
+    same test the network gate uses (app/main.py), asked at request time
+    because main imports this router."""
+    from app.main import _is_host_request
+
+    return _is_host_request(request.client.host if request.client else None)
+
+
+def _muscriptor_state(anywhere: bool) -> dict:
+    """What Settings, Models shows for MuScriptor. Blocking (it reads the
+    folder's config.json and the weights' header)."""
+    from app.core.settings import get_muscriptor_dir, get_muscriptor_terms
+
+    folder = get_muscriptor_dir()
+    state, error, weights = "not_set", None, None
+    if folder is not None:
+        try:
+            weights = muscriptor_weights.check(folder, root=None)
+            state = "ready"
+        except muscriptor_weights.WeightsError as exc:
+            state, error = "invalid", exc.code
+    return {
+        "folder": folder,
+        "state": state,
+        "error": error,
+        "size": weights.size if weights else None,
+        "model_bytes": weights.model_bytes if weights else None,
+        "terms_accepted": get_muscriptor_terms(),
+        # Where Settings suggests the files go, the one place another device
+        # may choose; and whether this request may choose any other.
+        "suggested_folder": str(muscriptor.suggested_folder()),
+        "anywhere": anywhere,
+    }
+
+
+@router.get("/transcribe/muscriptor")
+async def muscriptor_settings(request: Request) -> dict:
+    return await asyncio.to_thread(_muscriptor_state, _from_host(request))
+
+
+@router.post("/transcribe/muscriptor", response_model=None)
+async def set_muscriptor(request: Request, body: MuscriptorBody) -> dict | JSONResponse:
+    """Keep the folder of MuScriptor weights the person downloaded, and their
+    acceptance of the weights' terms. Nothing is copied: the folder is named
+    in settings and read where it is, before every run."""
+    if body.accept_terms is not True:
+        code = "terms"
+        status, detail = _MUSCRIPTOR_REFUSALS[code]
+        return JSONResponse({"detail": detail, "code": code}, status_code=status)
+    anywhere = _from_host(request)
+    root = None if anywhere else muscriptor.allowed_root()
+    try:
+        await asyncio.to_thread(set_muscriptor_dir, body.folder, root=root)
+    except muscriptor_weights.WeightsError as exc:
+        status, detail = _MUSCRIPTOR_REFUSALS[exc.code]
+        return JSONResponse({"detail": detail, "code": exc.code}, status_code=status)
+    set_muscriptor_terms(True)
+    return await asyncio.to_thread(_muscriptor_state, anywhere)
+
+
+@router.delete("/transcribe/muscriptor")
+async def forget_muscriptor(request: Request) -> dict:
+    """Forget the folder. Its files stay where they are: they are the
+    person's, and StemDeck never deletes them."""
+    await asyncio.to_thread(set_muscriptor_dir, None, root=None)
+    return await asyncio.to_thread(_muscriptor_state, _from_host(request))
 
 
 def cancel_all() -> None:

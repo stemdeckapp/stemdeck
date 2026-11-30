@@ -419,9 +419,9 @@
       "specs": ["lane-midi", "export-menu", "export-all-stems", "reaper-export"]
     },
     {
-      "why": "The transcription routes, the engines' worker (Basic Pitch; ByteDance Piano Transcription and its checkpoint download; YourMT3+, its checkpoint download and the conversion to its weights) behind the MIDI chip, the Transcription tab and the zip's .mid files",
-      "paths": ["app/api/midi.py", "app/pipeline/midi*.py", "app/pipeline/piano_hr.py", "app/pipeline/ymt3*.py", "app/core/model_fetch.py", "app/core/midi_engines.py", "app/core/tensor_file.py", "app/core/pinned_file.py", "app/_vendor/transcribe/**", "app/_vendor/piano_hr/**", "app/_vendor/ymt3/**", "app/api/stems.py"],
-      "specs": ["lane-midi", "transcription-settings", "export-all-stems"]
+      "why": "The transcription routes, the engines' worker (Basic Pitch; ByteDance Piano Transcription and its checkpoint download; YourMT3+, its checkpoint download and the conversion to its weights; MuScriptor from the weights folder the person brings, and its setup routes) behind the MIDI chip, the Transcription tab and the zip's .mid files",
+      "paths": ["app/api/midi.py", "app/pipeline/midi*.py", "app/pipeline/piano_hr.py", "app/pipeline/ymt3*.py", "app/pipeline/muscriptor.py", "app/core/model_fetch.py", "app/core/midi_engines.py", "app/core/muscriptor_weights.py", "app/core/tensor_file.py", "app/core/pinned_file.py", "app/_vendor/transcribe/**", "app/_vendor/piano_hr/**", "app/_vendor/ymt3/**", "app/_vendor/muscriptor/**", "app/api/stems.py"],
+      "specs": ["lane-midi", "transcription-settings", "muscriptor-settings", "export-all-stems"]
     },
     {
       "why": "Seeing, hearing and downloading a lane's MIDI: the piano roll with the waveform (the Drums lane's named rows), drawn behind or in front of it as the row's data-midi-source says (waves.css), the Stem/MIDI/Both switch and its sound rendered into either engine as the lane's alternate source (addAltSource, altSource.js), the download button's Audio, MIDI, Audio and MIDI choice, and the stem level the sound is matched to (stem_level.py, the notes answer's stem_rms)",
@@ -430,8 +430,8 @@
     },
     {
       "why": "Settings > Models: the built-in models by purpose and their pure view (grouping, Used for, the Source line and its link, the state badge and size, the Download button and its Cancel), the read-only /api/models route and inventory behind it, and the links from Separation and Transcription; My models lives in this tab",
-      "paths": ["static/js/modelsSettings.js", "static/js/modelsView.js", "static/js/sourceLink.js", "app/core/model_inventory.py", "app/core/model_get.py", "app/pipeline/model_get_worker.py", "app/api/config.py", "static/js/catalog.js", "static/css/settings.css"],
-      "specs": ["models-settings", "my-models", "settings-nav", "help-mode"]
+      "paths": ["static/js/modelsSettings.js", "static/js/modelsView.js", "static/js/sourceLink.js", "static/js/muscriptorSetup.js", "static/js/muscriptorView.js", "app/core/model_inventory.py", "app/core/model_get.py", "app/pipeline/model_get_worker.py", "app/api/config.py", "static/js/catalog.js", "static/css/settings.css"],
+      "specs": ["models-settings", "muscriptor-settings", "my-models", "settings-nav", "help-mode"]
     },
     {
       "why": "MIDI controllers (#1147): the pipeline under static/js/controller/, the Studio provider and the attributes Learn finds (mixer.js rows, the transport buttons), the footer indicator and its stylesheet, the /api/controllers store, and the keyboard rule they share (appFocus.js)",

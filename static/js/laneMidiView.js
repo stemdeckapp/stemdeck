@@ -45,20 +45,25 @@ export const TRANSCRIPTION_FIELDS = Object.freeze([
 
 export const LANE_CHOICES = Object.freeze(["auto", "off"]);
 export const DETAILS = Object.freeze(["balanced", "detailed", "clean"]);
-/** The engines built in, in the order Settings lists them. */
-export const ENGINES = Object.freeze(["basic_pitch", "piano_hr", "ymt3"]);
+/** The engines this release knows, in the order Settings lists them:
+ *  the three built in, then MuScriptor, whose weights the person brings. */
+export const ENGINES = Object.freeze(["basic_pitch", "piano_hr", "ymt3", "muscriptor"]);
+/** Said on the document when what the status answers changed (MuScriptor's
+ *  weights set up or forgotten in Settings, Models): the chips and the
+ *  Transcription tab read it again. */
+export const TRANSCRIBE_STATUS_CHANGED_EVENT = "stemdeck:transcribe-status-changed";
 /**
  * What each lane can be transcribed with, and its engine until the person
  * picks another, when the status does not say (an older server, a failed
  * read): config.MIDI_ENGINE_STEMS and MIDI_DEFAULT_ENGINES of this release.
  */
 export const LANE_ENGINES = Object.freeze({
-  vocals: ["basic_pitch"],
-  drums: ["ymt3"],
-  bass: ["basic_pitch", "ymt3"],
-  guitar: ["basic_pitch", "ymt3"],
-  piano: ["basic_pitch", "piano_hr", "ymt3"],
-  other: ["basic_pitch", "ymt3"],
+  vocals: ["basic_pitch", "muscriptor"],
+  drums: ["ymt3", "muscriptor"],
+  bass: ["basic_pitch", "ymt3", "muscriptor"],
+  guitar: ["basic_pitch", "ymt3", "muscriptor"],
+  piano: ["basic_pitch", "piano_hr", "ymt3", "muscriptor"],
+  other: ["basic_pitch", "ymt3", "muscriptor"],
 });
 export const DEFAULT_ENGINES = Object.freeze({
   vocals: "basic_pitch", drums: "ymt3", bass: "ymt3", guitar: "basic_pitch", piano: "ymt3", other: "ymt3",
@@ -225,6 +230,20 @@ export function engineLine(status, t) {
   return lines.join(" ");
 }
 
+/**
+ * Why an engine that runs on this computer still cannot run, as the key of
+ * its sentence in Settings ("settings.midi") or on the lane's chip
+ * ("laneMidi"): its weights are the person's own and not set up yet (reason
+ * "not_configured"), or no longer in their folder ("weights"). "" for any
+ * other reason, which is "cannot run on this computer".
+ */
+export function setupKey(status, id, where = "settings.midi") {
+  const reason = engineOf(status, id)?.reason;
+  if (reason === "not_configured") return `${where}.engineNotSetUp`;
+  if (reason === "weights") return `${where}.engineWeightsMissing`;
+  return "";
+}
+
 /** The i18n key of an engine's name (a built-in one), or "" for any other. */
 export function engineNameKey(id) {
   return ENGINES.includes(id) ? `settings.midi.engineName.${id}` : "";
@@ -263,8 +282,19 @@ export function engineNotes(status, settings, lane, t, sizeText = (b) => `${Math
   const e = engineOf(status, id);
   const engine = engineName(status, id, t);
   if (!e) return [];
-  if (!engineReady(status, id)) return [{ key: "settings.midi.engineUnavailable", vars: { engine } }];
+  if (!engineReady(status, id)) {
+    // Its weights are the person's own: where to set them up, and what
+    // their terms are, before the person chooses to.
+    const setup = engineAvailable(status) ? setupKey(status, id) : "";
+    if (!setup) return [{ key: "settings.midi.engineUnavailable", vars: { engine } }];
+    const said = [{ key: setup, vars: { engine } }];
+    if (e.source === "user") said.push({ key: "settings.midi.userWeightsTerms", vars: { engine } });
+    return said;
+  }
   const notes = [];
+  // Weights the person brings carry their own terms, said before every
+  // first run (the lane's row) and under the choice in Settings.
+  if (e.source === "user") notes.push({ key: "settings.midi.userWeightsTerms", vars: { engine } });
   const download = Number(e.download_bytes);
   const disk = Number(e.disk_bytes);
   if (e.model === "downloaded" && Number.isFinite(disk) && disk > 0) {
@@ -292,7 +322,7 @@ export function engineNoteText(status, settings, lane, t, sizeText) {
  * this computer runs it on the processor. "" when there is nothing to warn of.
  */
 export function rowNoteText(status, settings, lane, t, sizeText) {
-  const said = ["settings.midi.engineModel.notDownloaded", "settings.midi.engineSpeed.cpu"];
+  const said = ["settings.midi.engineModel.notDownloaded", "settings.midi.engineSpeed.cpu", "settings.midi.userWeightsTerms"];
   return engineNotes(status, settings, lane, t, sizeText)
     .filter((n) => said.includes(n.key))
     .map((n) => t(n.key, n.vars))
@@ -376,7 +406,10 @@ export function chipState({ lane, settings, status, job }) {
   const engine = laneEngine(settings, lane, status);
   // The lane's engine is not one this computer can run (or the server does
   // not list it): the chip is off, and its tooltip names the engine.
-  if (!reasonKey && !engineReady(status, engine)) reasonKey = "laneMidi.engineUnavailable";
+  if (!reasonKey && !engineReady(status, engine)) {
+    // Weights the person brings and has not set up: where to do it.
+    reasonKey = setupKey(status, engine, "laneMidi") || "laneMidi.engineUnavailable";
+  }
   return { show: true, off: Boolean(reasonKey), reasonKey, engine };
 }
 
@@ -480,6 +513,8 @@ export function hintLine(m, t, detail = true) {
 export const ERROR_CODES = Object.freeze([
   "too_long", "disk", "io", "interrupted", "engine_unavailable", "worker_failed", "no_audio", "engine", "timeout", "stalled",
   "download", "prepare",
+  // The weights the person brings are no longer in their folder.
+  "weights",
 ]);
 
 /** The i18n key for a run's error_code; one this page does not know gets the general one. */

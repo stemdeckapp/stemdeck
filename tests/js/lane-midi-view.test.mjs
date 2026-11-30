@@ -58,6 +58,7 @@ import {
   refusalNote,
   rowNoteText,
   rowView,
+  setupKey,
   safeTitle,
   settingsPatch,
   songDone,
@@ -158,11 +159,16 @@ const DEFAULTS = { vocals: "basic_pitch", drums: "ymt3", bass: "ymt3", guitar: "
 const ALL = status({ engines: [BP, HR, YM], stem_engines: STEM_ENGINES, default_engines: DEFAULTS });
 const MB = (b) => `${Math.round(b / 1e6)} MB`;
 const HR_SET = { transcribe_piano_engine: "piano_hr" };
-eq("the engines in order", [...ENGINES], ["basic_pitch", "piano_hr", "ymt3"]);
-eq("this release's lane engines match the server's", LANE_ENGINES, STEM_ENGINES);
+// The server's stem_engines of this release: MuScriptor (weights the person
+// brings) can take every lane (config.MIDI_ENGINE_STEMS).
+const RELEASE_STEM_ENGINES = Object.fromEntries(
+  Object.entries(STEM_ENGINES).map(([lane, ids]) => [lane, [...ids, "muscriptor"]]),
+);
+eq("the engines in order", [...ENGINES], ["basic_pitch", "piano_hr", "ymt3", "muscriptor"]);
+eq("this release's lane engines match the server's", LANE_ENGINES, RELEASE_STEM_ENGINES);
 eq("and its defaults", DEFAULT_ENGINES, DEFAULTS);
 eq("a lane's engines come from the status", laneEngines(status({ stem_engines: { bass: ["ymt3", "mine_2"] } }), "bass"), ["ymt3", "mine_2"]);
-eq("without a status, this release's", laneEngines(null, "drums"), ["ymt3"]);
+eq("without a status, this release's", laneEngines(null, "drums"), ["ymt3", "muscriptor"]);
 eq("a status's bad ids are left out", laneEngines(status({ stem_engines: { bass: ["Bad Id", "ymt3"] } }), "bass"), ["ymt3"]);
 eq("the default comes from the status", defaultEngine(status({ default_engines: { guitar: "ymt3" } }), "guitar"), "ymt3");
 eq("a default the lane cannot take is this release's", defaultEngine(status({ default_engines: { vocals: "ymt3" } }), "vocals"), "basic_pitch");
@@ -391,6 +397,32 @@ check("ticked and no file: it does not", !zipWantsMidi(true, job({ bass: M({ sta
 check("not ticked: it does not", !zipWantsMidi(false, job({ bass: M() })));
 
 // ─── The strings ───
+
+// ─── MuScriptor: an engine whose weights the person brings ───
+
+const MU = { id: "muscriptor", label: "MuScriptor", version: "0.4.0 2d8f328", licence: "MIT", model_licence: "CC BY-NC 4.0", stems: [...MIDI_LANES], available: false, reason: "not_configured", source: "user", model: "not_downloaded", download_bytes: null, disk_bytes: null, device: "cpu", seconds_per_minute: null, uses_detail: false };
+const MU_SET = { transcribe_bass_engine: "muscriptor" };
+const muStatus = (over = {}) => status({ engines: [BP, YM, { ...MU, ...over }], stem_engines: RELEASE_STEM_ENGINES, default_engines: DEFAULTS });
+eq("not set up: the key that says where", setupKey(muStatus(), "muscriptor"), "settings.midi.engineNotSetUp");
+eq("its weights gone: the key that says so", setupKey(muStatus({ reason: "weights" }), "muscriptor", "laneMidi"), "laneMidi.engineWeightsMissing");
+eq("any other reason: none", setupKey(muStatus({ reason: "engine_error" }), "muscriptor"), "");
+eq("not set up: Settings says where, then its terms",
+  engineNotes(muStatus(), MU_SET, "bass", t).map((n) => n.key),
+  ["settings.midi.engineNotSetUp", "settings.midi.userWeightsTerms"]);
+eq("a broken install says it cannot run, not where to set it up",
+  engineNotes(muStatus({ reason: "engine_error" }), MU_SET, "bass", t).map((n) => n.key),
+  ["settings.midi.engineUnavailable"]);
+eq("set up: its terms before every first run",
+  engineNotes(muStatus({ available: true, reason: null, model: "downloaded", disk_bytes: 412_000_000 }), MU_SET, "bass", t, MB).map((n) => n.key),
+  ["settings.midi.userWeightsTerms", "settings.midi.engineModel.downloaded"]);
+check("the lane's row says the terms before a first run",
+  rowNoteText(muStatus({ available: true, reason: null, model: "downloaded" }), MU_SET, "bass", t).includes("non-commercial"));
+const muChip = chipState({ lane: "bass", settings: MU_SET, status: muStatus(), job: { status: "done" } });
+eq("its chip is off and says where to set it up", [muChip.off, muChip.reasonKey], [true, "laneMidi.engineNotSetUp"]);
+check("the chip's sentence names the engine and the lane",
+  chipLabel(null, { name: "Bass", off: true, reasonKey: muChip.reasonKey, engine: "muscriptor" }, t).startsWith("MuScriptor is not set up yet, so Bass"));
+eq("a run whose weights went has its sentence", errorKey("weights"), "laneMidi.error.weights");
+eq("its name is this release's", engineName(muStatus(), "muscriptor", t), "MuScriptor");
 
 const KEYS = Object.keys(en).filter((k) => k.startsWith("laneMidi.") || k.startsWith("settings.midi.") || k.startsWith("help.midi")
   || k.startsWith("help.set.midi") || k.startsWith("export.includeMidi") || k === "help.exportMidi"

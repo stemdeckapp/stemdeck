@@ -20,7 +20,7 @@ import { t, getLanguage, onLanguageChange } from "./i18n.js";
 import { SETTINGS_APPLIED_EVENT } from "./separationSettings.js";
 import { formatSize, listText } from "./myModelsView.js";
 import {
-  DETAIL_FIELD, ENGINE_FIELDS, MIDI_LANES, SETTING_FIELDS, detailChoice, engineAvailable, engineLine, engineName,
+  DETAIL_FIELD, ENGINE_FIELDS, MIDI_LANES, SETTING_FIELDS, TRANSCRIBE_STATUS_CHANGED_EVENT, detailChoice, engineAvailable, engineLine, engineName,
   engineNoteText, hasTranscriptionFields, isStatus, laneChoice, laneEngine, laneEngines, laneNameKey, settingsPatch,
   transcriptionFields, unavailableKey, usesDetail,
 } from "./laneMidiView.js";
@@ -174,6 +174,24 @@ export async function wireTranscriptionSettings(overlay) {
   overlay.addEventListener(SETTINGS_APPLIED_EVENT, (e) => take(e.detail));
   // The sentences painted here carry a lane's or an engine's name.
   onLanguageChange(() => paintStatus());
+  // MuScriptor's weights set up or forgotten in Settings, Models: what each
+  // lane's engine can do changed, so the status is read again.
+  const onStatusChanged = async () => {
+    if (!overlay.isConnected) {
+      document.removeEventListener(TRANSCRIBE_STATUS_CHANGED_EVENT, onStatusChanged);
+      return;
+    }
+    try {
+      const r = await fetch("/api/transcribe/status", { cache: "no-store" });
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      const d = await r.json();
+      if (isStatus(d)) status = d;
+    } catch (e) {
+      console.warn("[transcription] reading whether transcription can run failed:", e);
+    }
+    paintStatus();
+  };
+  document.addEventListener(TRANSCRIBE_STATUS_CHANGED_EVENT, onStatusChanged);
 
   paintStatus();
   const [settingsRes, statusRes] = await Promise.allSettled([

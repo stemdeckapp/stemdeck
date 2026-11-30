@@ -16,7 +16,8 @@ group is "separation", "transcription" or "analysis". use says what the
 model does inside its group: "stems" (it separates the stems listed),
 "lead_backing" (the Karaoke split of the vocals), "midi" (Basic Pitch),
 "midi_piano" (the second piano engine, piano_hr), "midi_multi" (YourMT3+,
-which transcribes several stems), "lyrics", "lyrics_gpu",
+which transcribes several stems), "midi_user" (MuScriptor, whose weights
+the person brings), "lyrics", "lyrics_gpu",
 "lyrics_cpu" (Whisper) or "beats" (beat_this).
 
 state is one of:
@@ -26,6 +27,9 @@ state is one of:
     "built_in"        it ships inside StemDeck (Basic Pitch): nothing to fetch
     "unknown"         where it would be could not be worked out (torch does
                       not load, #730), so nothing is claimed
+    "not_set"         weights the person brings (MuScriptor): no folder
+                      chosen yet, or their terms not accepted
+    "invalid"         the folder chosen no longer holds a usable model
 
 size_bytes is what its files hold on disk now (None when nothing is there or
 the state is unknown); download_bytes is what a full download is, when the
@@ -130,6 +134,7 @@ _SOURCES: dict[str, tuple[str, str]] = {
     "basic_pitch": ("Spotify", "https://github.com/spotify/basic-pitch"),
     "piano_hr": ("Qiuqiang Kong (ByteDance)", "https://zenodo.org/records/4034264"),
     "ymt3": ("Sungkyun Chang", "https://huggingface.co/mimbres/YourMT3"),
+    "muscriptor": ("Kyutai and Mirelo", "https://huggingface.co/MuScriptor"),
     "whisper": ("OpenAI", "https://github.com/openai/whisper"),
     "beat_this": (
         "Foscarin, Schlüter and Widmer (JKU Linz)",
@@ -145,7 +150,7 @@ def source_of(key: str) -> dict[str, str] | None:
     return {"author": known[0], "url": known[1]} if known else None
 
 
-STATES = ("downloaded", "partial", "not_downloaded", "built_in", "unknown")
+STATES = ("downloaded", "partial", "not_downloaded", "built_in", "unknown", "not_set", "invalid")
 
 
 def _file_size(path: Path) -> int | None:
@@ -365,6 +370,46 @@ def _ymt3() -> dict[str, Any]:
     )
 
 
+def _muscriptor() -> dict[str, Any]:
+    """MuScriptor: weights the person brings, never downloaded here (no
+    download_bytes, never downloadable). Its state is whether the folder
+    they chose holds one of the published models: "downloaded" (their own
+    download is there), "not_set" (no folder chosen, or the terms not
+    accepted) or "invalid" (the folder no longer holds a usable model).
+    GET /api/transcribe/muscriptor has the folder itself."""
+    from app.pipeline import midi, muscriptor
+
+    try:
+        # Whether this install can run it once the person's weights are set
+        # up: those two reasons are about the weights, not the install.
+        ok, reason = midi.engine_availability(muscriptor.ENGINE_ID)
+        available = ok or reason in ("not_configured", "weights")
+    except Exception:  # noqa: BLE001
+        available = False
+    try:
+        weights, why = muscriptor.weights()
+    except Exception:  # noqa: BLE001 -- the list must answer
+        logger.info("models: the MuScriptor folder could not be read", exc_info=True)
+        weights, why = None, "weights"
+    if weights is not None:
+        state, size = "downloaded", weights.model_bytes + weights.config_bytes
+    else:
+        state, size = ("invalid" if why == "weights" else "not_set"), None
+    return _entry(
+        muscriptor.ENGINE_ID,
+        "transcription",
+        "midi_user",
+        muscriptor.ENGINE_LABEL,
+        stems=list(midi_engines.get(muscriptor.ENGINE_ID).stems),
+        license=muscriptor.MODEL_LICENCE,
+        source=source_of("muscriptor"),
+        state=state,
+        size=size,
+        download_bytes=None,
+        available=available,
+    )
+
+
 def whisper_file(name: str) -> str:
     """The file Whisper keeps model ``name`` in."""
     return _WHISPER_FILES.get(name, f"{name}.pt")
@@ -443,6 +488,7 @@ def inventory() -> dict[str, Any]:
         _basic_pitch(),
         _piano_hr(),
         _ymt3(),
+        _muscriptor(),
         *_whisper(),
         _beat_this(),
     ]

@@ -48,6 +48,9 @@
 | `STEMDECK_TIMEOUT_MIDI_YMT3` | `14400` | Stop a YourMT3+ run after this many seconds in all (60 or more). On a 24-thread CPU it took 53 s per minute of audio on a bass stem, 114 s on a dense piano. |
 | `STEMDECK_TIMEOUT_MIDI_MODEL_PREPARE` | `3600` | Stop the one-time making of YourMT3+'s weights from its checkpoint after this many seconds in all (60 or more). |
 | `STEMDECK_YMT3_GPU_MIN_FREE_MB` | `3584` | Free GPU memory a YourMT3+ run needs to start on the GPU; with less it runs on the CPU. |
+| `STEMDECK_TIMEOUT_MIDI_MUSCRIPTOR` | `28800` | Stop a MuScriptor run after this many seconds in all (60 or more). Not measured: the weights are the person's own. |
+| `STEMDECK_TIMEOUT_MIDI_MUSCRIPTOR_STALL` | `900` | Stop a MuScriptor run that says nothing for this many seconds (30 or more): one 5 s chunk of the large model on a slow CPU. |
+| `STEMDECK_MUSCRIPTOR_SMALL_GPU_MIN_FREE_MB`, `..._MEDIUM_...`, `..._LARGE_...` | `1536`, `2688`, `8192` | Free GPU memory a MuScriptor run of that size needs to start on the GPU; with less it runs on the CPU. Worked out from the model's size, not measured. |
 | `STEMDECK_PIANO_HR_GPU_MIN_FREE_MB` | `2048` | Free GPU memory (MB) a ByteDance Piano Transcription run needs to start on the GPU; with less it runs on the CPU. |
 | `STEMDECK_SSL_CERT` | (none) | PEM certificate; set with the key below to serve https directly. |
 | `STEMDECK_SSL_KEY` | (none) | PEM private key for the certificate above. |
@@ -97,8 +100,9 @@ change applies to the next run. `<stem>` is each of `vocals`, `drums`, `bass`,
   from that stem (`403 disabled`).
 - **`transcribe_<stem>_engine`**: the engine that makes that stem's MIDI, one
   of those that can take it (`GET /api/transcribe/status`, `stem_engines`):
-  `basic_pitch`, `piano_hr` (the piano only) or `ymt3` (every stem but the
-  vocals). Default: `ymt3` for the drums, bass, piano and other, `basic_pitch`
+  `basic_pitch`, `piano_hr` (the piano only), `ymt3` (every stem but the
+  vocals) or `muscriptor` (every stem, once its weights are set up in
+  Settings, Models). Default: `ymt3` for the drums, bass, piano and other, `basic_pitch`
   for the vocals and the guitar. A stored engine the stem cannot take reads
   as its default. `transcribe_piano_engine` keeps the name and values it had
   when it was the only one.
@@ -106,7 +110,12 @@ change applies to the next run. `<stem>` is each of `vocals`, `drums`, `bass`,
   `"balanced"` (default), `"detailed"` (quiet and short notes too) or
   `"clean"` (only clear notes). The thresholds per stem and engine are
   `MIDI_DETAIL_PRESETS` and `MIDI_PIANO_HR_PRESETS` in `app/core/config.py`.
-  YourMT3+ has no thresholds: Detail does not change its notes.
+  YourMT3+ and MuScriptor have no thresholds: Detail does not change their
+  notes.
+- **`muscriptor_dir`**, **`muscriptor_terms`**: the folder of the MuScriptor
+  weights the person downloaded, and whether they accepted those weights'
+  terms. Set through `POST /api/transcribe/muscriptor` (docs/api.md), never
+  through `POST /api/settings`.
 
 Any other value is refused with a 422 that lists the allowed ones, and a
 request with one bad value changes nothing.

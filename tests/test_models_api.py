@@ -98,6 +98,11 @@ def test_missing_folders_read_as_not_downloaded(client, folders):
     for model_id, entry in models.items():
         if model_id == "basic_pitch":
             continue
+        if model_id == "muscriptor":
+            # Never downloaded: the person has not pointed StemDeck at theirs.
+            assert (entry["state"], entry["download_bytes"]) == ("not_set", None)
+            assert entry["downloadable"] is False
+            continue
         assert entry["state"] == "not_downloaded", model_id
         assert entry["size_bytes"] is None, model_id
 
@@ -287,6 +292,8 @@ SOURCES = {
     "basic_pitch": ("Spotify", "https://github.com/spotify/basic-pitch"),
     "piano_hr": ("Qiuqiang Kong (ByteDance)", "https://zenodo.org/records/4034264"),
     "ymt3": ("Sungkyun Chang", "https://huggingface.co/mimbres/YourMT3"),
+    # The weights the person brings: their authors' own organization page.
+    "muscriptor": ("Kyutai and Mirelo", "https://huggingface.co/MuScriptor"),
     "whisper_turbo": ("OpenAI", "https://github.com/openai/whisper"),
     "whisper_small": ("OpenAI", "https://github.com/openai/whisper"),
     "beat_this": ("Foscarin, Schlüter and Widmer (JKU Linz)", "https://github.com/CPJKU/beat_this"),
@@ -303,6 +310,8 @@ LICENCES = {
     "basic_pitch": "Apache-2.0",
     "piano_hr": "CC BY 4.0",
     "ymt3": "Apache-2.0",
+    # The weights' licence (the code is MIT): non-commercial.
+    "muscriptor": "CC BY-NC 4.0",
     "whisper_turbo": "MIT",
     "whisper_small": "MIT",
     # Its README: the code and the published weights are MIT. It said no

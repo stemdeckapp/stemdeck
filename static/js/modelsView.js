@@ -13,8 +13,10 @@
 // /api/models/download/cancel stops it; a refusal is { detail, code }.
 // group is separation, transcription or analysis; use is stems,
 // lead_backing, midi (Basic Pitch), midi_piano (ByteDance Piano
-// Transcription), midi_multi (YourMT3+), lyrics, lyrics_gpu, lyrics_cpu or
-// beats; state is downloaded, partial, not_downloaded, built_in or unknown.
+// Transcription), midi_multi (YourMT3+), midi_user (MuScriptor, weights the
+// person brings), lyrics, lyrics_gpu, lyrics_cpu or beats; state is
+// downloaded, partial, not_downloaded, built_in, unknown, or for MuScriptor
+// not_set or invalid.
 //
 // "Used for" comes from a settings answer the page already has, never from
 // this route: stem_models_resolved (what the next job runs for each stem) for
@@ -39,13 +41,16 @@ export const PLAN_STEMS = ["vocals", "drums", "bass", "guitar", "piano"];
 /** The stems MIDI is made from (laneMidiView.MIDI_LANES). */
 export { MIDI_LANES };
 
-const STATES = ["downloaded", "partial", "not_downloaded", "built_in", "unknown"];
+// not_set and invalid are MuScriptor's (weights the person brings): no
+// folder chosen yet, or the one chosen no longer holds a usable model.
+const STATES = ["downloaded", "partial", "not_downloaded", "built_in", "unknown", "not_set", "invalid"];
 const USES = {
   stems: "settings.models.purpose.stems",
   lead_backing: "settings.models.purpose.leadBacking",
   midi: "settings.models.purpose.midi",
   midi_piano: "settings.models.purpose.midiPiano",
   midi_multi: "settings.models.purpose.midiMulti",
+  midi_user: "settings.models.purpose.midiUser",
   lyrics: "settings.models.purpose.lyrics",
   lyrics_gpu: "settings.models.purpose.lyricsGpu",
   lyrics_cpu: "settings.models.purpose.lyricsCpu",
@@ -86,7 +91,7 @@ export function usedForStems(settings, modelId) {
 }
 
 /** The engine id each MIDI model entry is ("midi" is Basic Pitch). */
-const MIDI_ENGINE_OF_USE = { midi: "basic_pitch", midi_piano: "piano_hr", midi_multi: "ymt3" };
+const MIDI_ENGINE_OF_USE = { midi: "basic_pitch", midi_piano: "piano_hr", midi_multi: "ymt3", midi_user: "muscriptor" };
 
 /** The lanes an engine makes MIDI for: the ones not turned Off whose engine
  *  it is (Basic Pitch when `engine` is left out). */
@@ -181,6 +186,8 @@ export function stateView(entry, t, locale) {
     return { state, text: t("settings.models.state.partial", { size: size || "?" }) };
   }
   if (state === "unknown") return { state, text: t("settings.models.state.unknown") };
+  if (state === "not_set") return { state, text: t("settings.models.state.notSet") };
+  if (state === "invalid") return { state, text: t("settings.models.state.invalid") };
   if (entry?.available === false) return { state: "unavailable", text: t("settings.models.state.unavailable") };
   return {
     state,

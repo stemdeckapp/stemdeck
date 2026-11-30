@@ -1433,11 +1433,18 @@ MIDI_PIANO_HR_PRESETS: dict[str, dict[str, float | bool]] = {
 # separated from a mix) it scored 0.481 onset F1 against Basic Pitch's 0.554
 # on annotator A1, 0.249 against 0.357 with offsets, and better only on
 # annotator A2 (0.585 against 0.544), so it does not meet Basic Pitch there.
-MIDI_ENGINES = ("basic_pitch", "piano_hr", "ymt3")
+#
+# MuScriptor (MUSCRIPTOR_* below) is the engine whose weights the person
+# brings. Its vocabulary (MT3_FULL_PLUS, muscriptor/tokenizer/mt3.py) has
+# drum tokens and a voice group beside the piano, guitar, bass and orchestral
+# groups, so it is offered for all six stems. None of its stems was measured
+# here: it is never a default, only a choice.
+MIDI_ENGINES = ("basic_pitch", "piano_hr", "ymt3", "muscriptor")
 MIDI_ENGINE_STEMS: dict[str, tuple[str, ...]] = {
     "basic_pitch": ("vocals", "bass", "guitar", "piano", "other"),
     "piano_hr": ("piano",),
     "ymt3": ("drums", "bass", "guitar", "piano", "other"),
+    "muscriptor": ("vocals", "drums", "bass", "guitar", "piano", "other"),
 }
 # Each stem's engine until the person picks another: the measured winner
 # among the engines that need no weights the person brings
@@ -1567,6 +1574,67 @@ TIMEOUT_MIDI_YMT3 = max(60, _env_int("STEMDECK_TIMEOUT_MIDI_YMT3", 14400))
 # Making the weights from the checkpoint: about 5 s here; a slow disk or an
 # antivirus scan of 750 MB can take minutes, an hour is a hang.
 TIMEOUT_MIDI_MODEL_PREPARE = max(60, _env_int("STEMDECK_TIMEOUT_MIDI_MODEL_PREPARE", 3600))
+# The fourth engine (app/pipeline/muscriptor.py): MuScriptor (Rouard, Krause,
+# Roebel, Simon-Gabriel and Defossez 2026, "MuScriptor: An Open Model for
+# Multi-Instrument Music Transcription", arXiv 2607.08168), Kyutai and
+# Mirelo. Its inference code (MIT) is vendored in app/_vendor/muscriptor. Its
+# weights are CC BY-NC 4.0, gated on Hugging Face and "provided primarily for
+# research": StemDeck never downloads, bundles or copies them. The person
+# accepts the terms there, downloads one of the three published folders
+# (model.safetensors and config.json) and points StemDeck at it
+# (settings.muscriptor_dir). The architecture of each, as config.json and
+# the package's own table (_CONFIGS) give it: the size is read from these
+# four numbers, and a config.json that is none of the three is refused.
+MUSCRIPTOR_SIZES: dict[str, dict[str, int]] = {
+    "small": {"dim": 768, "num_heads": 12, "num_layers": 14, "card": 1393},
+    "medium": {"dim": 1024, "num_heads": 16, "num_layers": 24, "card": 1395},
+    "large": {"dim": 1536, "num_heads": 24, "num_layers": 48, "card": 1395},
+}
+MUSCRIPTOR_WEIGHTS_FILE = "model.safetensors"
+MUSCRIPTOR_CONFIG_FILE = "config.json"
+# A config.json larger than this is not one of the three (each is a few
+# hundred bytes): it is refused before it is parsed.
+MUSCRIPTOR_CONFIG_MAX_BYTES = 64 * 1024
+# The folder a person who reaches StemDeck from another device may choose,
+# and the one Settings suggests: inside the models folder (a Docker or
+# Unraid deployment's data volume). Any other folder only from the computer
+# StemDeck runs on (app/api/midi.py).
+MUSCRIPTOR_SUGGESTED_DIRNAME = "muscriptor"
+# Free GPU memory a run needs to start on the GPU, per size. NOT measured
+# (the weights are not available where this was written): the weights in
+# float32 (412 MB, 1.23 GB, 5.47 GB as published), the attention cache of one
+# 5 s chunk (layers x 2 x 2500 positions x dim x 4 bytes: 0.2, 0.5 and
+# 1.5 GB), 0.5 GB of working memory and the CUDA context's 0.4 GB (as for
+# YourMT3+ above), rounded up. With less, the run goes to the CPU.
+MUSCRIPTOR_GPU_MIN_FREE_MB: dict[str, int] = {
+    "small": max(0, _env_int("STEMDECK_MUSCRIPTOR_SMALL_GPU_MIN_FREE_MB", 1536)),
+    "medium": max(0, _env_int("STEMDECK_MUSCRIPTOR_MEDIUM_GPU_MIN_FREE_MB", 2688)),
+    "large": max(0, _env_int("STEMDECK_MUSCRIPTOR_LARGE_GPU_MIN_FREE_MB", 8192)),
+}
+# The whole run, and the longest it may say nothing. NOT measured: the model
+# writes up to 2000 tokens for each 5 s chunk of audio, one at a time, so a
+# 20 minute song is 240 chunks, and the large model on a CPU is slow. The
+# worker reports each chunk and, inside one, every few seconds while notes
+# arrive (app/pipeline/muscriptor.py); the stall limit allows one chunk of
+# the large model on a slow CPU to produce nothing.
+TIMEOUT_MIDI_MUSCRIPTOR = max(60, _env_int("STEMDECK_TIMEOUT_MIDI_MUSCRIPTOR", 28800))
+TIMEOUT_MIDI_MUSCRIPTOR_STALL = max(30, _env_int("STEMDECK_TIMEOUT_MIDI_MUSCRIPTOR_STALL", 900))
+# Which of the model's notes a stem's file keeps, by General MIDI program (the
+# model names each note's instrument group by the group's first program), as
+# MIDI_YMT3_CLASSES does for YourMT3+, whose class filter was measured on
+# separated stems. The vocals are MuScriptor's "voice" group (52 to 54) and
+# the two singing programs its vocabulary keeps from YourMT3+ (100, 101).
+_MUSCRIPTOR_VOICE = frozenset({52, 53, 54, 100, 101})
+MIDI_MUSCRIPTOR_CLASSES: dict[str, dict[str, frozenset[int]]] = {
+    "piano": {"programs": _YMT3_PIANO},
+    "guitar": {"programs": _YMT3_GUITAR},
+    "bass": {"programs": _YMT3_BASS},
+    "vocals": {"programs": _MUSCRIPTOR_VOICE},
+    "other": {"not_programs": _YMT3_PIANO | _YMT3_GUITAR | _YMT3_BASS | _MUSCRIPTOR_VOICE},
+    "drums": {},
+}
+# Its vocabulary has one loudness, as YourMT3+'s has: the same amplitude.
+MUSCRIPTOR_NOTE_AMPLITUDE = YMT3_NOTE_AMPLITUDE
 # The written file: ticks per quarter note, and the velocity range a note's
 # amplitude (0..1) maps onto, so the quietest note is still heard and the
 # loudest leaves headroom.

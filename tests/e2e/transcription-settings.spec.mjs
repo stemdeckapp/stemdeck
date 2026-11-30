@@ -166,6 +166,43 @@ test("an engine that cannot run here says so, and transcription itself still run
   await expect(engineSel(pane, "bass")).toBeEnabled();
 });
 
+// MuScriptor: weights the person brings (Settings, Models). Every lane can
+// take it; until its weights are set up its note says where, and its terms.
+const MU = {
+  id: "muscriptor", label: "MuScriptor", version: "0.4.0 2d8f328", licence: "MIT", model_licence: "CC BY-NC 4.0",
+  stems: LANES, available: false, reason: "not_configured", source: "user", model: "not_downloaded",
+  download_bytes: null, disk_bytes: null, device: "cpu", seconds_per_minute: null, uses_detail: false,
+};
+const withMu = (over = {}) => ({
+  ...STATUS,
+  engines: [BP, HR, YM, { ...MU, ...over }],
+  stem_engines: Object.fromEntries(LANES.map((l) => [l, [...STEM_ENGINES[l], "muscriptor"]])),
+});
+
+test("MuScriptor is offered for every lane and says where to set it up", async ({ page }) => {
+  await stubServer(page, { status: withMu(), fields: { transcribe_vocals_engine: "muscriptor" } });
+  const pane = await openTab(page);
+  expect(await shownEngines(engineSel(pane, "vocals"))).toEqual(["Basic Pitch", "MuScriptor"]);
+  expect(await shownEngines(engineSel(pane, "drums"))).toEqual(["YourMT3+", "MuScriptor"]);
+  await expect(engineSel(pane, "vocals")).toHaveValue("muscriptor");
+  await expect(note(pane, "vocals")).toHaveText(
+    "MuScriptor is not set up yet. Choose the folder of its weights in Settings, Models. "
+      + "MuScriptor's weights are for non-commercial use only (CC BY-NC 4.0), and you need the rights to the music you transcribe.",
+  );
+  // Detail does not change its notes.
+  await expect(pane.locator(".transcription-detail-not-for")).toContainText("MuScriptor");
+});
+
+test("MuScriptor set up says its terms and the size of the weights on disk", async ({ page }) => {
+  await stubServer(page, {
+    status: withMu({ available: true, reason: null, model: "downloaded", disk_bytes: 412_000_000 }),
+    fields: { transcribe_bass_engine: "muscriptor" },
+  });
+  const pane = await openTab(page);
+  await expect(note(pane, "bass")).toContainText("non-commercial use only (CC BY-NC 4.0)");
+  await expect(note(pane, "bass")).toContainText("412 MB");
+});
+
 test("a change is saved to the server and shown", async ({ page }) => {
   const server = await stubServer(page, { fields: { transcribe_bass: "off" } });
   const pane = await openTab(page);

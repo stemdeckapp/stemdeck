@@ -196,11 +196,38 @@ the server. Every stem of `htdemucs_6s` can be transcribed: `vocals`, `drums`,
 | `basic_pitch`, Spotify's Basic Pitch | every stem but the drums | the CPU, a few seconds a song | nothing (built in) |
 | `piano_hr`, ByteDance's high-resolution piano transcription | piano | the GPU when the separation device resolves to CUDA, else the CPU | its checkpoint, 172 MB |
 | `ymt3`, YourMT3+ | drums, bass, guitar, piano, other | the same | its checkpoint, 562 MB, then made into its 188 MB weights |
+| `muscriptor`, MuScriptor (weights the person brings) | every stem | the same | nothing, ever: the person downloads the weights and sets their folder (below) |
 
 Each stem's engine until one is picked: `ymt3` for the drums, bass, piano and
 other, `basic_pitch` for the vocals and the guitar (config.MIDI_DEFAULT_ENGINES
-says why, with the measurements). `ymt3` keeps only the notes of the stem's own
-instrument class; the drums' file is General MIDI percussion on channel 10.
+says why, with the measurements). `ymt3` and `muscriptor` keep only the notes
+of the stem's own instrument class; the drums' file is General MIDI percussion
+on channel 10.
+
+`muscriptor` is never a default. Its engine entry in the status has
+`"source": "user"`, and until its weights are set up `"available": false` with
+`"reason": "not_configured"` (no folder, or the terms not accepted) or
+`"weights"` (the folder no longer holds a usable model). Its weights folder:
+
+| Method | Path | Body | Answer |
+|---|---|---|---|
+| GET | `/api/transcribe/muscriptor` | | `{"folder", "state": "not_set" \| "ready" \| "invalid", "error", "size": "small" \| "medium" \| "large" \| null, "model_bytes", "terms_accepted", "suggested_folder", "anywhere"}` |
+| POST | `/api/transcribe/muscriptor` | `{"folder": "<absolute path>", "accept_terms": true}` | the same, or a refusal |
+| DELETE | `/api/transcribe/muscriptor` | | the same; the folder's files are never touched |
+
+A POST without `"accept_terms": true` is refused (`400 terms`) and keeps
+nothing. The folder must hold `model.safetensors` and `config.json` as
+published at huggingface.co/MuScriptor; the size is read from `config.json`,
+which must be one of the three published architectures (`422 bad_config`),
+and the weights' header is checked (`422 bad_weights`); a missing folder or
+file is `422 not_a_folder` or `missing_files`, a network path `422 network`.
+From another device (not the computer StemDeck runs on: `anywhere` false) only
+a folder inside the models folder is accepted (`403 outside`); the desktop
+app's own window may name any local folder. The path is kept in settings, read
+where it is before every run, and never copied. `midi.json` records the
+model's size and bytes (`"model": {"source": "user", "size", "bytes"}`), never
+the folder, and `onset_delay_ms`, how far MuScriptor's notes were moved back
+against the song's beat_this grid.
 
 `GET /api/transcribe/status` never loads an engine:
 
@@ -288,8 +315,9 @@ written under a temp name and renamed into place only when it is complete, so
 left), `io` (any other write error), `timeout`, `stalled` (no output for two
 minutes), `interrupted` (the server stopped during the run; a run found
 `running` at startup becomes this), `download` (an engine's weights could not
-be fetched, or what arrived was not them) or `prepare` (YourMT3+'s weights
-could not be made from its checkpoint). The state survives a restart: it is
+be fetched, or what arrived was not them), `prepare` (YourMT3+'s weights
+could not be made from its checkpoint) or `weights` (MuScriptor's weights were
+no longer in their folder when the run started). The state survives a restart: it is
 kept in `registry.json` and in the song's `metadata.json`.
 
 `phase` is set while a run works: `"download"` while an engine's checkpoint

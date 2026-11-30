@@ -2,7 +2,7 @@
 
 Run as ``python -m app.pipeline.midi_worker --audio <stem> --out <file.mid>
 --stem <one of config.MIDI_STEMS> --params <json> --tempo <json>
---max-seconds <n> --engine basic_pitch|piano_hr|ymt3 ...``. A fresh process
+--max-seconds <n> --engine basic_pitch|piano_hr|ymt3|muscriptor ...``. A fresh process
 per request, like the lyrics transcription worker: a run is asked for by
 hand, seconds to minutes of work, so nothing stays resident between them.
 
@@ -11,8 +11,10 @@ Protocol: the real stdout carries JSON lines only, one object each:
     {"event": "progress", "pct": 0..100}   (a torch engine's first one after
                                             the start also has "device")
     {"event": "done", "notes": n, "seconds_audio": s, "device": "cpu"|"cuda",
-     "gpu_peak_mb": n}                     (the last on CUDA only: the most
-                                            GPU memory torch reserved)
+     "gpu_peak_mb": n,                     (on CUDA only: the most GPU memory
+                                            torch reserved)
+     "onset_delay_ms": x}                  (muscriptor only: how far its notes
+                                            were moved back)
     {"event": "error", "code": "<code>"}   (and "phase": "import" when the
                                             engine itself failed to import)
 
@@ -22,7 +24,7 @@ imported the process moves its stdout file descriptor aside for the protocol
 and points descriptor 1 at stderr: whatever else writes "to stdout", Python
 or native, lands in stderr, which the parent keeps only as a diagnostic tail.
 
-Three engines, each a vendored copy put first on sys.path:
+Four engines, each a vendored copy put first on sys.path:
 
 - basic_pitch (app/_vendor/transcribe): always its ONNX model by explicit
   path, on the CPU. TensorFlow, CoreML and TFLite are blocked from
@@ -42,6 +44,15 @@ Three engines, each a vendored copy put first on sys.path:
   engine imported is checked to come from the vendored folders, and the
   real Lightning, wandb, torchmetrics and matplotlib are blocked. --device as
   piano_hr.
+- muscriptor (app/_vendor/muscriptor, app/pipeline/muscriptor.py): every
+  stem, on torch, from the weights folder the person brought
+  (--muscriptor-weights, checked by the parent before it starts this
+  process), read through the vendored safetensors stand-in, never pickle.
+  Every module of the muscriptor and safetensors packages is checked to come
+  from the vendored folders; huggingface_hub, requests, beat_this and
+  matplotlib are blocked, so nothing it might reach for to download can
+  load. --grid is the song's stems folder, whose beats.json its onsets are
+  measured against (midi_file.onset_beats). --device as piano_hr.
 
 The worker never needs the network, and refuses it: every socket connect and
 name lookup raises, and so does os.system (the package's own downloader is a
@@ -122,6 +133,23 @@ _BLOCKED_YMT3 = (
     "wandb",
     "deepspeed",
 )
+# For muscriptor: what its unvendored parts (the downloader, the beat
+# tracker, the sheet-music and sound writers) imported. With these None, a
+# vendored file that still reached for one fails loudly instead of fetching.
+_BLOCKED_MUSCRIPTOR = (
+    "matplotlib",
+    "huggingface_hub",
+    "requests",
+    "beat_this",
+)
+
+
+def _blocked(engine: str) -> tuple[str, ...]:
+    if engine == "ymt3":
+        return _BLOCKED_YMT3
+    if engine == "muscriptor":
+        return _BLOCKED_MUSCRIPTOR
+    return _BLOCKED_RUNTIMES
 
 
 def _put_first(path: Path) -> None:
@@ -138,6 +166,8 @@ def engine_paths(engine: str, args: argparse.Namespace) -> list[Path]:
         return [args.piano_vendor]
     if engine == "ymt3" and args.ymt3_vendor is not None:
         return [args.ymt3_vendor / "shim", args.ymt3_vendor / "src"]
+    if engine == "muscriptor" and args.muscriptor_vendor is not None:
+        return [args.muscriptor_vendor / "shim", args.muscriptor_vendor / "src"]
     return []
 
 
@@ -150,7 +180,7 @@ def _install_engine(
     engine's blocked packages made unimportable."""
     import logging
 
-    for name in _BLOCKED_YMT3 if engine == "ymt3" else _BLOCKED_RUNTIMES:
+    for name in _blocked(engine):
         sys.modules[name] = None  # type: ignore[assignment]
     _put_first(vendor_dir)
     for folder in reversed(engine_dirs or []):
@@ -180,6 +210,9 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--piano-vendor", type=Path)
     parser.add_argument("--ymt3-vendor", type=Path)
     parser.add_argument("--checkpoint", type=Path)
+    parser.add_argument("--muscriptor-vendor", type=Path)
+    parser.add_argument("--muscriptor-weights", type=Path)
+    parser.add_argument("--grid", type=Path)
     parser.add_argument("--device", choices=("cpu", "cuda"), default="cpu")
     parser.add_argument("--batch", type=int, default=1)
     parser.add_argument("--gpu-min-free-mb", type=int, default=0)
@@ -324,6 +357,8 @@ def _from_vendored(names: tuple[str, ...], folders: list[Path]) -> None:
 
 # The top-level packages of the ymt3 engine's vendored folders.
 _YMT3_PACKAGES = ("config", "model", "utils", "transformers", "pytorch_lightning")
+# And of the muscriptor engine's: the package and the safetensors stand-in.
+_MUSCRIPTOR_PACKAGES = ("muscriptor", "safetensors")
 
 
 def _import_engine(engine: str, folders: list[Path] | None = None) -> None:
@@ -340,6 +375,15 @@ def _import_engine(engine: str, folders: list[Path] | None = None) -> None:
         from utils import event2note, note2event, task_manager  # noqa: F401
 
         _from_vendored(_YMT3_PACKAGES, folders or [])
+    elif engine == "muscriptor":
+        import einops  # noqa: F401
+        import mido  # noqa: F401
+        import safetensors.torch  # noqa: F401
+        import torch  # noqa: F401
+        from muscriptor import transcription_model  # noqa: F401
+        from muscriptor.utils import beats, download  # noqa: F401
+
+        _from_vendored(_MUSCRIPTOR_PACKAGES, folders or [])
     else:
         from basic_pitch import inference, note_creation  # noqa: F401
         from basic_pitch.constants import AUDIO_N_SAMPLES, AUDIO_SAMPLE_RATE, FFT_HOP  # noqa: F401
@@ -353,13 +397,29 @@ def _gpu_peak_mb(device: str) -> int | None:
     return int(torch.cuda.max_memory_reserved() // 2**20)
 
 
-def _notes(args: argparse.Namespace, params: dict) -> tuple[list, str, int | None]:
-    """The notes of the whole stem, the device they were made on, and the
-    General MIDI program the engine heard (None: the stem's own)."""
+def _notes(args: argparse.Namespace, params: dict) -> tuple[list, str, int | None, dict]:
+    """The notes of the whole stem, the device they were made on, the
+    General MIDI program the engine heard (None: the stem's own), and what
+    else the "done" event says of the run."""
 
     def on_pct(pct: int) -> None:
         emit("progress", pct=pct)
 
+    if args.engine == "muscriptor":
+        from app.pipeline import midi_file, muscriptor
+
+        device = pick_device(args.device, args.gpu_min_free_mb)
+        # Said before anything can fail on it, as for piano_hr.
+        emit("progress", pct=2, device=device)
+        model = muscriptor.load_model(args.muscriptor_weights, device)
+        notes = muscriptor.transcribe(model, args.audio, on_pct)
+        beats = None
+        if args.grid is not None:
+            grid, edited = midi_file.read_grid(args.grid)
+            beats = midi_file.onset_beats(grid, edited=edited)
+        delay = muscriptor.onset_delay(notes, beats)
+        events, program = muscriptor.stem_notes(notes, args.stem, delay)
+        return events, device, program, {"onset_delay_ms": round(delay * 1000, 1)}
     if args.engine == "ymt3":
         from app.pipeline import ymt3
 
@@ -370,7 +430,7 @@ def _notes(args: argparse.Namespace, params: dict) -> tuple[list, str, int | Non
         segs = ymt3.segments(ymt3.read_audio(args.audio))
         preds = ymt3.model_output(model, segs, device, args.batch, on_pct)
         events, program = ymt3.stem_notes(ymt3.decode(model, preds, len(segs)), args.stem)
-        return events, device, program
+        return events, device, program, {}
     if args.engine == "piano_hr":
         from app.pipeline import piano_hr
 
@@ -381,10 +441,28 @@ def _notes(args: argparse.Namespace, params: dict) -> tuple[list, str, int | Non
         model = piano_hr.load_model(args.checkpoint, device)
         audio = piano_hr.read_audio(args.audio)
         output = piano_hr.model_output(model, audio, device, args.batch, on_pct)
-        return piano_hr.output_notes(output, params), device, None
+        return piano_hr.output_notes(output, params), device, None, {}
     model = load_model(args.model)
     output = model_output(model, args.audio, on_pct)
-    return output_notes(output, params), "cpu", None
+    return output_notes(output, params), "cpu", None, {}
+
+
+def _engine_files_ok(args: argparse.Namespace) -> bool:
+    """The files the parent checked before it started this process are
+    still there: piano_hr's and ymt3's --checkpoint, MuScriptor's weights
+    folder (its two files). Basic Pitch's model ships in --vendor."""
+    if args.engine == "basic_pitch":
+        return True
+    if args.engine == "muscriptor":
+        from app.core.config import MUSCRIPTOR_CONFIG_FILE, MUSCRIPTOR_WEIGHTS_FILE
+
+        folder = args.muscriptor_weights
+        return (
+            folder is not None
+            and (folder / MUSCRIPTOR_WEIGHTS_FILE).is_file()
+            and (folder / MUSCRIPTOR_CONFIG_FILE).is_file()
+        )
+    return args.checkpoint is not None and args.checkpoint.is_file()
 
 
 def transcribe(args: argparse.Namespace) -> int:
@@ -397,9 +475,10 @@ def transcribe(args: argparse.Namespace) -> int:
         return 3
     params = json.loads(args.params)
     plan = json.loads(args.tempo)
-    if args.engine != "basic_pitch" and (args.checkpoint is None or not args.checkpoint.is_file()):
-        # The parent downloads and checks it before it starts this process.
-        print(f"{args.engine} needs --checkpoint, an existing file", file=sys.stderr)
+    if not _engine_files_ok(args):
+        # The parent downloads (or finds) and checks them before it starts
+        # this process.
+        print(f"{args.engine} needs its weights, existing files", file=sys.stderr)
         emit("error", code="engine")
         return 4
 
@@ -415,7 +494,7 @@ def transcribe(args: argparse.Namespace) -> int:
 
     emit("progress", pct=1)
     try:
-        notes, device, program = _notes(args, params)
+        notes, device, program, said = _notes(args, params)
     except Exception as exc:
         print(f"engine failed: {type(exc).__name__}: {exc}", file=sys.stderr)
         emit("error", code="engine")
@@ -430,7 +509,7 @@ def transcribe(args: argparse.Namespace) -> int:
         return 5
     peak = _gpu_peak_mb(device)
     extra = {"gpu_peak_mb": peak} if peak is not None else {}
-    emit("done", notes=count, seconds_audio=round(seconds, 3), device=device, **extra)
+    emit("done", notes=count, seconds_audio=round(seconds, 3), device=device, **said, **extra)
     return 0
 
 

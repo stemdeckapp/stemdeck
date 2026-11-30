@@ -17,6 +17,9 @@ app/_vendor/piano_hr/** -text
 # The same for YourMT3+ (app/_vendor/ymt3): its files are checked against the
 # Hugging Face Space's own git blob ids and the hashes in manifest.json.
 app/_vendor/ymt3/** -text
+# The same for MuScriptor (app/_vendor/muscriptor): its files are checked
+# against the upstream commit's git blob ids and the hashes in manifest.json.
+app/_vendor/muscriptor/** -text
 
 # Bytes captured from tauri-plugin-store 2.4.3 (#1023): kept exactly as written.
 desktop/src-tauri/tests/fixtures/*.json -text

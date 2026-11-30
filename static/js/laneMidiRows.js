@@ -38,7 +38,7 @@ import { mixerEl } from "./state.js";
 import { t, plural, onLanguageChange, getLanguage } from "./i18n.js";
 import { openKey, parseOpenStore, withOpenChoice } from "./eq/eqPanelKinds.js";
 import {
-  EXPORT_MIDI_STORE_KEY, POLL_FAIL_LIMIT, POLL_MS, REMOVE_ARM_MS,
+  EXPORT_MIDI_STORE_KEY, POLL_FAIL_LIMIT, POLL_MS, REMOVE_ARM_MS, TRANSCRIBE_STATUS_CHANGED_EVENT,
   anyRunning, chipLabel, chipMark, chipState, hasFinishedMidi, hasTranscriptionFields, isStatus,
   laneHasMidi, maxMinutes, midiFilename, midiOf, midiUrl, parseExportMidi, progressText, refusalNote,
   rowNoteText, rowView, transcriptionFields, usesDetail, zipWantsMidi,
@@ -71,6 +71,8 @@ let _settings = {};
 let _status = null;
 let _statusLoad = null;
 let _statusFailedAt = 0;
+// Counts the times the status changed (TRANSCRIBE_STATUS_CHANGED_EVENT).
+let _statusGen = 0;
 let _settingsLoad = null;
 let _settingsFailedAt = 0;
 // lane -> the row's elements and its Remove arm.
@@ -240,20 +242,29 @@ function loadSettings() {
 function loadStatus() {
   if (_statusLoad || isStatus(_status)) return _statusLoad;
   if (_statusFailedAt && Date.now() - _statusFailedAt < READ_RETRY_MS) return null;
+  const gen = _statusGen;
   _statusLoad = (async () => {
+    let data = null;
+    let failed = null;
     try {
       const r = await fetch("/api/transcribe/status", { cache: "no-store" });
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
-      const data = await r.json();
+      data = await r.json();
+    } catch (e) {
+      failed = e;
+    }
+    // Read before the status changed: the read that change started holds
+    // the slot now, and its answer is the one kept.
+    if (gen !== _statusGen) return;
+    if (failed) {
+      // An older server has no transcription: the chips stay away.
+      console.warn("[midi] reading whether transcription can run failed:", failed);
+      _statusFailedAt = Date.now();
+    } else {
       _status = isStatus(data) ? data : null;
       _statusFailedAt = _status ? 0 : Date.now();
-    } catch (e) {
-      // An older server has no transcription: the chips stay away.
-      console.warn("[midi] reading whether transcription can run failed:", e);
-      _statusFailedAt = Date.now();
-    } finally {
-      _statusLoad = null;
     }
+    _statusLoad = null;
     afterChange();
   })();
   return _statusLoad;
@@ -765,3 +776,14 @@ document.addEventListener("stemdeck:settings-applied", (e) => {
   _settings = { ..._settings, ...transcriptionFields(e.detail) };
   afterChange();
 }, true);
+
+// What can run changed (MuScriptor's weights set up or forgotten in
+// Settings, Models): the status is read again, so a chip that was off for
+// it turns on without a reload.
+document.addEventListener(TRANSCRIBE_STATUS_CHANGED_EVENT, () => {
+  _statusGen += 1;
+  _status = null;
+  _statusLoad = null;
+  _statusFailedAt = 0;
+  if (enabled()) loadStatus();
+});

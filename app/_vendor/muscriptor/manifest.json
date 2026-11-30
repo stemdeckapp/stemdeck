@@ -1,0 +1,169 @@
+{
+  "id": "541458c3fb0b52da",
+  "name": "MuScriptor",
+  "source": {
+    "repo": "https://github.com/muscriptor/muscriptor",
+    "version": "0.4.0",
+    "commit": "2d8f3289cd65b743fb2aee9ce78131214a744ca4",
+    "licence": "MIT"
+  },
+  "weights": {
+    "licence": "CC BY-NC 4.0",
+    "repos": [
+      "https://huggingface.co/MuScriptor/muscriptor-small",
+      "https://huggingface.co/MuScriptor/muscriptor-medium",
+      "https://huggingface.co/MuScriptor/muscriptor-large"
+    ],
+    "bundled": false
+  },
+  "paper": "https://arxiv.org/abs/2607.08168",
+  "patch": "patches/muscriptor-2d8f328.patch",
+  "patch_sha256": "c933727d8b71f5021fee79c1578fcf39fe9e8ecd022f9779dccb46cdd393798c",
+  "patched": [
+    "src/muscriptor/utils/download.py"
+  ],
+  "files": {
+    "src/muscriptor/__init__.py": {
+      "upstream": "muscriptor/__init__.py",
+      "git_blob": "3b2cf05cf370b0d31a94d68049df39b6ee507ef5",
+      "upstream_sha256": "b1e246a7ee3469051ee5ecde51331e882862d445c0c055334ccd1cb1cace6fb4",
+      "sha256": "b1e246a7ee3469051ee5ecde51331e882862d445c0c055334ccd1cb1cace6fb4"
+    },
+    "src/muscriptor/accelerator.py": {
+      "upstream": "muscriptor/accelerator.py",
+      "git_blob": "9553a5011f6ad1374afa9e249659c2e96c6d1d67",
+      "upstream_sha256": "1bc8001093c7fbc888191fc649c874c238d3966b3363d6458833157761ae40e5",
+      "sha256": "1bc8001093c7fbc888191fc649c874c238d3966b3363d6458833157761ae40e5"
+    },
+    "src/muscriptor/events.py": {
+      "upstream": "muscriptor/events.py",
+      "git_blob": "8700a66b1ab80cf62a5964dd7e7c284f22ab8243",
+      "upstream_sha256": "55f3c2239ebcfb68ab06158f46b97944501e922ddfe180073068ab3162be9171",
+      "sha256": "55f3c2239ebcfb68ab06158f46b97944501e922ddfe180073068ab3162be9171"
+    },
+    "src/muscriptor/models/__init__.py": {
+      "upstream": "muscriptor/models/__init__.py",
+      "git_blob": "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
+      "upstream_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "src/muscriptor/models/lm.py": {
+      "upstream": "muscriptor/models/lm.py",
+      "git_blob": "7ece36255786fa087a37f56919f256cbefb38058",
+      "upstream_sha256": "8600f40d7b5242b37d0db5dbf16eddde6b493d2243ac4177bc86750bcea554a2",
+      "sha256": "8600f40d7b5242b37d0db5dbf16eddde6b493d2243ac4177bc86750bcea554a2"
+    },
+    "src/muscriptor/modules/__init__.py": {
+      "upstream": "muscriptor/modules/__init__.py",
+      "git_blob": "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
+      "upstream_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "src/muscriptor/modules/conditioners.py": {
+      "upstream": "muscriptor/modules/conditioners.py",
+      "git_blob": "8efb5c3d294a9e418e07ea239bd86bbf6cebc71a",
+      "upstream_sha256": "2f545e600f8a1f64b750ccb31363f1782098bbf5c6c35b7f0945011382a82892",
+      "sha256": "2f545e600f8a1f64b750ccb31363f1782098bbf5c6c35b7f0945011382a82892"
+    },
+    "src/muscriptor/modules/mel_spectrogram.py": {
+      "upstream": "muscriptor/modules/mel_spectrogram.py",
+      "git_blob": "c230d16cdebac4624772fc40436b383baa7dd399",
+      "upstream_sha256": "d456f638758f0e980dc21403db2342ec3f26647e9bf4d7f44110dabd8b867473",
+      "sha256": "d456f638758f0e980dc21403db2342ec3f26647e9bf4d7f44110dabd8b867473"
+    },
+    "src/muscriptor/modules/streaming.py": {
+      "upstream": "muscriptor/modules/streaming.py",
+      "git_blob": "d17c65e55bb87a6a98dad2c842a63640ef19473f",
+      "upstream_sha256": "d03a1587e8546ab0c1aa22217b8ddfd77ebcbac70a347b1c1494bb7a1b08e68a",
+      "sha256": "d03a1587e8546ab0c1aa22217b8ddfd77ebcbac70a347b1c1494bb7a1b08e68a"
+    },
+    "src/muscriptor/modules/transformer.py": {
+      "upstream": "muscriptor/modules/transformer.py",
+      "git_blob": "c119422b8a78f64c7e9c087dfc86362e31912a41",
+      "upstream_sha256": "34959ace4333e6dcc675a1e20c03eb8ece4bf42f5508343a0f7f1417632ce171",
+      "sha256": "34959ace4333e6dcc675a1e20c03eb8ece4bf42f5508343a0f7f1417632ce171"
+    },
+    "src/muscriptor/tokenizer/__init__.py": {
+      "upstream": "muscriptor/tokenizer/__init__.py",
+      "git_blob": "4dd3c760a304b745f277a5ee17b04911203271fe",
+      "upstream_sha256": "2d48a58c0a8e006176d7c0ccf11a684dc5e7505baff46417ba476bb1c5868883",
+      "sha256": "2d48a58c0a8e006176d7c0ccf11a684dc5e7505baff46417ba476bb1c5868883"
+    },
+    "src/muscriptor/tokenizer/mt3.py": {
+      "upstream": "muscriptor/tokenizer/mt3.py",
+      "git_blob": "c056a483e652759cefd96d393ebe9171a65d2793",
+      "upstream_sha256": "c37c7d9b101f6498bf8cf5964ab90df8b4df59f2e9960a192ed43b7fa9ae4a62",
+      "sha256": "c37c7d9b101f6498bf8cf5964ab90df8b4df59f2e9960a192ed43b7fa9ae4a62"
+    },
+    "src/muscriptor/tokenizer/notes.py": {
+      "upstream": "muscriptor/tokenizer/notes.py",
+      "git_blob": "77061b68e6df0d1a8d517616ba5dc40eb3e1313f",
+      "upstream_sha256": "c8ddbaab0d6db7f7eb9886d2adf17052c6d643c95ac1db6421dfa9f0effa2a84",
+      "sha256": "c8ddbaab0d6db7f7eb9886d2adf17052c6d643c95ac1db6421dfa9f0effa2a84"
+    },
+    "src/muscriptor/transcription_model.py": {
+      "upstream": "muscriptor/transcription_model.py",
+      "git_blob": "1ac031e95a0cefeae9cee750a1920e45c2592035",
+      "upstream_sha256": "1f12a7da7b12b876eb6104823a63629f12b60ef0570b52f5da93239c414e7f30",
+      "sha256": "1f12a7da7b12b876eb6104823a63629f12b60ef0570b52f5da93239c414e7f30"
+    },
+    "src/muscriptor/utils/__init__.py": {
+      "upstream": "muscriptor/utils/__init__.py",
+      "git_blob": "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
+      "upstream_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "src/muscriptor/utils/audio.py": {
+      "upstream": "muscriptor/utils/audio.py",
+      "git_blob": "18037ebef8df6134d9b2cffcdcefbf7f209a8539",
+      "upstream_sha256": "821ceead9f6350e30e0e6019f2fa2475a5c7573118dfbac721778a76b970d858",
+      "sha256": "821ceead9f6350e30e0e6019f2fa2475a5c7573118dfbac721778a76b970d858"
+    },
+    "src/muscriptor/utils/beats.py": {
+      "upstream": "muscriptor/utils/beats.py",
+      "git_blob": "27b6d82dc5822797e22921ed919e581e0c6413b6",
+      "upstream_sha256": "f44fcb3db7d37aa54d4c8074cb11874a1880bb17f5e177413b8d2ddb5aa1fe35",
+      "sha256": "f44fcb3db7d37aa54d4c8074cb11874a1880bb17f5e177413b8d2ddb5aa1fe35"
+    },
+    "src/muscriptor/utils/download.py": {
+      "upstream": "muscriptor/utils/download.py",
+      "git_blob": "1b1150dbb0f98c78731adcff8a990c0b68a17156",
+      "upstream_sha256": "d17e5489584c92c9003f83f248a7715746f399318b5d917465eb3836767aed4f",
+      "sha256": "185883bc04423c9e8818f24f9411ac5026cbfa467d1a24e824aba2012773cbe8"
+    },
+    "src/muscriptor/utils/midi.py": {
+      "upstream": "muscriptor/utils/midi.py",
+      "git_blob": "3504218fc8ee5d849eb944be7e21967d641ab760",
+      "upstream_sha256": "42b9565d1f965a6102d9f3befdc778afca4554e958c9e047382552842e3aded2",
+      "sha256": "42b9565d1f965a6102d9f3befdc778afca4554e958c9e047382552842e3aded2"
+    },
+    "src/muscriptor/utils/resample.py": {
+      "upstream": "muscriptor/utils/resample.py",
+      "git_blob": "f42f64ebbd2e13d7cbe689b498a5a482c66ee7f6",
+      "upstream_sha256": "2b2a5bcae17334663007f98195837b0b35d4e55e0d44b8019e4bf21014025487",
+      "sha256": "2b2a5bcae17334663007f98195837b0b35d4e55e0d44b8019e4bf21014025487"
+    },
+    "src/muscriptor/utils/sampling.py": {
+      "upstream": "muscriptor/utils/sampling.py",
+      "git_blob": "a86b8bd2f0a53ca50223d2aada9983ee7a86d480",
+      "upstream_sha256": "b0db94505b713f004aaabd613047e66cfd9e8cfc120ad69e9d96abc1236e36b2",
+      "sha256": "b0db94505b713f004aaabd613047e66cfd9e8cfc120ad69e9d96abc1236e36b2"
+    }
+  },
+  "shim": {
+    "files": {
+      "shim/safetensors/__init__.py": {
+        "sha256": "f94fc4a836e2686bcd6b19239123e70c98a33aef082ca7f4299b71cfdbfe21d1"
+      },
+      "shim/safetensors/torch.py": {
+        "sha256": "06028ea8ae4f2f12a6740a502e2bd7c30d2177aa72f2aba55904f37a0732af94"
+      }
+    }
+  },
+  "licences": {
+    "LICENSE": {
+      "sha256": "317d9d7fcf4d2bf24136b6510336cb76fef52c873e72339fb29596934387278b",
+      "git_blob": "32d9000511cd327a501c6527338cb9c7f57f9a2e"
+    }
+  }
+}

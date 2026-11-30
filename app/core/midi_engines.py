@@ -7,10 +7,10 @@ engine code is imported here.
 
 Each engine is one MidiEngine, registered under its id. The three built in
 are registered below from config.MIDI_ENGINE_STEMS. An engine whose weights
-the person brings is meant to be registered the same way, with source
-"user", and an adapter in app/pipeline/midi.py that says how to run it: the
-per-stem settings, the status and the UI take whatever is registered for a
-stem, so nothing else has to change for it.
+the person brings is registered the same way, with source "user"
+(MuScriptor), and an adapter in app/pipeline/midi.py that says how to run it
+and whether the person's weights are ready: the per-stem settings, the
+status and the UI take whatever is registered for a stem.
 """
 
 from __future__ import annotations
@@ -35,8 +35,10 @@ class MidiEngine:
     stems: what it transcribes, in config.MIDI_STEMS order.
     gpu: whether it runs on CUDA when the separation device resolves to it
       (else always on the CPU).
-    download_bytes: what its first run downloads, None when it is built in.
-    disk_bytes: what it keeps on disk once ready, None when built in.
+    download_bytes: what its first run downloads, None when it is built in
+      or its weights are the person's own (never downloaded).
+    disk_bytes: what it keeps on disk once ready, None when built in or not
+      known until the person's weights are found (the run adapter says).
     uses_detail: whether settings.transcribe_detail changes its notes.
     source: "built_in", or "user" for weights the person brings."""
 
@@ -131,6 +133,24 @@ register(
         disk_bytes=YMT3_WEIGHTS_SIZE,
         # It has no thresholds: every note it decodes is one it is sure of.
         uses_detail=False,
+    )
+)
+# The first engine whose weights the person brings (app/pipeline/
+# muscriptor.py): never downloaded, so no download size; what it holds on
+# disk is the person's own folder, which the status reads per request.
+register(
+    MidiEngine(
+        id="muscriptor",
+        label="MuScriptor",
+        licence="MIT",
+        model_licence="CC BY-NC 4.0",
+        stems=MIDI_ENGINE_STEMS["muscriptor"],
+        gpu=True,
+        download_bytes=None,
+        disk_bytes=None,
+        # Greedy decoding, no thresholds: Detail does not change its notes.
+        uses_detail=False,
+        source="user",
     )
 )
 

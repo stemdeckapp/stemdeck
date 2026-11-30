@@ -16,19 +16,24 @@ run here (_ENGINES, one adapter per engine):
   piano_hr.py), the piano only.
 - ymt3, YourMT3+ (app/pipeline/ymt3.py), every stem but the vocals, the notes
   of the stem's own instrument class only.
+- muscriptor, MuScriptor (app/pipeline/muscriptor.py), every stem, the notes
+  of the stem's own class only, from weights the person downloaded and
+  pointed StemDeck at (never fetched here: its prepare only checks them),
+  once they accepted the weights' terms in Settings, Models.
 
-piano_hr and ymt3 run on torch: on the GPU when the separation device
+piano_hr, ymt3 and muscriptor run on torch: on the GPU when the separation device
 setting resolves to CUDA and the card has enough memory free, else on the
 CPU (MPS is not used: never measured on a Mac); a run on the GPU that fails
-is run again, whole, on the CPU. Their weights are fetched on the first run
-that needs them, by app/core/model_fetch.py in a process of its own (the
+is run again, whole, on the CPU. piano_hr's and ymt3's weights are fetched
+on the first run that needs them (MuScriptor's never are), by
+app/core/model_fetch.py in a process of its own (the
 worker has no network), with the run's progress and cancel; YourMT3+'s are
 then made into a weights-only file (app/pipeline/ymt3_convert.py, its own
 process too), the run's "prepare" phase.
 
 An engine whose weights the person brings is added as a MidiEngine in
-app/core/midi_engines.py and an adapter in _ENGINES: nothing else here
-names an engine.
+app/core/midi_engines.py and an adapter in _ENGINES whose ready() says
+whether those weights are set up: nothing else here names an engine.
 
 Files, per song:
 
@@ -82,6 +87,8 @@ from app.core.config import (
     TIMEOUT_MIDI,
     TIMEOUT_MIDI_MODEL_DOWNLOAD,
     TIMEOUT_MIDI_MODEL_PREPARE,
+    TIMEOUT_MIDI_MUSCRIPTOR,
+    TIMEOUT_MIDI_MUSCRIPTOR_STALL,
     TIMEOUT_MIDI_PIANO_HR,
     TIMEOUT_MIDI_STALL,
     TIMEOUT_MIDI_YMT3,
@@ -100,13 +107,14 @@ from app.core.models import Job, _set, clean_midi
 from app.core.registry import set_proc
 from app.core.settings import fsync_dir, get_demucs_device, get_transcribe_engine
 from app.core.speed_test import stop_process
-from app.pipeline import piano_hr, ymt3
+from app.pipeline import muscriptor, piano_hr, ymt3
 from app.pipeline.midi_file import (
     ENGINE_ID,
     MANIFEST_PATH,
     MODEL_PATH,
     VENDOR_DIR,
     engine_version,
+    read_grid,
     tempo_plan,
     vendor_id,
 )
@@ -141,10 +149,17 @@ _PIANO_HR_MODULES = ("torch", "numpy", "scipy", "librosa", "soundfile")
 # What YourMT3+'s vendored code imports from the installed runtime: torch,
 # torchaudio (its spectrogram and the resampler) and einops, all in uv.lock.
 _YMT3_MODULES = ("torch", "torchaudio", "einops", "numpy", "soundfile", "packaging")
+# What MuScriptor's vendored code imports from the installed runtime: torch,
+# einops, numpy, packaging (its accelerator check) and soundfile (any audio
+# that is not PCM WAV). mido comes with Basic Pitch's vendored folder;
+# safetensors is the stand-in in its own vendored folder.
+_MUSCRIPTOR_MODULES = ("torch", "einops", "numpy", "soundfile", "packaging")
 
 # Error codes a run can end with (Job.midi[stem]["error_code"]). "download":
 # an engine's weights could not be fetched, or what arrived was not them.
 # "prepare": YourMT3+'s weights could not be made from its checkpoint.
+# "weights": the weights the person brings are no longer in their folder,
+# or are no longer a model StemDeck can use.
 ERROR_CODES = (
     "too_long",
     "no_audio",
@@ -156,6 +171,7 @@ ERROR_CODES = (
     "interrupted",
     "download",
     "prepare",
+    "weights",
 )
 
 # The engines whose worker could not import them at all: every later run of
@@ -233,6 +249,9 @@ class _Engine:
 
     id = ""
     timeout = TIMEOUT_MIDI
+    # The longest the worker may say nothing before the run is a hang; None
+    # is TIMEOUT_MIDI_STALL, read when the run starts.
+    stall: float | None = None
 
     @property
     def info(self) -> midi_engines.MidiEngine:
@@ -271,13 +290,29 @@ class _Engine:
     def vendor_id(self) -> str | None:
         return None
 
+    def ready(self) -> tuple[bool, str | None]:
+        """Whether what the person sets up for it is there, checked per ask
+        (an engine whose weights the person brings): (True, None), or
+        (False, the status's reason)."""
+        return True, None
+
     def model_state(self) -> str:
         """ "built_in", "downloaded", "partial" or "not_downloaded"."""
         return "built_in"
 
+    def disk_bytes(self) -> int | None:
+        """What its model holds on disk once ready (the status)."""
+        return self.info.disk_bytes
+
     def model_sha256(self) -> str | None:
         """The weights a file is made with, for midi.json (None: they ship
-        inside the vendored build its vendor_id names)."""
+        inside the vendored build its vendor_id names, or are the person's
+        own, which model_info describes)."""
+        return None
+
+    def model_info(self) -> dict[str, Any] | None:
+        """What midi.json says of weights the person brought (None: the
+        weights are pinned, model_sha256)."""
         return None
 
     def params(self, stem: str, detail: str) -> dict[str, Any]:
@@ -292,9 +327,11 @@ class _Engine:
     def seconds_per_minute(self) -> dict[str, float] | None:
         return None
 
-    def worker_args(self, device: str) -> list[str]:
+    def worker_args(self, device: str, audio: Path) -> list[str]:
         """What the worker needs besides the stem, the file and Basic Pitch's
-        folder, which every engine's file writer uses."""
+        folder, which every engine's file writer uses. ``audio`` is the stem
+        file the run reads (stem_files.stem_path, in the song's stems
+        folder, beside its beats.json)."""
         return []
 
     def prepare(self, job: Job, run: Run) -> str | None:
@@ -355,7 +392,7 @@ class _PianoHr(_Engine):
     def gpu_min_free_mb(self) -> int:
         return PIANO_HR_GPU_MIN_FREE_MB
 
-    def worker_args(self, device: str) -> list[str]:
+    def worker_args(self, device: str, audio: Path) -> list[str]:
         return [
             "--piano-vendor",
             str(piano_hr.VENDOR_DIR),
@@ -414,7 +451,7 @@ class _Ymt3(_Engine):
     def seconds_per_minute(self) -> dict[str, float] | None:
         return dict(YMT3_SECONDS_PER_MINUTE)
 
-    def worker_args(self, device: str) -> list[str]:
+    def worker_args(self, device: str, audio: Path) -> list[str]:
         return ["--ymt3-vendor", str(ymt3.VENDOR_DIR), "--checkpoint", str(ymt3.weights_path())]
 
     def prepare(self, job: Job, run: Run) -> str | None:
@@ -470,7 +507,89 @@ class _Ymt3(_Engine):
         return None
 
 
-_ENGINES: dict[str, _Engine] = {e.id: e for e in (_BasicPitch(), _PianoHr(), _Ymt3())}
+class _MuScriptor(_Engine):
+    """MuScriptor, from the weights the person brings. There is nothing to
+    fetch: prepare checks the folder again (it may have moved since it was
+    set) and keeps what it found for this run's worker. One run at a time
+    holds the server's slot (claim), so what prepare kept is this run's."""
+
+    id = muscriptor.ENGINE_ID
+    timeout = TIMEOUT_MIDI_MUSCRIPTOR
+    stall = TIMEOUT_MIDI_MUSCRIPTOR_STALL
+
+    def __init__(self) -> None:
+        self._weights = None
+
+    def runtime_modules(self) -> tuple[str, ...]:
+        return _MUSCRIPTOR_MODULES
+
+    def vendored(self) -> bool:
+        return muscriptor.vendored()
+
+    def version(self) -> str | None:
+        return muscriptor.engine_version()
+
+    def vendor_id(self) -> str | None:
+        return muscriptor.vendor_id()
+
+    def ready(self) -> tuple[bool, str | None]:
+        weights, why = muscriptor.weights()
+        return weights is not None, why
+
+    def model_state(self) -> str:
+        # "downloaded": the person's own download is there and is a model.
+        return "downloaded" if muscriptor.weights()[0] is not None else "not_downloaded"
+
+    def disk_bytes(self) -> int | None:
+        weights = muscriptor.weights()[0]
+        return weights.model_bytes + weights.config_bytes if weights is not None else None
+
+    def model_info(self) -> dict[str, Any] | None:
+        weights = self._weights
+        if weights is None:
+            return None
+        return {"source": "user", "size": weights.size, "bytes": weights.model_bytes}
+
+    def params(self, stem: str, detail: str) -> dict[str, Any]:
+        # Greedy decoding has no thresholds: Detail does not change its
+        # notes. What a file keeps is the stem's class (muscriptor.keeps).
+        return {"class_filter": stem}
+
+    def batch(self, device: str) -> int:
+        # The tie prologue is forced chunk by chunk, which needs them one at
+        # a time (TranscriptionModel._resolve_batch_size).
+        return 1
+
+    def gpu_min_free_mb(self) -> int:
+        weights = self._weights
+        return muscriptor.gpu_min_free_mb(weights.size if weights is not None else None)
+
+    def worker_args(self, device: str, audio: Path) -> list[str]:
+        if self._weights is None:
+            raise RuntimeError("MuScriptor's worker was asked for before its weights were checked")
+        return [
+            "--muscriptor-vendor",
+            str(muscriptor.VENDOR_DIR),
+            "--muscriptor-weights",
+            str(self._weights.folder),
+            # The song's beats.json is beside the stem (midi_file.onset_beats).
+            "--grid",
+            str(audio.parent),
+        ]
+
+    def prepare(self, job: Job, run: Run) -> str | None:
+        self._weights = None
+        weights, why = muscriptor.weights()
+        if weights is None:
+            logger.warning("[%s] MIDI: the MuScriptor weights are not usable (%s)", job.id, why)
+            return "weights"
+        self._weights = weights
+        return None
+
+
+_ENGINES: dict[str, _Engine] = {
+    e.id: e for e in (_BasicPitch(), _PianoHr(), _Ymt3(), _MuScriptor())
+}
 
 
 def _engine(engine_id: str) -> _Engine:
@@ -493,8 +612,9 @@ def availability() -> tuple[bool, str | None]:
 
 def engine_availability(engine: str) -> tuple[bool, str | None]:
     """availability() for one engine: MIDI as a whole, then the engine's own
-    code and runtime. Its weights are not needed: the first run fetches
-    them."""
+    code and runtime, then what the person sets up for it (adapter.ready:
+    MuScriptor's weights and terms, reason "not_configured" or "weights").
+    Weights StemDeck fetches are not needed: the first run fetches them."""
     available, reason = availability()
     if engine == ENGINE_ID or not available:
         return available, reason
@@ -504,6 +624,8 @@ def engine_availability(engine: str) -> tuple[bool, str | None]:
     available, reason = adapter.installed()
     if available and engine in _engine_broken:
         return False, "engine_error"
+    if available:
+        available, reason = adapter.ready()
     return available, reason
 
 
@@ -540,7 +662,7 @@ def status() -> dict[str, Any]:
                 # disk only; a run checks the SHA-256 before it uses it.
                 "model": adapter.model_state(),
                 "download_bytes": info.download_bytes,
-                "disk_bytes": info.disk_bytes,
+                "disk_bytes": adapter.disk_bytes(),
                 # The device a run would ask for now, and the measured seconds
                 # of work per minute of audio on each (None: not measured).
                 "device": device if info.gpu else "cpu",
@@ -586,28 +708,6 @@ def _sweep_temps(job_dir: Path, stem: str) -> None:
     if folder.is_dir():
         for leftover in folder.glob(f".{stem}.*.mid.tmp"):
             leftover.unlink(missing_ok=True)
-
-
-def read_grid(stems_dir: Path) -> tuple[dict[str, Any] | None, bool]:
-    """(beats.json with the user's edits applied, whether there were edits).
-    The grid an export clicks to: the same rule as stems._read_beat_grid."""
-    computed = stems_dir / "beats.json"
-    try:
-        grid = json.loads(computed.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None, False
-    if not isinstance(grid, dict):
-        return None, False
-    user = stems_dir / "beats.user.json"
-    if user.is_file():
-        try:
-            edits = json.loads(user.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            logger.warning("ignoring unreadable beat edits in %s", stems_dir)
-            return grid, False
-        if isinstance(edits, dict) and isinstance(edits.get("beats"), list) and edits["beats"]:
-            return {**grid, "beats": edits["beats"], "bars": edits.get("bars") or []}, True
-    return grid, False
 
 
 def song_tempo(job_dir: Path) -> dict[str, Any]:
@@ -772,7 +872,7 @@ def _spawn_worker_cmd(
         extra = [
             "--engine",
             engine,
-            *adapter.worker_args(device),
+            *adapter.worker_args(device, audio),
             "--device",
             device,
             "--batch",
@@ -980,6 +1080,7 @@ def _record(
 ) -> dict[str, Any]:
     seconds_audio = event.get("seconds_audio")
     device = event.get("device")
+    delay = event.get("onset_delay_ms")
     adapter = _engine(run.engine)
     return {
         "engine": run.engine,
@@ -988,12 +1089,18 @@ def _record(
         # The weights a file was made with (Basic Pitch's ship in the
         # vendored build vendor_id names).
         "model_sha256": adapter.model_sha256(),
+        # Weights the person brought: which model and its size, never their
+        # folder (the song may move to another computer).
+        "model": adapter.model_info(),
         "device": device if device in ("cpu", "cuda") else None,
         "gpu_fallback": gpu_fallback,
         "stem": run.stem,
         "detail": run.detail,
         "params": params,
         "notes": event.get("notes"),
+        # How far an engine that measures its own lag moved every note back
+        # (MuScriptor, against the song's beats); None for the others.
+        "onset_delay_ms": delay if isinstance(delay, (int, float)) else None,
         "tempo_source": plan.get("source"),
         "bpm": plan.get("bpm"),
         "beats_per_bar": plan.get("beats_per_bar"),
@@ -1118,7 +1225,7 @@ def run_blocking(job: Job, job_dir: Path, run: Run, audio: Path) -> None:
 
         def attempt(device: str) -> _Outcome:
             cmd = _spawn_worker_cmd(audio, temp, stem, params, plan, run.engine, device)
-            return _run_worker(job, run, cmd, on_pct, timeout=adapter.timeout)
+            return _run_worker(job, run, cmd, on_pct, timeout=adapter.timeout, stall=adapter.stall)
 
         asked = torch_engine_device() if adapter.info.gpu else "cpu"
         outcome = attempt(asked)
