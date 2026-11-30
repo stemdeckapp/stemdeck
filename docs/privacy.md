@@ -162,7 +162,16 @@ restart: the app stops sending, and reports that were waiting to be sent are dro
 that was already on its way at that same moment cannot be called back. Withdrawing is as easy
 as giving consent, and it does not change how any feature works.
 
-"Reset app data" in Settings, Library also removes the consent and turns reports off.
+The withdrawal is kept in two places: with the consent in `user-data.json`, and in
+`crash-reports-withdrawn.json` in the app's data folder, which holds only the time you turned
+reports off. A start sends nothing while either says you withdrew after you last agreed, so the
+withdrawal holds even when `user-data.json` could not be saved at that moment (another program
+holding it, a full disk). If neither could be saved, Settings says that reports are off only until
+StemDeck closes, and asks you to try again. Turning reports on again saves a newer consent and
+removes that file.
+
+"Reset app data" in Settings, Library also removes the consent and turns reports off, and keeps
+the withdrawal in that file the same way.
 
 ## Deleting reports
 

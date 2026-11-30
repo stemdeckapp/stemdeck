@@ -1476,13 +1476,27 @@ fn apply_stored_crash_consent(app: &tauri::AppHandle) {
     if !telemetry::available() {
         return;
     }
-    if telemetry::consent_given(stored_consent(app).as_ref()).is_some() {
+    if consent_holds_at_start(stored_consent(app).as_ref(), local_data_dir()) {
         if let Err(e) = start_crash_reports() {
             if let Ok(data_dir) = local_data_dir() {
                 append_to_setup_log(&data_dir, &format!("crash reports could not start: {e}"));
             }
         }
     }
+}
+
+/// Whether reports start at launch: a consent of this text version in the
+/// store, and no withdrawal as new as it in the withdrawal file in
+/// `data_dir` (#1170). A data folder that cannot be found reads as a
+/// withdrawal.
+fn consent_holds_at_start(
+    stored: Option<&serde_json::Value>,
+    data_dir: Result<PathBuf, String>,
+) -> bool {
+    let withdrawal = data_dir
+        .map(|dir| telemetry::read_withdrawal(&dir))
+        .unwrap_or(telemetry::Withdrawal::Unreadable);
+    telemetry::consent_in_force(stored, &withdrawal).is_some()
 }
 
 /// Async because the first read of the store loads the whole file.
@@ -1502,7 +1516,8 @@ fn lock_crash_consent() -> std::sync::MutexGuard<'static, ()> {
 /// Turn crash reports on or off. `version` is the consent text the page
 /// showed; a page and a build that disagree on it cannot turn reports on.
 /// Off takes effect before anything else, the store included, so a failed
-/// save never leaves reports running.
+/// save never leaves reports running, and is recorded so that it holds
+/// across a restart, or said when it cannot be (withdraw_consent, #1170).
 #[tauri::command]
 async fn set_crash_reports(
     app: tauri::AppHandle,
@@ -1518,6 +1533,15 @@ fn set_crash_reports_blocking(
     version: u32,
 ) -> Result<CrashReportsStatus, String> {
     let _change = lock_crash_consent();
+    let withdraw = || {
+        withdraw_consent(
+            &app.state::<store_file::UserData>(),
+            user_data_place(app),
+            report_user_data_problem,
+            local_data_dir(),
+            telemetry::now_secs(),
+        )
+    };
     if !on {
         if let Some(r) = telemetry::existing_reporter() {
             r.disable();
@@ -1531,28 +1555,90 @@ fn set_crash_reports_blocking(
         if version != telemetry::CONSENT_VERSION {
             return Err("the consent text changed; reopen Settings".to_string());
         }
-        save_consent(app, telemetry::consent_record(true, telemetry::now_secs()))?;
+        // Recorded past any withdrawal on record, so the next start reads it
+        // as the newer choice (telemetry::consent_in_force).
+        let data_dir = local_data_dir();
+        let withdrawal = data_dir
+            .as_deref()
+            .map_or(telemetry::Withdrawal::None, telemetry::read_withdrawal);
+        let at = telemetry::consent_time(telemetry::now_secs(), &withdrawal);
+        save_consent(app, telemetry::consent_record(true, at))?;
         if let Err(e) = start_crash_reports() {
             if let Some(r) = telemetry::existing_reporter() {
                 r.disable();
             }
-            // The withdrawal that undoes the consent just written. If it
-            // cannot be saved, the next launch reads that consent and starts
-            // reports, so it is logged rather than dropped.
-            if let Err(save) =
-                save_consent(app, telemetry::consent_record(false, telemetry::now_secs()))
-            {
-                report_user_data_problem(&format!(
-                    "crash reports could not start, and turning the consent back off was not saved: {save}"
-                ));
+            // The withdrawal that undoes the consent just written, held the
+            // same way as one the person asks for; logged if it is not.
+            if let Err(kept) = withdraw() {
+                report_user_data_problem(&format!("crash reports could not start: {kept}"));
             }
             return Err(e);
         }
+        // Older than the consent now, so it no longer counts; removed so it
+        // never can. A file that stays is logged and does no harm.
+        if let Ok(dir) = data_dir {
+            if let Err(e) = telemetry::clear_withdrawal(&dir) {
+                report_user_data_problem(&format!(
+                    "could not remove {}: {e}",
+                    telemetry::WITHDRAWAL_FILE
+                ));
+            }
+        }
     } else {
         // Already stopped above; this records the withdrawal.
-        save_consent(app, telemetry::consent_record(false, telemetry::now_secs()))?;
+        withdraw()?;
     }
     Ok(crash_reports_status_for(app))
+}
+
+/// The start of set_crash_reports's error when turning reports off holds for
+/// this run only (#1170), which the page says in its own words.
+const CONSENT_OFF_NOT_KEPT: &str = "crash-reports-off-not-kept";
+
+/// Record a crash report consent withdrawn at `at` so that it holds across a
+/// restart (#1170): in the withdrawal file in `data_dir`
+/// (telemetry::WITHDRAWAL_FILE), which does not depend on user-data.json,
+/// and in the store. Ok when either is written, as a start honours a
+/// withdrawal in either one (telemetry::consent_in_force). Before, only the
+/// store held it, so a store that could not be written left the old "on" for
+/// the next start, while Settings showed off. Err, starting with
+/// CONSENT_OFF_NOT_KEPT, only when neither could be: reports are off for this
+/// run, and the next start turns them back on, which the page then says.
+fn withdraw_consent(
+    data: &store_file::UserData,
+    place: store_file::Place,
+    report: impl Fn(&str) + Copy,
+    data_dir: Result<PathBuf, String>,
+    at: u64,
+) -> Result<(), String> {
+    let marked =
+        data_dir.and_then(|dir| telemetry::record_withdrawal(&dir, at).map_err(|e| e.to_string()));
+    let mut record = serde_json::Map::new();
+    record.insert(
+        telemetry::CONSENT_KEY.to_string(),
+        telemetry::consent_record(false, at),
+    );
+    let saved = set_values(data, place, report, record);
+    match (marked, saved) {
+        (_, Ok(())) => Ok(()),
+        (Ok(()), Err(e)) => {
+            report(&format!(
+                "the crash report consent withdrawn was not saved in user-data.json ({e}); \
+                 {} holds it",
+                telemetry::WITHDRAWAL_FILE
+            ));
+            Ok(())
+        }
+        (Err(marked), Err(saved)) => {
+            let line = format!(
+                "{CONSENT_OFF_NOT_KEPT}: crash reports are off until StemDeck closes only: \
+                 {} could not be written ({marked}), and neither could user-data.json ({saved})",
+                telemetry::WITHDRAWAL_FILE
+            );
+            report(&line);
+            Err(line)
+        }
+    }
 }
 
 /// An error from the web page. Gated here, not only in the page: with
@@ -1585,6 +1671,11 @@ async fn reset_user_data(app: tauri::AppHandle) -> Result<(), String> {
             &app.state::<store_file::UserData>(),
             || user_data_place(&app),
             report_user_data_problem,
+            |at| {
+                local_data_dir().and_then(|dir| {
+                    telemetry::record_withdrawal(&dir, at).map_err(|e| e.to_string())
+                })
+            },
             || {
                 if let Some(r) = telemetry::existing_reporter() {
                     r.disable();
@@ -1605,30 +1696,47 @@ async fn reset_user_data(app: tauri::AppHandle) -> Result<(), String> {
 /// user-data.json and its copies already, and such a save would put the whole
 /// old library back on the disk, to stay there if the reset then failed.
 ///
-/// Reports then follow what the next start would read from the disk
-/// (store_file::next_start_value), whether the reset worked or not: they stop
-/// when it holds no consent, and stay on when it still does, so Settings never
-/// shows them off while the next start turns them back on.
+/// A consent on record is also withdrawn in the withdrawal file
+/// (`record_withdrawal`, telemetry::WITHDRAWAL_FILE), as turning reports off
+/// does (withdraw_consent, #1170): written before the reset, it holds across a
+/// restart whether the reset works or not, and reports stop. Without it,
+/// reports follow what the next start would read from the store
+/// (store_file::next_start_value): they stop when it holds no consent, and
+/// stay on when it still does. Either way Settings never shows them off while
+/// the next start turns them back on.
 fn reset_withdrawing_consent(
     data: &store_file::UserData,
     place: impl Fn() -> store_file::Place,
     report: impl Fn(&str) + Copy,
+    record_withdrawal: impl FnOnce(u64) -> Result<(), String>,
     stop_reports: impl FnOnce(),
 ) -> Result<(), String> {
     let consent = data.read(place(), report, |store| store.get(telemetry::CONSENT_KEY))?;
+    let at = telemetry::now_secs();
     let mut keep = store_file::Entries::new();
+    let mut withdrawn = false;
     if telemetry::consent_given(consent.as_ref()).is_some() {
         keep.insert(
             telemetry::CONSENT_KEY.to_string(),
-            telemetry::consent_record(false, telemetry::now_secs()),
+            telemetry::consent_record(false, at),
         );
+        withdrawn = match record_withdrawal(at) {
+            Ok(()) => true,
+            Err(e) => {
+                report(&format!(
+                    "reset: {} could not be written ({e})",
+                    telemetry::WITHDRAWAL_FILE
+                ));
+                false
+            }
+        };
     }
     let reset = data.reset(place(), report, keep);
     let on_disk = place()
         .path
         .ok()
         .and_then(|path| store_file::next_start_value(&path, telemetry::CONSENT_KEY));
-    if telemetry::consent_given(on_disk.as_ref()).is_none() {
+    if withdrawn || telemetry::consent_given(on_disk.as_ref()).is_none() {
         stop_reports();
     }
     reset
@@ -10878,6 +10986,7 @@ mod tests {
             &data,
             || store_place(Ok(path.clone())),
             |_| {},
+            no_withdrawal_file,
             || stopped.set(true),
         );
         assert!(result.expect_err("not reset").contains("could not reset"));
@@ -10892,6 +11001,7 @@ mod tests {
             &data,
             || store_place(Ok(path.clone())),
             |_| {},
+            no_withdrawal_file,
             || stopped.set(true),
         )
         .expect("reset");
@@ -10918,7 +11028,8 @@ mod tests {
             entries(serde_json::json!({ "a": 1 })),
         )
         .expect("saved");
-        super::reset_withdrawing_consent(&data, here, |_| {}, || {}).expect("reset");
+        super::reset_withdrawing_consent(&data, here, |_| {}, no_withdrawal_file, || {})
+            .expect("reset");
         assert_eq!(json_at(&path), serde_json::json!({}));
     }
 
@@ -10953,6 +11064,7 @@ mod tests {
             &data,
             || store_place(Ok(path.clone())),
             |_| {},
+            no_withdrawal_file,
             || stopped.set(true),
         );
         assert!(result.is_err());
@@ -10965,11 +11077,148 @@ mod tests {
 
         // Once nothing is in the way: the store holds only the withdrawal.
         fs::remove_dir(dir.path().join("user-data.json.corrupt-1")).unwrap();
-        super::reset_withdrawing_consent(&data, || store_place(Ok(path.clone())), |_| {}, || {})
-            .expect("reset");
+        super::reset_withdrawing_consent(
+            &data,
+            || store_place(Ok(path.clone())),
+            |_| {},
+            no_withdrawal_file,
+            || {},
+        )
+        .expect("reset");
         let on_disk = json_at(&path);
         assert!(on_disk.get("songs").is_none(), "{on_disk}");
         assert!(on_disk.get(CONSENT_KEY).is_some());
+    }
+
+    /// No withdrawal file can be written, for the tests of the store half.
+    fn no_withdrawal_file(_at: u64) -> Result<(), String> {
+        Err("no data folder in this test".to_string())
+    }
+
+    /// #1170, for Reset app data: a consent on record is withdrawn in the
+    /// withdrawal file too, before the reset. A reset that then fails, with
+    /// the store still saying on, stops reports all the same, and the next
+    /// start honours the file.
+    #[test]
+    fn a_failed_reset_still_withdraws_the_consent_through_the_withdrawal_file() {
+        use super::store_file::{backup_path, next_start_value, UserData};
+        use super::telemetry::{consent_in_force, consent_record, read_withdrawal, CONSENT_KEY};
+        let dir = store_scratch();
+        let path = dir.path().join("user-data.json");
+        let data_dir = dir.path().join("data");
+        fs::create_dir(&data_dir).unwrap();
+        let data = UserData::default();
+        let mut seed = entries(serde_json::json!({ "songs": ["one"] }));
+        seed.insert(CONSENT_KEY.to_string(), consent_record(true, 1));
+        super::set_values(&data, store_place(Ok(path.clone())), |_| {}, seed).expect("seeded");
+        fs::create_dir(backup_path(&path)).unwrap();
+
+        let stopped = std::cell::Cell::new(false);
+        let result = super::reset_withdrawing_consent(
+            &data,
+            || store_place(Ok(path.clone())),
+            |_| {},
+            |at| super::telemetry::record_withdrawal(&data_dir, at).map_err(|e| e.to_string()),
+            || stopped.set(true),
+        );
+        assert!(result.is_err(), "not reset");
+        assert!(stopped.get(), "off now");
+        let stored = next_start_value(&path, CONSENT_KEY);
+        assert!(
+            super::telemetry::consent_given(stored.as_ref()).is_some(),
+            "the store says on"
+        );
+        assert_eq!(
+            consent_in_force(stored.as_ref(), &read_withdrawal(&data_dir)),
+            None,
+            "and the next start keeps them off"
+        );
+    }
+
+    /// #1170: turning reports off while user-data.json cannot be written
+    /// left its "on" for the next start, which turned reports back on while
+    /// Settings showed off. The withdrawal is now also written to the
+    /// withdrawal file in the data folder, and holds when either is written;
+    /// only when neither is does it fail, with the prefix the page says in
+    /// its own words.
+    #[test]
+    fn a_withdrawal_holds_when_either_place_is_written_and_says_so_when_neither_is() {
+        use super::store_file::{next_start_value, UserData};
+        use super::telemetry::{
+            consent_given, consent_in_force, consent_record, read_withdrawal, Withdrawal,
+            CONSENT_KEY,
+        };
+        let dir = store_scratch();
+        let folder = dir.path().join("jobs");
+        fs::create_dir(&folder).unwrap();
+        let path = folder.join("user-data.json");
+        let data_dir = dir.path().join("data");
+        fs::create_dir(&data_dir).unwrap();
+        let data = UserData::default();
+        let mut seed = entries(serde_json::json!({ "songs": ["one"] }));
+        seed.insert(CONSENT_KEY.to_string(), consent_record(true, 10));
+        super::set_values(&data, store_place(Ok(path.clone())), |_| {}, seed).expect("seeded");
+
+        // The store cannot be written (a file where its folder was).
+        fs::remove_file(&path).unwrap();
+        fs::remove_dir(&folder).unwrap();
+        fs::write(&folder, "not a folder").unwrap();
+        super::withdraw_consent(
+            &data,
+            store_place(Ok(path.clone())),
+            |_| {},
+            Ok(data_dir.clone()),
+            20,
+        )
+        .expect("held by the withdrawal file");
+        assert_eq!(read_withdrawal(&data_dir), Withdrawal::At(20));
+        let stored = Some(consent_record(true, 10));
+        assert_eq!(
+            consent_in_force(stored.as_ref(), &read_withdrawal(&data_dir)),
+            None
+        );
+        // What the launch decides from it: the store's old "on" no longer
+        // starts reports; a newer consent would.
+        assert!(!super::consent_holds_at_start(
+            stored.as_ref(),
+            Ok(data_dir.clone())
+        ));
+        let newer = consent_record(true, 21);
+        assert!(super::consent_holds_at_start(
+            Some(&newer),
+            Ok(data_dir.clone())
+        ));
+        assert!(!super::consent_holds_at_start(
+            Some(&newer),
+            Err("no data folder".into())
+        ));
+
+        // Neither can be written: said, with the prefix.
+        let gone = dir.path().join("not-a-folder");
+        fs::write(&gone, "x").unwrap();
+        let err = super::withdraw_consent(
+            &data,
+            store_place(Ok(path.clone())),
+            |_| {},
+            Ok(gone.join("data")),
+            30,
+        )
+        .expect_err("not kept");
+        assert!(err.starts_with(super::CONSENT_OFF_NOT_KEPT), "{err}");
+
+        // The store can be written again, the data folder cannot: held by
+        // the store.
+        fs::remove_file(&folder).unwrap();
+        fs::create_dir(&folder).unwrap();
+        super::withdraw_consent(
+            &data,
+            store_place(Ok(path.clone())),
+            |_| {},
+            Err("no data folder".into()),
+            40,
+        )
+        .expect("held by the store");
+        assert!(consent_given(next_start_value(&path, CONSENT_KEY).as_ref()).is_none());
     }
 
     #[test]

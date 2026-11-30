@@ -28,6 +28,7 @@ use std::collections::hash_map::DefaultHasher;
 use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::panic::PanicHookInfo;
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
@@ -114,6 +115,82 @@ pub fn consent_given(value: Option<&serde_json::Value>) -> Option<u64> {
     let version = v.get("version")?.as_u64()?;
     let at = v.get("at")?.as_u64()?;
     (on && version == u64::from(CONSENT_VERSION)).then_some(at)
+}
+
+/// The file in the data folder that records a withdrawal of consent on its
+/// own, apart from user-data.json (#1170). The consent lives in the store
+/// with the library list, in the jobs folder, so a store that cannot be
+/// written (a sync client or a virus scanner holding it, a full disk, a
+/// folder gone read-only) could not record a withdrawal, and the next start
+/// read the old "on" and turned reports back on. The data folder is another
+/// place, usually on another drive, and holds only this.
+pub const WITHDRAWAL_FILE: &str = "crash-reports-withdrawn.json";
+
+/// What the withdrawal file says.
+#[derive(Debug, PartialEq)]
+pub enum Withdrawal {
+    /// No file: nothing withdrawn there.
+    None,
+    /// Withdrawn at this time (Unix seconds).
+    At(u64),
+    /// There, but it cannot be read or does not parse: taken as withdrawn,
+    /// since a report the person said no to is the one thing not to send.
+    Unreadable,
+}
+
+/// Read the withdrawal file in `dir`.
+pub fn read_withdrawal(dir: &Path) -> Withdrawal {
+    match std::fs::read(dir.join(WITHDRAWAL_FILE)) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Withdrawal::None,
+        Err(_) => Withdrawal::Unreadable,
+        Ok(bytes) => serde_json::from_slice::<serde_json::Value>(&bytes)
+            .ok()
+            .and_then(|v| v.get("at").and_then(serde_json::Value::as_u64))
+            .map_or(Withdrawal::Unreadable, Withdrawal::At),
+    }
+}
+
+/// Record a withdrawal at `at` in `dir`, written whole or not at all
+/// (store_file::write_replacing: a synced temporary file renamed into place).
+pub fn record_withdrawal(dir: &Path, at: u64) -> std::io::Result<()> {
+    let bytes =
+        serde_json::to_vec(&serde_json::json!({ "at": at })).map_err(std::io::Error::other)?;
+    crate::store_file::write_replacing(&dir.join(WITHDRAWAL_FILE), &bytes, false)
+}
+
+/// Remove the withdrawal file in `dir`, once a newer consent is saved; none
+/// is fine.
+pub fn clear_withdrawal(dir: &Path) -> std::io::Result<()> {
+    match std::fs::remove_file(dir.join(WITHDRAWAL_FILE)) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        other => other,
+    }
+}
+
+/// When consent was given, if it holds: a current, valid "on" in the store
+/// (`consent_given`) and no withdrawal as new as it in the withdrawal file.
+/// A withdrawal of the same second wins, and so does one that cannot be
+/// read. What a start uses to decide whether reports start.
+pub fn consent_in_force(
+    stored: Option<&serde_json::Value>,
+    withdrawal: &Withdrawal,
+) -> Option<u64> {
+    let given = consent_given(stored)?;
+    match withdrawal {
+        Withdrawal::None => Some(given),
+        Withdrawal::At(withdrawn) if *withdrawn < given => Some(given),
+        Withdrawal::At(_) | Withdrawal::Unreadable => None,
+    }
+}
+
+/// The time to record a new consent at: now, or one second past a
+/// withdrawal recorded at or after now (a withdrawal and a new "on" within
+/// one second, or a clock set back), so the new consent is the newer one.
+pub fn consent_time(now: u64, withdrawal: &Withdrawal) -> u64 {
+    match withdrawal {
+        Withdrawal::At(withdrawn) => now.max(withdrawn.saturating_add(1)),
+        _ => now,
+    }
 }
 
 pub fn now_secs() -> u64 {
@@ -1355,6 +1432,56 @@ mod tests {
     use std::io::{BufRead, BufReader, Read, Write};
     use std::net::TcpListener;
     use std::sync::atomic::AtomicUsize;
+
+    /// Test folders live under the repo's git-ignored data/.
+    fn withdrawal_scratch() -> tempfile::TempDir {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/store-tests");
+        std::fs::create_dir_all(&root).expect("data/store-tests");
+        tempfile::tempdir_in(root).expect("scratch folder")
+    }
+
+    /// #1170: a consent holds only while no withdrawal as new as it is on
+    /// record in the withdrawal file; one that cannot be read counts as one.
+    #[test]
+    fn a_withdrawal_on_record_outweighs_an_older_consent() {
+        let on = consent_record(true, 100);
+        assert_eq!(consent_in_force(Some(&on), &Withdrawal::None), Some(100));
+        assert_eq!(consent_in_force(Some(&on), &Withdrawal::At(99)), Some(100));
+        assert_eq!(
+            consent_in_force(Some(&on), &Withdrawal::At(100)),
+            None,
+            "same second"
+        );
+        assert_eq!(consent_in_force(Some(&on), &Withdrawal::At(150)), None);
+        assert_eq!(consent_in_force(Some(&on), &Withdrawal::Unreadable), None);
+        let off = consent_record(false, 200);
+        assert_eq!(consent_in_force(Some(&off), &Withdrawal::None), None);
+        assert_eq!(consent_in_force(None, &Withdrawal::None), None);
+
+        // A new "on" is recorded past any withdrawal, so it is the newer.
+        assert_eq!(consent_time(500, &Withdrawal::None), 500);
+        assert_eq!(consent_time(500, &Withdrawal::At(499)), 500);
+        assert_eq!(consent_time(500, &Withdrawal::At(500)), 501);
+        assert_eq!(
+            consent_time(500, &Withdrawal::At(900)),
+            901,
+            "a clock set back"
+        );
+    }
+
+    #[test]
+    fn the_withdrawal_file_is_written_read_and_cleared() {
+        let dir = withdrawal_scratch();
+        assert_eq!(read_withdrawal(dir.path()), Withdrawal::None);
+        record_withdrawal(dir.path(), 1234).expect("recorded");
+        assert_eq!(read_withdrawal(dir.path()), Withdrawal::At(1234));
+        assert!(!dir.path().join(format!("{WITHDRAWAL_FILE}.tmp")).exists());
+        std::fs::write(dir.path().join(WITHDRAWAL_FILE), "{").unwrap();
+        assert_eq!(read_withdrawal(dir.path()), Withdrawal::Unreadable);
+        clear_withdrawal(dir.path()).expect("cleared");
+        assert_eq!(read_withdrawal(dir.path()), Withdrawal::None);
+        clear_withdrawal(dir.path()).expect("none is fine");
+    }
 
     fn red() -> Redactions {
         Redactions::new(

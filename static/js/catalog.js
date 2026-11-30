@@ -5593,7 +5593,11 @@ function wirePrivacySettings(overlay) {
       // Ask again rather than guess: a failed "off" is already off in the
       // shell, a failed "on" is not on.
       await loadCrashReportsView(overlay);
-      say("settings.crashReports.saveFailed", true);
+      // An "off" the shell could record nowhere holds for this run only, and
+      // the next start turns reports back on (#1170): said in those words.
+      // One it could record in either place has not failed at all.
+      const offNotKept = String(e?.message ?? e).startsWith("crash-reports-off-not-kept");
+      say(offNotKept ? "settings.crashReports.offNotKept" : "settings.crashReports.saveFailed", true);
     } finally {
       // Stays disabled in a build that cannot send (paintCrashReports).
       const note = overlay.querySelector(".crash-reports-unavailable");
