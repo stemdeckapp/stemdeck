@@ -193,6 +193,14 @@ pub fn consent_time(now: u64, withdrawal: &Withdrawal) -> u64 {
     }
 }
 
+/// The time to record a withdrawal at: now, or the time of the consent it
+/// withdraws when that is later (a consent recorded past an earlier
+/// withdrawal, or a clock set back), so the withdrawal is never the older of
+/// the two; a tie counts as withdrawn (`consent_in_force`).
+pub fn withdrawal_time(now: u64, given: u64) -> u64 {
+    now.max(given)
+}
+
 pub fn now_secs() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)

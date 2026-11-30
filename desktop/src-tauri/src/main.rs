@@ -1476,7 +1476,11 @@ fn apply_stored_crash_consent(app: &tauri::AppHandle) {
     if !telemetry::available() {
         return;
     }
-    if consent_holds_at_start(stored_consent(app).as_ref(), local_data_dir()) {
+    let stored = stored_consent(app);
+    if let Some(given) = telemetry::consent_given(stored.as_ref()) {
+        CONSENT_GIVEN_AT.fetch_max(given, Ordering::SeqCst);
+    }
+    if consent_holds_at_start(stored.as_ref(), local_data_dir()) {
         if let Err(e) = start_crash_reports() {
             if let Ok(data_dir) = local_data_dir() {
                 append_to_setup_log(&data_dir, &format!("crash reports could not start: {e}"));
@@ -1536,10 +1540,11 @@ fn set_crash_reports_blocking(
     let withdraw = || {
         withdraw_consent(
             &app.state::<store_file::UserData>(),
-            user_data_place(app),
+            || user_data_place(app),
             report_user_data_problem,
             local_data_dir(),
             telemetry::now_secs(),
+            CONSENT_GIVEN_AT.load(Ordering::SeqCst),
         )
     };
     if !on {
@@ -1555,14 +1560,9 @@ fn set_crash_reports_blocking(
         if version != telemetry::CONSENT_VERSION {
             return Err("the consent text changed; reopen Settings".to_string());
         }
-        // Recorded past any withdrawal on record, so the next start reads it
-        // as the newer choice (telemetry::consent_in_force).
-        let data_dir = local_data_dir();
-        let withdrawal = data_dir
-            .as_deref()
-            .map_or(telemetry::Withdrawal::None, telemetry::read_withdrawal);
-        let at = telemetry::consent_time(telemetry::now_secs(), &withdrawal);
+        let (data_dir, at) = consent_time_to_record(local_data_dir(), telemetry::now_secs())?;
         save_consent(app, telemetry::consent_record(true, at))?;
+        CONSENT_GIVEN_AT.fetch_max(at, Ordering::SeqCst);
         if let Err(e) = start_crash_reports() {
             if let Some(r) = telemetry::existing_reporter() {
                 r.disable();
@@ -1576,19 +1576,51 @@ fn set_crash_reports_blocking(
         }
         // Older than the consent now, so it no longer counts; removed so it
         // never can. A file that stays is logged and does no harm.
-        if let Ok(dir) = data_dir {
-            if let Err(e) = telemetry::clear_withdrawal(&dir) {
-                report_user_data_problem(&format!(
-                    "could not remove {}: {e}",
-                    telemetry::WITHDRAWAL_FILE
-                ));
-            }
+        if let Err(e) = telemetry::clear_withdrawal(&data_dir) {
+            report_user_data_problem(&format!(
+                "could not remove {}: {e}",
+                telemetry::WITHDRAWAL_FILE
+            ));
         }
     } else {
         // Already stopped above; this records the withdrawal.
         withdraw()?;
     }
     Ok(crash_reports_status_for(app))
+}
+
+/// When the consent this process knows of was given (Unix seconds; 0 for
+/// none): read at launch, and raised by every "on" saved. A withdrawal is
+/// stamped no older than it (withdraw_consent), even when the store cannot be
+/// read at that moment.
+static CONSENT_GIVEN_AT: AtomicU64 = AtomicU64::new(0);
+
+/// Where and when an "on" is recorded, or why it is refused before anything
+/// is saved (#1170 review): the data folder, and a time past any withdrawal
+/// on record there (telemetry::consent_time), so the next start reads it as
+/// the newer choice. Refused when the data folder cannot be found, or holds a
+/// withdrawal file that cannot be read and cannot be removed: the next start
+/// would take either as withdrawn, and Settings must never show on while the
+/// next start keeps reports off. One that cannot be read but can be removed
+/// is removed first.
+fn consent_time_to_record(
+    data_dir: Result<PathBuf, String>,
+    now: u64,
+) -> Result<(PathBuf, u64), String> {
+    let dir = data_dir.map_err(|e| {
+        format!("crash reports were not turned on: the data folder cannot be found ({e})")
+    })?;
+    let mut withdrawal = telemetry::read_withdrawal(&dir);
+    if withdrawal == telemetry::Withdrawal::Unreadable {
+        telemetry::clear_withdrawal(&dir).map_err(|e| {
+            format!(
+                "crash reports were not turned on: {} cannot be read or removed ({e})",
+                telemetry::WITHDRAWAL_FILE
+            )
+        })?;
+        withdrawal = telemetry::Withdrawal::None;
+    }
+    Ok((dir, telemetry::consent_time(now, &withdrawal)))
 }
 
 /// The start of set_crash_reports's error when turning reports off holds for
@@ -1604,13 +1636,29 @@ const CONSENT_OFF_NOT_KEPT: &str = "crash-reports-off-not-kept";
 /// the next start, while Settings showed off. Err, starting with
 /// CONSENT_OFF_NOT_KEPT, only when neither could be: reports are off for this
 /// run, and the next start turns them back on, which the page then says.
+///
+/// Stamped at `now`, or at the consent it withdraws when that is later
+/// (telemetry::withdrawal_time, #1170 review): a consent recorded past an
+/// earlier withdrawal can sit in the future, and a withdrawal older than it
+/// would lose to it at the next start. The consent is the one in the store's
+/// entries in memory, or `remembered` (CONSENT_GIVEN_AT) when that is later or
+/// the store cannot be read.
 fn withdraw_consent(
     data: &store_file::UserData,
-    place: store_file::Place,
+    place: impl Fn() -> store_file::Place,
     report: impl Fn(&str) + Copy,
     data_dir: Result<PathBuf, String>,
-    at: u64,
+    now: u64,
+    remembered: u64,
 ) -> Result<(), String> {
+    let in_store = data
+        .read(place(), report, |store| store.get(telemetry::CONSENT_KEY))
+        .ok()
+        .flatten();
+    let given = telemetry::consent_given(in_store.as_ref())
+        .unwrap_or(0)
+        .max(remembered);
+    let at = telemetry::withdrawal_time(now, given);
     let marked =
         data_dir.and_then(|dir| telemetry::record_withdrawal(&dir, at).map_err(|e| e.to_string()));
     let mut record = serde_json::Map::new();
@@ -1618,7 +1666,7 @@ fn withdraw_consent(
         telemetry::CONSENT_KEY.to_string(),
         telemetry::consent_record(false, at),
     );
-    let saved = set_values(data, place, report, record);
+    let saved = set_values(data, place(), report, record);
     match (marked, saved) {
         (_, Ok(())) => Ok(()),
         (Ok(()), Err(e)) => {
@@ -1712,10 +1760,12 @@ fn reset_withdrawing_consent(
     stop_reports: impl FnOnce(),
 ) -> Result<(), String> {
     let consent = data.read(place(), report, |store| store.get(telemetry::CONSENT_KEY))?;
-    let at = telemetry::now_secs();
+    let given = telemetry::consent_given(consent.as_ref());
+    // Never older than the consent it withdraws (withdraw_consent).
+    let at = telemetry::withdrawal_time(telemetry::now_secs(), given.unwrap_or(0));
     let mut keep = store_file::Entries::new();
     let mut withdrawn = false;
-    if telemetry::consent_given(consent.as_ref()).is_some() {
+    if given.is_some() {
         keep.insert(
             telemetry::CONSENT_KEY.to_string(),
             telemetry::consent_record(false, at),
@@ -11165,10 +11215,11 @@ mod tests {
         fs::write(&folder, "not a folder").unwrap();
         super::withdraw_consent(
             &data,
-            store_place(Ok(path.clone())),
+            || store_place(Ok(path.clone())),
             |_| {},
             Ok(data_dir.clone()),
             20,
+            0,
         )
         .expect("held by the withdrawal file");
         assert_eq!(read_withdrawal(&data_dir), Withdrawal::At(20));
@@ -11198,10 +11249,11 @@ mod tests {
         fs::write(&gone, "x").unwrap();
         let err = super::withdraw_consent(
             &data,
-            store_place(Ok(path.clone())),
+            || store_place(Ok(path.clone())),
             |_| {},
             Ok(gone.join("data")),
             30,
+            0,
         )
         .expect_err("not kept");
         assert!(err.starts_with(super::CONSENT_OFF_NOT_KEPT), "{err}");
@@ -11212,13 +11264,102 @@ mod tests {
         fs::create_dir(&folder).unwrap();
         super::withdraw_consent(
             &data,
-            store_place(Ok(path.clone())),
+            || store_place(Ok(path.clone())),
             |_| {},
             Err("no data folder".into()),
             40,
+            0,
         )
         .expect("held by the store");
         assert!(consent_given(next_start_value(&path, CONSENT_KEY).as_ref()).is_none());
+    }
+
+    /// #1170 review: a consent is recorded past an earlier withdrawal, so it
+    /// can sit in the future (on, off, on within one second, or a clock set
+    /// back). A withdrawal stamped "now" was then older than it, lost to it
+    /// at the next start, and reports started while Settings showed off. It
+    /// is stamped no older than the consent it withdraws: the one in memory,
+    /// or the one remembered when the store cannot be read.
+    #[test]
+    fn a_withdrawal_is_never_older_than_the_consent_it_withdraws() {
+        use super::store_file::UserData;
+        use super::telemetry::{consent_record, read_withdrawal, Withdrawal, CONSENT_KEY};
+        let dir = store_scratch();
+        let folder = dir.path().join("jobs");
+        fs::create_dir(&folder).unwrap();
+        let path = folder.join("user-data.json");
+        let data_dir = dir.path().join("data");
+        fs::create_dir(&data_dir).unwrap();
+        let data = UserData::default();
+        let future = 1_000_000;
+        let mut seed = entries(serde_json::json!({}));
+        seed.insert(CONSENT_KEY.to_string(), consent_record(true, future));
+        super::set_values(&data, store_place(Ok(path.clone())), |_| {}, seed).expect("seeded");
+        // user-data.json cannot be written from here on.
+        fs::remove_file(&path).unwrap();
+        fs::remove_dir(&folder).unwrap();
+        fs::write(&folder, "not a folder").unwrap();
+
+        super::withdraw_consent(
+            &data,
+            || store_place(Ok(path.clone())),
+            |_| {},
+            Ok(data_dir.clone()),
+            500,
+            0,
+        )
+        .expect("held by the withdrawal file");
+        assert_eq!(read_withdrawal(&data_dir), Withdrawal::At(future));
+        let stored = Some(consent_record(true, future));
+        assert!(
+            !super::consent_holds_at_start(stored.as_ref(), Ok(data_dir.clone())),
+            "the next start is off"
+        );
+
+        // The store out of reach: the remembered consent is used.
+        let unread = UserData::default();
+        let later = future + 7;
+        super::withdraw_consent(
+            &unread,
+            || store_place(Err("not ready".into())),
+            |_| {},
+            Ok(data_dir.clone()),
+            500,
+            later,
+        )
+        .expect("held by the withdrawal file");
+        assert_eq!(read_withdrawal(&data_dir), Withdrawal::At(later));
+    }
+
+    /// #1170 review: an "on" is refused, with nothing saved, when the next
+    /// start would take it as withdrawn: no data folder, or a withdrawal file
+    /// that cannot be read or removed. One that cannot be read but can be
+    /// removed is removed first.
+    #[test]
+    fn an_on_that_the_next_start_would_not_honour_is_refused() {
+        use super::telemetry::{read_withdrawal, Withdrawal, WITHDRAWAL_FILE};
+        let err =
+            super::consent_time_to_record(Err("no data folder".into()), 100).expect_err("refused");
+        assert!(err.contains("not turned on"), "{err}");
+
+        let dir = store_scratch();
+        fs::create_dir(dir.path().join(WITHDRAWAL_FILE)).unwrap();
+        let err =
+            super::consent_time_to_record(Ok(dir.path().to_path_buf()), 100).expect_err("refused");
+        assert!(err.contains("cannot be read or removed"), "{err}");
+
+        let dir = store_scratch();
+        fs::write(dir.path().join(WITHDRAWAL_FILE), "{").unwrap();
+        let (_, at) =
+            super::consent_time_to_record(Ok(dir.path().to_path_buf()), 100).expect("cleared");
+        assert_eq!(at, 100);
+        assert_eq!(read_withdrawal(dir.path()), Withdrawal::None);
+
+        let dir = store_scratch();
+        super::telemetry::record_withdrawal(dir.path(), 300).unwrap();
+        let (_, at) =
+            super::consent_time_to_record(Ok(dir.path().to_path_buf()), 100).expect("recorded");
+        assert_eq!(at, 301, "past the withdrawal");
     }
 
     #[test]
