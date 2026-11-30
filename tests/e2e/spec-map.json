@@ -78,6 +78,11 @@
       "specs": ["store-notice", "help-mode"]
     },
     {
+      "why": "A close during a stems move (#1167): the waiting notice with its progress, the question a second close asks, its Guide entries, and where main.js wires them",
+      "paths": ["static/js/stemsMoveClose.js", "static/js/main.js", "static/css/daw.css"],
+      "specs": ["stems-move-close", "help-mode"]
+    },
+    {
       "why": "Reset app data (catalog.js): the confirmation, a reset the server refuses, and a desktop reset whose library list could not be cleared (#1168)",
       "paths": ["static/js/catalog.js"],
       "specs": ["reset-app-data", "job-busy", "settings-nav"]

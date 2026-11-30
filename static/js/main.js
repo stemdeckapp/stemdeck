@@ -32,6 +32,7 @@ import {
 } from "./utils.js";
 import { showStoreStop } from "./storeStop.js";
 import { showStoreNotice } from "./storeNotice.js";
+import { showCloseConfirm, showCloseWaiting } from "./stemsMoveClose.js";
 import { ignoredByShortcuts } from "./libraryDeleteKey.js";
 import { initI18n, applyTranslations, t, plural, onLanguageChange } from "./i18n.js";
 import { initFooterFit, refitFooter } from "./footerFit.js";
@@ -514,10 +515,28 @@ const i18nReady = initI18n().then(() => applyTranslations(document));
 
 // A close or a quit asked for while the desktop shell moves the stems folder
 // waits for the move to end, then StemDeck closes by itself (#1167 review).
-// Said, so the window does not seem to ignore the close.
+// The first is told so, with the move's progress, so the window does not seem
+// to ignore it; a later one is asked whether to close now (stemsMoveClose.js).
 window.__TAURI__?.event?.listen?.("stems-move-close-waiting", () => {
-  showError(t("settings.stemsLocation.closeWaits"), null, { retry: false });
+  showCloseWaiting({
+    message: t("settings.stemsLocation.closeWaits"),
+    progressText: (done, total) => t("settings.stemsLocation.closeWaitsProgress", { done, total }),
+    readProgress: () =>
+      fetch("/api/settings/stems-location/progress", { cache: "no-store" }).then((r) => r.json()),
+  });
 })?.catch?.((e) => console.warn("[stems move] could not listen for a waiting close:", e));
+window.__TAURI__?.event?.listen?.("stems-move-close-confirm", () => {
+  showCloseConfirm({
+    title: t("settings.stemsLocation.closeNowTitle"),
+    message: t("settings.stemsLocation.closeNowBody"),
+    closeLabel: t("settings.stemsLocation.closeNow"),
+    keepLabel: t("settings.stemsLocation.keepMoving"),
+    onClose: () =>
+      Promise.resolve(window.__TAURI__.core.invoke("stems_move_close_now")).catch((e) =>
+        console.warn("[stems move] could not close now:", e),
+      ),
+  });
+})?.catch?.((e) => console.warn("[stems move] could not listen for a second close:", e));
 
 // When the desktop library list came back from its backup, one save older,
 // or started empty because the backup could not be read either, the shell

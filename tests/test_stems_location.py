@@ -359,7 +359,7 @@ def test_a_finish_that_could_not_move_the_store_keeps_the_move_on_until_it_is_fi
     assert (client.jobs_dir / "user-data.json").is_file()
     # Other writes stay refused, imports included.
     reset = client.post("/api/reset")
-    assert reset.status_code == 409 and reset.json()["code"] == "restart_required"
+    assert reset.status_code == 409 and reset.json()["code"] == "move_unfinished"
     # Another folder cannot be picked meanwhile.
     other = client.post(
         "/api/settings/stems-location", json={"path": str(tmp_path / "x"), "phase": "songs"}
@@ -689,7 +689,9 @@ def client(tmp_path, monkeypatch):
     monkeypatch.setenv("STEMDECK_DESKTOP", "1")
     # The secret the shell gives the backend it spawns, and sends back with
     # every move request (_require_shell_request).
-    monkeypatch.setenv("STEMDECK_SHELL_SECRET", SHELL_SECRET)
+    import app.main as _main
+
+    monkeypatch.setattr(_main, "_SHELL_SECRET", SHELL_SECRET)
     jobs = tmp_path / "current"
     jobs.mkdir()
     import app.core.settings as settings_mod
@@ -728,7 +730,7 @@ def test_only_the_shell_with_its_secret_can_move(client, tmp_path, header):
 
 
 def test_a_backend_given_no_secret_refuses_every_move(client, tmp_path, monkeypatch):
-    monkeypatch.delenv("STEMDECK_SHELL_SECRET")
+    monkeypatch.setattr("app.main._SHELL_SECRET", "")
     _job_dir(client.jobs_dir, "aaaaaaaaaaaa")
     r = _move(client, str(tmp_path / "elsewhere"))
     assert r.status_code == 403
@@ -1867,3 +1869,151 @@ def test_directory_size_skips_a_file_it_cannot_stat(tmp_path, monkeypatch):
 
     monkeypatch.setattr(Path, "stat", stat)
     assert directory_size(tmp_path) == 100
+
+
+# ── a move cut off, and the next start (#1167 review) ───────────────────────
+
+
+def _simulate_restart() -> None:
+    """What a new process knows: nothing in memory, only the disk."""
+    from app.core import stems_location
+
+    stems_location._relocating = False
+    stems_location._songs_moved = None
+    stems_location._pending_target = None
+
+
+def test_a_cleanup_cut_off_is_resumed_at_the_next_start(client, tmp_path, monkeypatch, other_drive):
+    """#1167 review: the originals of a cross-drive move are removed after
+    the answer, and a close, a restart or an update right then left
+    gigabytes of them with nothing to say so. The pending record says so, and
+    the next start removes each original whose copy is whole."""
+    import app.main as main_mod
+    from app.core import stems_location
+
+    _job_dir(client.jobs_dir, "aaaaaaaaaaaa")
+    _job_dir(client.jobs_dir, "bbbbbbbbbbbb")
+    (client.jobs_dir / "user-data.json").write_text('{"mine": 1}', encoding="utf-8")
+    target = tmp_path / "elsewhere"
+    # The process stops before its cleanup runs.
+    monkeypatch.setattr(main_mod, "finish_cleanup", lambda *a, **k: None)
+
+    r = _move(client, str(target))
+    assert r.status_code == 200 and r.json()["persisted"] is True
+    assert (client.jobs_dir / "aaaaaaaaaaaa").is_dir(), "the originals are still there"
+    assert stems_location.read_pending()["stage"] == "cleanup"
+    # A copy that is no longer whole keeps its original.
+    (target / "bbbbbbbbbbbb" / "stems" / "vocals.wav").write_bytes(b"changed")
+
+    _simulate_restart()
+    cleanup = stems_location.resume_pending_move(target)
+    assert cleanup is not None
+    stems_location.finish_cleanup(*cleanup)
+
+    assert not (client.jobs_dir / "aaaaaaaaaaaa").exists()
+    assert not (client.jobs_dir / "user-data.json").exists()
+    assert (client.jobs_dir / "bbbbbbbbbbbb").is_dir(), "its copy is not whole"
+    assert stems_location.read_pending() is None
+    assert stems_location.is_relocating() is False
+
+
+def test_a_failed_finish_is_still_waiting_after_a_restart(client, tmp_path, monkeypatch):
+    """#1167 review: a failed finish was known only in memory. After a
+    restart on the same drive the library opened from an old folder the
+    registry had left, and an import then had the retry refused as another
+    library. The next start puts the move back on: writes refused with their
+    own code, Settings told, and the same folder finishes it."""
+    import app.core.settings as settings_mod
+    from app.core import stems_location
+
+    _job_dir(client.jobs_dir, "aaaaaaaaaaaa")
+    (client.jobs_dir / "registry.json").write_text('{"jobs": []}', encoding="utf-8")
+    (client.jobs_dir / "user-data.json").write_text('{"mine": 1}', encoding="utf-8")
+    target = tmp_path / "elsewhere"
+    disk = _fail_on(monkeypatch, "user-data.json")
+    assert _move(client, str(target)).json()["code"] == "store_not_moved"
+    assert stems_location.read_pending()["stage"] == "moved"
+
+    _simulate_restart()
+    assert stems_location.resume_pending_move(client.jobs_dir) is None
+    assert stems_location.is_relocating() is True
+    assert stems_location.songs_moved_to(target) is not None
+    refused = client.post("/api/reset")
+    assert refused.status_code == 409
+    assert refused.json()["code"] == "move_unfinished"
+    assert str(target.resolve()) in refused.json()["detail"]
+    assert client.get("/api/settings/stems-location").json()["unfinished"] == str(target.resolve())
+
+    disk["fail"] = False
+    r = _move(client, str(target))
+    assert r.status_code == 200, r.text
+    assert r.json()["persisted"] is True
+    assert settings_mod.get_jobs_dir() == str(target.resolve())
+    assert (target / "user-data.json").read_text(encoding="utf-8") == '{"mine": 1}'
+    assert stems_location.read_pending() is None, "cleaned up and gone"
+
+
+def test_a_songs_phase_cut_off_goes_on_from_where_it_stopped(client, tmp_path):
+    """A quit or a crash during the songs: the record says the move began, the
+    next start keeps writes refused, and the same folder moves the rest."""
+    from app.core import stems_location
+
+    _job_dir(client.jobs_dir, "aaaaaaaaaaaa")
+    _job_dir(client.jobs_dir, "bbbbbbbbbbbb")
+    (client.jobs_dir / "user-data.json").write_text('{"mine": 1}', encoding="utf-8")
+    target = tmp_path / "elsewhere"
+    target.mkdir()
+    # Cut off after the first song.
+    (client.jobs_dir / "aaaaaaaaaaaa").rename(target / "aaaaaaaaaaaa")
+    stems_location.record_pending("songs", client.jobs_dir.resolve(), target.resolve())
+
+    _simulate_restart()
+    stems_location.resume_pending_move(client.jobs_dir)
+    assert stems_location.is_relocating() is True
+    assert stems_location.songs_moved() is None
+    other = client.post(
+        "/api/settings/stems-location", json={"path": str(tmp_path / "x"), "phase": "songs"}
+    )
+    assert other.status_code == 409, "another folder waits"
+
+    r = _move(client, str(target))
+    assert r.status_code == 200, r.text
+    assert (target / "bbbbbbbbbbbb").is_dir()
+    assert (target / "user-data.json").is_file()
+
+
+def test_a_record_for_folders_no_longer_in_use_is_dropped(client, tmp_path):
+    from app.core import stems_location
+
+    stems_location.record_pending("moved", tmp_path / "a", tmp_path / "b")
+    _simulate_restart()
+    assert stems_location.resume_pending_move(client.jobs_dir) is None
+    assert stems_location.is_relocating() is False
+    assert stems_location.read_pending() is None
+
+
+def test_the_shell_secret_is_taken_out_of_the_environment(tmp_path):
+    """#1167 review: read once at import, so the workers and ffmpeg this
+    process starts do not inherit it."""
+    import os
+    import subprocess
+    import sys
+
+    env = {
+        **os.environ,
+        "STEMDECK_SHELL_SECRET": "s3cret",
+        "STEMDECK_DATA_DIR": str(tmp_path / "data"),
+        "STEMDECK_JOBS_DIR": str(tmp_path / "jobs"),
+        "STEMDECK_CACHE_DIR": str(tmp_path / "cache"),
+    }
+    code = "import os, app.main as m; print(m._SHELL_SECRET, 'STEMDECK_SHELL_SECRET' in os.environ)"
+    out = subprocess.run(
+        [sys.executable, "-c", code],
+        cwd=Path(__file__).resolve().parents[1],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=300,
+    )
+    assert out.returncode == 0, out.stderr[-2000:]
+    assert out.stdout.strip().splitlines()[-1] == "s3cret False"

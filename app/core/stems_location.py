@@ -16,6 +16,7 @@ from __future__ import annotations
 import contextlib
 import errno
 import filecmp
+import json
 import logging
 import os
 import re
@@ -59,9 +60,37 @@ def abandon_relocation() -> None:
     and the app stays usable. Never called once a songs phase has moved the
     songs: the library is then split between the two folders until a finish
     to the same folder completes it (_songs_moved)."""
-    global _relocating, _songs_moved
+    global _relocating, _songs_moved, _pending_target
     _relocating = False
     _songs_moved = None
+    _pending_target = None
+    forget_pending()
+
+
+# The folder a move has started for, from the songs phase until the finish
+# saved the new location: in memory, and on the disk (pending record below),
+# so a move cut off by a quit, a crash or a failed finish is still known on
+# the next start (#1167 review). While set, the shell's songs request for the
+# same folder is let through and resumes it; another folder is refused.
+_pending_target: Path | None = None
+
+
+def pending_target() -> Path | None:
+    return _pending_target
+
+
+def set_pending_target(target: Path) -> None:
+    global _pending_target
+    _pending_target = target.expanduser().resolve()
+
+
+# How far the songs phase has got, for the page while a close waits
+# (GET /api/settings/stems-location/progress).
+_progress = {"done": 0, "total": 0}
+
+
+def progress() -> dict[str, int]:
+    return dict(_progress)
 
 
 # A move the desktop shell makes in two requests (#1167): the songs first, while
@@ -94,8 +123,9 @@ def songs_moved_to(target: Path) -> MoveResult | None:
 def songs_move_finished() -> None:
     """The finish saved the new location: nothing is waiting any more. The
     move itself stays on until the restart (_relocating)."""
-    global _songs_moved
+    global _songs_moved, _pending_target
     _songs_moved = None
+    _pending_target = None
 
 
 @dataclass(frozen=True)
@@ -109,6 +139,187 @@ class MoveResult:
     # Written into the target by this call (move_store): taken away again
     # when the new location could not be saved (remove_placed).
     placed: tuple[str, ...] = ()
+
+
+# ── the pending record (#1167 review) ───────────────────────────────────────
+#
+# What a move has done, beside settings.json in the data folder, written whole
+# or not at all at each step, so the next start knows of a move a quit, a crash
+# or a failed finish cut off:
+#
+#   "songs"     the songs phase began; some songs may be in the target
+#   "moved"     the songs phase ended (`songs`); the store has not moved
+#   "finishing" the store is in the target (`store`); the location is being saved
+#   "cleanup"   the location is saved; the originals copied are being removed
+#
+# The file goes once the cleanup ends. resume_pending_move reads it at start.
+PENDING_NAME = "stems-move.json"
+
+
+def _pending_path() -> Path:
+    from app.core import settings
+
+    return settings._SETTINGS_PATH.parent / PENDING_NAME
+
+
+def _result_dict(result: MoveResult) -> dict[str, object]:
+    return {
+        "moved_entries": result.moved_entries,
+        "bytes_moved": result.bytes_moved,
+        "copied": list(result.copied),
+        "placed": list(result.placed),
+    }
+
+
+def _result_from(source: str, target: str, data: object) -> MoveResult:
+    d = data if isinstance(data, dict) else {}
+    names = lambda key: tuple(str(n) for n in d.get(key) or [] if isinstance(n, str))  # noqa: E731
+    return MoveResult(
+        source,
+        target,
+        int(d.get("moved_entries") or 0),
+        int(d.get("bytes_moved") or 0),
+        names("copied"),
+        names("placed"),
+    )
+
+
+def record_pending(
+    stage: str,
+    source: Path,
+    target: Path,
+    songs: MoveResult | None = None,
+    store: MoveResult | None = None,
+) -> bool:
+    """Write the pending record (temporary file, synced, renamed). False,
+    logged, when it could not be written: the move goes on, and a cut-off one
+    is then what it was before the record existed."""
+    from app.core.settings import _atomic_write_json
+
+    data: dict[str, object] = {"stage": stage, "source": str(source), "target": str(target)}
+    if songs is not None:
+        data["songs"] = _result_dict(songs)
+    if store is not None:
+        data["store"] = _result_dict(store)
+    written = _atomic_write_json(_pending_path(), data)
+    if not written:
+        logger.warning("stems move: could not record the move's %s stage", stage)
+    return written
+
+
+def read_pending() -> dict[str, object] | None:
+    try:
+        data = json.loads(_pending_path().read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError):
+        logger.warning("stems move: the pending record cannot be read", exc_info=True)
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def forget_pending() -> None:
+    with contextlib.suppress(OSError):
+        _pending_path().unlink(missing_ok=True)
+
+
+def remove_copied_originals(current: Path, target: Path, names: tuple[str, ...]) -> list[str]:
+    """Remove the originals of the entries a move copied, each only while its
+    copy in `target` still holds every byte of it (_holds_all_of), records
+    first (remove_moved). Returns what was removed; the rest is logged and
+    left. Used for a cleanup the last process did not finish."""
+    removed: list[str] = []
+    for name in sorted(names, key=lambda n: n not in _LIBRARY_RECORDS):
+        original = current / name
+        if not os.path.lexists(original):
+            continue
+        try:
+            whole = _holds_all_of(target / name, original)
+        except OSError:
+            whole = False
+        if not whole:
+            logger.warning("stems move: kept the original of %s, its copy is not whole", name)
+            continue
+        try:
+            _remove(original)
+        except OSError:
+            logger.warning("stems move: could not remove the original of %s", name, exc_info=True)
+            continue
+        removed.append(name)
+    return removed
+
+
+def finish_cleanup(
+    current: Path, target: Path, names: tuple[str, ...], *, verify: bool = True
+) -> None:
+    """The cleanup after a move whose location is saved: remove the copied
+    originals, then the pending record, logging what went. `verify` checks
+    each copy byte for byte first (remove_copied_originals), as a start that
+    resumes a cleanup does; the move's own cleanup, right after copies it has
+    just checked, does not read them all again (remove_moved)."""
+    if verify:
+        removed = len(remove_copied_originals(current, target, names))
+    else:
+        remove_moved(current, names)
+        removed = sum(1 for name in names if not os.path.lexists(current / name))
+    logger.info(
+        "stems move: removed %d of %d originals from %s after the move to %s",
+        removed,
+        len(names),
+        current,
+        target,
+    )
+    forget_pending()
+
+
+def resume_pending_move(jobs_dir: Path) -> tuple[Path, Path, tuple[str, ...]] | None:
+    """At start: what the pending record says a move left (#1167 review).
+
+    - Location saved ("cleanup", or "finishing" with JOBS_DIR now the target):
+      returns (old folder, new folder, names) for the caller to remove the
+      originals in the background (finish_cleanup). Before, a quit right after
+      a cross-drive move left gigabytes of originals with nothing to say so.
+    - Location not saved, JOBS_DIR still the old folder: the move is back on.
+      Writes stay refused (refuse_writes_until_restart, with its own code), the
+      songs phase is waiting when it had ended, and the shell's request for
+      the same folder resumes it. A store a "finishing" step left in the
+      target is taken back first. Before, the next start read an old folder
+      the registry had left, the library opened empty, and an import made
+      then had the retry refused as another library.
+    - Anything else (the record names neither folder in use): dropped, logged.
+    """
+    data = read_pending()
+    if data is None:
+        return None
+    try:
+        source = Path(str(data["source"])).expanduser().resolve()
+        target = Path(str(data["target"])).expanduser().resolve()
+    except (KeyError, OSError, ValueError):
+        logger.warning("stems move: dropped a pending record that names no folders")
+        forget_pending()
+        return None
+    stage = data.get("stage")
+    here = jobs_dir.expanduser().resolve()
+    songs = _result_from(str(source), str(target), data.get("songs"))
+    store = _result_from(str(source), str(target), data.get("store"))
+    if here == target and stage in ("cleanup", "finishing"):
+        return source, target, songs.copied + store.copied
+    if here != source or stage not in ("songs", "moved", "finishing"):
+        logger.warning(
+            "stems move: dropped a %s record for a move from %s to %s", stage, source, target
+        )
+        forget_pending()
+        return None
+    if stage == "finishing":
+        remove_placed(target, store.placed)
+        record_pending("moved", source, target, songs=songs)
+        stage = "moved"
+    begin_relocation()
+    set_pending_target(target)
+    if stage == "moved":
+        hold_songs_moved(songs)
+    logger.warning("stems move: the move to %s did not finish; it waits to be finished", target)
+    return None
 
 
 def directory_size(path: Path) -> int:
@@ -310,9 +521,10 @@ def move_library(current: Path, target: Path) -> MoveResult:
         if _partial_copy(leftover.name, current):
             _remove(leftover)
 
-    for entry in sorted(current.iterdir()):
-        if _is_store_file(entry.name):
-            continue
+    entries = [e for e in sorted(current.iterdir()) if not _is_store_file(e.name)]
+    _progress.update(done=0, total=len(entries))
+    for entry in entries:
+        _progress["done"] += 1
         destination = target / entry.name
         try:
             size = directory_size(entry) if entry.is_dir() else entry.stat().st_size

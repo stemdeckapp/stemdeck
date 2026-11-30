@@ -731,7 +731,7 @@ def test_a_library_move_waits_for_a_running_test(tmp_path, monkeypatch):
     import app.main as main_mod
 
     monkeypatch.setenv("STEMDECK_DESKTOP", "1")
-    monkeypatch.setenv("STEMDECK_SHELL_SECRET", "test-shell-secret")
+    monkeypatch.setattr(main_mod, "_SHELL_SECRET", "test-shell-secret")
     jobs = tmp_path / "current"
     (jobs / "aaaaaaaaaaaa").mkdir(parents=True)
     monkeypatch.setattr(main_mod, "JOBS_DIR", jobs)

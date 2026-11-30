@@ -238,6 +238,12 @@ struct BackendStateInner {
     stems_move: Option<StemsMovePhase>,
     /// A close asked for during the move, made once it has ended.
     close_after_move: bool,
+    /// How many closes or quits were asked for during the move: the first
+    /// is told it waits, a later one is asked whether to close now.
+    close_requests: u32,
+    /// The person chose to close now (stems_move_close_now): the backend is
+    /// stopped and the held saves are written, so the close goes ahead.
+    close_anyway: bool,
     /// Save destinations the user has picked but not yet downloaded to (#338).
     ///
     /// The export is two commands so the UI can tell "choosing a folder" apart
@@ -688,6 +694,7 @@ fn main() {
             reset_reaper_app,
             pick_stems_folder,
             move_stems_location,
+            stems_move_close_now,
             pick_exports_folder,
             current_exports_dir,
             start_audio_drag,
@@ -775,14 +782,61 @@ fn main() {
 /// The page shows that StemDeck closes once the stems move has finished,
 /// when that is why a close or a quit waits (static/js/main.js).
 fn tell_the_close_waits(app: &tauri::AppHandle, state: &BackendState) {
-    let moving = state
-        .inner
-        .lock()
-        .map(|inner| inner.stems_move.is_some())
-        .unwrap_or(false);
-    if moving {
-        let _ = app.emit("stems-move-close-waiting", ());
+    if let Some(event) = close_wait_event(state) {
+        let _ = app.emit(event, ());
     }
+}
+
+/// Which the page shows for a close that waits for a stems move (#1167
+/// review): the first is told it waits, with the move's progress; a later
+/// one is asked whether to close now (stems_move_close_now), so a stuck move
+/// never leaves a force-kill as the only way out. None when no move is why.
+fn close_wait_event(state: &BackendState) -> Option<&'static str> {
+    let inner = state.inner.lock().ok()?;
+    inner.stems_move?;
+    Some(if inner.close_requests > 1 {
+        "stems-move-close-confirm"
+    } else {
+        "stems-move-close-waiting"
+    })
+}
+
+/// Close StemDeck now, during a stems move (the page's confirmation, #1167
+/// review). The backend is stopped and waited for first, so nothing moves
+/// any more; then the saves held while the store moved are written where
+/// settings.json now puts the library, which is safe once nothing moves (the
+/// store is whole in that folder: move_store copies, and the location is
+/// saved only after it). The next start finds the move in the backend's
+/// pending record and asks for it to be finished, or removes the originals
+/// left when the location was already saved.
+#[tauri::command]
+async fn stems_move_close_now(app: tauri::AppHandle) -> Result<(), String> {
+    let stopping = app.clone();
+    off_main_thread(move || {
+        let state = stopping.state::<BackendState>();
+        {
+            let mut inner = state.inner.lock().map_err(|e| e.to_string())?;
+            if inner.stems_move.is_none() {
+                return Ok(());
+            }
+            inner.close_anyway = true;
+        }
+        if let Err(e) = stop_backend_and_wait(&state, Duration::from_secs(10)) {
+            shell_log(&format!("closing during a stems move: {e}"));
+        }
+        if let Err(e) = stopping
+            .state::<store_file::UserData>()
+            .end_move(user_data_place(&stopping), report_user_data_problem)
+        {
+            shell_log(&format!("closing during a stems move: {e}"));
+        }
+        Ok(())
+    })
+    .await?;
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.close();
+    }
+    Ok(())
 }
 
 /// Returns ~/Documents/StemDeck/ WITHOUT creating it. The Documents
@@ -973,6 +1027,8 @@ impl<'a> StemsMoveGuard<'a> {
         }
         inner.stems_move = Some(StemsMovePhase::Songs);
         inner.close_after_move = false;
+        inner.close_requests = 0;
+        inner.close_anyway = false;
         Ok(Self(state))
     }
 
@@ -992,6 +1048,7 @@ impl<'a> StemsMoveGuard<'a> {
     fn finish(self) -> bool {
         let mut inner = self.0.inner.lock().unwrap_or_else(|e| e.into_inner());
         inner.stems_move = None;
+        inner.close_requests = 0;
         std::mem::take(&mut inner.close_after_move)
     }
 }
@@ -1001,6 +1058,8 @@ impl Drop for StemsMoveGuard<'_> {
         let mut inner = self.0.inner.lock().unwrap_or_else(|e| e.into_inner());
         inner.stems_move = None;
         inner.close_after_move = false;
+        inner.close_requests = 0;
+        inner.close_anyway = false;
     }
 }
 
@@ -6123,8 +6182,9 @@ fn stop_backend(state: &BackendState) -> bool {
             if guard.swapping {
                 return false;
             }
-            if guard.stems_move.is_some() {
+            if guard.stems_move.is_some() && !guard.close_anyway {
                 guard.close_after_move = true;
+                guard.close_requests += 1;
                 return false;
             }
             guard.closing = true;
@@ -7729,27 +7789,21 @@ fn new_instance_token() -> String {
 /// of a stems move (post_json), which the backend accepts from nothing else
 /// (app/main.py _require_shell_request, #1167 review). Unlike the instance
 /// token it must not be guessable, as any page on the backend's origin can
-/// post to it: a SHA-256 of hashes keyed by std's RandomState, whose keys come
-/// from the OS's random source (128 bits, the randomness HashMap relies on
-/// against collision attacks), with the clock and the pid, so the shell takes
-/// no RNG dependency. Never handed to a page and never logged.
+/// post to it: 32 bytes from the OS's random source (getrandom), in hex.
+/// Never handed to a page and never logged. Should the OS source fail, which
+/// it does not on any platform StemDeck runs on, the secret is empty and the
+/// backend refuses every move rather than accept a guessable one.
 fn shell_secret() -> &'static str {
-    use std::hash::{BuildHasher, Hasher};
     static SECRET: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     SECRET.get_or_init(|| {
-        let mut digest = Sha256::new();
-        for round in 0..8u64 {
-            let mut keyed = std::collections::hash_map::RandomState::new().build_hasher();
-            keyed.write_u64(round);
-            digest.update(keyed.finish().to_le_bytes());
+        let mut bytes = [0u8; 32];
+        match getrandom::fill(&mut bytes) {
+            Ok(()) => bytes.iter().map(|b| format!("{b:02x}")).collect(),
+            Err(e) => {
+                shell_log(&format!("no secret for the stems move: {e}"));
+                String::new()
+            }
         }
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0);
-        digest.update(nanos.to_le_bytes());
-        digest.update(std::process::id().to_le_bytes());
-        format!("{:x}", digest.finalize())
     })
 }
 
@@ -11673,6 +11727,39 @@ mod tests {
         let state = BackendState::default();
         assert!(super::stop_backend(&state));
         assert!(StemsMoveGuard::take(&state).is_err(), "closing");
+    }
+
+    /// #1167 review: a close during a move had no way out but a force-kill.
+    /// The first close is told it waits; a later one is asked whether to
+    /// close now; closing now lets the close through.
+    #[test]
+    fn a_second_close_during_a_move_is_asked_whether_to_close_now() {
+        use super::{BackendState, StemsMoveGuard};
+        let state = BackendState::default();
+        assert_eq!(
+            super::close_wait_event(&state),
+            None,
+            "no move, nothing to say"
+        );
+        let guard = StemsMoveGuard::take(&state).expect("moving");
+        assert!(!super::stop_backend(&state));
+        assert_eq!(
+            super::close_wait_event(&state),
+            Some("stems-move-close-waiting")
+        );
+        assert!(!super::stop_backend(&state));
+        assert_eq!(
+            super::close_wait_event(&state),
+            Some("stems-move-close-confirm")
+        );
+        // What stems_move_close_now sets once the backend has stopped and the
+        // held saves are written.
+        state.inner.lock().unwrap().close_anyway = true;
+        assert!(super::stop_backend(&state), "the close goes ahead");
+        drop(guard);
+        let inner = state.inner.lock().unwrap();
+        assert_eq!(inner.close_requests, 0);
+        assert!(!inner.close_anyway);
     }
 
     /// #1167 review: a finish that saved the new location and stopped before

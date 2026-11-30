@@ -113,7 +113,7 @@ async def test_the_library_move_is_refused_while_a_song_is_busy(
     jobs_dir, client, monkeypatch, tmp_path, running
 ):
     monkeypatch.setenv("STEMDECK_DESKTOP", "1")
-    monkeypatch.setenv("STEMDECK_SHELL_SECRET", SHELL["X-StemDeck-Shell"])
+    monkeypatch.setattr("app.main._SHELL_SECRET", SHELL["X-StemDeck-Shell"])
     _song(jobs_dir, **running)
     target = tmp_path / "elsewhere"
     async with client as c:
@@ -133,7 +133,7 @@ async def test_the_library_move_goes_ahead_when_nothing_runs(
     jobs_dir, client, monkeypatch, tmp_path
 ):
     monkeypatch.setenv("STEMDECK_DESKTOP", "1")
-    monkeypatch.setenv("STEMDECK_SHELL_SECRET", SHELL["X-StemDeck-Shell"])
+    monkeypatch.setattr("app.main._SHELL_SECRET", SHELL["X-StemDeck-Shell"])
     _song(jobs_dir, stem_fill="done")
     target = tmp_path / "elsewhere"
     async with client as c:

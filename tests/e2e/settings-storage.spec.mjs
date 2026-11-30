@@ -3,10 +3,11 @@
 // cookies file, the max track length, the playlist import limit, the port, and
 // the log viewer.
 //
-// Moving the library is desktop-only on the server (POST answers 403 unless
-// STEMDECK_DESKTOP=1), and this suite's backend is a server, so the stems
-// location endpoints are answered here. Their server half (validation, the
-// move, rollback of the setting) is covered in tests/test_stems_location.py.
+// Moving the library is desktop-only: only the desktop shell can ask for it
+// (it sends a per-launch secret), and this suite's backend is a server, so the
+// GET is answered here and the shell's move is stubbed (stubShellMove). Their
+// server half (validation, the move, rollback of the setting) is covered in
+// tests/test_stems_location.py.
 // Everything else talks to the real backend, and every value changed is put
 // back afterwards: the backend is shared by the whole suite.
 
@@ -76,80 +77,53 @@ test("a server deployment shows no StemData location and no empty Storage card",
   await expect(page.locator(".settings-group-storage")).toHaveCount(0);
 });
 
+test("in a browser the StemData location is not offered, even on a desktop backend", async ({ page }) => {
+  // #1167 review: only the desktop shell can move the library, so with no
+  // shell the row would only ever say no.
+  await stubStemsLocation(page, { get: DESKTOP_GET, post: { json: {} } });
+  await openSettings(page, "library");
+  await expect(page.locator(".set-stems-location")).toHaveCount(0);
+});
+
 test("the desktop shows where the stems are and how much is there", async ({ page }) => {
   await stubStemsLocation(page, { get: DESKTOP_GET, post: { json: {} } });
+  await stubTauri(page);
   await openSettings(page, "library");
   await expect(page.locator(".stems-location-path")).toHaveAttribute("title", DESKTOP_GET.path);
   await expect(page.locator(".stems-location-size")).toHaveText("2.5 GB");
   await expect(page.locator(".stems-location-msg")).toHaveText("");
 });
 
-test("a refused folder shows the server's reason as an error and the path stays", async ({ page }) => {
-  const reason = "Pick an empty folder, or one StemDeck already uses.";
-  const posts = await stubStemsLocation(page, {
-    get: DESKTOP_GET,
-    post: { status: 422, json: { detail: reason } },
-  });
-  await openSettings(page, "library");
-  page.once("dialog", (d) => d.accept("C:\\Users\\someone\\Desktop"));
-  await page.locator(".set-stems-location").click();
-
-  const msg = page.locator(".stems-location-msg");
-  await expect(msg).toHaveText(reason);
-  await expect(msg).toHaveClass(/\berror\b/);
-  expect(posts).toEqual([{ path: "C:\\Users\\someone\\Desktop" }]);
-  await expect(page.locator(".stems-location-path")).toHaveAttribute("title", DESKTOP_GET.path);
-  await expect(page.locator(".set-stems-location")).toBeEnabled();
-});
-
-test("a move says how many items moved and asks for a restart", async ({ page }) => {
-  let moved = false;
-  const target = "D:\\StemDeckData";
-  await stubStemsLocation(page, {
-    get: () => (moved
-      ? { ...DESKTOP_GET, path: target, bytes: 1024, is_default: false, restart_required: true }
-      : DESKTOP_GET),
-    post: { json: { path: target, moved_entries: 3, bytes_moved: 1024, restart_required: true, persisted: true } },
-  });
-  await openSettings(page, "library");
-  page.once("dialog", (d) => { moved = true; d.accept(target); });
-  await page.locator(".set-stems-location").click();
-
-  const msg = page.locator(".stems-location-msg");
-  await expect(msg).toHaveText("Moved 3 items. Restart StemDeck to finish switching over.");
-  await expect(msg).toHaveClass(/\bok\b/);
-  // Re-read from the server, not taken from the POST.
-  await expect(page.locator(".stems-location-path")).toHaveAttribute("title", target);
-  await expect(page.locator(".stems-location-size")).toHaveText("1.0 KB");
-});
-
 test("a move whose setting did not save warns that a restart would go back", async ({ page }) => {
-  await stubStemsLocation(page, {
-    get: DESKTOP_GET,
-    post: { json: { path: "E:\\Stems", moved_entries: 1, bytes_moved: 5, restart_required: true, persisted: false } },
+  await stubStemsLocation(page, { get: DESKTOP_GET, post: { json: {} } });
+  await stubShellMove(page, {
+    picked: "E:\\Stems",
+    moved: {
+      status: 200,
+      body: { path: "E:\\Stems", moved_entries: 1, bytes_moved: 5, restart_required: true, persisted: false },
+      heldError: null,
+    },
   });
   await openSettings(page, "library");
-  page.once("dialog", (d) => d.accept("E:\\Stems"));
   await page.locator(".set-stems-location").click();
-
   const msg = page.locator(".stems-location-msg");
   await expect(msg).toContainText("Moved 1 item, but StemDeck could not save this as your new location");
   await expect(msg).toHaveClass(/\berror\b/);
 });
 
-test("cancelling the folder prompt moves nothing", async ({ page }) => {
-  const posts = await stubStemsLocation(page, { get: DESKTOP_GET, post: { json: {} } });
+test("cancelling the folder picker moves nothing", async ({ page }) => {
+  await stubStemsLocation(page, { get: DESKTOP_GET, post: { json: {} } });
+  await stubShellMove(page, { picked: null, moved: null });
   await openSettings(page, "library");
-  page.once("dialog", (d) => d.dismiss());
   await page.locator(".set-stems-location").click();
   await expect(page.locator(".stems-location-msg")).toHaveText("");
-  expect(posts).toEqual([]);
+  expect(await page.evaluate(() => window.__e2e.callsFor("move_stems_location").length)).toBe(0);
 });
 
-test("a server that cannot be reached is said plainly", async ({ page }) => {
-  await stubStemsLocation(page, { get: DESKTOP_GET, post: "abort" });
+test("a backend that cannot be reached is said plainly", async ({ page }) => {
+  await stubStemsLocation(page, { get: DESKTOP_GET, post: { json: {} } });
+  await stubShellMove(page, { picked: "F:\\Stems", refused: "could not reach the backend: refused" });
   await openSettings(page, "library");
-  page.once("dialog", (d) => d.accept("F:\\Stems"));
   await page.locator(".set-stems-location").click();
   await expect(page.locator(".stems-location-msg")).toHaveText("Could not reach the server.");
   await expect(page.locator(".set-stems-location")).toBeEnabled();
@@ -160,8 +134,24 @@ test("reopening Settings after a move, before the restart, still says to restart
     get: { ...DESKTOP_GET, path: "D:\\StemDeckData", restart_required: true },
     post: { json: {} },
   });
+  await stubTauri(page);
   await openSettings(page, "library");
   await expect(page.locator(".stems-location-msg")).toHaveText("Restart StemDeck to finish switching over.");
+});
+
+test("a move left unfinished, before the last quit too, asks for the same folder again", async ({ page }) => {
+  // #1167 review: the backend keeps the move on from its pending record.
+  await stubStemsLocation(page, {
+    get: { ...DESKTOP_GET, unfinished: "D:\\StemDeckData" },
+    post: { json: {} },
+  });
+  await stubTauri(page);
+  await openSettings(page, "library");
+  const msg = page.locator(".stems-location-msg");
+  await expect(msg).toHaveText(
+    "Moving the stems folder to D:\\StemDeckData has not finished. Press Change and pick that folder again to finish it.",
+  );
+  await expect(msg).toHaveClass(/\berror\b/);
 });
 
 // The desktop app asks the shell for the move (#1167): the shell holds the

@@ -132,17 +132,21 @@ from app.core.stems_location import (
     abandon_relocation,
     begin_relocation,
     directory_size,
+    finish_cleanup,
     hold_songs_moved,
     is_relocating,
     move_library,
     move_store,
-    remove_moved,
+    pending_target,
+    record_pending,
     remove_placed,
+    resume_pending_move,
+    set_pending_target,
     songs_move_finished,
-    songs_moved,
     songs_moved_to,
     validate_target,
 )
+from app.core.stems_location import progress as stems_move_progress
 from app.pipeline.audio_encoders import (
     MIN_FFMPEG_VERSION,
     export_formats,
@@ -257,6 +261,13 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     t = asyncio.create_task(_sweep_loop())
     _background_tasks.add(t)
     t.add_done_callback(_background_tasks.discard)
+    # The originals a cut-off stems move left in the old folder, each removed
+    # only while its copy is whole (resume_pending_move, #1167 review).
+    if _PENDING_CLEANUP is not None:
+        source, target, names = _PENDING_CLEANUP
+        ct = asyncio.create_task(asyncio.to_thread(finish_cleanup, source, target, names))
+        _background_tasks.add(ct)
+        ct.add_done_callback(_background_tasks.discard)
     # The single queue consumer. Started here rather than at import time because
     # restore_registry() runs at module scope, where there is no running loop.
     from app.pipeline import jobqueue
@@ -900,6 +911,10 @@ def _require_desktop_shell() -> None:
 # (STEMDECK_SHELL_SECRET, one per launch, never sent to a page).
 SHELL_SECRET_HEADER = "X-StemDeck-Shell"
 
+# Read once and taken out of the environment (#1167 review), so the workers,
+# ffmpeg and every other child this process starts do not inherit it.
+_SHELL_SECRET = os.environ.pop("STEMDECK_SHELL_SECRET", "")
+
 
 def _require_shell_request(request: Request) -> None:
     """The stems move is made by the desktop shell only (#1167 review): it
@@ -910,9 +925,8 @@ def _require_shell_request(request: Request) -> None:
     the per-launch secret it passed in the environment. Without that secret
     the move is refused, which is also the server build's answer as before."""
     _require_desktop_shell()
-    secret = os.environ.get("STEMDECK_SHELL_SECRET", "")
     given = request.headers.get(SHELL_SECRET_HEADER, "")
-    if not secret or not hmac.compare_digest(secret.encode(), given.encode()):
+    if not _SHELL_SECRET or not hmac.compare_digest(_SHELL_SECRET.encode(), given.encode()):
         raise HTTPException(
             status_code=403,
             detail="Only the StemDeck desktop app can move the stems folder.",
@@ -937,6 +951,7 @@ def get_stems_location() -> dict[str, object]:
     configured = get_jobs_dir()
     pending = bool(configured and configured != str(JOBS_DIR))
     path = Path(configured) if configured else JOBS_DIR
+    unfinished = pending_target()
     return {
         "path": str(path),
         "bytes": directory_size(path) if path.exists() else 0,
@@ -944,6 +959,21 @@ def get_stems_location() -> dict[str, object]:
         "is_default": configured is None,
         "restart_required": pending,
         "busy": bool([j for j in registry_all_jobs().values() if j.status in _ACTIVE_JOB_STATUSES]),
+        # A move that has started and not saved its new location (#1167
+        # review): the page asks for it to be finished.
+        "unfinished": str(unfinished) if unfinished is not None else None,
+    }
+
+
+@app.get("/api/settings/stems-location/progress", tags=["settings"])
+def get_stems_move_progress() -> dict[str, object]:
+    """How far the songs part of a move has got, for the page while a close
+    waits for it (#1167 review). Reads nothing from the library."""
+    target = pending_target()
+    return {
+        "moving": target is not None,
+        "target": str(target) if target is not None else None,
+        **stems_move_progress(),
     }
 
 
@@ -987,14 +1017,18 @@ async def set_stems_location(request: Request) -> dict[str, object]:
         raise HTTPException(status_code=422, detail="That is not a folder path.")
     if body.get("phase") != "songs":
         raise HTTPException(status_code=422, detail='phase must be "songs"')
-    waiting = songs_moved()
-    if waiting is not None:
-        if songs_moved_to(Path(raw)) is None:
+    started = pending_target()
+    if started is not None:
+        if Path(raw).expanduser().resolve() != started:
             raise HTTPException(
                 status_code=409,
-                detail=f"Finish moving the stems folder to {waiting.target} first",
+                detail=f"Finish moving the stems folder to {started} first",
             )
-        return _songs_answer(waiting)
+        waiting = songs_moved_to(started)
+        if waiting is not None:
+            return _songs_answer(waiting)
+        # A songs phase that a quit or a crash cut off (resume_pending_move):
+        # it goes on from where it stopped, below.
 
     # Close the door first. Validation touches the disk (it creates the target
     # and lists it), and an import accepted during that would have its directory
@@ -1021,24 +1055,33 @@ async def set_stems_location(request: Request) -> dict[str, object]:
             )
         target = validate_target(Path(raw), JOBS_DIR)
     except StemsLocationError as e:
-        abandon_relocation()
+        if started is None:
+            abandon_relocation()
         raise HTTPException(status_code=422, detail=str(e)) from None
     except Exception:
-        abandon_relocation()
+        if started is None:
+            abandon_relocation()
         raise
 
+    set_pending_target(target)
+    record_pending("songs", JOBS_DIR, target)
     try:
         songs = await asyncio.to_thread(move_library, JOBS_DIR, target)
-    except StemsLocationError as e:
+    except Exception as e:
+        if started is not None:
+            # A move the last process left: the library is split already, so
+            # writes stay refused until it is finished (#1167 review).
+            _log.warning("resuming the stems move failed: %s", e)
+            return JSONResponse({"detail": str(e), "code": MOVE_UNFINISHED_CODE}, status_code=500)
         abandon_relocation()
-        raise HTTPException(status_code=500, detail=str(e)) from None
-    except Exception:
-        abandon_relocation()
+        if isinstance(e, StemsLocationError):
+            raise HTTPException(status_code=500, detail=str(e)) from None
         _log.exception("moving the stems library failed")
         raise HTTPException(status_code=500, detail="Could not move the stems folder") from None
 
     # Still relocating: imports stay refused until the finish, or the restart.
     hold_songs_moved(songs)
+    record_pending("moved", JOBS_DIR, target, songs=songs)
     return _songs_answer(songs)
 
 
@@ -1055,6 +1098,9 @@ def _songs_answer(songs: MoveResult) -> dict[str, object]:
 # the store: the songs are in the new folder, and the same move can be
 # finished (#1167 review).
 STORE_NOT_MOVED_CODE = "store_not_moved"
+# The code for a write refused, or a resumed move that failed, while a move
+# the last process did not finish waits to be finished (resume_pending_move).
+MOVE_UNFINISHED_CODE = "move_unfinished"
 
 
 @app.post("/api/settings/stems-location/finish", tags=["settings"])
@@ -1103,18 +1149,28 @@ async def finish_stems_location(request: Request, background: BackgroundTasks) -
 
     moved_entries = songs.moved_entries + store.moved_entries
     bytes_moved = songs.bytes_moved + store.bytes_moved
+    # Before the location is saved: a start that finds this and the new
+    # location knows only the originals are left to remove; one that finds it
+    # and the old location takes the store back from the target.
+    record_pending("finishing", JOBS_DIR, target, songs=songs, store=store)
     _, persisted = set_jobs_dir(str(target))
     if persisted:
         songs_move_finished()
+        record_pending("cleanup", JOBS_DIR, target, songs=songs, store=store)
         # Not before: until the new location is saved, a restart reads the old
-        # folder, so it has to stay whole. After the answer: see above.
-        background.add_task(remove_moved, JOBS_DIR, songs.copied + store.copied)
+        # folder, so it has to stay whole. After the answer: see above. Cut
+        # off by a quit or a restart, the next start resumes it from the
+        # pending record (resume_pending_move).
+        background.add_task(
+            finish_cleanup, JOBS_DIR, target, songs.copied + store.copied, verify=False
+        )
     else:
         # The old folder is still what a restart reads, and it saves on: a
         # store left in the new folder would go stale there, and a retry
         # would take it for the library (#1167 review). Taken back; the songs
         # phase stays waiting for a finish that can save the location.
         await asyncio.to_thread(remove_placed, target, store.placed)
+        record_pending("moved", JOBS_DIR, target, songs=songs)
     _log.info(
         "stems library moved to %s (%d entries, %d bytes, persisted=%s)",
         target,
@@ -1547,10 +1603,21 @@ async def refuse_writes_until_restart(request: Request, call_next):
         and request.method in csrf.UNSAFE_METHODS
         and path.startswith("/api/")
         and path not in _WRITES_ALLOWED_DURING_MOVE
-        # The move whose songs moved and whose finish failed: the shell asks
-        # for it again to finish it (set_stems_location answers what moved).
-        and not (path == "/api/settings/stems-location" and songs_moved() is not None)
+        # A move started and not finished (a failed finish, or one the last
+        # process left): the shell asks for it again to finish it
+        # (set_stems_location answers what moved, or goes on with the songs).
+        and not (path == "/api/settings/stems-location" and pending_target() is not None)
     ):
+        unfinished = pending_target()
+        if unfinished is not None:
+            return JSONResponse(
+                {
+                    "detail": f"Finish moving the stems folder to {unfinished} first: "
+                    "in Settings, StemData location, pick that folder again.",
+                    "code": MOVE_UNFINISHED_CODE,
+                },
+                status_code=409,
+            )
         return JSONResponse(
             {
                 "detail": "Restart StemDeck to finish moving your stems folder. "
@@ -1823,3 +1890,6 @@ app.mount("/", StaticFiles(directory=STATIC_DIR, html=True), name="static")
 
 ensure_runtime_dirs()
 restore_registry(JOBS_DIR)
+# A stems move the last process did not finish (#1167 review): back on, with
+# writes refused, or only its cleanup left, which the lifespan runs.
+_PENDING_CLEANUP = resume_pending_move(JOBS_DIR)

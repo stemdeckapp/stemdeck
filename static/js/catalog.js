@@ -5181,8 +5181,6 @@ async function wireStemsLocation(overlay) {
   const hideRow = () =>
     overlay.querySelector(".stems-location")?.closest(".settings-row")?.remove();
 
-  let current = null;
-
   const setMessage = (text, kind = "") => {
     if (!msg) return;
     msg.textContent = text || "";
@@ -5190,20 +5188,29 @@ async function wireStemsLocation(overlay) {
   };
 
   const apply = (d) => {
-    current = d.path;
     pathEl.textContent = shortenPath(d.path);
     pathEl.title = d.path;
     if (sizeEl) sizeEl.textContent = formatSize(d.bytes);
     // Reopening Settings after a move, before the restart, should still say so.
     if (d.restart_required) setMessage(i18nT("settings.stemsLocation.restartNote"), "ok");
+    // A move that started and has not finished, this run or before the last
+    // quit (#1167 review): the same folder finishes it.
+    if (d.unfinished) setMessage(i18nT("settings.stemsLocation.unfinished", { path: d.unfinished }), "error");
   };
+
+  // Only the desktop shell can move the library (#1167 review): it holds the
+  // library list's saves while the list moves, and the backend accepts the
+  // move from nothing else. With no shell there is nothing to offer.
+  const invoke = window.__TAURI__?.core?.invoke;
+  if (!invoke) {
+    hideRow();
+    return;
+  }
 
   // The backend decides whether this setting exists at all -- it is false on a
   // server, Docker or Unraid deployment, where storage comes from a mounted
   // volume the operator chose and moving it from inside the app would fight the
-  // mount. Asking it, rather than sniffing for Tauri, keeps that judgement in
-  // one place and means the row is testable in a browser against a desktop
-  // backend.
+  // mount. Asking it keeps that judgement in one place.
   try {
     const r = await fetch("/api/settings/stems-location", { cache: "no-store" });
     if (!r.ok) {
@@ -5224,77 +5231,56 @@ async function wireStemsLocation(overlay) {
 
   btn.addEventListener("click", async () => {
     let picked = null;
-    const invoke = window.__TAURI__?.core?.invoke;
-    if (invoke) {
-      try {
-        picked = await invoke("pick_stems_folder");
-      } catch (e) {
-        console.warn("[settings] folder picker failed:", e);
-        setMessage(i18nT("settings.stemsLocation.pickerFailed"), "error");
-        return;
-      }
-    } else {
-      // No native picker outside the desktop shell. Only reachable when a
-      // desktop-mode backend is being driven from a browser, which is a
-      // development setup -- in the shipped app invoke is always there.
-      picked = window.prompt("Full path to the folder for extracted stems:", current || "");
+    try {
+      picked = await invoke("pick_stems_folder");
+    } catch (e) {
+      console.warn("[settings] folder picker failed:", e);
+      setMessage(i18nT("settings.stemsLocation.pickerFailed"), "error");
+      return;
     }
     if (!picked) return; // cancelled
 
     btn.disabled = true;
     setMessage(i18nT("settings.stemsLocation.moving"));
     try {
-      let ok;
-      let data;
       // The changes made to the library while the stems moved could not be
-      // saved (desktop only), said after what the move itself did.
+      // saved, said after what the move itself did.
       let heldNotSaved = "";
-      if (invoke) {
-        // On the desktop the shell asks for the move itself: the songs, then
-        // the library list as one unit while it holds the list's saves, which
-        // used to land in the old folder (#1167). The answer is the
-        // backend's, as fetch had it; status 0 when its last part could not
-        // reach the backend. Saves held that could not be written are said
-        // whatever the answer.
-        let moved;
-        try {
-          moved = await invoke("move_stems_location", { path: picked });
-        } catch (e) {
-          console.warn("[settings] move failed:", e);
-          // The library list cannot be reached: the page stops and says so
-          // (main.js), as for any store command.
-          if (noteStoreUnavailable(e)) {
-            setMessage("");
-          } else if (String(e?.message ?? e).startsWith("stems-move-running")) {
-            // A move this page did not start: one begun before it loaded.
-            setMessage(i18nT("settings.stemsLocation.alreadyMoving"), "error");
-          } else {
-            setMessage(i18nT("settings.stemsLocation.serverUnreachable"), "error");
-          }
-          return;
+      // The shell asks for the move itself: the songs, then the library list
+      // as one unit while it holds the list's saves, which used to land in
+      // the old folder (#1167). The answer is the backend's, as fetch had it;
+      // status 0 when its last part could not reach the backend. Saves held
+      // that could not be written are said whatever the answer.
+      let moved;
+      try {
+        moved = await invoke("move_stems_location", { path: picked });
+      } catch (e) {
+        console.warn("[settings] move failed:", e);
+        // The library list cannot be reached: the page stops and says so
+        // (main.js), as for any store command.
+        if (noteStoreUnavailable(e)) {
+          setMessage("");
+        } else if (String(e?.message ?? e).startsWith("stems-move-running")) {
+          // A move this page did not start: one begun before it loaded.
+          setMessage(i18nT("settings.stemsLocation.alreadyMoving"), "error");
+        } else {
+          setMessage(i18nT("settings.stemsLocation.serverUnreachable"), "error");
         }
-        if (moved.heldError) {
-          console.warn("[settings] changes held during the move were not saved:", moved.heldError);
-          heldNotSaved = i18nT("settings.stemsLocation.heldNotSaved");
-        }
-        if (!moved.status) {
-          setMessage(
-            [i18nT("settings.stemsLocation.serverUnreachable"), heldNotSaved].filter(Boolean).join(" "),
-            "error",
-          );
-          return;
-        }
-        ok = moved.status >= 200 && moved.status < 300;
-        data = moved.body && typeof moved.body === "object" ? moved.body : {};
-      } else {
-        const r = await fetch("/api/settings/stems-location", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ path: picked }),
-        });
-        ok = r.ok;
-        data = await r.json();
+        return;
       }
+      if (moved.heldError) {
+        console.warn("[settings] changes held during the move were not saved:", moved.heldError);
+        heldNotSaved = i18nT("settings.stemsLocation.heldNotSaved");
+      }
+      if (!moved.status) {
+        setMessage(
+          [i18nT("settings.stemsLocation.serverUnreachable"), heldNotSaved].filter(Boolean).join(" "),
+          "error",
+        );
+        return;
+      }
+      const ok = moved.status >= 200 && moved.status < 300;
+      const data = moved.body && typeof moved.body === "object" ? moved.body : {};
       const say = (text, kind) =>
         setMessage([text, heldNotSaved].filter(Boolean).join(" "), heldNotSaved ? "error" : kind);
       if (!ok) {

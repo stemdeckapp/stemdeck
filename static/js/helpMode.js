@@ -92,6 +92,11 @@ const HELP = [
   // or started empty (storeNotice.js, #1169): its OK, then the notice itself.
   ["#store-notice .store-notice-ok", "help.storeNoticeOk"],
   ["#store-notice", "help.storeNotice"],
+  // The question a second close asks while the stems folder moves
+  // (stemsMoveClose.js, #1167 review), and the waiting notice before it.
+  ["#stems-move-close-confirm .stems-close-now", "help.stemsCloseNow"],
+  ["#stems-move-close-confirm .stems-keep-moving", "help.stemsKeepMoving"],
+  ["#stems-move-wait", "help.stemsMoveWait"],
   ["#error .retry-btn", "help.errorRetry"],
   ["#error .error-close", "help.errorClose"],
   ["#fav-btn", "help.favorite"],

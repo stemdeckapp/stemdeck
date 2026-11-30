@@ -26,6 +26,9 @@ export const ONLINE_SOURCES_OFF_CAUSE = "online-sources-off";
 // could not follow them yet; the same move, asked again, finishes it
 // (finish_stems_location in app/main.py, #1167).
 export const STORE_NOT_MOVED = "store_not_moved";
+// The server's code for a write it refuses while a stems move that started,
+// this run or before the last quit, waits to be finished (#1167 review).
+export const MOVE_UNFINISHED = "move_unfinished";
 
 /** The translated sentence for a code this side knows, or "". */
 export function codeMessage(data) {
@@ -33,6 +36,7 @@ export function codeMessage(data) {
   if (data?.code === JOB_BUSY) return t("library.songBusy");
   if (data?.code === ONLINE_SOURCES_OFF) return t("onlineSources.off");
   if (data?.code === STORE_NOT_MOVED) return t("settings.stemsLocation.storeNotMoved");
+  if (data?.code === MOVE_UNFINISHED) return t("settings.stemsLocation.moveUnfinished");
   return "";
 }
 
