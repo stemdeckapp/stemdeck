@@ -1652,86 +1652,95 @@ mod tests {
         fs::rename(tmp, path).unwrap();
     }
 
-    /// Lets several processes go at the same instant. Windows: a manual-reset
-    /// event. Linux and macOS: the parent holds an exclusive flock on a file
-    /// the children wait for shared locks on.
+    /// Lets several processes go at the same instant: each child polls for a
+    /// file the parent writes. Polling, not a lock: a start line made of a
+    /// lock a child keeps lets the children through one at a time wherever
+    /// the kernel wakes one waiter per unlock (the macOS failure on PR #1174),
+    /// and launches run one after another prove nothing about the guard.
     struct StartLine {
-        name: String,
-        #[cfg(windows)]
-        handle: windows_sys::Win32::Foundation::HANDLE,
-        #[cfg(unix)]
-        fd: i32,
+        path: PathBuf,
     }
 
     impl StartLine {
         fn new(out: &Path) -> StartLine {
-            #[cfg(windows)]
-            {
-                let _ = out;
-                let name = format!("Local\\{}", unique("go"));
-                let handle = Self::open(&name);
-                StartLine { name, handle }
+            StartLine {
+                path: out.join("go"),
             }
-            #[cfg(unix)]
-            {
-                let name = out.join("go.lock").to_string_lossy().into_owned();
-                let fd = Self::open(&name);
-                // SAFETY: a plain libc call on the descriptor just opened.
-                assert_eq!(unsafe { libc::flock(fd, libc::LOCK_EX) }, 0);
-                StartLine { name, fd }
-            }
-        }
-
-        #[cfg(windows)]
-        fn open(name: &str) -> windows_sys::Win32::Foundation::HANDLE {
-            use windows_sys::Win32::System::Threading::CreateEventW;
-            let wide = platform::to_wide(name);
-            // SAFETY: a plain Win32 call; the name outlives it.
-            let h = unsafe { CreateEventW(std::ptr::null(), 1, 0, wide.as_ptr()) };
-            assert!(!h.is_null());
-            h
-        }
-
-        #[cfg(unix)]
-        fn open(name: &str) -> i32 {
-            let c = std::ffi::CString::new(name).unwrap();
-            // SAFETY: a plain libc call; the path outlives it.
-            let fd = unsafe {
-                libc::open(
-                    c.as_ptr(),
-                    libc::O_RDONLY | libc::O_CREAT | libc::O_CLOEXEC,
-                    0o644 as libc::c_uint,
-                )
-            };
-            assert!(fd >= 0);
-            fd
         }
 
         fn go(&self) {
-            // SAFETY: plain calls on the handle or descriptor made in new.
-            #[cfg(windows)]
-            unsafe {
-                windows_sys::Win32::System::Threading::SetEvent(self.handle)
-            };
-            #[cfg(unix)]
-            unsafe {
-                libc::flock(self.fd, libc::LOCK_UN)
-            };
+            fs::write(&self.path, "").unwrap();
         }
 
         /// In a child: waits until the parent says go.
-        fn wait_in_child(name: &str) {
-            #[cfg(windows)]
-            {
-                let h = Self::open(name);
-                // SAFETY: a plain Win32 call on the handle just opened.
-                unsafe { windows_sys::Win32::System::Threading::WaitForSingleObject(h, 60_000) };
+        fn wait_in_child(path: &Path) {
+            let deadline = Instant::now() + Duration::from_secs(60);
+            while !path.exists() {
+                assert!(Instant::now() < deadline, "the start line never opened");
+                std::thread::sleep(Duration::from_millis(1));
             }
-            #[cfg(unix)]
-            {
-                let fd = Self::open(name);
-                // SAFETY: a plain libc call on the descriptor just opened.
-                unsafe { libc::flock(fd, libc::LOCK_SH) };
+        }
+    }
+
+    /// What one racer did, read back from its result file.
+    #[derive(Debug)]
+    struct Race {
+        won: bool,
+        /// When it tried for the guard, in ms since the epoch.
+        tried_at: u128,
+        /// A winner: when it was about to let go (it lets go at exit, later).
+        held_until: Option<u128>,
+    }
+
+    fn read_race(path: &Path) -> Race {
+        let text = fs::read_to_string(path).unwrap();
+        let fields: Vec<&str> = text.split_whitespace().collect();
+        Race {
+            won: fields[0] == "won",
+            tried_at: fields[1].parse().unwrap(),
+            held_until: fields.get(2).map(|f| f.parse().unwrap()),
+        }
+    }
+
+    /// Starts `n` racers, lets them go together, and returns what each did.
+    fn race(n: usize, guard: &str, out: &Path) -> Vec<Race> {
+        let start = StartLine::new(out);
+        let mut children: Vec<_> = (0..n)
+            .map(|i| {
+                spawn_role("single_instance::tests::racer_in_child", "racer", out)
+                    .env(GUARD_NAME, guard)
+                    .env(GO_NAME, &start.path)
+                    .env(INDEX, i.to_string())
+                    .spawn()
+                    .unwrap()
+            })
+            .collect();
+        for i in 0..n {
+            wait_for_file(&out.join(format!("ready-{i}")), Duration::from_secs(60));
+        }
+        start.go();
+        for child in &mut children {
+            assert!(child.wait().unwrap().success(), "a launch failed");
+        }
+        (0..n)
+            .map(|i| read_race(&out.join(format!("result-{i}"))))
+            .collect()
+    }
+
+    /// The safety property itself, whatever the timing: no two launches
+    /// ever held the guard at the same moment.
+    fn assert_never_two_holders(races: &[Race]) {
+        let holds: Vec<(u128, u128)> = races
+            .iter()
+            .filter(|r| r.won)
+            .map(|r| (r.tried_at, r.held_until.unwrap()))
+            .collect();
+        for (i, a) in holds.iter().enumerate() {
+            for b in &holds[i + 1..] {
+                assert!(
+                    a.1 < b.0 || b.1 < a.0,
+                    "two launches held the guard at once: {a:?} and {b:?} in {races:?}"
+                );
             }
         }
     }
@@ -1742,38 +1751,43 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let out = tmp.path();
         let guard = guard_name("race", out);
-        let start = StartLine::new(out);
-        let mut children: Vec<_> = (0..LAUNCHES)
-            .map(|i| {
-                spawn_role("single_instance::tests::racer_in_child", "racer", out)
-                    .env(GUARD_NAME, &guard)
-                    .env(GO_NAME, &start.name)
-                    .env(INDEX, i.to_string())
-                    .spawn()
-                    .unwrap()
-            })
-            .collect();
-        for i in 0..LAUNCHES {
-            wait_for_file(&out.join(format!("ready-{i}")), Duration::from_secs(60));
-        }
-        // All of them at once.
-        start.go();
-        for child in &mut children {
-            assert!(child.wait().unwrap().success(), "a launch failed");
-        }
-        let results: Vec<String> = (0..LAUNCHES)
-            .map(|i| fs::read_to_string(out.join(format!("result-{i}"))).unwrap())
-            .collect();
-        let won = results.iter().filter(|r| *r == "won").count();
-        let held = results.iter().filter(|r| *r == "held").count();
-        assert_eq!(won, 1, "launches that took the guard: {results:?}");
-        assert_eq!(held, LAUNCHES - 1, "{results:?}");
+        let races = race(LAUNCHES, &guard, out);
+        assert_never_two_holders(&races);
+        // Only launches that tried together say anything about "exactly one":
+        // a winner holds for a second, so all of them must have tried well
+        // inside it.
+        let first = races.iter().map(|r| r.tried_at).min().unwrap();
+        let last = races.iter().map(|r| r.tried_at).max().unwrap();
+        assert!(
+            last - first < 500,
+            "the start line let the launches through {} ms apart, not together: {races:?}",
+            last - first
+        );
+        let won = races.iter().filter(|r| r.won).count();
+        assert_eq!(won, 1, "launches that took the guard: {races:?}");
         // Every one of them has exited: the next launch takes it.
         assert_eq!(acquire(&guard, Duration::from_secs(5)).0, Claim::Won);
     }
 
     #[test]
-    #[ignore = "run by exactly_one_of_simultaneous_launches_takes_the_guard"]
+    fn while_one_holds_the_guard_every_other_launch_is_refused() {
+        // Needs no start line: whenever each launch comes, the guard is
+        // held, so every one of them must be refused.
+        const LAUNCHES: usize = 6;
+        let tmp = tempfile::tempdir().unwrap();
+        let names = TestNames::new("refused");
+        let (end, first) = first_instance(&names, First::Elsewhere);
+        let races = race(LAUNCHES, &names.guard, tmp.path());
+        end.send(()).unwrap();
+        first.join().unwrap();
+        assert!(
+            races.iter().all(|r| !r.won),
+            "a launch took a held guard: {races:?}"
+        );
+    }
+
+    #[test]
+    #[ignore = "run by the race tests above"]
     fn racer_in_child() {
         // Anything but the environment the parent test sets is someone's
         // `cargo test -- --ignored`: do nothing.
@@ -1783,20 +1797,21 @@ mod tests {
         let out = PathBuf::from(env::var_os(OUT).unwrap());
         let guard = env::var(GUARD_NAME).unwrap();
         let i = env::var(INDEX).unwrap();
-        let go = env::var(GO_NAME).unwrap();
+        let go = PathBuf::from(env::var_os(GO_NAME).unwrap());
         fs::write(out.join(format!("ready-{i}")), "").unwrap();
         StartLine::wait_in_child(&go);
+        let tried_at = now_ms();
         let (claim, _held) = acquire(&guard, Duration::ZERO);
-        let result = match claim {
-            Claim::Won => "won",
-            Claim::Held => "held",
-            _ => "other",
+        let line = match claim {
+            Claim::Won => {
+                // Hold it while the others try; it is let go at exit.
+                std::thread::sleep(Duration::from_secs(1));
+                format!("won {tried_at} {}", now_ms())
+            }
+            Claim::Held => format!("held {tried_at}"),
+            other => panic!("the guard could not be checked: {other:?}"),
         };
-        write_whole(&out.join(format!("result-{i}")), result);
-        if claim == Claim::Won {
-            // Hold it while the others try.
-            std::thread::sleep(Duration::from_secs(1));
-        }
+        write_whole(&out.join(format!("result-{i}")), &line);
     }
 
     #[test]
