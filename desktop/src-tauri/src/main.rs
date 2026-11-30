@@ -463,48 +463,47 @@ fn main() {
         return;
     }
 
-    // One StemDeck at a time (#1166), in release builds. Before the data
-    // folder is touched and before Tauri: on Windows the guard itself, and a
-    // second launch exits here; everywhere, the relaunch after an in-app
-    // update waits here for the old process to let go.
+    // One StemDeck per computer (#1166), in release builds. The guard is
+    // taken here, before the data folder, the environment and Tauri, and held
+    // until the process ends. A second launch wakes the first and exits here;
+    // the relaunch after an in-app update waits here for the old one.
     let launch_args: Vec<String> = env::args().skip(1).collect();
     let launch = single_instance::claim(&launch_args);
     if launch == single_instance::Launch::Exit {
         return;
     }
+    // Linux and macOS: a launch that only shows a message (Launch::Notify)
+    // starts Tauri for the dialog and nothing else.
+    let starting = launch == single_instance::Launch::Run;
 
     // Before Tauri, GTK and WebKit start, and before any other thread
     // exists: the WebKit renderer switch is read once at WebKit init (#780).
     #[cfg(target_os = "linux")]
-    dmabuf::apply_at_startup();
-    apply_portable_env();
+    if starting {
+        dmabuf::apply_at_startup();
+    }
+    if starting {
+        apply_portable_env();
+    }
     // Reports a panic only once crash reports are on; until then it finds no
     // reporter and passes straight to the previous hook.
     telemetry::install_panic_hook();
 
-    let builder = tauri::Builder::default();
-    // Linux and macOS: the single-instance plugin, first on the builder, as
-    // a second launch exits from inside it. Not for a relaunch that could not
-    // take over: that one only says so below, and must not be handed to the
-    // old process it is waiting for.
-    #[cfg(not(windows))]
-    let builder = if single_instance::uses_plugin(launch) {
-        single_instance::register(builder)
-    } else {
-        builder
-    };
-    builder
+    tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .setup(move |app| {
-            // An update relaunch whose previous version never exited: the
-            // update is installed, so say why nothing opens instead of
-            // vanishing, and stop before the window and the data folder.
+            // Linux and macOS: a launch that may not start, because another
+            // StemDeck holds the guard and could not be brought forward, or
+            // an update relaunch whose previous version never let go. Say
+            // why nothing opens instead of vanishing, and stop before the
+            // window and the data folder.
             #[cfg(not(windows))]
-            if launch == single_instance::Launch::RelaunchBlocked {
+            if let single_instance::Launch::Notify(notice) = launch {
                 use tauri_plugin_dialog::DialogExt;
+                let (title, text) = single_instance::notice_text(notice);
                 app.dialog()
-                    .message(single_instance::relaunch_blocked_message())
-                    .title(single_instance::RELAUNCH_BLOCKED_TITLE)
+                    .message(text)
+                    .title(title)
                     .kind(tauri_plugin_dialog::MessageDialogKind::Warning)
                     .show(|_| std::process::exit(0));
                 return Ok(());
@@ -564,8 +563,7 @@ fn main() {
             let builder = dmabuf::watch_first_load(builder);
             let window = builder.build()?;
 
-            // Windows: a second launch now brings this window forward.
-            #[cfg(windows)]
+            // A second launch now brings this window forward.
             single_instance::listen(app.handle());
 
             // Before anything else: a minimum the screen cannot satisfy leaves

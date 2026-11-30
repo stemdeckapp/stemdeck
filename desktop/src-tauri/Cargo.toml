@@ -88,19 +88,6 @@ webkit2gtk = { version = "=2.0.2", features = ["v2_38"] }
 # start and cannot roll back. `--features linux-midi` builds it; the Linux
 # check workflow does, so the code keeps compiling. See src/midiio/mod.rs.
 midir = { version = "=0.11.1", optional = true }
-# Checking for a session bus before the single-instance plugin uses one
-# (single_instance::register): without one the plugin starts unguarded and
-# says nothing, and 2.4 panics on an address it cannot parse. Already in the
-# tree through that plugin, at this version; named here because
-# single_instance.rs calls it directly.
-zbus = "5.9"
-
-# One StemDeck at a time (#1166) on Linux and macOS. Windows has a guard of
-# its own (src/single_instance.rs says why). Held at 2.4: 2.5 needs tauri 2.12
-# and Rust 1.90, and that upgrade moves wry, tao and webview2-com, which
-# mediaperm.rs calls directly. Move to 2.5 together with tauri, deliberately.
-[target.'cfg(not(windows))'.dependencies]
-tauri-plugin-single-instance = "~2.4.5"
 
 # MIDI controllers (src/midiio/, #1151): WinMM on Windows, CoreMIDI on macOS.
 # Pinned exactly; 0.11.2 was two days old when this was written. Move to a

@@ -47,15 +47,19 @@ To control it yourself, set `STEMDECK_WEBKIT_DMABUF`:
 
 A `WEBKIT_DISABLE_DMABUF_RENDERER` you set yourself always wins over all of this. Each launch writes the choice it made to `logs/setup.log` in the data directory.
 
-## One desktop app at a time
+## One desktop app per computer
 
-**Starting StemDeck again shows the window that is already open:** only one StemDeck desktop app runs at a time, because two would both save the library list (`user-data.json`) and one save could overwrite the other. A second start, from the Start menu, a shortcut or the portable folder, brings the open window to the front, restores it if it is minimised, and starts nothing new. The installed app and the Windows portable zip count as the same app, so one of each cannot run together either: quit one to start the other. After an in-app update, the new version waits for the old one to close before it opens. If the old one has still not closed after a minute, a message says so: the update is already installed, so close the old StemDeck (in Task Manager or your system monitor if no window is left) and start StemDeck again.
+**Starting StemDeck again shows the window that is already open:** only one StemDeck desktop app runs on a computer at a time, for all users together, because two would both save the library list (`user-data.json`) and one save could overwrite the other. A second start, from the Start menu, a shortcut or the portable folder, brings the open window to the front, restores it if it is minimised, and starts nothing new. The installed app and the Windows portable zip count as the same app, so one of each cannot run together either: quit one to start the other. After an in-app update, the new version waits for the old one to close before it opens. If the old one has still not closed after a minute, a message says so: the update is already installed, so close the old StemDeck (in Task Manager or your system monitor if no window is left) and start StemDeck again.
 
-**"StemDeck is not responding" on a second start (Windows):** the open StemDeck did not bring its window forward within 5 seconds, often because it is stuck while closing. If no StemDeck window is open, end StemDeck in Task Manager (Ctrl+Shift+Esc), then start it again. `logs/setup.log` says `the running StemDeck did not show its window`.
+**"StemDeck is already running for another user on this computer":** another signed-in user (fast user switching, Remote Desktop, a second login on Linux or macOS) has StemDeck open. Its window cannot be brought into your session. Ask that user to close StemDeck, then start it again.
 
-**"StemDeck is already running", started with administrator rights or by another user (Windows):** a StemDeck started with Run as administrator cannot be brought forward by a normal start. Switch to its window, or close it and start StemDeck again.
+**"StemDeck is already running", started with administrator rights or by another user:** a StemDeck started with Run as administrator, or by another user, cannot be reached by this start. Switch to its window, or close it and start StemDeck again.
 
-On Linux the check goes through the D-Bus session bus. Without one (some minimal window managers start none), StemDeck still starts, but nothing stops a second copy, and `logs/setup.log` says `no D-Bus session bus`. A debug build from source (`cargo tauri dev`) skips the check, so it can run next to an installed app.
+**"StemDeck is not responding" on a second start:** the open StemDeck did not bring its window forward within 5 seconds, often because it is stuck while closing. If no StemDeck window is open, end StemDeck (Task Manager with Ctrl+Shift+Esc on Windows, your system monitor or `pkill -x StemDeck` on Linux and macOS), then start it again. `logs/setup.log` says `the running StemDeck did not show its window`.
+
+**"StemDeck cannot start", because it could not check whether another StemDeck is already running:** StemDeck does not start when it cannot check, since two copies could save over one library. On Windows, restart the computer. On Linux and macOS the check uses `/tmp/app.stemdeck.desktop.lock`: if no StemDeck is running, remove that file (or restart the computer). `logs/setup.log` has the error.
+
+A debug build from source (`cargo tauri dev`) skips the check, so it can run next to an installed app.
 
 ## Desktop library list
 
