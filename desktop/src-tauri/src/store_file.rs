@@ -275,6 +275,16 @@ pub fn read_store(path: &Path) -> Result<(Entries, Opened), String> {
     Ok((Entries::new(), Opened::Lost { problem }))
 }
 
+/// The value of `key` as the next start would read the store at `path` from
+/// the disk (`read_store`), whatever this process holds in memory. None when
+/// it is not there, or nothing can be read: a start that cannot read the
+/// store does not take anything from it either.
+pub fn next_start_value(path: &Path, key: &str) -> Option<Value> {
+    read_store(path)
+        .ok()
+        .and_then(|(entries, _)| entries.get(key).cloned())
+}
+
 /// Errors that clear by themselves: on Windows a virus scanner, the search
 /// indexer or a sync client holding the file (ERROR_ACCESS_DENIED for one
 /// opened without delete sharing, ERROR_SHARING_VIOLATION,
@@ -720,10 +730,15 @@ impl OpenStore {
         }
     }
 
-    /// Clear the store for a reset (Settings, "Reset app data"). The copies go
-    /// first and the empty store is written without keeping the file it
-    /// replaces, so at no point after a crash can the old library sit in a
-    /// copy that a later start would restore.
+    /// Clear the store for a reset (Settings, "Reset app data") to `keep`:
+    /// nothing, or the record of a crash report consent withdrawn (main.rs
+    /// reset_withdrawing_consent). The copies go first and the new store is
+    /// written in one save, without keeping the file it replaces, so at no
+    /// point after a crash can the old library sit in a copy that a later
+    /// start would restore. That one save is the only write (#1168 review):
+    /// the backend's reset has often removed the store files already, and a
+    /// save of the entries still in memory first would put the whole old
+    /// library back on the disk.
     ///
     /// Err, with the store file and its entries as they were, when a copy
     /// could not be removed or the set-aside files could not be listed, or
@@ -737,7 +752,7 @@ impl OpenStore {
     /// .copying, two set-aside files) and a save of two steps (write the
     /// .tmp, rename it; nothing is kept), 200 ms each, so 1.4 s.
     /// reset_user_data runs it off the main thread.
-    pub fn reset(&mut self, report: impl Fn(&str) + Copy) -> io::Result<()> {
+    pub fn reset(&mut self, report: impl Fn(&str) + Copy, keep: Entries) -> io::Result<()> {
         let mut copies = vec![
             backup_path(&self.path),
             temp_path(&self.path),
@@ -767,10 +782,10 @@ impl OpenStore {
             }
         }
         // Nothing kept: the file replaced is the library being cleared. The
-        // entries change only once the empty store is on the disk.
-        let empty = serde_json::to_vec_pretty(&Entries::new()).map_err(io::Error::other)?;
-        self.write_logged(&empty, false, report)?;
-        self.entries.clear();
+        // entries change only once the new store is on the disk.
+        let bytes = serde_json::to_vec_pretty(&keep).map_err(io::Error::other)?;
+        self.write_logged(&bytes, false, report)?;
+        self.entries = keep;
         Ok(())
     }
 }
@@ -1014,11 +1029,18 @@ impl UserData {
         self.state().notice = None;
     }
 
-    /// Clear the store (Settings, "Reset app data"), or Err with it as it was
-    /// (`OpenStore::reset`). Not refused while blocked: nothing the page holds
-    /// is written, and the page loads again right after. Refused while the
-    /// stems folder moves, as every write is held then.
-    pub fn reset(&self, place: Place, report: impl Fn(&str) + Copy) -> Result<(), String> {
+    /// Clear the store (Settings, "Reset app data") to `keep`, or Err with it
+    /// as it was (`OpenStore::reset`). Not refused while blocked: nothing the
+    /// page holds is written, and the page loads again right after. Refused
+    /// while the stems folder moves, as every write is held then. A notice
+    /// about an earlier open goes with the library it was about (#1169
+    /// review): the files it names are gone.
+    pub fn reset(
+        &self,
+        place: Place,
+        report: impl Fn(&str) + Copy,
+        keep: Entries,
+    ) -> Result<(), String> {
         let mut state = self.state();
         if state.held.is_some() {
             return Err(
@@ -1028,12 +1050,16 @@ impl UserData {
             );
         }
         Self::open_in(&mut state, place, report, false)?;
-        match state.open.as_mut() {
+        let reset = match state.open.as_mut() {
             Some(store) => store
-                .reset(report)
+                .reset(report, keep)
                 .map_err(|e| format!("could not reset user-data.json: {e}")),
             None => Err(format!("{UNAVAILABLE}: not open")),
+        };
+        if reset.is_ok() {
+            state.notice = None;
         }
+        reset
     }
 }
 
@@ -1766,7 +1792,10 @@ mod tests {
 
         let reported = RefCell::new(Vec::new());
         store
-            .reset(|line| reported.borrow_mut().push(line.to_string()))
+            .reset(
+                |line| reported.borrow_mut().push(line.to_string()),
+                Entries::new(),
+            )
             .expect("reset");
         assert!(reported.borrow().is_empty(), "{:?}", reported.borrow());
         assert_eq!(read_json(&path), json!({}));
@@ -1789,7 +1818,10 @@ mod tests {
         fs::write(temp_path(&path), "{").unwrap();
 
         let reported = RefCell::new(Vec::new());
-        let failed = store.reset(|line| reported.borrow_mut().push(line.to_string()));
+        let failed = store.reset(
+            |line| reported.borrow_mut().push(line.to_string()),
+            Entries::new(),
+        );
         assert!(failed.is_err());
         assert!(
             mentions(&reported.borrow(), "nothing was reset"),
@@ -1801,7 +1833,7 @@ mod tests {
 
         // Once the copy can go, the reset works.
         fs::remove_dir(backup_path(&path)).unwrap();
-        store.reset(|_| {}).expect("reset");
+        store.reset(|_| {}, Entries::new()).expect("reset");
         assert_eq!(read_json(&path), json!({}));
         assert_eq!(store.get("songs"), None);
         assert!(!temp_path(&path).exists());
@@ -1918,7 +1950,7 @@ mod tests {
         );
         assert_eq!(read_json(&new), json!({ "a": 1, "gone": "x" }));
         assert!(
-            data.reset(place(&new), |_| {}).is_err(),
+            data.reset(place(&new), |_| {}, Entries::new()).is_err(),
             "no reset while moving"
         );
 

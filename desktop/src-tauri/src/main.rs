@@ -1444,8 +1444,8 @@ async fn report_web_error(report: telemetry::WebReport) -> bool {
 /// damaged would bring the old library back from one.
 ///
 /// Err when the reset did not happen (#1168): the page then says so and keeps
-/// the reset on offer, instead of loading again as if it worked. Async: a
-/// withdrawal and a reset are two saves, up to 2 s while Windows holds files.
+/// the reset on offer, instead of loading again as if it worked. Async: the
+/// reset takes up to 1.4 s while Windows holds files (OpenStore::reset).
 #[tauri::command]
 async fn reset_user_data(app: tauri::AppHandle) -> Result<(), String> {
     off_main_thread(move || {
@@ -1466,13 +1466,19 @@ async fn reset_user_data(app: tauri::AppHandle) -> Result<(), String> {
 }
 
 /// reset_user_data's body, apart from the AppHandle so it can be tested. The
-/// consent record goes with the rest of the store, so crash reports stop. A
-/// consent on record is withdrawn in a save of its own first, and reports stop
-/// only once that is on the disk: a reset that then fails leaves them off on
-/// the disk and in this process, as Settings shows them. When the withdrawal
-/// cannot be saved, nothing is reset and reports stay as they were, on the
-/// disk and here, so the switch never shows off while the next start turns
-/// them back on (#1168).
+/// consent record goes with the rest of the store, so crash reports stop.
+///
+/// The reset is one write of the store as it is after it (#1168 review):
+/// empty, or only the record of the consent withdrawn when one was on record.
+/// Never a save of the entries in memory first: the backend's reset
+/// (registry.reset_all, called before this) has usually removed
+/// user-data.json and its copies already, and such a save would put the whole
+/// old library back on the disk, to stay there if the reset then failed.
+///
+/// Reports then follow what the next start would read from the disk
+/// (store_file::next_start_value), whether the reset worked or not: they stop
+/// when it holds no consent, and stay on when it still does, so Settings never
+/// shows them off while the next start turns them back on.
 fn reset_withdrawing_consent(
     data: &store_file::UserData,
     place: impl Fn() -> store_file::Place,
@@ -1480,21 +1486,22 @@ fn reset_withdrawing_consent(
     stop_reports: impl FnOnce(),
 ) -> Result<(), String> {
     let consent = data.read(place(), report, |store| store.get(telemetry::CONSENT_KEY))?;
+    let mut keep = store_file::Entries::new();
     if telemetry::consent_given(consent.as_ref()).is_some() {
-        let mut withdrawal = serde_json::Map::new();
-        withdrawal.insert(
+        keep.insert(
             telemetry::CONSENT_KEY.to_string(),
             telemetry::consent_record(false, telemetry::now_secs()),
         );
-        set_values(data, place(), report, withdrawal).map_err(|e| {
-            report(&format!(
-                "reset: the crash report consent could not be withdrawn, so nothing was reset: {e}"
-            ));
-            e
-        })?;
     }
-    stop_reports();
-    data.reset(place(), report)
+    let reset = data.reset(place(), report, keep);
+    let on_disk = place()
+        .path
+        .ok()
+        .and_then(|path| store_file::next_start_value(&path, telemetry::CONSENT_KEY));
+    if telemetry::consent_given(on_disk.as_ref()).is_none() {
+        stop_reports();
+    }
+    reset
 }
 
 /// Called by JS after the one-time localStorage → store migration completes.
@@ -10695,11 +10702,11 @@ mod tests {
         assert_eq!(on_disk, serde_json::json!({ "keep": 1 }), "nothing removed");
     }
 
-    /// #1168: a reset that fails never leaves crash reports off in this
-    /// process while the consent on the disk would turn them on at the next
-    /// start. The withdrawal is saved first; reports stop only once it is.
+    /// #1168: a reset is one write of the store as it is after it, and crash
+    /// reports follow what the next start reads from the disk, so Settings
+    /// never shows them off while the next start turns them back on.
     #[test]
-    fn a_reset_withdraws_the_consent_first_and_a_failed_one_says_so() {
+    fn a_reset_writes_once_and_reports_follow_the_disk() {
         use super::store_file::{backup_path, UserData};
         use super::telemetry::{consent_given, consent_record, CONSENT_KEY};
         let consent_on_disk = |path: &Path| {
@@ -10715,8 +10722,8 @@ mod tests {
             (path, data)
         };
 
-        // The withdrawal cannot be saved (a folder where its .bak goes):
-        // nothing is reset and reports keep running, as the disk says.
+        // A copy that cannot be removed (a folder where the .bak goes): not
+        // reset, nothing written, and reports stay on, as the disk says.
         let dir = store_scratch();
         let (path, data) = seeded(&dir);
         fs::create_dir(backup_path(&path)).unwrap();
@@ -10727,40 +10734,33 @@ mod tests {
             |_| {},
             || stopped.set(true),
         );
-        assert!(result.is_err());
+        assert!(result.expect_err("not reset").contains("could not reset"));
         assert!(!stopped.get(), "reports stay on, as the disk says");
         assert!(consent_on_disk(&path));
         assert_eq!(json_at(&path)["songs"], serde_json::json!(["one"]));
 
-        // The withdrawal is saved, then the reset cannot remove a set-aside
-        // file: reports are off on the disk and here, and the reset failed.
-        let dir = store_scratch();
-        let (path, data) = seeded(&dir);
-        fs::create_dir(dir.path().join("user-data.json.corrupt-1")).unwrap();
+        // Once it can go: one write, holding only the consent withdrawn.
+        fs::remove_dir(backup_path(&path)).unwrap();
         let stopped = std::cell::Cell::new(false);
-        let result = super::reset_withdrawing_consent(
+        super::reset_withdrawing_consent(
             &data,
             || store_place(Ok(path.clone())),
             |_| {},
             || stopped.set(true),
-        );
-        assert!(result.expect_err("not reset").contains("could not reset"));
+        )
+        .expect("reset");
         assert!(stopped.get());
-        assert!(!consent_on_disk(&path), "withdrawn on the disk");
+        let on_disk = json_at(&path);
         assert_eq!(
-            json_at(&path)["songs"],
-            serde_json::json!(["one"]),
-            "not reset"
+            on_disk
+                .as_object()
+                .map(|o| o.keys().cloned().collect::<Vec<_>>()),
+            Some(vec![CONSENT_KEY.to_string()])
         );
+        assert!(!consent_on_disk(&path), "withdrawn");
+        assert!(!backup_path(&path).exists(), "the old library is not kept");
 
-        // Nothing in the way: everything goes.
-        fs::remove_dir(dir.path().join("user-data.json.corrupt-1")).unwrap();
-        super::reset_withdrawing_consent(&data, || store_place(Ok(path.clone())), |_| {}, || {})
-            .expect("reset");
-        assert_eq!(json_at(&path), serde_json::json!({}));
-
-        // No consent on record: no withdrawal record is written, straight to
-        // the reset.
+        // No consent on record: an empty store.
         let dir = store_scratch();
         let path = dir.path().join("user-data.json");
         let data = UserData::default();
@@ -10772,10 +10772,58 @@ mod tests {
             entries(serde_json::json!({ "a": 1 })),
         )
         .expect("saved");
+        super::reset_withdrawing_consent(&data, here, |_| {}, || {}).expect("reset");
+        assert_eq!(json_at(&path), serde_json::json!({}));
+    }
+
+    /// #1168 review: the backend's reset (registry.reset_all) removes
+    /// user-data.json and its copies before the shell's runs. A reset that
+    /// saved the entries in memory first, to withdraw the consent, put the
+    /// whole old library back on the disk, to stay there when the reset then
+    /// failed, with every song deleted. Now nothing of it is written: the
+    /// disk stays without a store, and as the next start finds no consent,
+    /// reports stop here too.
+    #[test]
+    fn a_reset_after_the_backend_removed_the_store_never_writes_the_old_library_back() {
+        use super::store_file::{backup_path, UserData};
+        use super::telemetry::{consent_record, CONSENT_KEY};
+        let dir = store_scratch();
+        let path = dir.path().join("user-data.json");
+        let data = UserData::default();
+        let mut seed = entries(serde_json::json!({ "songs": ["one", "two"] }));
+        seed.insert(CONSENT_KEY.to_string(), consent_record(true, 1));
+        super::set_values(&data, store_place(Ok(path.clone())), |_| {}, seed.clone())
+            .expect("seeded");
+        super::set_values(&data, store_place(Ok(path.clone())), |_| {}, seed).expect("again");
+        assert!(backup_path(&path).exists());
+
+        // The backend's half: the store files go. One set-aside file it could
+        // not remove is left, and stops the shell's half.
+        fs::remove_file(&path).unwrap();
+        fs::remove_file(backup_path(&path)).unwrap();
         fs::create_dir(dir.path().join("user-data.json.corrupt-1")).unwrap();
-        let result = super::reset_withdrawing_consent(&data, here, |_| {}, || {});
+        let stopped = std::cell::Cell::new(false);
+        let result = super::reset_withdrawing_consent(
+            &data,
+            || store_place(Ok(path.clone())),
+            |_| {},
+            || stopped.set(true),
+        );
         assert!(result.is_err());
-        assert_eq!(json_at(&path), serde_json::json!({ "a": 1 }), "no save");
+        assert!(!path.exists(), "the old library was not written back");
+        assert!(!backup_path(&path).exists());
+        assert!(
+            stopped.get(),
+            "the next start finds no consent, so off now too"
+        );
+
+        // Once nothing is in the way: the store holds only the withdrawal.
+        fs::remove_dir(dir.path().join("user-data.json.corrupt-1")).unwrap();
+        super::reset_withdrawing_consent(&data, || store_place(Ok(path.clone())), |_| {}, || {})
+            .expect("reset");
+        let on_disk = json_at(&path);
+        assert!(on_disk.get("songs").is_none(), "{on_disk}");
+        assert!(on_disk.get(CONSENT_KEY).is_some());
     }
 
     #[test]
@@ -10940,8 +10988,8 @@ mod tests {
         // at most 200 ms: a save has at most four (0.8 s), and a command that
         // has to open the store first adds up to five more (1 s). The page
         // opens it with store_ready, which is async, so that waiting is
-        // normally done before any of these runs. reset_user_data, a
-        // withdrawal and a reset (2 s), is async.
+        // normally done before any of these runs. reset_user_data, one
+        // reset (1.4 s), is async.
         const QUICK: &[&str] = &[
             "current_exports_dir",
             "store_get",
