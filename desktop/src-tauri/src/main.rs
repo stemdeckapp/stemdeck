@@ -1640,7 +1640,10 @@ fn set_crash_reports_blocking(
         if version != telemetry::CONSENT_VERSION {
             return Err("the consent text changed; reopen Settings".to_string());
         }
-        let (data_dir, at) = consent_time_to_record(local_data_dir(), telemetry::now_secs())?;
+        let in_store = telemetry::consent_given(stored_consent(app).as_ref()).unwrap_or(0);
+        let given = in_store.max(CONSENT_GIVEN_AT.load(Ordering::SeqCst));
+        let (data_dir, at) =
+            consent_time_to_record(local_data_dir(), telemetry::now_secs(), given)?;
         save_consent(app, telemetry::consent_record(true, at))?;
         CONSENT_GIVEN_AT.fetch_max(at, Ordering::SeqCst);
         if let Err(e) = start_crash_reports() {
@@ -1679,26 +1682,33 @@ static CONSENT_GIVEN_AT: AtomicU64 = AtomicU64::new(0);
 /// is saved (#1170 review): the data folder, and a time past any withdrawal
 /// on record there (telemetry::consent_time), so the next start reads it as
 /// the newer choice. Refused when the data folder cannot be found, or holds a
-/// withdrawal file that cannot be read and cannot be removed: the next start
+/// withdrawal file that cannot be read and cannot be replaced: the next start
 /// would take either as withdrawn, and Settings must never show on while the
-/// next start keeps reports off. One that cannot be read but can be removed
-/// is removed first.
+/// next start keeps reports off.
+///
+/// One that cannot be read is replaced by a readable withdrawal first, at the
+/// later of now and `given` (the consent known so far), never removed: if the
+/// consent then fails to save, the next start still reads a withdrawal, as
+/// the unreadable file meant. The new consent goes one second past it, and
+/// the file is removed once the consent is saved (set_crash_reports).
 fn consent_time_to_record(
     data_dir: Result<PathBuf, String>,
     now: u64,
+    given: u64,
 ) -> Result<(PathBuf, u64), String> {
     let dir = data_dir.map_err(|e| {
         format!("crash reports were not turned on: the data folder cannot be found ({e})")
     })?;
     let mut withdrawal = telemetry::read_withdrawal(&dir);
     if withdrawal == telemetry::Withdrawal::Unreadable {
-        telemetry::clear_withdrawal(&dir).map_err(|e| {
+        let at = telemetry::withdrawal_time(now, given);
+        telemetry::record_withdrawal(&dir, at).map_err(|e| {
             format!(
-                "crash reports were not turned on: {} cannot be read or removed ({e})",
+                "crash reports were not turned on: {} cannot be read or replaced ({e})",
                 telemetry::WITHDRAWAL_FILE
             )
         })?;
-        withdrawal = telemetry::Withdrawal::None;
+        withdrawal = telemetry::Withdrawal::At(at);
     }
     Ok((dir, telemetry::consent_time(now, &withdrawal)))
 }
@@ -11453,29 +11463,52 @@ mod tests {
     /// removed is removed first.
     #[test]
     fn an_on_that_the_next_start_would_not_honour_is_refused() {
-        use super::telemetry::{read_withdrawal, Withdrawal, WITHDRAWAL_FILE};
-        let err =
-            super::consent_time_to_record(Err("no data folder".into()), 100).expect_err("refused");
+        use super::telemetry::WITHDRAWAL_FILE;
+        let err = super::consent_time_to_record(Err("no data folder".into()), 100, 0)
+            .expect_err("refused");
         assert!(err.contains("not turned on"), "{err}");
 
         let dir = store_scratch();
         fs::create_dir(dir.path().join(WITHDRAWAL_FILE)).unwrap();
-        let err =
-            super::consent_time_to_record(Ok(dir.path().to_path_buf()), 100).expect_err("refused");
-        assert!(err.contains("cannot be read or removed"), "{err}");
-
-        let dir = store_scratch();
-        fs::write(dir.path().join(WITHDRAWAL_FILE), "{").unwrap();
-        let (_, at) =
-            super::consent_time_to_record(Ok(dir.path().to_path_buf()), 100).expect("cleared");
-        assert_eq!(at, 100);
-        assert_eq!(read_withdrawal(dir.path()), Withdrawal::None);
+        fs::write(dir.path().join(WITHDRAWAL_FILE).join("x"), "x").unwrap();
+        let err = super::consent_time_to_record(Ok(dir.path().to_path_buf()), 100, 0)
+            .expect_err("refused");
+        assert!(err.contains("cannot be read or replaced"), "{err}");
 
         let dir = store_scratch();
         super::telemetry::record_withdrawal(dir.path(), 300).unwrap();
         let (_, at) =
-            super::consent_time_to_record(Ok(dir.path().to_path_buf()), 100).expect("recorded");
+            super::consent_time_to_record(Ok(dir.path().to_path_buf()), 100, 0).expect("recorded");
         assert_eq!(at, 301, "past the withdrawal");
+    }
+
+    /// #1170 review: an unreadable withdrawal file was removed before the
+    /// consent was saved; when that save then failed (the store unwritable),
+    /// nothing withdrew the old "on" and the next start sent reports. It is
+    /// replaced by a readable withdrawal instead, no older than the consent
+    /// known, and the new consent goes past it.
+    #[test]
+    fn an_unreadable_withdrawal_is_replaced_not_removed_before_the_consent_is_saved() {
+        use super::telemetry::{consent_record, read_withdrawal, Withdrawal, WITHDRAWAL_FILE};
+        let dir = store_scratch();
+        fs::write(dir.path().join(WITHDRAWAL_FILE), "{").unwrap();
+        let old_on = consent_record(true, 150);
+        let (_, at) = super::consent_time_to_record(Ok(dir.path().to_path_buf()), 100, 150)
+            .expect("replaced");
+        assert_eq!(read_withdrawal(dir.path()), Withdrawal::At(150));
+        assert_eq!(at, 151, "the new consent goes past it");
+        // The save of the new consent fails here (the store unwritable): the
+        // store keeps its old "on", and the next start is off all the same.
+        assert!(!super::consent_holds_at_start(
+            Some(&old_on),
+            Ok(dir.path().to_path_buf())
+        ));
+        // Saved, the new consent is in force.
+        let new_on = consent_record(true, at);
+        assert!(super::consent_holds_at_start(
+            Some(&new_on),
+            Ok(dir.path().to_path_buf())
+        ));
     }
 
     #[test]
