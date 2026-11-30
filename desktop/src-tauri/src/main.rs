@@ -17,6 +17,7 @@ mod midiio;
 mod reaper;
 #[cfg(any(target_os = "linux", test))]
 mod requiredlibs;
+mod single_instance;
 mod store_file;
 mod telemetry;
 #[cfg(any(not(target_os = "macos"), test))]
@@ -477,18 +478,52 @@ fn main() {
         return;
     }
 
+    // One StemDeck per computer (#1166), in release builds. The guard is
+    // taken here, before the data folder, the environment and Tauri, and held
+    // until the process ends. A second launch wakes the first and exits here;
+    // the relaunch after an in-app update waits here for the old one.
+    let launch_args: Vec<String> = env::args().skip(1).collect();
+    let launch = single_instance::claim(&launch_args);
+    if launch == single_instance::Launch::Exit {
+        return;
+    }
+    // Linux and macOS: a launch that only shows a message (Launch::Notify)
+    // starts Tauri for the dialog and nothing else.
+    let starting = launch == single_instance::Launch::Run;
+
     // Before Tauri, GTK and WebKit start, and before any other thread
     // exists: the WebKit renderer switch is read once at WebKit init (#780).
     #[cfg(target_os = "linux")]
-    dmabuf::apply_at_startup();
-    apply_portable_env();
+    if starting {
+        dmabuf::apply_at_startup();
+    }
+    if starting {
+        apply_portable_env();
+    }
     // Reports a panic only once crash reports are on; until then it finds no
     // reporter and passes straight to the previous hook.
     telemetry::install_panic_hook();
 
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .setup(|app| {
+        .setup(move |app| {
+            // Linux and macOS: a launch that may not start, because another
+            // StemDeck holds the guard and could not be brought forward, or
+            // an update relaunch whose previous version never let go. Say
+            // why nothing opens instead of vanishing, and stop before the
+            // window and the data folder.
+            #[cfg(not(windows))]
+            if let single_instance::Launch::Notify(notice) = launch {
+                use tauri_plugin_dialog::DialogExt;
+                let (title, text) = single_instance::notice_text(notice);
+                app.dialog()
+                    .message(text)
+                    .title(title)
+                    .kind(tauri_plugin_dialog::MessageDialogKind::Warning)
+                    .show(|_| std::process::exit(0));
+                return Ok(());
+            }
+
             // A portable folder the user cannot write to (Program Files, say)
             // cannot work at all: setup, the CUDA swap and the updater all
             // write inside it. Say so and stop, before the window opens and
@@ -543,6 +578,9 @@ fn main() {
             let builder = dmabuf::watch_first_load(builder);
             let window = builder.build()?;
 
+            // A second launch now brings this window forward.
+            single_instance::listen(app.handle());
+
             // Before anything else: a minimum the screen cannot satisfy leaves
             // a window the user cannot resize down to fit, and that is not
             // recoverable from inside the app.
@@ -576,13 +614,15 @@ fn main() {
             // in place, so these are only ever the old version's leftovers.
             //
             // Runs on EVERY launch, not just a version change. apply_app_update
-            // relaunches and then exits, so on the very first launch of the new
-            // build the outgoing process is usually still alive and Windows
-            // still holds StemDeck.exe.old open -- the delete fails silently
-            // and, gated on a version change that has already happened, would
-            // never be retried. Verified: after a real self-update both
-            // backend.old and StemDeck.exe.old were still on disk. Three path
-            // checks per launch is nothing; leaking ~30 MB forever is not.
+            // relaunches and then exits. The new build now waits for the
+            // outgoing process before it gets here (single_instance, #1166),
+            // but a delete can still fail (a scanner holding StemDeck.exe.old
+            // open, say) -- silently and, gated on a version change that has
+            // already happened, it would never be retried. Verified before
+            // that wait existed, when the old process was still alive: after a
+            // real self-update both backend.old and StemDeck.exe.old were
+            // still on disk. Three path checks per launch is nothing; leaking
+            // ~30 MB forever is not.
             if let Ok(root) = app_root() {
                 sweep_update_leftovers(&root);
             }
@@ -744,6 +784,14 @@ fn main() {
                          for it were not saved (keys: {lost})"
                     ));
                 }
+            }
+            // macOS starts no second process for a second launch from Finder
+            // or the Dock: it reopens this one. Bring the window forward as
+            // a second launch does elsewhere, a minimised one included,
+            // which AppKit leaves in the Dock on its own.
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Reopen { .. } = event {
+                single_instance::bring_forward(app_handle);
             }
             match event {
                 tauri::RunEvent::WindowEvent {
@@ -2859,8 +2907,11 @@ fn apply_app_update_blocking(
         // Relaunch the new exe detached, then exit. The old exe, renamed aside
         // above, keeps running under its own open handle until this process
         // actually exits; the *.old siblings are swept up on the next launch by
-        // setup()'s post-update cleanup.
+        // setup()'s post-update cleanup. This process still holds the
+        // single-instance lock, so the new one is told to wait for it to exit
+        // first (single_instance::relaunch_args, #1166).
         childproc::gui_command(&exe_path)
+            .args(single_instance::relaunch_args(std::process::id()))
             .current_dir(&root)
             .spawn()
             .map_err(|e| format!("failed to relaunch the updated app: {e}"))?;
