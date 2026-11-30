@@ -84,9 +84,9 @@ check("an unknown input is a guitar", inputDefaultInstrument(null) === "guitar")
 
 // ── Latency readout ──
 {
-  const a = monitorLatency({ roundTripSec: 0.0105, calibrated: true, chainFrames: 192, rate: 48000 });
+  const a = monitorLatency({ roundTripSec: 0.0105, source: "measured", chainFrames: 192, rate: 48000 });
   check("round trip plus the chain's frames, in ms", Math.abs(a.roundTripMs - 10.5) < 1e-9 && Math.abs(a.fxMs - 4) < 1e-9 && Math.abs(a.totalMs - 14.5) < 1e-9 && a.measured);
-  const b = monitorLatency({ roundTripSec: 0.02, calibrated: false, chainFrames: 0, rate: 44100 });
+  const b = monitorLatency({ roundTripSec: 0.02, source: "estimated", chainFrames: 0, rate: 44100 });
   check("no chain latency: the round trip alone, an estimate", b.fxMs === 0 && Math.abs(b.totalMs - 20) < 1e-9 && !b.measured);
   check("no round trip: no total", monitorLatency({ roundTripSec: NaN, chainFrames: 192, rate: 48000 }).totalMs === null);
   check("192 frames at 44.1 kHz is 4.35 ms", Math.abs(monitorLatency({ roundTripSec: 0, chainFrames: 192, rate: 44100 }).fxMs - 4.3537) < 1e-3);

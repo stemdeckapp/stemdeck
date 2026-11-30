@@ -957,7 +957,9 @@ class TimelineModel(BaseModel):
 class LatencyModel(BaseModel):
     model_config = ConfigDict(extra="ignore")
     round_trip_ms: float | None = _finite(-10_000, 10_000)
-    source: Literal["calibrated", "estimated"] | None = None
+    # "calibrated": the latency test measured it; "manual": set by hand in
+    # Settings (#1102); "estimated": the browser's own figures.
+    source: Literal["calibrated", "estimated", "manual"] | None = None
     output_latency_ms: float | None = _finite(-10_000, 10_000)
     base_latency_ms: float | None = _finite(-10_000, 10_000)
     input_latency_ms_reported: float | None = _finite(-10_000, 10_000)

@@ -389,11 +389,21 @@ function stopMeter() {
   meterRaf = 0;
 }
 
+// The round trip takes are placed with, and where it came from, so it is
+// plain while recording when it is only the browser's estimate (#1102).
+const MONITOR_DELAY_KEY = {
+  measured: "rec.monitorDelay.measured",
+  manual: "rec.monitorDelay.manual",
+  estimated: "rec.monitorDelay.estimated",
+};
+
 function renderLatency() {
   const { monitorDelay } = els();
   const c = liveCapture();
   if (monitorDelay) {
-    monitorDelay.textContent = c ? t("rec.monitorDelay", { ms: Math.round(c.roundTripSeconds * 1000) }) : "";
+    const key = MONITOR_DELAY_KEY[c?.latencySource] || MONITOR_DELAY_KEY.estimated;
+    monitorDelay.textContent = c ? t(key, { ms: Math.round(c.roundTripSeconds * 1000) }) : "";
+    monitorDelay.dataset.source = c ? c.latencySource || "estimated" : "";
   }
 }
 

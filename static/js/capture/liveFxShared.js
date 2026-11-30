@@ -49,7 +49,8 @@ export function latencyText(lat) {
   return t("rec.liveFx.latency", {
     total: Math.round(lat.totalMs),
     rt: Math.round(lat.roundTripMs),
-    how: t(lat.measured ? "rec.liveFx.measured" : "rec.liveFx.estimated"),
+    how: t(lat.source === "measured" ? "rec.liveFx.measured"
+      : lat.source === "manual" ? "rec.liveFx.manual" : "rec.liveFx.estimated"),
     fx: lat.fxMs.toFixed(1),
   });
 }

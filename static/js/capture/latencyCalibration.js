@@ -1,23 +1,28 @@
 // Loopback latency calibration (05 section 5.5).
 //
-// Five 2 ms noise bursts, 600 ms apart, go straight to ctx.destination (past
-// the tempo worklet, whose latency the engine reports separately). The same
-// recorder that records takes captures them; each burst is found by
-// cross-correlation, and the round trip is the median of the clicks that
-// agree within 2 ms. About 4 seconds of sound; about 20 seconds for the user
-// with the instructions.
+// Five 100 ms sweeps (200 Hz to 10 kHz), 600 ms apart, go straight to
+// ctx.destination (past the tempo worklet, whose latency the engine reports
+// separately). The same recorder that records takes captures them; each sweep
+// is found by matched filter, and the round trip is the median of the sweeps
+// that agree within 2 ms. latencyMath.js holds the arithmetic and why it is a
+// sweep (#1102). About 4 seconds of sound; about 20 seconds for the user with
+// the instructions.
 //
-// Results are kept per input device and context rate in localStorage. The
-// browser's own latency figures are optimistic by tens of milliseconds
-// (Kaufman's measurements, MDN), which is why this exists.
+// Results are kept per input device and context rate in localStorage, with
+// `source` "measured" (or none, from before #1102) or "manual" when the
+// figure was set by hand in Settings. The browser's own latency figures are
+// optimistic by tens of milliseconds (Kaufman's measurements, MDN), which is
+// why this exists.
 
 import {
-  CAL_CLICKS, CAL_SPACING_SEC, makeBurst, measureRoundTrips, summariseCalibration,
-} from "./takeMath.js";
+  CAL_SWEEPS, CAL_SPACING_SEC, makeSweep, analyseCalibration,
+} from "./latencyMath.js";
 
 const KEY_PREFIX = "stemdeck:capture:latency:";
 const LEAD_SEC = 0.3;
-const TAIL_SEC = 0.6;
+// The last sweep's search window (500 ms of lag) plus the sweep itself, and
+// a margin for the recorder's last batch.
+const TAIL_SEC = 0.7;
 
 export function calibrationKey(deviceId, rate) {
   return `${KEY_PREFIX}${deviceId || "default"}@${rate}`;
@@ -38,15 +43,47 @@ export function loadCalibration(deviceId, rate) {
 export function saveCalibration(deviceId, rate, cal) {
   try {
     localStorage.setItem(calibrationKey(deviceId, rate), JSON.stringify(cal));
+    return true;
   } catch (e) {
     console.warn("[capture] could not store the calibration:", e);
+    return false;
   }
+}
+
+/** Forget the stored figure: the browser's estimate is used again. */
+export function clearCalibration(deviceId, rate) {
+  try {
+    localStorage.removeItem(calibrationKey(deviceId, rate));
+    return true;
+  } catch (e) {
+    console.warn("[capture] could not remove the stored calibration:", e);
+    return false;
+  }
+}
+
+/**
+ * Store a round trip set by hand for an open capture's device and rate, and
+ * use it now. `ms` is already checked (latencyMath.parseManualLatencyMs).
+ */
+export function setManualLatency(capture, ms) {
+  const cal = { roundTripMs: ms, source: "manual", rate: capture.sampleRate, measuredAt: Date.now() };
+  const saved = saveCalibration(capture.deviceId, capture.sampleRate, cal);
+  capture.applyCalibration(cal);
+  return saved;
+}
+
+/** Drop a hand-set or measured figure for an open capture's device and rate. */
+export function clearManualLatency(capture) {
+  const cleared = clearCalibration(capture.deviceId, capture.sampleRate);
+  capture.applyCalibration(null);
+  return cleared;
 }
 
 /**
  * Run one calibration on an open capture. Playback must be stopped first.
  * Resolves { ok: true, roundTripMs, driftPpm, ... } and stores it, or
- * { ok: false, reason: "too-quiet" | "inconsistent" | "busy" }.
+ * { ok: false, reason, found, total } with reason "nothing-heard",
+ * "no-match", "inconsistent" (latencyMath.summariseCalibration) or "busy".
  */
 export async function runCalibration(capture, { onProgress } = {}) {
   const ctx = capture.ctx;
@@ -54,9 +91,9 @@ export async function runCalibration(capture, { onProgress } = {}) {
     try { await ctx.resume(); } catch (e) { console.warn("[capture] resume failed:", e); }
   }
   const rate = ctx.sampleRate;
-  const burst = makeBurst(rate);
-  const buf = ctx.createBuffer(1, burst.length, rate);
-  buf.copyToChannel(burst, 0);
+  const sweep = makeSweep(rate);
+  const buf = ctx.createBuffer(1, sweep.length, rate);
+  buf.copyToChannel(sweep, 0);
 
   const blocks = [];
   let frame0;
@@ -74,16 +111,16 @@ export async function runCalibration(capture, { onProgress } = {}) {
   }
 
   const t0 = ctx.currentTime + LEAD_SEC;
-  const clickFrames = [];
-  for (let k = 0; k < CAL_CLICKS; k++) {
+  const sweepFrames = [];
+  for (let k = 0; k < CAL_SWEEPS; k++) {
     const when = t0 + k * CAL_SPACING_SEC;
     const src = ctx.createBufferSource();
     src.buffer = buf;
     src.connect(ctx.destination);
     src.start(when);
-    clickFrames.push(Math.round(when * rate));
+    sweepFrames.push(Math.round(when * rate));
   }
-  const endAt = t0 + (CAL_CLICKS - 1) * CAL_SPACING_SEC + TAIL_SEC;
+  const endAt = t0 + (CAL_SWEEPS - 1) * CAL_SPACING_SEC + TAIL_SEC;
   await new Promise((resolve) => {
     const tick = () => {
       const left = endAt - ctx.currentTime;
@@ -101,12 +138,17 @@ export async function runCalibration(capture, { onProgress } = {}) {
   let off = 0;
   for (const b of blocks) { signal.set(b, off); off += b.length; }
 
-  const rts = measureRoundTrips(signal, rate, frame0, clickFrames, burst);
-  const summary = summariseCalibration(rts);
-  if (!summary.ok) return summary;
+  const summary = analyseCalibration(signal, rate, frame0, sweepFrames, sweep);
+  if (!summary.ok) {
+    // What the detector saw, for a report from a headset that still fails.
+    console.info("[capture] latency test failed:", summary.reason,
+      "scores", summary.scores.join(","), "shape", summary.matches.join(","), "heard", summary.heard);
+    return summary;
+  }
   const cal = {
     roundTripMs: summary.roundTripMs,
     driftPpm: summary.driftPpm,
+    source: "measured",
     rate,
     measuredAt: Date.now(),
   };

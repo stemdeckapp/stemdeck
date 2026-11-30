@@ -24,6 +24,7 @@ import {
 import {
   firstSampleSongSec, endSongSec, interleave, perfMsAtCtx, keepUnplacedTake, estimatedMapping,
 } from "./takeMath.js";
+import { sidecarLatencySource } from "./latencyMath.js";
 
 const listeners = new Set();
 const audioListeners = new Set();
@@ -141,7 +142,8 @@ export function buildSidecar({
     },
     latency: {
       round_trip_ms: round(rt * 1000, 2),
-      source: capture.calibrated ? "calibrated" : "estimated",
+      // "calibrated" (the latency test), "manual" (set by hand) or "estimated".
+      source: sidecarLatencySource(capture.latencySource),
       output_latency_ms: round(finiteOrUndef(capture.estimate?.outputLatencyMs), 2),
       base_latency_ms: round(finiteOrUndef(capture.estimate?.baseLatencyMs), 2),
       input_latency_ms_reported: round(finiteOrUndef(capture.estimate?.inputLatencyMs), 2),
