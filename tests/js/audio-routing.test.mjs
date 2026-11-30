@@ -370,7 +370,42 @@ async function verifyEngine(name, create) {
       worklet.messages.at(-1)?.type === 'reset',
     );
   }
+
+  // Above 1x the worklet is fed what it consumes, and the lanes' effects are
+  // scaled to the song read that much faster (#1141). Exactly 1 at 1x and
+  // below. Paused here; the playing path runs the same lines first.
+  const feed = () => worklet.parameters.get('feed').value;
+  engine.setPlaybackRate(1.5);
+  check(`${name} feeds the worklet at 1.5 at 1.5x`, feed() === 1.5, `feed ${feed()}`);
+  check(`${name} scales the lanes' effects by 1.5 at 1.5x`, engine.sourceScale() === 1.5, `scale ${engine.sourceScale()}`);
+  engine.setPlaybackRate(0.75);
+  check(`${name} feeds the worklet at exactly 1 at 0.75x`, feed() === 1, `feed ${feed()}`);
+  check(`${name} scales nothing at 0.75x`, engine.sourceScale() === 1, `scale ${engine.sourceScale()}`);
+  if (name === 'full-decode engine') {
+    // Playing: the sources read at the rate above 1x, at 1x below it.
+    const ratesOfNewSources = (fn) => {
+      const before = ctx.nodes.length;
+      fn();
+      return ctx.nodes.slice(before).filter((n) => n.type === 'source').map((n) => n.playbackRate.value);
+    };
+    engine.setPlaybackRate(1.5);
+    const fast = ratesOfNewSources(() => engine.play());
+    check('the full-decode engine reads its sources at 1.5 at 1.5x', fast.length > 0 && fast.every((r) => r === 1.5), `rates ${fast.join(',')}`);
+    const slow = ratesOfNewSources(() => engine.setPlaybackRate(0.75));
+    check('and at 1 after a speed change to 0.75x while playing', slow.length > 0 && slow.every((r) => r === 1) && feed() === 1 && engine.sourceScale() === 1, `rates ${slow.join(',')}`);
+    engine.pause();
+  }
   engine.destroy();
+
+  // A speed set before the worklet has loaded is applied when it arrives.
+  const early = new FakeContext();
+  const late = create(sources, { context: early });
+  late.setPlaybackRate(1.5);
+  await late.ready;
+  const lateWorklet = early.nodes.find((node) => node.type === 'worklet');
+  check(`${name} feeds a worklet that loads after a speed of 1.5x at 1.5`, lateWorklet?.parameters.get('feed').value === 1.5);
+  check(`${name} scales its lanes by 1.5 when that worklet arrives`, late.sourceScale() === 1.5);
+  late.destroy();
 }
 
 await verifyEngine('full-decode engine', createAudioEngine);

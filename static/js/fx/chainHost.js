@@ -104,6 +104,11 @@ export function createChainHost(ctx) {
   // How many times faster than it sounds the song runs through this host
   // (setScale, the engine's sourceRate): every pedal is built for it.
   let scale = 1;
+  // The chains in the host were built for another scale (setScale). The next
+  // flush, resync or apply replaces them, fading them out rather than letting
+  // their tails ring: what they hold was read at the old speed, and fed on at
+  // the new one its echoes would come back at the wrong pitch.
+  let stale = false;
 
   function build(sp, { songTime, when }, feedNow) {
     const env = { inst: sp.inst, bpm: sp.bpm, loopExtra: sp.loopExtra, lowLatency: !!sp.lowLatency, songTime, when, scale };
@@ -173,6 +178,12 @@ export function createChainHost(ctx) {
       if (disposed) return;
       spec = sp;
       setLevels(immediate);
+      if (stale) {
+        for (const inst of [...fading]) fadeOut(inst, immediate);
+        if (active) fadeOut(active, immediate);
+        active = null;
+        stale = false;
+      }
       if (!sp) {
         if (active) retire(active, immediate);
         active = null;
@@ -189,29 +200,38 @@ export function createChainHost(ctx) {
       if (active) retire(active, immediate);
       active = next;
     },
-    /** A play start: rebuild a chain whose LFO follows song time. */
+    /**
+     * A play start: rebuild a chain whose LFO follows song time, and flush
+     * one built for another scale (a speed change while playing restarts the
+     * sources, and this is that restart).
+     */
     resync(timing) {
+      if (stale) { this.flush(timing); return; }
       if (!spec || !active?.usesSongTime) return;
       this.apply(spec, timing, { rebuild: true });
     },
-    /** A seek: every chain out over 20 ms, a fresh one in at once. */
+    /**
+     * A seek: every chain out over 20 ms, a fresh one in at once. The tails
+     * of a chain taken off the lane go too, so neither an echo of the old
+     * place nor one read at an old speed plays over the new one.
+     */
     flush(timing) {
-      if (disposed || !spec) return;
+      if (disposed) return;
       for (const inst of [...fading]) fadeOut(inst, false);
       if (active) fadeOut(active, false);
-      active = build(spec, timing, 1);
+      active = spec ? build(spec, timing, 1) : null;
+      stale = false;
     },
     /**
-     * The song now runs `next` times faster than it sounds through this host
-     * (a speed change across or above 1x). Flushed as a seek is, with every
-     * pedal built for the new scale: what the old chains still hold was read
-     * at the old speed, and fed on at the new one its echoes would come back
-     * at the wrong pitch. The speed change restarts the sources anyway.
+     * The song runs `next` times faster than it sounds through this host from
+     * the next build on (a speed change across or above 1x). Builds nothing:
+     * the restart that follows a speed change (resync or flush) replaces the
+     * chains once, or the next apply does. See `stale`.
      */
-    setScale(next, timing) {
+    setScale(next) {
       if (next === scale) return;
       scale = next;
-      this.flush(timing);
+      stale = !!active || fading.length > 0;
     },
     /** The latency compensation in front of the output, in frames. */
     setCompensation(frames) {
@@ -288,8 +308,8 @@ export function createChainHosts(ctx, {
 
   function addHost(member, immediate) {
     const host = createChainHost(ctx);
-    // Before any chain is built on it, so nothing is flushed.
-    host.setScale(scale, timing());
+    // Before any chain is built on it.
+    host.setScale(scale);
     host.output.connect(member.gain);
     member.chainHost = host;
     duck(member, () => rewire(member, member.gain, host.input), immediate);
@@ -375,15 +395,22 @@ export function createChainHosts(ctx, {
     },
     /**
      * The sources are read `next` times faster than real time from now on
-     * (fxChain.setSourceScale): every host is rebuilt for it. The LFO phase
-     * of the rebuilt chains is the song time reached under the old scale.
+     * (fxChain.setSourceScale). Song time is re-anchored where it has got to
+     * under the old scale, and every host is told the new one. Playing, that
+     * is all: the speed change restarts the sources (a resync or a seek),
+     * and that restart rebuilds each chain once. Paused, nothing restarts,
+     * so the hosts are flushed now: the tails still ringing were read at the
+     * old speed.
      */
     setScale(next) {
       if (next === scale) return;
-      const at = timing();
-      if (anchor.playing) anchor = { offset: at.songTime, when: at.when, playing: true };
+      if (anchor.playing) {
+        const at = timing();
+        anchor = { offset: at.songTime, when: at.when, playing: true };
+      }
       scale = next;
-      for (const m of members()) m.chainHost?.setScale(next, at);
+      for (const m of members()) m.chainHost?.setScale(next);
+      if (!anchor.playing) for (const m of members()) m.chainHost?.flush(timing());
     },
     latencySec: () => compFrames / ctx.sampleRate,
     /** How many sources have a host now (0 outside Advanced mode). */

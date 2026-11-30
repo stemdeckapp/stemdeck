@@ -231,7 +231,9 @@ export function mountPanel({ lane, kind, body, controls }) {
     ctx.clearRect(0, 0, w, h);
     const cur = state.current();
     const list = cur.params.bands;
-    const rate = eq.liveSampleRate();
+    // What sounds: above 1x the lane's EQ acts on the song read faster, and
+    // the song ends below 20 kHz (eqEngine.curveBasis).
+    const { rate, at } = eq.curveBasis(lane, freqs);
 
     // Grid.
     ctx.lineWidth = 1;
@@ -261,7 +263,7 @@ export function mountPanel({ lane, kind, body, controls }) {
     // The selected band's own shape, shaded.
     if (selected >= 0 && list[selected]) {
       const b = list[selected];
-      const own = bandResponseDb({ ...b, on: true }, freqs, rate);
+      const own = bandResponseDb({ ...b, on: true }, at, rate);
       ctx.beginPath();
       const y0 = dbToY(0, r);
       ctx.moveTo(freqToX(freqs[0], r), y0);
@@ -275,7 +277,7 @@ export function mountPanel({ lane, kind, body, controls }) {
     }
 
     // The whole EQ. Bypassed: drawn faint, so the setting is still visible.
-    const db = eqResponseDb({ ...cur, bypass: false }, freqs, rate);
+    const db = eqResponseDb({ ...cur, bypass: false }, at, rate);
     const y0 = dbToY(0, r);
     ctx.beginPath();
     for (let i = 0; i < freqs.length; i++) {
@@ -296,7 +298,7 @@ export function mountPanel({ lane, kind, body, controls }) {
 
     // A suggestion under review: its whole curve, dashed, over the current one.
     if (ghost) {
-      const gdb = eqResponseDb(ghost, freqs, rate);
+      const gdb = eqResponseDb(ghost, at, rate);
       ctx.beginPath();
       for (let i = 0; i < freqs.length; i++) {
         const x = freqToX(freqs[i], r);

@@ -126,24 +126,27 @@ export function createFxSlot(ctx) {
   }
 
   /**
-   * The response of the filters that are actually in the graph now, read
-   * from the nodes themselves (BiquadFilterNode.getFrequencyResponse), in dB,
-   * output gain included. Used to check the maths against the browser.
-   */
-  /**
    * The song runs `next` times faster than it sounds through this slot.
-   * Every band moves to its frequency times `next`, ramped as a knob turn
-   * is, so the EQ keeps acting where it did in the song. Its Q and gain are
-   * ratios and stay.
+   * Every band moves to its frequency times `next`, so the EQ keeps acting
+   * where it did in the song; its Q and gain are ratios and stay. Set at
+   * once, not ramped: a speed change restarts the sources and flushes the
+   * worklet, so nothing a ramp would smooth is heard. A band that lands past
+   * the context's Nyquist frequency is clamped there by the browser, which
+   * is where the song read at `next` ends (eqEngine.curveBasis draws it so).
    */
   function setScale(next) {
     if (disposed || next === scale) return;
     scale = next;
     if (!branch) return;
-    sections.forEach((s, i) => rampTo(branch.nodes[i].frequency, s.f * scale, ctx, false));
+    sections.forEach((s, i) => rampTo(branch.nodes[i].frequency, s.f * scale, ctx, true));
   }
 
-  // At song frequency f: read the nodes at f * scale, where it now sits.
+  /**
+   * The response of the filters that are actually in the graph now, read
+   * from the nodes themselves (BiquadFilterNode.getFrequencyResponse), in dB,
+   * output gain included. Used to check the maths against the browser. At
+   * song frequency f: read at f * scale, where the band now sits.
+   */
   function getNodeResponseDb(freqs) {
     const f32 = Float32Array.from(freqs, (f) => f * scale);
     const db = new Float64Array(f32.length);

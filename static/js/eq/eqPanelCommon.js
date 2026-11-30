@@ -319,7 +319,9 @@ export function createMiniCurve(canvas, lane) {
       ctx.fillText(`-${range}`, 4, h - 4);
       const cur = eq.getLaneEq(lane);
       const shown = { ...cur, bypass: false };
-      const db = eqResponseDb(shown, freqs, eq.liveSampleRate());
+      // What sounds, above 1x too (eqEngine.curveBasis).
+      const { rate, at } = eq.curveBasis(lane, freqs);
+      const db = eqResponseDb(shown, at, rate);
       ctx.globalAlpha = cur.bypass ? 0.35 : 1;
       ctx.beginPath();
       for (let i = 0; i < freqs.length; i++) {
@@ -331,7 +333,7 @@ export function createMiniCurve(canvas, lane) {
       ctx.stroke();
       ctx.globalAlpha = 1;
       if (ghost) {
-        const gdb = eqResponseDb(ghost, freqs, eq.liveSampleRate());
+        const gdb = eqResponseDb(ghost, at, rate);
         ctx.beginPath();
         for (let i = 0; i < freqs.length; i++) {
           const x = (i / (freqs.length - 1)) * w;

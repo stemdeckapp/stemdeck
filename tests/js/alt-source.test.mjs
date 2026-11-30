@@ -149,6 +149,7 @@ class FakeWorkletNode extends FakeNode {
     super(ctx, 'worklet');
     this.parameters = new Map([['tempo', new FakeParam(1)], ['feed', new FakeParam(1)]]);
     this.port = { postMessage() {} };
+    ctx.worklet = this;
   }
 }
 
@@ -296,6 +297,12 @@ async function verify(label, { worklet, rate = 1 }) {
   s = syncState(ctx, alt);
   check(`${label}: after a speed change the MIDI is on the chunks' line`, s.ok, s.detail);
   check(`${label}: and reads at the new source rate`, s.node?.playbackRate.value === newSrcRate);
+  if (worklet) {
+    // The worklet is fed at that rate, and the lanes' effects scaled by it.
+    const feed = ctx.worklet.parameters.get('feed').value;
+    check(`${label}: the worklet's feed is ${newSrcRate} at ${nextRate}x`, feed === newSrcRate, `feed ${feed}`);
+    check(`${label}: the lanes' effects are scaled by ${newSrcRate}`, engine.sourceScale() === newSrcRate, `scale ${engine.sourceScale()}`);
+  }
   await run(ctx, 6);
   s = syncState(ctx, alt);
   check(`${label}: 6 s after the speed change it still is`, s.ok, s.detail);

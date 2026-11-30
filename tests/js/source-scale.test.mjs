@@ -23,7 +23,7 @@ import { PEDALS, pedalDefaults } from '../../static/js/fx/pedalSpecs.js';
 import { createChainHost, createChainHosts } from '../../static/js/fx/chainHost.js';
 import { createFxSlot, createEngineFx } from '../../static/js/fxChain.js';
 import { normalizeEq, eqSections, sectionCoefs, coefsMagDb, nodeQ } from '../../static/js/eqMath.js';
-import { generateIr } from '../../static/js/fx/irGen.js';
+import { generateIr, irCacheBytes } from '../../static/js/fx/irGen.js';
 import { sourceRate } from '../../static/js/tempoStage.js';
 
 let passed = 0;
@@ -179,6 +179,14 @@ for (const [type, spec] of Object.entries(PEDALS)) {
   const ta = tail(a, Math.round(sr * 1.0));
   const tb = tail(b, Math.round((sr * 1.0) / S));
   check('reverb: as much of it is left at the same song time (within 1 dB)', Math.abs(ta - tb) < 1, `${ta.toFixed(2)} dB, ${tb.toFixed(2)} dB`);
+
+  // Every speed above 1x is its own IR rate. Fifty speeds of the longest
+  // decay (3.8 MB each at 48 kHz) stay within the cache's 16 MB, and the
+  // IR used last is still there.
+  for (let k = 1; k <= 50; k++) generateIr({ type: 'hall', decay: 10, rate: sr / (1 + k / 100) });
+  const last = generateIr({ type: 'hall', decay: 10, rate: sr / 1.5 });
+  check('reverb: the IR cache stays within 16 MB over fifty speeds', irCacheBytes() <= 16 * 1024 * 1024, `${(irCacheBytes() / 1e6).toFixed(1)} MB`);
+  check('reverb: and keeps the IR used last', generateIr({ type: 'hall', decay: 10, rate: sr / 1.5 }) === last);
 }
 
 // ── The lane EQ slot ──
@@ -192,8 +200,10 @@ for (const [type, spec] of Object.entries(PEDALS)) {
   slot.setScale(1);
   check('EQ: scale 1 to 1 changes nothing', bq().every((n, i) => n.frequency.value === atOne[i] && n.frequency.events.length === 0));
   slot.setScale(S);
-  check('EQ: at 1.5x the bands move to 450 Hz and 13.5 kHz, ramped', close(bq()[0].frequency.value, 450) && close(bq()[1].frequency.value, 13500)
-    && bq()[0].frequency.events.some((e) => Array.isArray(e) && e[0] === 'ramp'));
+  // At once: the speed change restarts the sources, so a ramp would only put
+  // the first 20 ms of the new reading through the wrong EQ.
+  check('EQ: at 1.5x the bands move to 450 Hz and 13.5 kHz at once, not ramped', close(bq()[0].frequency.value, 450) && close(bq()[1].frequency.value, 13500)
+    && !bq()[0].frequency.events.some((e) => Array.isArray(e) && e[0] === 'ramp'));
   check('EQ: their Q and gain stay', bq()[0].Q.value === nodeQ(eqSections(eq)[0]) && bq()[0].gain.value === -12);
   const db = slot.getNodeResponseDb([300])[0];
   check('EQ: read back at 300 Hz of the song it is the -12 dB cut', Math.abs(db + 12) < 0.01, `${db.toFixed(3)} dB`);
@@ -228,31 +238,101 @@ for (const [type, spec] of Object.entries(PEDALS)) {
   host.apply(sp, { songTime: 0, when: 1 }, { immediate: true });
   const delays = () => ctx.nodes.filter((n) => n.kind === 'delay').map((n) => n.delayTime.value);
   check('chain: built at 1x, the delay is 300 ms', delays().length > 0 && delays().every((t) => close(t, 0.3)));
-  host.setScale(S, { songTime: 0, when: 1 });
+  const built = ctx.nodes.length;
+  host.setScale(S);
+  check('chain: a change of scale alone builds nothing (the restart after it does)', ctx.nodes.length === built && host.chainCount() === 1);
+  host.resync({ songTime: 0, when: 1 });
   // Built immediately, nothing had ramped: the one ramp to 0 is the old
   // chain's output fading out over 20 ms, as a seek does.
-  const fades = ctx.nodes.filter((n) => n.kind === 'gain' && n.gain.events.some((e) => Array.isArray(e) && e[0] === 'ramp' && e[1] === 0));
-  check('chain: a change of scale fades the old chain out and puts a new one in', host.chainCount() === 1 && fades.length === 1);
+  const fades = () => ctx.nodes.filter((n) => n.kind === 'gain' && n.gain.events.some((e) => Array.isArray(e) && e[0] === 'ramp' && e[1] === 0));
+  check('chain: the restart fades the old chain out and puts one new one in', host.chainCount() === 1 && fades().length === 1);
   check('chain: the new one is built for 1.5x, 200 ms', close(delays().at(-1), 0.2));
   const before = ctx.nodes.length;
-  host.setScale(S, { songTime: 0, when: 1 });
-  check('chain: the same scale again builds nothing', ctx.nodes.length === before);
+  host.setScale(S);
+  host.resync({ songTime: 0, when: 1 });
+  check('chain: the same scale again builds nothing, and a restart then rebuilds no chain without an LFO', ctx.nodes.length === before);
+  // A chain taken off the lane rings out; a flush still fades its tail.
+  host.apply(null, { songTime: 0, when: 1 });
+  check('chain: taken off, its tail rings on', host.chainCount() === 1);
+  // Its input has faded (that is the taking off); the flush fades its output.
+  const fadedBefore = fades().length;
+  host.flush({ songTime: 0, when: 1 });
+  check('chain: a flush fades the tail of a chain taken off the lane too', host.chainCount() === 0 && fades().length === fadedBefore + 1);
 
   // Song time, for an LFO's phase, runs `scale` times the clock.
   const ctx2 = new Ctx();
   const m = { controlName: 'gtr', gain: ctx2.createGain(), dip: ctx2.createGain() };
   const hosts = createChainHosts(ctx2, { members: () => [m], membersOf: () => [m], liveNodes: () => [] });
-  const chorus = { on: true, trim: 0, pedals: [{ iid: 'c', type: 'chorus', on: true, p: { ...pedalDefaults('chorus', 'guitar'), rate: 0.5 } }] };
-  hosts.setLane('gtr', { desc: chorus, inst: 'guitar', bpm: 120, loopExtra: { mono: 0, pingpong: 0, shaper4x: 0 } }, { immediate: true });
+  const chorusDesc = (rate) => ({ on: true, trim: 0, pedals: [{ iid: 'c', type: 'chorus', on: true, p: { ...pedalDefaults('chorus', 'guitar'), rate } }] });
+  const laneSpec = (rate) => ({ desc: chorusDesc(rate), inst: 'guitar', bpm: 120, loopExtra: { mono: 0, pingpong: 0, shaper4x: 0 } });
+  hosts.setLane('gtr', laneSpec(0.5), { immediate: true });
   hosts.setScale(S);
   ctx2.currentTime = 1;
   hosts.start(10, 1);
+  const lastLfo = () => ctx2.nodes.filter((n) => n.kind === 'source').at(-1);
+  check('chain: the restart after a change of scale builds the LFO chain for it', close(lastLfo().playbackRate.value, 0.5 * S));
   ctx2.currentTime = 3;
-  // 2 s of the clock at 1.5x is 3 s of the song: song time 13, an LFO at
-  // 0.5 Hz half way round (13 * 0.5 = 6.5 turns).
+  // 2 s of the clock at 1.5x is 3 s of the song: song time 13. Then 1.25x
+  // from there, 2 s more of the clock: 13 + 2.5 = 15.5, an LFO at 0.25 Hz
+  // (a new structure, so built now) 3.875 turns round: phase 0.875.
+  const sources = ctx2.nodes.length;
   hosts.setScale(1.25);
-  const lfo = ctx2.nodes.filter((n) => n.kind === 'source').at(-1);
-  check('chain: song time runs at the scale, so an LFO rebuilt 2 s in is at song time 13', close(lfo.offset, 0.5) && close(lfo.playbackRate.value, 0.5 * 1.25), `offset ${lfo.offset}, rate ${lfo.playbackRate.value}`);
+  check('chain: playing, a change of scale builds nothing by itself', ctx2.nodes.length === sources);
+  ctx2.currentTime = 5;
+  hosts.setLane('gtr', laneSpec(0.25));
+  check('chain: song time runs at each scale in turn, so an LFO built at 5 s is at song time 15.5',
+    close(lastLfo().offset, 0.875) && close(lastLfo().playbackRate.value, 0.25 * 1.25), `offset ${lastLfo().offset}, rate ${lastLfo().playbackRate.value}`);
+
+  // Paused, nothing restarts: the change of scale flushes at once.
+  hosts.stop(15.5);
+  const n0 = ctx2.nodes.length;
+  hosts.setScale(1);
+  check('chain: paused, a change of scale flushes the tails and builds the chain for it at once',
+    ctx2.nodes.length > n0 && close(lastLfo().playbackRate.value, 0.25));
+}
+
+// ── One build per chain for a speed change ──
+//
+// Every reverb build hands its convolver a new IR on the main thread, and a
+// retired chain goes on convolving its tail. A speed change while playing is
+// followed by the engine's restart; that restart is the only build.
+{
+  const pedal = (iid, type, p = {}) => ({ iid, type, on: true, p: { ...pedalDefaults(type, 'guitar'), ...p } });
+  const plain = { on: true, trim: 0, pedals: [pedal('a', 'drive'), pedal('d', 'reverb', { type: 'plate', decay: 2.5 })] };
+  const withLfo = { on: true, trim: 0, pedals: [pedal('b', 'chorus'), pedal('d', 'reverb', { type: 'plate', decay: 2.5 })] };
+  const engine = (desc) => {
+    const ctx = new Ctx();
+    const members = [];
+    const fx = createEngineFx(ctx, (name) => members.filter((m) => m.controlName === name), { members: () => members, liveNodes: () => [] });
+    for (const name of ['a', 'b']) {
+      const m = { controlName: name, gain: ctx.createGain() };
+      members.push(m);
+      fx.attachSource(m, m.gain, ctx.createAnalyser());
+      fx.setLaneChain(name, { desc, inst: 'guitar', bpm: 120, loopExtra: { mono: 0, pingpong: 0, shaper4x: 0 } }, { immediate: true });
+    }
+    fx.transportStart(0, 1);
+    ctx.currentTime = 5;
+    return { ctx, fx, convolvers: () => ctx.nodes.filter((n) => n.kind === 'convolver').length };
+  };
+  for (const [label, desc] of [['a chain without an LFO', plain], ['a chain with an LFO', withLfo]]) {
+    // The full-decode engine: setSourceScale, then its restart (transportStart).
+    let e = engine(desc);
+    let c0 = e.convolvers();
+    e.fx.setSourceScale(S);
+    e.fx.transportStart(5, 5.01);
+    check(`speed change, full-decode engine, ${label}: one build per lane`, e.convolvers() - c0 === 2, `${e.convolvers() - c0} builds for 2 lanes`);
+    // The chunked engine: setSourceScale, then seek() and play().
+    e = engine(desc);
+    c0 = e.convolvers();
+    e.fx.setSourceScale(S);
+    e.fx.transportSeek(5);
+    const afterSeek = e.convolvers() - c0;
+    e.fx.transportStart(5, 5.01);
+    // An LFO chain is rebuilt by play() as after any seek, so its phase
+    // follows the start; that is the seek's cost, not the speed change's.
+    check(`speed change, chunked engine, ${label}: one build per lane at its seek, ${desc === withLfo ? 'and the LFO resync any seek has' : 'and nothing more'}`,
+      afterSeek === 2 && e.convolvers() - c0 === (desc === withLfo ? 4 : 2), `${afterSeek} at the seek, ${e.convolvers() - c0} in all`);
+  }
 }
 
 // ── Through the real stretch processor at 1.5x ──
