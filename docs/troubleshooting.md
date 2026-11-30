@@ -49,9 +49,11 @@ A `WEBKIT_DISABLE_DMABUF_RENDERER` you set yourself always wins over all of this
 
 ## One desktop app at a time
 
-**Starting StemDeck again shows the window that is already open:** only one StemDeck desktop app runs at a time, because two would both save the library list (`user-data.json`) and one save could overwrite the other. A second start, from the Start menu, a shortcut or the portable folder, brings the open window to the front, restores it if it is minimised, and starts nothing new. The installed app and the Windows portable zip count as the same app, so one of each cannot run together either: quit one to start the other. After an in-app update, the new version waits for the old one to close before it opens, at most 30 seconds.
+**Starting StemDeck again shows the window that is already open:** only one StemDeck desktop app runs at a time, because two would both save the library list (`user-data.json`) and one save could overwrite the other. A second start, from the Start menu, a shortcut or the portable folder, brings the open window to the front, restores it if it is minimised, and starts nothing new. The installed app and the Windows portable zip count as the same app, so one of each cannot run together either: quit one to start the other. After an in-app update, the new version waits for the old one to close before it opens. If the old one has still not closed after a minute, a message says so: the update is already installed, so close the old StemDeck (in Task Manager or your system monitor if no window is left) and start StemDeck again.
 
-On Linux the check goes through the D-Bus session bus. Without one (some minimal window managers start none), StemDeck still starts, but nothing stops a second copy, and `logs/setup.log` says so when the bus address cannot be read. A debug build from source (`cargo tauri dev`) skips the check, so it can run next to an installed app.
+**"StemDeck is already running", started with administrator rights or by another user (Windows):** a StemDeck started with Run as administrator cannot be brought forward by a normal start. Switch to its window, or close it and start StemDeck again.
+
+On Linux the check goes through the D-Bus session bus. Without one (some minimal window managers start none), StemDeck still starts, but nothing stops a second copy, and `logs/setup.log` says `no D-Bus session bus`. A debug build from source (`cargo tauri dev`) skips the check, so it can run next to an installed app.
 
 ## Desktop library list
 

@@ -463,12 +463,15 @@ fn main() {
         return;
     }
 
-    // An in-app update starts this executable before the old one exits. Wait
-    // for it here, before the single-instance guard below and before the data
-    // folder is touched, or the guard would hand this launch to the exiting
-    // window and the updated app would never open (#1166).
+    // One StemDeck at a time (#1166), in release builds. Before the data
+    // folder is touched and before Tauri: on Windows the guard itself, and a
+    // second launch exits here; everywhere, the relaunch after an in-app
+    // update waits here for the old process to let go.
     let launch_args: Vec<String> = env::args().skip(1).collect();
-    single_instance::wait_for_previous_instance(&launch_args, single_instance::RELAUNCH_WAIT);
+    let launch = single_instance::claim(&launch_args);
+    if launch == single_instance::Launch::Exit {
+        return;
+    }
 
     // Before Tauri, GTK and WebKit start, and before any other thread
     // exists: the WebKit renderer switch is read once at WebKit init (#780).
@@ -479,17 +482,34 @@ fn main() {
     // reporter and passes straight to the previous hook.
     telemetry::install_panic_hook();
 
-    // One StemDeck at a time (#1166), in release builds. First on the
-    // builder: a second launch exits from inside it.
     let builder = tauri::Builder::default();
-    let builder = if single_instance::enforced() {
+    // Linux and macOS: the single-instance plugin, first on the builder, as
+    // a second launch exits from inside it. Not for a relaunch that could not
+    // take over: that one only says so below, and must not be handed to the
+    // old process it is waiting for.
+    #[cfg(not(windows))]
+    let builder = if single_instance::ENFORCED && launch == single_instance::Launch::Run {
         single_instance::register(builder)
     } else {
         builder
     };
     builder
         .plugin(tauri_plugin_dialog::init())
-        .setup(|app| {
+        .setup(move |app| {
+            // An update relaunch whose previous version never exited: the
+            // update is installed, so say why nothing opens instead of
+            // vanishing, and stop before the window and the data folder.
+            #[cfg(not(windows))]
+            if launch == single_instance::Launch::RelaunchBlocked {
+                use tauri_plugin_dialog::DialogExt;
+                app.dialog()
+                    .message(single_instance::relaunch_blocked_message())
+                    .title(single_instance::RELAUNCH_BLOCKED_TITLE)
+                    .kind(tauri_plugin_dialog::MessageDialogKind::Warning)
+                    .show(|_| std::process::exit(0));
+                return Ok(());
+            }
+
             // A portable folder the user cannot write to (Program Files, say)
             // cannot work at all: setup, the CUDA swap and the updater all
             // write inside it. Say so and stop, before the window opens and
@@ -544,6 +564,10 @@ fn main() {
             let builder = dmabuf::watch_first_load(builder);
             let window = builder.build()?;
 
+            // Windows: a second launch now brings this window forward.
+            #[cfg(windows)]
+            single_instance::listen(app.handle());
+
             // Before anything else: a minimum the screen cannot satisfy leaves
             // a window the user cannot resize down to fit, and that is not
             // recoverable from inside the app.
@@ -579,10 +603,10 @@ fn main() {
             // Runs on EVERY launch, not just a version change. apply_app_update
             // relaunches and then exits. The new build now waits for the
             // outgoing process before it gets here (single_instance, #1166),
-            // but a wait that ran out finds it still alive with Windows still
-            // holding StemDeck.exe.old open -- the delete fails silently and,
-            // gated on a version change that has already happened, would
-            // never be retried. Verified before that wait existed: after a
+            // but a delete can still fail (a scanner holding StemDeck.exe.old
+            // open, say) -- silently and, gated on a version change that has
+            // already happened, it would never be retried. Verified before
+            // that wait existed, when the old process was still alive: after a
             // real self-update both backend.old and StemDeck.exe.old were
             // still on disk. Three path checks per launch is nothing; leaking
             // ~30 MB forever is not.

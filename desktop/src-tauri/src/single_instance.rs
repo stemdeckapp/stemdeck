@@ -2,37 +2,82 @@
 //!
 //! Two shells on one library both read and write `user-data.json`, and one
 //! save can replace the other's half-written file. So a second launch brings
-//! the running window forward and exits (tauri-plugin-single-instance). The
-//! installed app and the Windows portable build share the identifier
-//! `app.stemdeck.desktop`, so one of each counts as two: that is intended,
-//! since they can point at the same library.
+//! the running window forward and exits. The installed app and the Windows
+//! portable build share one guard, so one of each counts as two: that is
+//! intended, since they can point at the same library.
 //!
 //! A debug build (`cargo build`, `cargo tauri dev`) skips the guard, so a
-//! developer can run one next to the installed app. Nothing read at run time
-//! lifts it in a release build.
+//! developer can run one next to the installed app. That is decided by
+//! [`ENFORCED`], a constant: nothing read at run time lifts the guard in a
+//! release build.
+//!
+//! Windows has a guard of its own, taken first thing in main, before the
+//! data folder or Tauri is touched ([`claim`]): a named mutex that only one
+//! process can own, released by Windows when that process ends. A second
+//! launch wakes the first through a named event and exits. Linux and macOS
+//! use tauri-plugin-single-instance ([`register`]).
+//!
+//! tauri-plugin-single-instance is not used on Windows because two of its
+//! failures there let a second StemDeck run, in 2.4 and in 2.5: it decides
+//! by whether its mutex exists rather than by who owns it, so a launch that
+//! lands between the first one's mutex and its message window runs, and its
+//! never-closed handle keeps the mutex alive for every launch after it; and
+//! it reads ACCESS_DENIED (a first StemDeck running as administrator) as
+//! "no other instance".
 //!
 //! The one launch that has to start while another StemDeck is still alive is
 //! the relaunch after an in-app update: the old process starts the new
-//! executable, then exits. The guard would hand that launch to the exiting
-//! window, and the updated app would never open. So the updater passes
-//! [`relaunch_args`], and the new process waits, bounded, for the old one to
-//! be gone before the guard runs ([`wait_for_previous_instance`]).
+//! executable, then exits. The updater passes [`relaunch_args`], and the new
+//! process waits, bounded, for the old one to let go: on Windows for the
+//! guard itself, on Linux for the old process to exit. If it never does, the
+//! new one says so in a message and exits; the update is already installed.
 
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Manager, Runtime};
 
-/// Names the process a relaunched StemDeck waits for.
+/// Marks a launch made by the updater, followed by the old process's pid.
 const WAIT_FOR_EXIT_ARG: &str = "--wait-for-exit";
 
-/// How long a relaunched StemDeck waits for the process that started it. The
-/// old process only stops MIDI (at most 400 ms, midiio::SHUTDOWN_WAIT) and
-/// Tauri after the relaunch, so this is generous. Past it, the guard decides:
-/// a process still holding the lock after this long is hung, not exiting.
-pub const RELAUNCH_WAIT: Duration = Duration::from_secs(30);
+/// How long a relaunched StemDeck waits for the one that started it. The old
+/// process only stops MIDI (at most 400 ms, midiio::SHUTDOWN_WAIT) and Tauri
+/// after the relaunch, so a normal handover takes well under a second. Past
+/// this, the old one is hung, not exiting.
+pub const RELAUNCH_WAIT: Duration = Duration::from_secs(60);
 
-/// Whether this build refuses a second instance. Release builds only.
-pub fn enforced() -> bool {
-    !cfg!(debug_assertions)
+/// Whether this build refuses a second instance: release builds only. A
+/// constant, so it cannot be read from the environment or a setting.
+pub const ENFORCED: bool = cfg!(not(debug_assertions));
+
+/// What this launch does after [`claim`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Launch {
+    /// Start normally.
+    Run,
+    /// Another StemDeck has this launch, or a message has said why this one
+    /// cannot start: exit now, before Tauri.
+    Exit,
+    /// Linux and macOS: an updated StemDeck whose previous version did not
+    /// exit in time. Start without the guard only to say so, then exit.
+    #[cfg_attr(windows, allow(dead_code))]
+    RelaunchBlocked,
+}
+
+pub const RELAUNCH_BLOCKED_TITLE: &str = "StemDeck could not restart";
+
+/// The message for [`Launch::RelaunchBlocked`], and for the same case on
+/// Windows.
+pub fn relaunch_blocked_message() -> &'static str {
+    if cfg!(windows) {
+        "The update is installed, but the previous StemDeck has not closed \
+         after a minute, so the updated one cannot open yet.\n\n\
+         Close the previous StemDeck (in Task Manager if no window is left), \
+         then start StemDeck again."
+    } else {
+        "The update is installed, but the previous StemDeck has not closed \
+         after a minute, so the updated one cannot open yet.\n\n\
+         Close the previous StemDeck (with your system monitor if no window \
+         is left), then start StemDeck again."
+    }
 }
 
 /// The arguments the updater starts the new executable with.
@@ -48,91 +93,307 @@ fn pid_to_wait_for(args: &[String]) -> Option<u32> {
     (pid != 0 && pid != std::process::id()).then_some(pid)
 }
 
-/// Waits for the StemDeck that relaunched this one to exit, at most `limit`.
-/// Called first thing in main, before the guard and before anything reads or
-/// writes the data folder. Returns at once for an ordinary launch.
-pub fn wait_for_previous_instance(args: &[String], limit: Duration) {
-    let Some(pid) = pid_to_wait_for(args) else {
-        return;
-    };
-    let started = Instant::now();
-    if wait_for_exit(pid, limit) {
-        crate::shell_log(&format!(
-            "relaunch: the previous StemDeck (pid {pid}) exited after {} ms",
-            started.elapsed().as_millis()
-        ));
-    } else {
-        crate::shell_log(&format!(
-            "relaunch: the previous StemDeck (pid {pid}) was still running after {} s; \
-             starting anyway",
-            limit.as_secs()
-        ));
+/// Decides whether this launch may start. Called first thing in main, on the
+/// main thread, before anything reads or writes the data folder. A debug
+/// build always runs.
+pub fn claim(args: &[String]) -> Launch {
+    if !ENFORCED {
+        return Launch::Run;
     }
+    platform::claim(pid_to_wait_for(args))
 }
 
-/// True once `pid` has exited, false if it was still running after `limit`.
-///
-/// Windows: a wait on the process handle. A pid that cannot be opened is
-/// already gone.
 #[cfg(windows)]
-fn wait_for_exit(pid: u32, limit: Duration) -> bool {
-    use windows_sys::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
-    use windows_sys::Win32::System::Threading::{
-        OpenProcess, WaitForSingleObject, INFINITE, PROCESS_SYNCHRONIZE,
+pub use platform::listen;
+
+#[cfg(windows)]
+mod platform {
+    use super::*;
+    use std::sync::OnceLock;
+    use windows_sys::Win32::Foundation::{
+        CloseHandle, GetLastError, ERROR_ACCESS_DENIED, HANDLE, WAIT_ABANDONED, WAIT_OBJECT_0,
+        WAIT_TIMEOUT,
     };
-    // INFINITE is u32::MAX; a bounded wait stays below it.
-    let ms = u32::try_from(limit.as_millis())
-        .unwrap_or(INFINITE - 1)
-        .min(INFINITE - 1);
-    // SAFETY: plain Win32 calls on a handle opened and closed here.
-    unsafe {
-        let handle = OpenProcess(PROCESS_SYNCHRONIZE, 0, pid);
-        if handle.is_null() {
-            return true;
+    use windows_sys::Win32::System::Threading::{
+        CreateEventW, CreateMutexW, SetEvent, WaitForSingleObject, INFINITE,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        AllowSetForegroundWindow, MessageBoxW, ASFW_ANY, MB_ICONWARNING, MB_OK, MB_SETFOREGROUND,
+    };
+
+    /// `Local\`: one guard per Windows session, which is one per signed-in
+    /// user. The installed and the portable build use the same name.
+    const GUARD: &str = "Local\\app.stemdeck.desktop-instance";
+    /// Set by a second launch, waited on by the first.
+    const SHOW: &str = "Local\\app.stemdeck.desktop-show";
+
+    const ELSEWHERE_TITLE: &str = "StemDeck is already running";
+    const ELSEWHERE_MESSAGE: &str = "StemDeck is already open, started with administrator \
+         rights or by another user, so this copy cannot bring its window forward.\n\n\
+         Switch to the open StemDeck window, or close it and start StemDeck again.";
+
+    /// The first instance's show event, for [`listen`].
+    static SHOW_EVENT: OnceLock<Event> = OnceLock::new();
+
+    pub(super) fn to_wide(s: &str) -> Vec<u16> {
+        s.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    /// A wait in milliseconds, below INFINITE.
+    fn millis(d: Duration) -> u32 {
+        u32::try_from(d.as_millis())
+            .unwrap_or(INFINITE - 1)
+            .min(INFINITE - 1)
+    }
+
+    /// The outcome of trying to own the guard.
+    #[derive(Debug, PartialEq, Eq)]
+    pub(super) enum Claim {
+        /// This process owns it, until it ends.
+        Won,
+        /// Another process owns it.
+        Held,
+        /// It exists and this process may not open it: another StemDeck,
+        /// running as administrator or as another user.
+        Denied,
+        /// Windows refused for another reason (the error code).
+        Failed(u32),
+    }
+
+    /// Owns the named mutex `name`, waiting at most `wait`. Ownership, not
+    /// existence, decides: a handle another launch still has open does not
+    /// count, and a mutex whose owner ended (WAIT_ABANDONED) is taken.
+    ///
+    /// A won handle is never closed. Ownership belongs to the calling
+    /// thread, so this runs on the main thread, which lives as long as the
+    /// process; Windows releases it when the process ends, however it ends.
+    pub(super) fn acquire(name: &str, wait: Duration) -> Claim {
+        let wide = to_wide(name);
+        // SAFETY: plain Win32 calls; the name outlives them, and a handle
+        // that is not kept is closed here.
+        unsafe {
+            let handle = CreateMutexW(std::ptr::null(), 0, wide.as_ptr());
+            if handle.is_null() {
+                let code = GetLastError();
+                return if code == ERROR_ACCESS_DENIED {
+                    Claim::Denied
+                } else {
+                    Claim::Failed(code)
+                };
+            }
+            match WaitForSingleObject(handle, millis(wait)) {
+                WAIT_OBJECT_0 | WAIT_ABANDONED => Claim::Won,
+                WAIT_TIMEOUT => {
+                    CloseHandle(handle);
+                    Claim::Held
+                }
+                _ => {
+                    let code = GetLastError();
+                    CloseHandle(handle);
+                    Claim::Failed(code)
+                }
+            }
         }
-        let waited = WaitForSingleObject(handle, ms);
-        CloseHandle(handle);
-        waited == WAIT_OBJECT_0
+    }
+
+    /// A named auto-reset event. The handle is kept for the process's life.
+    pub(super) struct Event(usize);
+
+    impl Event {
+        /// Creates the event, or opens it if another launch already has.
+        pub(super) fn create(name: &str) -> Option<Event> {
+            let wide = to_wide(name);
+            // SAFETY: a plain Win32 call; the name outlives it.
+            let handle = unsafe { CreateEventW(std::ptr::null(), 0, 0, wide.as_ptr()) };
+            (!handle.is_null()).then_some(Event(handle as usize))
+        }
+
+        fn handle(&self) -> HANDLE {
+            self.0 as HANDLE
+        }
+
+        /// Wakes the first instance. Hands it the right to take the
+        /// foreground first, which Windows gives only to the process the
+        /// person just started.
+        pub(super) fn signal(&self) -> bool {
+            // SAFETY: plain Win32 calls on a handle this process holds.
+            unsafe {
+                AllowSetForegroundWindow(ASFW_ANY);
+                SetEvent(self.handle()) != 0
+            }
+        }
+
+        /// True once signalled; None waits without end.
+        pub(super) fn wait(&self, limit: Option<Duration>) -> bool {
+            let ms = limit.map_or(INFINITE, millis);
+            // SAFETY: a plain Win32 call on a handle this process holds.
+            unsafe { WaitForSingleObject(self.handle(), ms) == WAIT_OBJECT_0 }
+        }
+    }
+
+    fn message_box(title: &str, text: &str) {
+        let (title, text) = (to_wide(title), to_wide(text));
+        // SAFETY: a plain Win32 call; both strings outlive it.
+        unsafe {
+            MessageBoxW(
+                std::ptr::null_mut(),
+                text.as_ptr(),
+                title.as_ptr(),
+                MB_OK | MB_ICONWARNING | MB_SETFOREGROUND,
+            );
+        }
+    }
+
+    pub(super) fn claim(relaunch: Option<u32>) -> Launch {
+        // Before the guard: whoever owns the guard has the event open, so a
+        // second launch always finds it.
+        let show = Event::create(SHOW);
+        let wait = if relaunch.is_some() {
+            RELAUNCH_WAIT
+        } else {
+            Duration::ZERO
+        };
+        let started = Instant::now();
+        match acquire(GUARD, wait) {
+            Claim::Won => {
+                if let Some(pid) = relaunch {
+                    crate::shell_log(&format!(
+                        "relaunch: took over from the previous StemDeck (pid {pid}) after {} ms",
+                        started.elapsed().as_millis()
+                    ));
+                }
+                match show {
+                    Some(event) => {
+                        let _ = SHOW_EVENT.set(event);
+                    }
+                    None => crate::shell_log(
+                        "single instance: no show event; a second launch cannot bring this \
+                         window forward",
+                    ),
+                }
+                Launch::Run
+            }
+            // The update is installed; handing this launch to a process that
+            // is not exiting would leave nothing on screen at all.
+            Claim::Held if relaunch.is_some() => {
+                crate::shell_log(&format!(
+                    "relaunch: the previous StemDeck still runs after {} s",
+                    wait.as_secs()
+                ));
+                message_box(RELAUNCH_BLOCKED_TITLE, relaunch_blocked_message());
+                Launch::Exit
+            }
+            Claim::Held => {
+                if !show.is_some_and(|e| e.signal()) {
+                    message_box(ELSEWHERE_TITLE, ELSEWHERE_MESSAGE);
+                }
+                Launch::Exit
+            }
+            Claim::Denied => {
+                crate::shell_log("single instance: another StemDeck runs with other rights");
+                message_box(ELSEWHERE_TITLE, ELSEWHERE_MESSAGE);
+                Launch::Exit
+            }
+            // Not seen in practice. Refusing here would refuse every launch
+            // on this machine; starting unguarded, and saying so, is the
+            // lesser harm.
+            Claim::Failed(code) => {
+                crate::shell_log(&format!(
+                    "single instance: the guard could not be created (Windows error {code}); \
+                     a second StemDeck is not prevented"
+                ));
+                Launch::Run
+            }
+        }
+    }
+
+    /// Brings the window forward each time a second launch signals. Called
+    /// in setup once the main window exists; a signal that came earlier is
+    /// still pending and is answered at once.
+    pub fn listen<R: Runtime>(app: &AppHandle<R>) {
+        let Some(show) = SHOW_EVENT.get() else {
+            return;
+        };
+        let app = app.clone();
+        let spawned = std::thread::Builder::new()
+            .name("second-launch".into())
+            .spawn(move || {
+                while show.wait(None) {
+                    crate::shell_log("another launch of StemDeck: showing this window instead");
+                    bring_forward(&app);
+                }
+                crate::shell_log("single instance: stopped listening for a second launch");
+            });
+        if let Err(e) = spawned {
+            crate::shell_log(&format!(
+                "single instance: cannot listen for a second launch: {e}"
+            ));
+        }
     }
 }
 
-/// True once `pid` has exited, false if it was still running after `limit`.
-///
-/// Linux and macOS: the updater starts this process as its child, and the
-/// kernel gives a child a new parent the moment its parent exits, before the
-/// parent is reaped. So the old process is gone exactly when it stops being
-/// this one's parent. A pid that is not the parent returns at once, which
-/// also means a pid passed by hand can never hold a launch up.
 #[cfg(unix)]
-fn wait_for_exit(pid: u32, limit: Duration) -> bool {
-    const POLL: Duration = Duration::from_millis(25);
-    let deadline = Instant::now() + limit;
-    loop {
-        // SAFETY: getppid has no preconditions and cannot fail.
-        let parent = unsafe { libc::getppid() };
-        if u32::try_from(parent).ok() != Some(pid) {
-            return true;
+mod platform {
+    use super::*;
+
+    pub(super) fn claim(relaunch: Option<u32>) -> Launch {
+        let Some(pid) = relaunch else {
+            return Launch::Run;
+        };
+        let started = Instant::now();
+        if wait_for_exit(pid, RELAUNCH_WAIT) {
+            crate::shell_log(&format!(
+                "relaunch: the previous StemDeck (pid {pid}) exited after {} ms",
+                started.elapsed().as_millis()
+            ));
+            Launch::Run
+        } else {
+            crate::shell_log(&format!(
+                "relaunch: the previous StemDeck (pid {pid}) still runs after {} s",
+                RELAUNCH_WAIT.as_secs()
+            ));
+            Launch::RelaunchBlocked
         }
-        if Instant::now() >= deadline {
-            return false;
+    }
+
+    /// True once `pid` has exited, false if it was still running after
+    /// `limit`.
+    ///
+    /// The updater starts this process as its child, and the kernel gives a
+    /// child a new parent the moment its parent exits, before the parent is
+    /// reaped. So the old process is gone exactly when it stops being this
+    /// one's parent, and a pid that was reused or passed by hand can never
+    /// hold a launch up.
+    pub(super) fn wait_for_exit(pid: u32, limit: Duration) -> bool {
+        const POLL: Duration = Duration::from_millis(25);
+        let deadline = Instant::now() + limit;
+        loop {
+            // SAFETY: getppid has no preconditions and cannot fail.
+            let parent = unsafe { libc::getppid() };
+            if u32::try_from(parent).ok() != Some(pid) {
+                return true;
+            }
+            if Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(POLL);
         }
-        std::thread::sleep(POLL);
     }
 }
 
-/// Registers the guard. Must be the first plugin on the builder, as the
-/// plugin's documentation requires: a second launch exits from inside it,
-/// and nothing registered before it should have started by then.
+/// Linux and macOS: registers tauri-plugin-single-instance. Must be the first
+/// plugin on the builder, as its documentation requires: a second launch
+/// exits from inside it.
+#[cfg(not(windows))]
 pub fn register<R: Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
-    // The plugin (2.4) unwraps this very call and would panic at launch on a
-    // session bus address it cannot parse. Without a usable session bus there
-    // is no way to find another instance, so the app starts unguarded rather
-    // than not at all. The plugin itself does the same when the bus is
-    // missing or refuses the connection.
+    // Without a session bus there is no way to find another instance. The
+    // plugin then starts the app unguarded and says nothing, and 2.4 panics
+    // at launch on a bus address it cannot parse. Connecting once here
+    // covers both: the app starts unguarded, and setup.log says so.
     #[cfg(target_os = "linux")]
-    if let Err(e) = zbus::blocking::connection::Builder::session() {
+    if let Err(e) = zbus::blocking::Connection::session() {
         crate::shell_log(&format!(
-            "single instance: no usable D-Bus session bus ({e}); a second StemDeck is not prevented"
+            "single instance: no D-Bus session bus ({e}); a second StemDeck is not prevented"
         ));
         return builder;
     }
@@ -176,6 +437,11 @@ mod tests {
     use std::process::Stdio;
     use std::time::SystemTime;
 
+    // The guard is a constant tied to the build profile alone. Turning it
+    // into anything read at run time (an environment variable, a setting)
+    // stops this compiling.
+    const _: () = assert!(ENFORCED == cfg!(not(debug_assertions)));
+
     fn args(list: &[&str]) -> Vec<String> {
         list.iter().map(|s| s.to_string()).collect()
     }
@@ -187,9 +453,27 @@ mod tests {
             .as_millis()
     }
 
+    /// A name no real StemDeck and no other test uses.
+    #[cfg(windows)]
+    fn test_name(tag: &str) -> String {
+        format!(
+            "Local\\stemdeck-test-{tag}-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        )
+    }
+
     #[test]
-    fn only_a_release_build_refuses_a_second_instance() {
-        assert_eq!(enforced(), !cfg!(debug_assertions));
+    fn a_debug_build_claims_nothing() {
+        // In a debug build claim returns before it touches the real guard,
+        // even for a relaunch, so no test can take it from a running app.
+        if !ENFORCED {
+            assert_eq!(claim(&relaunch_args(4242)), Launch::Run);
+            assert_eq!(claim(&[]), Launch::Run);
+        }
     }
 
     #[test]
@@ -208,31 +492,121 @@ mod tests {
         assert_eq!(pid_to_wait_for(&args(&[WAIT_FOR_EXIT_ARG, &own])), None);
     }
 
+    // ── Windows guard ──
+
+    #[cfg(windows)]
+    use platform::{acquire, Claim, Event};
+
+    #[cfg(windows)]
     #[test]
-    fn a_process_that_already_exited_is_not_waited_for() {
-        let mut child = crate::childproc::command(env::current_exe().unwrap())
-            .arg("--list")
-            .stdout(Stdio::null())
-            .spawn()
-            .unwrap();
-        let pid = child.id();
-        child.wait().unwrap();
-        let started = Instant::now();
-        assert!(wait_for_exit(pid, Duration::from_secs(10)));
-        assert!(started.elapsed() < Duration::from_secs(5));
+    fn a_guard_left_by_an_ended_owner_is_taken() {
+        let name = test_name("abandoned");
+        // The owner ends without releasing it, as a process does, and its
+        // handle stays open: an open handle alone must not count.
+        let owner = std::thread::spawn({
+            let name = name.clone();
+            move || acquire(&name, Duration::ZERO)
+        });
+        assert_eq!(owner.join().unwrap(), Claim::Won);
+        assert_eq!(acquire(&name, Duration::from_secs(5)), Claim::Won);
     }
 
-    // The relaunch itself, as three processes: this test starts an "old app"
-    // child, which starts a "new app" grandchild with relaunch_args and then
-    // exits, as apply_app_update does. The grandchild writes down how long
-    // its wait took and when it returned, to compare with when the old app
-    // left.
+    #[cfg(windows)]
+    #[test]
+    fn a_guard_held_elsewhere_is_not_taken() {
+        let name = test_name("held");
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+        let owner = std::thread::spawn({
+            let name = name.clone();
+            move || {
+                tx.send(acquire(&name, Duration::ZERO)).unwrap();
+                let _ = done_rx.recv();
+            }
+        });
+        assert_eq!(rx.recv().unwrap(), Claim::Won);
+        let started = Instant::now();
+        assert_eq!(acquire(&name, Duration::from_millis(300)), Claim::Held);
+        assert!(started.elapsed() >= Duration::from_millis(250));
+        done_tx.send(()).unwrap();
+        owner.join().unwrap();
+    }
 
-    const ROLE: &str = "STEMDECK_RELAUNCH_TEST_ROLE";
-    const OUT: &str = "STEMDECK_RELAUNCH_TEST_OUT";
-    const OLD_STAYS_MS: &str = "STEMDECK_RELAUNCH_TEST_OLD_STAYS_MS";
-    const LIMIT_MS: &str = "STEMDECK_RELAUNCH_TEST_LIMIT_MS";
-    const LAUNCH_ARGS: &str = "STEMDECK_RELAUNCH_TEST_ARGS";
+    #[cfg(windows)]
+    #[test]
+    fn a_guard_this_user_cannot_open_counts_as_another_instance() {
+        // What a StemDeck started as administrator leaves for a normal
+        // launch: a mutex whose security this process does not pass. An
+        // empty access list grants nobody anything, which is the same answer.
+        use windows_sys::Win32::Foundation::CloseHandle;
+        use windows_sys::Win32::Security::{
+            InitializeAcl, InitializeSecurityDescriptor, SetSecurityDescriptorDacl, ACL,
+            SECURITY_ATTRIBUTES, SECURITY_DESCRIPTOR,
+        };
+        use windows_sys::Win32::System::Threading::CreateMutexW;
+        const ACL_REVISION: u32 = 2;
+        const SECURITY_DESCRIPTOR_REVISION: u32 = 1;
+        let name = test_name("denied");
+        let wide = platform::to_wide(&name);
+        // SAFETY: plain Win32 calls on locals that outlive them.
+        let held = unsafe {
+            let mut acl: ACL = std::mem::zeroed();
+            assert_ne!(
+                InitializeAcl(&mut acl, std::mem::size_of::<ACL>() as u32, ACL_REVISION),
+                0
+            );
+            let mut sd: SECURITY_DESCRIPTOR = std::mem::zeroed();
+            let psd = &mut sd as *mut SECURITY_DESCRIPTOR as *mut core::ffi::c_void;
+            assert_ne!(
+                InitializeSecurityDescriptor(psd, SECURITY_DESCRIPTOR_REVISION),
+                0
+            );
+            assert_ne!(SetSecurityDescriptorDacl(psd, 1, &acl, 0), 0);
+            let sa = SECURITY_ATTRIBUTES {
+                nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+                lpSecurityDescriptor: psd,
+                bInheritHandle: 0,
+            };
+            let h = CreateMutexW(&sa, 1, wide.as_ptr());
+            assert!(!h.is_null());
+            h
+        };
+        assert_eq!(acquire(&name, Duration::ZERO), Claim::Denied);
+        // SAFETY: the handle made above.
+        unsafe { CloseHandle(held) };
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_second_launch_wakes_the_first() {
+        let name = test_name("show");
+        let first = Event::create(&name).unwrap();
+        let second = Event::create(&name).unwrap();
+        assert!(
+            !first.wait(Some(Duration::from_millis(50))),
+            "woken by nothing"
+        );
+        assert!(second.signal());
+        assert!(first.wait(Some(Duration::from_secs(5))), "not woken");
+        // Auto-reset: one launch, one wake.
+        assert!(!first.wait(Some(Duration::from_millis(50))));
+    }
+
+    // Many launches at the same instant, as a double-click or two shortcuts
+    // give: exactly one may own the guard, and the ones that lost must not
+    // keep it from the next launch.
+
+    const ROLE: &str = "STEMDECK_GUARD_TEST_ROLE";
+    const OUT: &str = "STEMDECK_GUARD_TEST_OUT";
+    const GUARD_NAME: &str = "STEMDECK_GUARD_TEST_GUARD";
+    #[cfg(windows)]
+    const GO_NAME: &str = "STEMDECK_GUARD_TEST_GO";
+    #[cfg(windows)]
+    const INDEX: &str = "STEMDECK_GUARD_TEST_INDEX";
+    const OLD_STAYS_MS: &str = "STEMDECK_GUARD_TEST_OLD_STAYS_MS";
+    const LIMIT_MS: &str = "STEMDECK_GUARD_TEST_LIMIT_MS";
+    const LAUNCH_ARGS: &str = "STEMDECK_GUARD_TEST_ARGS";
+    const OLD_GONE_FIRST: &str = "STEMDECK_GUARD_TEST_OLD_GONE_FIRST";
 
     fn spawn_role(test: &str, role: &str, out: &Path) -> std::process::Command {
         let mut cmd = crate::childproc::command(env::current_exe().unwrap());
@@ -244,86 +618,249 @@ mod tests {
         cmd
     }
 
-    fn read_number(path: &Path) -> Option<u128> {
-        fs::read_to_string(path).ok()?.trim().parse().ok()
+    fn wait_for_file(path: &Path, limit: Duration) {
+        let deadline = Instant::now() + limit;
+        while !path.exists() {
+            assert!(
+                Instant::now() < deadline,
+                "{} never appeared",
+                path.display()
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
 
-    /// Runs one relaunch and returns (waited, ms the wait took, ms the wait
-    /// returned after the old app left).
-    fn relaunch(old_stays: Duration, limit: Duration) -> (bool, u128, i128) {
+    /// Written whole, then renamed, so a reader never sees half.
+    fn write_whole(path: &Path, text: &str) {
+        let tmp = path.with_extension("tmp");
+        fs::write(&tmp, text).unwrap();
+        fs::rename(tmp, path).unwrap();
+    }
+
+    #[cfg(windows)]
+    fn manual_event(name: &str) -> windows_sys::Win32::Foundation::HANDLE {
+        use windows_sys::Win32::System::Threading::{CreateEventW, OpenEventW, EVENT_ALL_ACCESS};
+        let wide = platform::to_wide(name);
+        // SAFETY: plain Win32 calls; the name outlives them.
+        unsafe {
+            let h = CreateEventW(std::ptr::null(), 1, 0, wide.as_ptr());
+            if !h.is_null() {
+                return h;
+            }
+            OpenEventW(EVENT_ALL_ACCESS, 0, wide.as_ptr())
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn exactly_one_of_simultaneous_launches_takes_the_guard() {
+        use windows_sys::Win32::System::Threading::SetEvent;
+        const LAUNCHES: usize = 8;
+        let tmp = tempfile::tempdir().unwrap();
+        let out = tmp.path();
+        let guard = test_name("race");
+        let go_name = test_name("go");
+        let go = manual_event(&go_name);
+        assert!(!go.is_null());
+        let mut children: Vec<_> = (0..LAUNCHES)
+            .map(|i| {
+                spawn_role("single_instance::tests::racer_in_child", "racer", out)
+                    .env(GUARD_NAME, &guard)
+                    .env(GO_NAME, &go_name)
+                    .env(INDEX, i.to_string())
+                    .spawn()
+                    .unwrap()
+            })
+            .collect();
+        for i in 0..LAUNCHES {
+            wait_for_file(&out.join(format!("ready-{i}")), Duration::from_secs(60));
+        }
+        // All of them at once.
+        // SAFETY: the handle made above.
+        unsafe { SetEvent(go) };
+        for child in &mut children {
+            assert!(child.wait().unwrap().success(), "a launch failed");
+        }
+        let results: Vec<String> = (0..LAUNCHES)
+            .map(|i| fs::read_to_string(out.join(format!("result-{i}"))).unwrap())
+            .collect();
+        let won = results.iter().filter(|r| *r == "won").count();
+        let held = results.iter().filter(|r| *r == "held").count();
+        assert_eq!(won, 1, "launches that took the guard: {results:?}");
+        assert_eq!(held, LAUNCHES - 1, "{results:?}");
+        // Every one of them has exited: the next launch takes it.
+        assert_eq!(acquire(&guard, Duration::from_secs(5)), Claim::Won);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "run by exactly_one_of_simultaneous_launches_takes_the_guard"]
+    fn racer_in_child() {
+        // Anything but the environment the parent test sets is someone's
+        // `cargo test -- --ignored`: do nothing.
+        if env::var(ROLE).as_deref() != Ok("racer") {
+            return;
+        }
+        let out = PathBuf::from(env::var_os(OUT).unwrap());
+        let guard = env::var(GUARD_NAME).unwrap();
+        let i = env::var(INDEX).unwrap();
+        let go = manual_event(&env::var(GO_NAME).unwrap());
+        assert!(!go.is_null());
+        fs::write(out.join(format!("ready-{i}")), "").unwrap();
+        // SAFETY: a plain Win32 call on the handle opened above.
+        unsafe { windows_sys::Win32::System::Threading::WaitForSingleObject(go, 60_000) };
+        let claim = acquire(&guard, Duration::ZERO);
+        let result = match claim {
+            Claim::Won => "won",
+            Claim::Held => "held",
+            _ => "other",
+        };
+        write_whole(&out.join(format!("result-{i}")), result);
+        if claim == Claim::Won {
+            // Hold it while the others try.
+            std::thread::sleep(Duration::from_secs(1));
+        }
+    }
+
+    // ── The relaunch after an update ──
+    //
+    // Three processes: this test starts an "old app" child, which takes the
+    // guard (Windows), starts a "new app" grandchild with relaunch_args, and
+    // exits, as apply_app_update does. The grandchild waits as a relaunch
+    // does and writes down how long that took and when it returned, to
+    // compare with when the old app left.
+
+    /// The wait a relaunch makes: for the guard on Windows, for the old
+    /// process on Linux and macOS.
+    #[cfg(windows)]
+    fn relaunch_wait(_pid: u32, guard: &str, limit: Duration) -> bool {
+        acquire(guard, limit) == Claim::Won
+    }
+
+    #[cfg(unix)]
+    fn relaunch_wait(pid: u32, _guard: &str, limit: Duration) -> bool {
+        platform::wait_for_exit(pid, limit)
+    }
+
+    struct Relaunch {
+        waited: bool,
+        took_ms: u128,
+        /// When the wait returned, minus when the old app left.
+        after_old_left_ms: i128,
+    }
+
+    fn relaunch(old_stays: Duration, limit: Duration, old_gone_first: bool) -> Relaunch {
         let tmp = tempfile::tempdir().unwrap();
         let out = tmp.path().to_path_buf();
-        let status = spawn_role("single_instance::tests::old_app_in_child", "old", &out)
+        #[cfg(windows)]
+        let guard = test_name("relaunch");
+        #[cfg(unix)]
+        let guard = String::new();
+        let mut cmd = spawn_role("single_instance::tests::old_app_in_child", "old", &out);
+        cmd.env(GUARD_NAME, &guard)
             .env(OLD_STAYS_MS, old_stays.as_millis().to_string())
-            .env(LIMIT_MS, limit.as_millis().to_string())
-            .status()
-            .unwrap();
-        assert!(status.success(), "the old app child failed");
-        let result = out.join("new-result");
-        let deadline = Instant::now() + limit + Duration::from_secs(20);
-        while !result.is_file() && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(50));
+            .env(LIMIT_MS, limit.as_millis().to_string());
+        if old_gone_first {
+            cmd.env(OLD_GONE_FIRST, "1");
         }
-        let text = fs::read_to_string(&result).expect("the new app never reported");
+        let status = cmd.status().unwrap();
+        assert!(status.success(), "the old app child failed");
+        // The old app has exited: let a new app that was told to start
+        // late begin its wait now.
+        fs::write(out.join("go"), "").unwrap();
+        let result = out.join("new-result");
+        wait_for_file(&result, limit + Duration::from_secs(30));
+        let text = fs::read_to_string(&result).unwrap();
         let mut fields = text.split_whitespace();
         let waited = fields.next().unwrap() == "exited";
-        let took: u128 = fields.next().unwrap().parse().unwrap();
+        let took_ms: u128 = fields.next().unwrap().parse().unwrap();
         let returned_at: u128 = fields.next().unwrap().parse().unwrap();
-        let old_left_at = read_number(&out.join("old-left")).expect("the old app never left");
-        (waited, took, returned_at as i128 - old_left_at as i128)
+        let old_left_at: u128 = fs::read_to_string(out.join("old-left"))
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        Relaunch {
+            waited,
+            took_ms,
+            after_old_left_ms: returned_at as i128 - old_left_at as i128,
+        }
     }
 
     #[test]
     fn a_relaunch_waits_for_the_old_app_to_exit() {
-        let (waited, took, after_old_left) =
-            relaunch(Duration::from_millis(700), Duration::from_secs(20));
-        assert!(waited, "the wait gave up on an old app that was exiting");
-        assert!(took >= 300, "the new app did not wait: {took} ms");
+        let r = relaunch(Duration::from_millis(700), Duration::from_secs(20), false);
+        assert!(r.waited, "the wait gave up on an old app that was exiting");
         assert!(
-            after_old_left >= 0,
+            r.took_ms >= 300,
+            "the new app did not wait: {} ms",
+            r.took_ms
+        );
+        assert!(
+            r.after_old_left_ms >= 0,
             "the wait returned {} ms before the old app left",
-            -after_old_left
+            -r.after_old_left_ms
         );
     }
 
     #[test]
     fn a_relaunch_stops_waiting_at_the_limit() {
-        let (waited, took, _) = relaunch(Duration::from_secs(4), Duration::from_millis(400));
-        assert!(!waited, "an old app that stayed was reported as exited");
+        let r = relaunch(Duration::from_secs(4), Duration::from_millis(400), false);
+        assert!(!r.waited, "an old app that stayed was reported as exited");
         // A Windows wait can end up to one timer tick (about 16 ms) early.
-        assert!(took >= 350, "the wait ended before the limit: {took} ms");
-        assert!(took < 3_500, "the wait ran past the limit: {took} ms");
+        assert!(r.took_ms >= 350, "the wait ended early: {} ms", r.took_ms);
+        assert!(
+            r.took_ms < 3_500,
+            "the wait ran past the limit: {} ms",
+            r.took_ms
+        );
+    }
+
+    #[test]
+    fn a_relaunch_after_the_old_app_exited_does_not_wait() {
+        // The new app is the old one's child, but only starts its wait once
+        // the old one has exited: on Linux it has been given a new parent by
+        // then, on Windows the guard is free.
+        let r = relaunch(Duration::ZERO, Duration::from_secs(20), true);
+        assert!(
+            r.waited,
+            "an old app that had exited was reported as running"
+        );
+        assert!(r.took_ms < 2_000, "the new app waited {} ms", r.took_ms);
+        assert!(r.after_old_left_ms >= 0);
     }
 
     #[test]
     #[ignore = "run by the relaunch tests above"]
     fn old_app_in_child() {
-        // Anything but the environment the parent test sets is someone's
-        // `cargo test -- --ignored`: do nothing.
         if env::var(ROLE).as_deref() != Ok("old") {
             return;
         }
         let out = PathBuf::from(env::var_os(OUT).unwrap());
         let stays: u64 = env::var(OLD_STAYS_MS).unwrap().parse().unwrap();
-        let limit = env::var(LIMIT_MS).unwrap();
+        let guard = env::var(GUARD_NAME).unwrap();
+        let gone_first = env::var_os(OLD_GONE_FIRST).is_some();
+        #[cfg(windows)]
+        assert_eq!(acquire(&guard, Duration::ZERO), Claim::Won);
         // As apply_app_update starts the new executable. The test harness
         // refuses options it does not know, so the relaunch arguments travel
         // in the environment here; the parsing is the same. Never waited
         // for: the old app exiting while the new one runs is the test.
-        #[allow(clippy::zombie_processes)]
-        let _new_app = spawn_role("single_instance::tests::new_app_in_child", "new", &out)
+        let mut new_app = spawn_role("single_instance::tests::new_app_in_child", "new", &out);
+        new_app
             .env(LAUNCH_ARGS, relaunch_args(std::process::id()).join("\n"))
-            .env(LIMIT_MS, limit)
-            .spawn()
-            .unwrap();
-        // Counted from the moment the new app is waiting: a loaded machine
-        // can take seconds to start a process, and an old app gone before
-        // the wait began would test nothing.
-        let ready = out.join("new-ready");
-        let deadline = Instant::now() + Duration::from_secs(30);
-        while !ready.is_file() {
-            assert!(Instant::now() < deadline, "the new app never started");
-            std::thread::sleep(Duration::from_millis(20));
+            .env(GUARD_NAME, &guard)
+            .env(LIMIT_MS, env::var(LIMIT_MS).unwrap());
+        if gone_first {
+            new_app.env(OLD_GONE_FIRST, "1");
+        }
+        #[allow(clippy::zombie_processes)]
+        let _new_app = new_app.spawn().unwrap();
+        if !gone_first {
+            // Counted from the moment the new app is waiting: a loaded
+            // machine can take seconds to start a process, and an old app
+            // gone before the wait began would test nothing.
+            wait_for_file(&out.join("new-ready"), Duration::from_secs(60));
         }
         std::thread::sleep(Duration::from_millis(stays));
         fs::write(out.join("old-left"), now_ms().to_string()).unwrap();
@@ -337,24 +874,26 @@ mod tests {
         }
         let out = PathBuf::from(env::var_os(OUT).unwrap());
         let limit = Duration::from_millis(env::var(LIMIT_MS).unwrap().parse().unwrap());
+        let guard = env::var(GUARD_NAME).unwrap();
         let launch: Vec<String> = env::var(LAUNCH_ARGS)
             .unwrap()
             .lines()
             .map(str::to_string)
             .collect();
         let pid = pid_to_wait_for(&launch).expect("started without the relaunch arguments");
+        if env::var_os(OLD_GONE_FIRST).is_some() {
+            // The parent test writes this once the old app has exited.
+            wait_for_file(&out.join("go"), Duration::from_secs(60));
+        }
         fs::write(out.join("new-ready"), "").unwrap();
         let started = Instant::now();
-        let exited = wait_for_exit(pid, limit);
+        let exited = relaunch_wait(pid, &guard, limit);
         let took = started.elapsed().as_millis();
         let line = format!(
             "{} {took} {}",
             if exited { "exited" } else { "running" },
             now_ms()
         );
-        // Written whole, then renamed, so the parent test never reads half.
-        let tmp = out.join("new-result.tmp");
-        fs::write(&tmp, line).unwrap();
-        fs::rename(tmp, out.join("new-result")).unwrap();
+        write_whole(&out.join("new-result"), &line);
     }
 }
