@@ -593,24 +593,42 @@ impl OpenStore {
     /// Clear the store for a reset (Settings, "Reset app data"). The copies go
     /// first and the empty store is written without keeping the file it
     /// replaces, so at no point after a crash can the old library sit in a
-    /// copy that a later start would restore. Err only when the empty store
-    /// could not be written; a copy that could not be removed is reported.
+    /// copy that a later start would restore.
     ///
-    /// Worst case on the main thread while Windows holds files: four removals
-    /// (.bak, .tmp, two set-aside files) and a save of two steps (write the
-    /// .tmp, rename it; nothing is kept), 200 ms each, so 1.2 s.
+    /// Err, with the store file and its entries as they were, when a copy
+    /// could not be removed or the set-aside files could not be listed, or
+    /// when the empty store could not be written (#1168). A reset that left
+    /// any of them would bring the old library back on a later start, so it
+    /// is not a reset: the page says it did not happen and offers it again.
+    /// The copies already removed by then are copies only; the store file
+    /// still holds the library.
+    ///
+    /// Worst case while Windows holds files: four removals (.bak, .tmp, two
+    /// set-aside files) and a save of two steps (write the .tmp, rename it;
+    /// nothing is kept), 200 ms each, so 1.2 s. reset_user_data runs it off
+    /// the main thread.
     pub fn reset(&mut self, report: impl Fn(&str) + Copy) -> io::Result<()> {
         let mut copies = vec![backup_path(&self.path), temp_path(&self.path)];
-        match corrupt_copies(&self.path) {
-            Ok(found) => copies.extend(found.into_iter().map(|(_, p)| p)),
-            Err(e) => report(&format!("reset: could not list the set-aside files ({e})")),
-        }
+        let found = corrupt_copies(&self.path).map_err(|e| {
+            report(&format!(
+                "reset: could not list the set-aside files ({e}); nothing was reset"
+            ));
+            e
+        })?;
+        copies.extend(found.into_iter().map(|(_, p)| p));
         for copy in copies {
             match retrying(|| fs::remove_file(&copy)) {
-                Err(e) if e.kind() != io::ErrorKind::NotFound => report(&format!(
-                    "reset: could not remove {} ({e}); it still holds the library from before the reset",
-                    copy.display()
-                )),
+                Err(e) if e.kind() != io::ErrorKind::NotFound => {
+                    report(&format!(
+                        "reset: could not remove {} ({e}); it holds the library from before \
+                         the reset, so nothing was reset",
+                        copy.display()
+                    ));
+                    return Err(io::Error::new(
+                        e.kind(),
+                        format!("could not remove {} ({e})", copy.display()),
+                    ));
+                }
                 _ => {}
             }
         }
@@ -736,12 +754,12 @@ impl UserData {
         Ok(())
     }
 
-    /// Clear the store (Settings, "Reset app data"). Not refused while
-    /// blocked: nothing the page holds is written, and the page loads again
-    /// right after.
+    /// Clear the store (Settings, "Reset app data"), or Err with it as it was
+    /// (`OpenStore::reset`). Not refused while blocked: nothing the page holds
+    /// is written, and the page loads again right after.
     pub fn reset(&self, place: Place, report: impl Fn(&str) + Copy) -> Result<(), String> {
         self.run(place, report, false, |store| store.reset(report))?
-            .map_err(|e| format!("could not save user-data.json: {e}"))
+            .map_err(|e| format!("could not reset user-data.json: {e}"))
     }
 }
 
@@ -1303,6 +1321,38 @@ mod tests {
         assert!(!backup_path(&path).exists(), "the old library is not kept");
         assert!(!temp_path(&path).exists());
         assert!(aside(&path).is_empty());
+    }
+
+    /// #1168: a copy the reset could not remove (here a folder in place of
+    /// the .bak, which no file removal takes on any platform) holds the old
+    /// library, so the reset fails whole: the store file and the entries are
+    /// as they were, and the empty store is never written.
+    #[test]
+    fn a_reset_that_cannot_remove_a_copy_fails_and_clears_nothing() {
+        let dir = scratch();
+        let path = dir.path().join("user-data.json");
+        let (mut store, _) = open(&path);
+        put(&mut store, "songs", json!(["one"]));
+        fs::create_dir(backup_path(&path)).unwrap();
+        fs::write(temp_path(&path), "{").unwrap();
+
+        let reported = RefCell::new(Vec::new());
+        let failed = store.reset(|line| reported.borrow_mut().push(line.to_string()));
+        assert!(failed.is_err());
+        assert!(
+            mentions(&reported.borrow(), "nothing was reset"),
+            "{:?}",
+            reported.borrow()
+        );
+        assert_eq!(read_json(&path), json!({ "songs": ["one"] }));
+        assert_eq!(store.get("songs"), Some(json!(["one"])));
+
+        // Once the copy can go, the reset works.
+        fs::remove_dir(backup_path(&path)).unwrap();
+        store.reset(|_| {}).expect("reset");
+        assert_eq!(read_json(&path), json!({}));
+        assert_eq!(store.get("songs"), None);
+        assert!(!temp_path(&path).exists());
     }
 
     #[test]

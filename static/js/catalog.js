@@ -6353,7 +6353,16 @@ function openResetConfirm() {
         try {
           await window.__TAURI__.core.invoke("reset_user_data");
         } catch (err) {
+          // The library list is as it was, and would come back on the next
+          // start (#1168). Say the reset is not finished and keep it on
+          // offer: run again, the server half has nothing left to delete and
+          // the list is cleared then. Nothing else is cleared and the page
+          // does not load again, which would look like a reset that worked.
           console.warn("reset_user_data failed:", err);
+          msg.textContent = i18nT("resetConfirm.libraryNotCleared");
+          goBtn.disabled = false;
+          input.disabled = false;
+          return;
         }
       }
       try { localStorage.clear(); } catch (err) { console.warn("localStorage.clear failed:", err); }

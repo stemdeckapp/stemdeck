@@ -1949,6 +1949,7 @@ const en = {
   "resetConfirm.resetting": "Resetting…",
   "resetConfirm.failed": "Reset failed.",
   "resetConfirm.failedConnection": "Reset failed — check your connection.",
+  "resetConfirm.libraryNotCleared": "The songs were deleted, but the library list could not be cleared, so the reset is not finished. Another program may be using it. Try the reset again.",
   // ── Camera and video takes (static/js/video/) ──
   "video.camera": "Camera",
   "video.cameraOnTitle": "Turn the camera on to film the next take",
@@ -5257,6 +5258,7 @@ const pl = {
   "resetConfirm.resetting": "Resetowanie…",
   "resetConfirm.failed": "Resetowanie nie powiodło się.",
   "resetConfirm.failedConnection": "Resetowanie nie powiodło się — sprawdź połączenie.",
+  "resetConfirm.libraryNotCleared": "Utwory zostały usunięte, ale nie udało się wyczyścić listy biblioteki, więc resetowanie nie jest zakończone. Może jej używać inny program. Spróbuj zresetować jeszcze raz.",
   // ── Camera and video takes (static/js/video/) ──
   "video.camera": "Kamera",
   "video.cameraOnTitle": "Włącz kamerę, aby nagrać wideo z następnego podejścia",
@@ -8607,6 +8609,7 @@ const ja = {
   "resetConfirm.resetting": "リセット中…",
   "resetConfirm.failed": "リセットに失敗しました。",
   "resetConfirm.failedConnection": "リセットに失敗しました — 接続を確認してください。",
+  "resetConfirm.libraryNotCleared": "曲は削除されましたが、ライブラリの一覧を消去できなかったため、リセットは完了していません。別のプログラムが一覧を使用している可能性があります。もう一度リセットしてください。",
   // ── Camera and video takes (static/js/video/) ──
   "video.camera": "カメラ",
   "video.cameraOnTitle": "カメラをオンにして次のテイクを撮影",
@@ -11945,6 +11948,7 @@ const zhHans = {
   "resetConfirm.resetting": "正在重置…",
   "resetConfirm.failed": "重置失败。",
   "resetConfirm.failedConnection": "重置失败 — 请检查你的网络连接。",
+  "resetConfirm.libraryNotCleared": "歌曲已删除，但音乐库列表无法清空，因此重置没有完成。可能有其他程序正在使用它。请再重置一次。",
   // ── Camera and video takes (static/js/video/) ──
   "video.camera": "摄像头",
   "video.cameraOnTitle": "打开摄像头以拍摄下一次录制",
@@ -15298,6 +15302,7 @@ const de = {
   "resetConfirm.resetting": "Wird zurückgesetzt…",
   "resetConfirm.failed": "Zurücksetzen fehlgeschlagen.",
   "resetConfirm.failedConnection": "Zurücksetzen fehlgeschlagen — Verbindung prüfen.",
+  "resetConfirm.libraryNotCleared": "Die Songs wurden gelöscht, aber die Bibliotheksliste konnte nicht geleert werden, daher ist das Zurücksetzen nicht abgeschlossen. Ein anderes Programm verwendet sie möglicherweise. Setze noch einmal zurück.",
   // ── Camera and video takes (static/js/video/) ──
   "video.camera": "Kamera",
   "video.cameraOnTitle": "Kamera einschalten, um den nächsten Take zu filmen",
@@ -18657,6 +18662,7 @@ const pt = {
   "resetConfirm.resetting": "Redefinindo…",
   "resetConfirm.failed": "Falha ao redefinir.",
   "resetConfirm.failedConnection": "Falha ao redefinir — verifique sua conexão.",
+  "resetConfirm.libraryNotCleared": "As músicas foram apagadas, mas a lista da biblioteca não pôde ser limpa, então a redefinição não terminou. Outro programa pode estar usando a lista. Tente redefinir de novo.",
   // ── Camera and video takes (static/js/video/) ──
   "video.camera": "Câmera",
   "video.cameraOnTitle": "Ligar a câmera para filmar o próximo take",
@@ -21999,6 +22005,7 @@ const id = {
   "resetConfirm.resetting": "Mengatur ulang…",
   "resetConfirm.failed": "Gagal mengatur ulang.",
   "resetConfirm.failedConnection": "Gagal mengatur ulang — periksa koneksi Anda.",
+  "resetConfirm.libraryNotCleared": "Lagu sudah dihapus, tetapi daftar pustaka tidak dapat dikosongkan, jadi pengaturan ulang belum selesai. Program lain mungkin sedang menggunakannya. Coba atur ulang sekali lagi.",
   // ── Camera and video takes (static/js/video/) ──
   "video.camera": "Kamera",
   "video.cameraOnTitle": "Nyalakan kamera untuk merekam take berikutnya",
@@ -25354,6 +25361,7 @@ const fr = {
   "resetConfirm.resetting": "Réinitialisation…",
   "resetConfirm.failed": "Échec de la réinitialisation.",
   "resetConfirm.failedConnection": "Échec de la réinitialisation — vérifiez votre connexion.",
+  "resetConfirm.libraryNotCleared": "Les morceaux ont été supprimés, mais la liste de la bibliothèque n'a pas pu être vidée, donc la réinitialisation n'est pas terminée. Un autre programme l'utilise peut-être. Relancez la réinitialisation.",
   // ── Camera and video takes (static/js/video/) ──
   "video.camera": "Caméra",
   "video.cameraOnTitle": "Activer la caméra pour filmer la prochaine prise",
@@ -27291,6 +27299,7 @@ const ptPT = {
   "library.loadFailed": "Não foi possível ler toda a sua biblioteca, pelo que podem faltar algumas faixas ou coleções de stems na lista. Os ficheiros das faixas no disco não foram afetados.",
   "library.songBusy": "Uma música ainda está a ser separada (stems em falta ou Principal + Apoio). Tente de novo quando terminar.",
   "resetConfirm.failedConnection": "Falha ao repor, verifique a sua ligação.",
+  "resetConfirm.libraryNotCleared": "As músicas foram apagadas, mas não foi possível limpar a lista da biblioteca, por isso a reposição não terminou. Outro programa pode estar a usá-la. Tente repor novamente.",
   "search.failed": "A pesquisa falhou. Verifique a sua ligação.",
   "settings.network.noConnection": "Nenhuma ligação de rede local detetada.",
   "beatgrid.resetTitle": "Descartar todas as edições e restaurar a grelha detetada",
@@ -29754,6 +29763,7 @@ const es = {
   "resetConfirm.resetting": "Restableciendo…",
   "resetConfirm.failed": "No se pudo restablecer.",
   "resetConfirm.failedConnection": "No se pudo restablecer — revisa tu conexión.",
+  "resetConfirm.libraryNotCleared": "Las canciones se borraron, pero no se pudo vaciar la lista de la biblioteca, así que el restablecimiento no ha terminado. Puede que otro programa la esté usando. Vuelve a restablecer.",
   // ── Camera and video takes (static/js/video/) ──
   "video.camera": "Cámara",
   "video.cameraOnTitle": "Activar la cámara para grabar en vídeo la próxima toma",
@@ -33105,6 +33115,7 @@ const ko = {
   "resetConfirm.resetting": "초기화하는 중…",
   "resetConfirm.failed": "초기화하지 못했어요.",
   "resetConfirm.failedConnection": "초기화하지 못했어요. 연결을 확인해 주세요.",
+  "resetConfirm.libraryNotCleared": "곡은 삭제되었지만 라이브러리 목록을 비우지 못해 초기화가 끝나지 않았어요. 다른 프로그램이 목록을 사용하고 있을 수 있어요. 다시 초기화해 주세요.",
   // ── Camera and video takes (static/js/video/) ──
   "video.camera": "카메라",
   "video.cameraOnTitle": "다음 테이크를 촬영하려면 카메라 켜기",

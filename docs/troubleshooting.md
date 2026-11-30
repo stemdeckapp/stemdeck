@@ -61,6 +61,8 @@ A save writes `user-data.json.tmp` first, then keeps the file it replaces as `us
 
 **"StemDeck cannot open your library list right now", with Try again:** `user-data.json` is there but could not be read for ten seconds, often because a virus scanner or a sync client (OneDrive, Dropbox) is holding it, or the jobs folder could not be created. StemDeck stops before showing or changing anything: nothing is restored from a copy and nothing is saved over the file. `setup.log` has the reason, after `user-data-unavailable`. Let the sync finish, then press Try again. A stems folder on a drive that is not connected is a different case: the app then uses the default folder (Documents/StemDeck/jobs) until the drive is back, and the library list on the drive is not touched.
 
+**"The songs were deleted, but the library list could not be cleared" after Reset app data:** the songs are gone, but `user-data.json` or one of its copies could not be removed or replaced, often because a sync client or a virus scanner is holding it, or the disk is full. Nothing in the library list was cleared, and crash reports are as Settings, Privacy shows them. `setup.log` names the file, after `reset:`. Let the sync finish, then run Reset app data again.
+
 **The library list came from an older folder on a first start:** a jobs folder with no `user-data.json` and none of the copies above takes the library list from `Documents/StemDeck/user-data.json`, where older versions kept it. That happens only when the folder holds no store file of any kind.
 
 **Going back to 0.21.x or earlier:** those versions read and save `user-data.json` as before, but they do not know the copies above:
