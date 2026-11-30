@@ -56,32 +56,47 @@ def begin_relocation() -> None:
 
 def abandon_relocation() -> None:
     """The move failed before anything of the library moved (validation, or
-    the songs phase), so the library is still where this process thinks it is
-    and the app stays usable. Never called once a songs phase has moved the
-    songs: the library is then split between the two folders until a finish
-    to the same folder completes it (_songs_moved)."""
-    global _relocating, _songs_moved, _pending_target
+    the songs phase of a new move), or was cancelled once the disk showed
+    nothing had left the old folder (cancel_move): the library is still where
+    this process thinks it is and the app stays usable. Never called once a
+    songs phase has moved songs: the library is then split between the two
+    folders until a finish to the same folder completes it."""
+    global _relocating, _songs_moved, _pending_target, _adopt_target_store
+    had_target = _pending_target is not None
     _relocating = False
     _songs_moved = None
     _pending_target = None
-    forget_pending()
+    _adopt_target_store = False
+    if had_target:
+        forget_pending()
 
 
 # The folder a move has started for, from the songs phase until the finish
 # saved the new location: in memory, and on the disk (pending record below),
 # so a move cut off by a quit, a crash or a failed finish is still known on
 # the next start (#1167 review). While set, the shell's songs request for the
-# same folder is let through and resumes it; another folder is refused.
+# same folder is let through and runs the songs phase again; another folder
+# is refused.
 _pending_target: Path | None = None
+# Whether the move points at a library already in the target rather than
+# bringing one (a folder with no songs, after settings were lost): decided
+# when the move began, kept in the record, so a later finish neither adopts
+# a stale store by mistake nor overwrites the library it points at.
+_adopt_target_store = False
 
 
 def pending_target() -> Path | None:
     return _pending_target
 
 
-def set_pending_target(target: Path) -> None:
-    global _pending_target
+def set_pending_target(target: Path, adopt: bool) -> None:
+    global _pending_target, _adopt_target_store
     _pending_target = target.expanduser().resolve()
+    _adopt_target_store = adopt
+
+
+def adopts_target_store() -> bool:
+    return _adopt_target_store
 
 
 # How far the songs phase has got, for the page while a close waits
@@ -93,12 +108,11 @@ def progress() -> dict[str, int]:
     return dict(_progress)
 
 
-# A move the desktop shell makes in two requests (#1167): the songs first, while
-# the shell goes on saving user-data.json in the old folder, then the store
-# with the switch of location, while it holds its saves. From the first until a
-# finish has saved the new location, this holds what the first one did: a
-# finish that failed (the store not moved, the location not saved) leaves it,
-# and the move stays on (_relocating), so the same move can be finished.
+# What the songs phase of this process did, for the finish to answer with. In
+# memory only: never read back from the disk, as the disk may have changed
+# since (#1167 review: a target folder deleted, or another drive in its
+# place). A finish needs a songs phase run by this process, which checks the
+# disk again (move_library confirms every copy it finds).
 _songs_moved: MoveResult | None = None
 
 
@@ -107,13 +121,8 @@ def hold_songs_moved(result: MoveResult) -> None:
     _songs_moved = result
 
 
-def songs_moved() -> MoveResult | None:
-    """The songs phase waiting for its finish, if any."""
-    return _songs_moved
-
-
 def songs_moved_to(target: Path) -> MoveResult | None:
-    """The songs phase waiting for its finish, when it moved to `target`."""
+    """This process's songs phase, when it moved to `target`."""
     held = _songs_moved
     if held is None or Path(held.target) != target.expanduser().resolve():
         return None
@@ -128,32 +137,192 @@ def songs_move_finished() -> None:
     _pending_target = None
 
 
+# The cleanup of the originals a saved move left in the old folder, while it
+# runs: (old folder, new folder). A new move waits for it (set_stems_location),
+# as both would work in the same folders.
+_cleanup_running: tuple[Path, Path] | None = None
+
+
+def cleanup_running() -> tuple[Path, Path] | None:
+    return _cleanup_running
+
+
 @dataclass(frozen=True)
 class MoveResult:
     source: str
     target: str
     moved_entries: int
     bytes_moved: int
-    # Copied rather than renamed: their originals wait for remove_moved.
-    copied: tuple[str, ...] = ()
-    # Written into the target by this call (move_store): taken away again
-    # when the new location could not be saved (remove_placed).
-    placed: tuple[str, ...] = ()
+
+
+# ── deleting, only what has a whole copy (#1167 review) ─────────────────────
+#
+# The one rule every delete in a move follows: nothing in either folder is
+# removed unless, at that moment, its counterpart in the other folder holds
+# every byte of it (_holds_all_of), or, for a temporary copy, it is a part of
+# the original (_is_part_of). Nothing a move recorded earlier, in memory or on
+# the disk, is taken as proof: the disk is read again at the moment of the
+# delete. What fails the check stays, and the log says why.
+
+
+def _delete_verified(doomed: Path, keeper: Path, why: str) -> bool:
+    """Remove `doomed` when `keeper` holds every byte of it now. Returns
+    whether it went; logs either way."""
+    try:
+        whole = _holds_all_of(keeper, doomed)
+    except OSError:
+        whole = False
+    if not whole:
+        logger.warning("stems move: kept %s (%s): %s does not hold all of it", doomed, why, keeper)
+        return False
+    try:
+        _remove(doomed)
+    except OSError:
+        logger.warning("stems move: could not remove %s (%s)", doomed, why, exc_info=True)
+        return False
+    return True
+
+
+def _is_part_of(partial: Path, original: Path) -> bool:
+    """Whether every file under `partial` is the start of the same file under
+    `original`, byte for byte: what a copy cut short leaves. Its removal then
+    loses nothing the original does not hold."""
+    if _is_link(partial) or _is_link(original):
+        return False
+
+    def prefix(part: Path, whole: Path) -> bool:
+        if not whole.is_file():
+            return False
+        size = part.stat().st_size
+        if size > whole.stat().st_size:
+            return False
+        with open(part, "rb") as a, open(whole, "rb") as b:
+            while True:
+                chunk = a.read(1 << 20)
+                if not chunk:
+                    return True
+                if b.read(len(chunk)) != chunk:
+                    return False
+
+    try:
+        if partial.is_dir():
+            if not original.is_dir():
+                return False
+            return all(prefix(partial / rel, original / rel) for rel in _files(partial))
+        return prefix(partial, original)
+    except OSError:
+        return False
+
+
+def _remove_partial(partial: Path, original: Path) -> None:
+    """Remove a temporary copy (`.<name>.moving`) that is a part of
+    `original` (_is_part_of); keep and log any other."""
+    if not os.path.lexists(partial):
+        return
+    if not _is_part_of(partial, original):
+        logger.warning("stems move: kept %s: it is not a part of %s", partial, original)
+        return
+    with contextlib.suppress(OSError):
+        _remove(partial)
+
+
+def _ours(entry: Path) -> bool:
+    """An entry a move brings: a song folder, the registry, failed/, or the
+    store and its copies."""
+    return (
+        _looks_like_job_dir(entry)
+        or entry.name in ("registry.json", "failed")
+        or _is_store_file(entry.name)
+    )
+
+
+def remove_originals(current: Path, target: Path) -> list[str]:
+    """Remove from the old folder every entry a move brings whose copy in the
+    new folder holds every byte of it now, records first (so an old folder
+    this stops partway holds no registry that could read as another library).
+    Read from the disk, not from a list of what was copied. Returns the names
+    removed; the rest stays, logged."""
+    if not current.is_dir():
+        return []
+    removed: list[str] = []
+    entries = sorted(
+        (e for e in current.iterdir() if _ours(e)),
+        key=lambda e: e.name not in _LIBRARY_RECORDS,
+    )
+    for entry in entries:
+        # A missing copy is checked and logged like a different one.
+        if _delete_verified(entry, target / entry.name, "its copy is in the new folder"):
+            removed.append(entry.name)
+    return removed
+
+
+def take_store_back(current: Path, target: Path) -> None:
+    """Take the store files a move brought out of the new folder again, the
+    location not having been saved (a failed finish, a quit during it, a
+    location that could not be saved): each removed when the old folder still
+    holds every byte of it, user-data.json first. One that differs (the old
+    folder saved on since, a close during the finish) is set aside in the new
+    folder under a hidden name, never removed, so no later finish takes it for
+    the library."""
+    if not target.is_dir() or adopts_target_store():
+        return
+    names = sorted(
+        (e.name for e in target.iterdir() if _is_store_file(e.name)),
+        key=lambda n: n != "user-data.json",
+    )
+    for name in names:
+        copy, original = target / name, current / name
+        if os.path.lexists(original) and _delete_verified(copy, original, "taken back"):
+            continue
+        _set_aside_stale(copy)
+    with contextlib.suppress(OSError):
+        fsync_dir(target)
+
+
+# An entry in the new folder in the way of ours that is not ours byte for byte
+# (a stale store copy, a song an earlier attempt left that is no part of the
+# original) goes aside as `.<name>.stale-<n>`: hidden, never removed by a move,
+# and accepted by validate_target as this library's leftover.
+_STALE_RE = re.compile(r"\.(.+)\.stale-[0-9]+\Z")
+
+
+def _is_stale_name(name: str) -> bool:
+    m = _STALE_RE.match(name)
+    if not m:
+        return False
+    from app.core.config import JOB_ID_RE
+
+    inner = m.group(1)
+    return bool(JOB_ID_RE.match(inner)) or _is_store_file(inner) or inner == "registry.json"
+
+
+def _set_aside_stale(path: Path) -> None:
+    for n in range(1, 1000):
+        aside = path.with_name(f".{path.name}.stale-{n}")
+        if not os.path.lexists(aside):
+            try:
+                os.replace(path, aside)
+                logger.warning("stems move: set %s aside as %s", path, aside.name)
+            except OSError:
+                logger.warning("stems move: could not set %s aside", path, exc_info=True)
+            return
 
 
 # ── the pending record (#1167 review) ───────────────────────────────────────
 #
-# What a move has done, beside settings.json in the data folder, written whole
-# or not at all at each step, so the next start knows of a move a quit, a crash
-# or a failed finish cut off:
+# Where a move is, beside settings.json in the data folder, written whole or
+# not at all at each step, so the next start knows of a move a quit, a crash or
+# a failed finish cut off. Only where it is, never what it moved: that is read
+# from the disk again.
 #
-#   "songs"     the songs phase began; some songs may be in the target
-#   "moved"     the songs phase ended (`songs`); the store has not moved
-#   "finishing" the store is in the target (`store`); the location is being saved
-#   "cleanup"   the location is saved; the originals copied are being removed
+#   "songs"    the songs phase began; some songs may be in the target
+#   "store"    the store is being brought, and the location saved
+#   "cleanup"  the location is saved; the originals are being removed
 #
-# The file goes once the cleanup ends. resume_pending_move reads it at start.
+# `adopt` is whether the move points at a library already in the target. The
+# file goes once the cleanup ends. resume_pending_move reads it at start.
 PENDING_NAME = "stems-move.json"
+_STAGES = ("songs", "store", "cleanup")
 
 
 def _pending_path() -> Path:
@@ -162,60 +331,49 @@ def _pending_path() -> Path:
     return settings._SETTINGS_PATH.parent / PENDING_NAME
 
 
-def _result_dict(result: MoveResult) -> dict[str, object]:
-    return {
-        "moved_entries": result.moved_entries,
-        "bytes_moved": result.bytes_moved,
-        "copied": list(result.copied),
-        "placed": list(result.placed),
-    }
-
-
-def _result_from(source: str, target: str, data: object) -> MoveResult:
-    d = data if isinstance(data, dict) else {}
-    names = lambda key: tuple(str(n) for n in d.get(key) or [] if isinstance(n, str))  # noqa: E731
-    return MoveResult(
-        source,
-        target,
-        int(d.get("moved_entries") or 0),
-        int(d.get("bytes_moved") or 0),
-        names("copied"),
-        names("placed"),
-    )
-
-
-def record_pending(
-    stage: str,
-    source: Path,
-    target: Path,
-    songs: MoveResult | None = None,
-    store: MoveResult | None = None,
-) -> bool:
+def record_pending(stage: str, source: Path, target: Path) -> bool:
     """Write the pending record (temporary file, synced, renamed). False,
     logged, when it could not be written: the move goes on, and a cut-off one
     is then what it was before the record existed."""
     from app.core.settings import _atomic_write_json
 
-    data: dict[str, object] = {"stage": stage, "source": str(source), "target": str(target)}
-    if songs is not None:
-        data["songs"] = _result_dict(songs)
-    if store is not None:
-        data["store"] = _result_dict(store)
+    data = {
+        "stage": stage,
+        "source": str(source),
+        "target": str(target),
+        "adopt": adopts_target_store(),
+    }
     written = _atomic_write_json(_pending_path(), data)
     if not written:
         logger.warning("stems move: could not record the move's %s stage", stage)
     return written
 
 
-def read_pending() -> dict[str, object] | None:
+def read_pending() -> tuple[str, Path, Path, bool] | None:
+    """The record as (stage, old folder, new folder, adopt), or None when
+    there is none, or it cannot be read or is malformed (logged, left as it
+    is: never a reason for start-up to fail)."""
+    path = _pending_path()
     try:
-        data = json.loads(_pending_path().read_text(encoding="utf-8"))
+        data = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
         return None
     except (OSError, ValueError):
-        logger.warning("stems move: the pending record cannot be read", exc_info=True)
+        logger.warning("stems move: the pending record %s cannot be read; ignored", path)
         return None
-    return data if isinstance(data, dict) else None
+    try:
+        stage, source, target = data["stage"], data["source"], data["target"]
+        if stage not in _STAGES or not isinstance(source, str) or not isinstance(target, str):
+            raise ValueError(stage)
+        return (
+            stage,
+            Path(source).expanduser().resolve(),
+            Path(target).expanduser().resolve(),
+            data.get("adopt") is True,
+        )
+    except (KeyError, TypeError, ValueError, OSError):
+        logger.warning("stems move: the pending record %s is malformed; ignored", path)
+        return None
 
 
 def forget_pending() -> None:
@@ -223,103 +381,121 @@ def forget_pending() -> None:
         _pending_path().unlink(missing_ok=True)
 
 
-def remove_copied_originals(current: Path, target: Path, names: tuple[str, ...]) -> list[str]:
-    """Remove the originals of the entries a move copied, each only while its
-    copy in `target` still holds every byte of it (_holds_all_of), records
-    first (remove_moved). Returns what was removed; the rest is logged and
-    left. Used for a cleanup the last process did not finish."""
-    removed: list[str] = []
-    for name in sorted(names, key=lambda n: n not in _LIBRARY_RECORDS):
-        original = current / name
-        if not os.path.lexists(original):
-            continue
-        try:
-            whole = _holds_all_of(target / name, original)
-        except OSError:
-            whole = False
-        if not whole:
-            logger.warning("stems move: kept the original of %s, its copy is not whole", name)
-            continue
-        try:
-            _remove(original)
-        except OSError:
-            logger.warning("stems move: could not remove the original of %s", name, exc_info=True)
-            continue
-        removed.append(name)
-    return removed
-
-
-def finish_cleanup(
-    current: Path, target: Path, names: tuple[str, ...], *, verify: bool = True
-) -> None:
-    """The cleanup after a move whose location is saved: remove the copied
-    originals, then the pending record, logging what went. `verify` checks
-    each copy byte for byte first (remove_copied_originals), as a start that
-    resumes a cleanup does; the move's own cleanup, right after copies it has
-    just checked, does not read them all again (remove_moved)."""
-    if verify:
-        removed = len(remove_copied_originals(current, target, names))
-    else:
-        remove_moved(current, names)
-        removed = sum(1 for name in names if not os.path.lexists(current / name))
-    logger.info(
-        "stems move: removed %d of %d originals from %s after the move to %s",
-        removed,
-        len(names),
-        current,
-        target,
-    )
-    forget_pending()
-
-
-def resume_pending_move(jobs_dir: Path) -> tuple[Path, Path, tuple[str, ...]] | None:
-    """At start: what the pending record says a move left (#1167 review).
-
-    - Location saved ("cleanup", or "finishing" with JOBS_DIR now the target):
-      returns (old folder, new folder, names) for the caller to remove the
-      originals in the background (finish_cleanup). Before, a quit right after
-      a cross-drive move left gigabytes of originals with nothing to say so.
-    - Location not saved, JOBS_DIR still the old folder: the move is back on.
-      Writes stay refused (refuse_writes_until_restart, with its own code), the
-      songs phase is waiting when it had ended, and the shell's request for
-      the same folder resumes it. A store a "finishing" step left in the
-      target is taken back first. Before, the next start read an old folder
-      the registry had left, the library opened empty, and an import made
-      then had the retry refused as another library.
-    - Anything else (the record names neither folder in use): dropped, logged.
-    """
-    data = read_pending()
-    if data is None:
-        return None
+def run_cleanup(current: Path, target: Path) -> None:
+    """The cleanup after a move whose location is saved: remove the originals
+    with a whole copy in the new folder (remove_originals), then the record,
+    only while it still names this move: a new move's record is never touched.
+    A new move waits meanwhile (cleanup_running)."""
+    global _cleanup_running
+    _cleanup_running = (current, target)
     try:
-        source = Path(str(data["source"])).expanduser().resolve()
-        target = Path(str(data["target"])).expanduser().resolve()
-    except (KeyError, OSError, ValueError):
-        logger.warning("stems move: dropped a pending record that names no folders")
-        forget_pending()
-        return None
-    stage = data.get("stage")
-    here = jobs_dir.expanduser().resolve()
-    songs = _result_from(str(source), str(target), data.get("songs"))
-    store = _result_from(str(source), str(target), data.get("store"))
-    if here == target and stage in ("cleanup", "finishing"):
-        return source, target, songs.copied + store.copied
-    if here != source or stage not in ("songs", "moved", "finishing"):
-        logger.warning(
-            "stems move: dropped a %s record for a move from %s to %s", stage, source, target
+        removed = remove_originals(current, target)
+        logger.info(
+            "stems move: removed %d originals from %s after the move to %s",
+            len(removed),
+            current,
+            target,
         )
-        forget_pending()
-        return None
-    if stage == "finishing":
-        remove_placed(target, store.placed)
-        record_pending("moved", source, target, songs=songs)
-        stage = "moved"
-    begin_relocation()
-    set_pending_target(target)
-    if stage == "moved":
-        hold_songs_moved(songs)
-    logger.warning("stems move: the move to %s did not finish; it waits to be finished", target)
+        record = read_pending()
+        if record is not None and record[0] == "cleanup" and record[1:3] == (current, target):
+            forget_pending()
+    finally:
+        _cleanup_running = None
+
+
+def resume_pending_move(jobs_dir: Path) -> tuple[Path, Path] | None:
+    """At start: what the pending record says a move left (#1167 review).
+    Never raises: a start-up that cannot read it goes on without it.
+
+    - Location saved (JOBS_DIR is the new folder, stage "store" or
+      "cleanup"): returns (old folder, new folder) for the caller to run the
+      cleanup in the background (run_cleanup), which removes only originals
+      whose copy is whole.
+    - Location not saved, JOBS_DIR still the old folder: the move is back on.
+      Writes stay refused (refuse_writes_until_restart, with its own code);
+      the store files a "store" step brought are taken back (take_store_back);
+      the shell's request for the same folder runs the songs phase again,
+      which reads the disk, then the finish. Or the move is cancelled in
+      Settings when the disk shows nothing left the old folder (cancel_move).
+    - A "cleanup" record whose new folder cannot be reached now (a drive not
+      connected): kept, logged, for a later start.
+    - Anything else: dropped, logged.
+    """
+    global _cleanup_running
+    try:
+        record = read_pending()
+        if record is None:
+            return None
+        stage, source, target, adopt = record
+        here = jobs_dir.expanduser().resolve()
+        if here == target and stage in ("store", "cleanup"):
+            # Marked running from now, before the lifespan starts it, so the
+            # job sweep and a new move wait from the first moment.
+            _cleanup_running = (source, target)
+            return source, target
+        if stage == "cleanup":
+            logger.warning(
+                "stems move: the cleanup after the move to %s waits: that folder is not "
+                "the one in use now",
+                target,
+            )
+            return None
+        if here != source:
+            logger.warning(
+                "stems move: dropped a %s record for a move from %s to %s", stage, source, target
+            )
+            forget_pending()
+            return None
+        begin_relocation()
+        set_pending_target(target, adopt)
+        if stage == "store":
+            take_store_back(source, target)
+            record_pending("songs", source, target)
+        logger.warning("stems move: the move to %s did not finish; it waits", target)
+    except Exception:
+        logger.exception("stems move: could not resume the pending record; ignored")
     return None
+
+
+def renamed_out(current: Path, target: Path) -> list[str]:
+    """What the disk shows has left the old folder for the new one: entries a
+    move brings that are in the new folder and no longer in the old one. A new
+    folder that cannot be listed shows nothing."""
+    try:
+        there = [e for e in target.iterdir() if _ours(e) and not _is_store_file(e.name)]
+    except OSError:
+        return []
+    return sorted(e.name for e in there if not os.path.lexists(current / e.name))
+
+
+def cancel_move(current: Path, target: Path) -> list[str]:
+    """Cancel the move to `target` when the disk shows nothing has left the
+    old folder (#1167 review): returns what has left it, and does nothing,
+    when anything has. Otherwise the copies in the new folder that the old
+    folder holds whole are removed (_delete_verified), the store brought back
+    out (take_store_back), and the move is over: writes open again.
+
+    A move that points at the library already in the new folder (decided from
+    the disk when it began: the old folder held no song) brought nothing, and
+    its songs there were never the old folder's: the move is over, and
+    nothing is removed."""
+    if adopts_target_store():
+        abandon_relocation()
+        return []
+    moved = renamed_out(current, target)
+    if moved:
+        return moved
+    if target.is_dir():
+        take_store_back(current, target)
+        for entry in sorted(target.iterdir()):
+            if _ours(entry) and not _is_store_file(entry.name):
+                original = current / entry.name
+                if os.path.lexists(original):
+                    _delete_verified(entry, original, "the move was cancelled")
+            elif entry.name.endswith(_PARTIAL) and entry.name.startswith("."):
+                _remove_partial(entry, current / entry.name[1 : -len(_PARTIAL)])
+    abandon_relocation()
+    return []
 
 
 def directory_size(path: Path) -> int:
@@ -335,13 +511,18 @@ def directory_size(path: Path) -> int:
     return total
 
 
-def validate_target(target: Path, current: Path) -> Path:
+def validate_target(target: Path, current: Path, *, resuming: bool = False) -> Path:
     """Check a candidate location before anything is moved into it.
 
     Deliberately strict. This path becomes the root of a directory the app
     creates and deletes inside, and a careless answer here -- the user's home
     directory, or a folder already full of their own files -- turns a settings
     change into data loss.
+
+    `resuming` is a move this library already began to that folder (the
+    pending record): its records there are this move's own, whatever the old
+    folder's registry has become since, so the check for another library is
+    not made again (it was made when the move began).
     """
     if not str(target).strip():
         raise StemsLocationError("Pick a folder to store stems in.")
@@ -378,10 +559,11 @@ def validate_target(target: Path, current: Path) -> Path:
             or _looks_like_job_dir(e)
             or _left_by_os_or_stemdeck(e.name)
             or _partial_copy(e.name, current)
+            or (_is_stale_name(e.name) and records_beside)
             for e in entries
         ):
             raise StemsLocationError("Pick an empty folder, or one StemDeck already uses.")
-        if _holds_another_library(target, current) and _holds_songs(current):
+        if not resuming and _holds_another_library(target, current) and _holds_songs(current):
             raise StemsLocationError(
                 "That folder already holds another StemDeck library. Pick an empty folder instead."
             )
@@ -473,12 +655,20 @@ def _holds_songs(folder: Path) -> bool:
     return folder.is_dir() and any(_looks_like_job_dir(e) for e in folder.iterdir())
 
 
+def points_at_library(current: Path, target: Path) -> bool:
+    """Whether a move from `current` points at a library already in `target`
+    rather than bringing one: no song here, and another library there
+    (settings lost while that library's drive was away). Decided when a move
+    begins (set_pending_target)."""
+    return not _holds_songs(current) and _holds_another_library(target, current)
+
+
 def _is_store_file(name: str) -> bool:
     """The desktop shell's store, user-data.json, or one of its copies."""
     return name == "user-data.json" or _is_store_copy(name)
 
 
-def move_library(current: Path, target: Path) -> MoveResult:
+def move_library(current: Path, target: Path, *, resuming: bool = False) -> MoveResult:
     """Move every stem directory and top-level file (registry.json, failed/)
     from `current` into `target`: all but the desktop shell's store, which
     `move_store` brings as one unit after them (#1167).
@@ -490,15 +680,20 @@ def move_library(current: Path, target: Path) -> MoveResult:
     copied under a temporary name, checked against the original, put on the
     disk and only then renamed to its real name, so a crash never leaves a song
     cut short under a name a later attempt would take as finished. The
-    originals of copied entries stay (`MoveResult.copied`) until the caller has
-    saved the new location and calls remove_moved: until then the old folder is
-    whole and is still the one a restart reads.
+    originals of copied entries stay until the caller has saved the new
+    location and runs the cleanup (remove_originals), which reads the disk
+    again: until then the old folder is whole and is still the one a restart
+    reads.
 
     On a failure partway, whatever has already moved stays moved and the error
-    names the entry that stopped it. A retry picks up where this stopped. The
-    store is never touched here, so until `move_store` the old folder's
-    user-data.json stays whole, the desktop shell goes on saving to it, and a
-    restart reads it.
+    names the entry that stopped it. A retry picks up where this stopped,
+    confirming each copy it finds byte for byte. The store is never touched
+    here, so until `move_store` the old folder's user-data.json stays whole,
+    the desktop shell goes on saving to it, and a restart reads it.
+
+    `resuming` is a move this library began before (validate_target): what
+    the new folder holds is then this move's own, never another library to
+    point at.
     """
     current = current.expanduser().resolve()
     target = target.expanduser().resolve()
@@ -506,20 +701,19 @@ def move_library(current: Path, target: Path) -> MoveResult:
 
     moved = 0
     moved_bytes = 0
-    copied: list[str] = []
 
     # No song here and another library there: settings were lost while that
     # library's drive was away, and StemDeck started in its default folder.
     # Point at the library and bring nothing, or this folder's stray registry
     # would be taken for the real one.
-    if not _holds_songs(current) and _holds_another_library(target, current):
+    if not resuming and not _holds_songs(current) and _holds_another_library(target, current):
         return MoveResult(str(current), str(target), 0, 0)
     if not current.exists():
         return MoveResult(str(current), str(target), 0, 0)
 
     for leftover in target.iterdir():
         if _partial_copy(leftover.name, current):
-            _remove(leftover)
+            _remove_partial(leftover, current / leftover.name[1 : -len(_PARTIAL)])
 
     entries = [e for e in sorted(current.iterdir()) if not _is_store_file(e.name)]
     _progress.update(done=0, total=len(entries))
@@ -535,7 +729,6 @@ def move_library(current: Path, target: Path) -> MoveResult:
             if os.path.lexists(destination):
                 if _holds_all_of(destination, entry):
                     # An earlier attempt finished this one.
-                    copied.append(entry.name)
                     continue
                 if _is_link(entry) or not _looks_like_job_dir(entry):
                     # Such as the target's own .DS_Store: never written over.
@@ -562,11 +755,10 @@ def move_library(current: Path, target: Path) -> MoveResult:
                 f"Could not move {entry.name}: {e.strerror or 'it could not be copied'}. "
                 f"Anything already moved is in the new folder."
             ) from e
-        copied.append(entry.name)
         moved += 1
         moved_bytes += size
 
-    return MoveResult(str(current), str(target), moved, moved_bytes, tuple(copied))
+    return MoveResult(str(current), str(target), moved, moved_bytes)
 
 
 def move_store(current: Path, target: Path) -> MoveResult:
@@ -575,46 +767,38 @@ def move_store(current: Path, target: Path) -> MoveResult:
     (#1167).
 
     Copied, on the same drive too, never renamed: until the caller has saved
-    the new location and calls remove_moved with `copied`, the old folder
-    keeps its whole store, the one a restart reads. Each file is copied under
-    a temporary name, checked byte for byte, put on the disk and renamed into
-    place (`_copy_verified`). When one cannot be, every file this call put at
-    the target is taken away again before the error is raised, so the target
-    never holds part of the store: the old folder stays the library, and a
-    retry is not refused as "another library".
+    the new location and runs the cleanup, the old folder keeps its whole
+    store, the one a restart reads. Each file is copied under a temporary
+    name, checked byte for byte, put on the disk and renamed into place,
+    user-data.json last. When one cannot be, the store files are taken back
+    out of the target (take_store_back) before the error is raised, so the
+    target never holds part of the store: the old folder stays the library,
+    and a retry is not refused as "another library".
 
-    The target's own copies are replaced only when our user-data.json goes
-    there with them, as they belong with the file they were made from. A
-    target whose user-data.json differs from ours is another library's (a
-    folder with no songs pointing at a library, which validate_target lets
-    through), and nothing is brought. Neither is a copy over a different one
-    when we have no user-data.json of our own to put beside it.
+    A move that points at the library already in the target
+    (adopts_target_store, decided when the move began) brings nothing. Any
+    other move brings ours: a store file in the target that differs from ours
+    is a stale copy of it (a finish cut off, or taken back when the old folder
+    had saved on since), and is set aside under a hidden name, never written
+    over or removed.
     """
     current = current.expanduser().resolve()
     target = target.expanduser().resolve()
     nothing = MoveResult(str(current), str(target), 0, 0)
-    if not current.is_dir():
+    if adopts_target_store() or not current.is_dir():
         return nothing
     names = sorted(e.name for e in current.iterdir() if _is_store_file(e.name))
     if not names:
         return nothing
     target.mkdir(parents=True, exist_ok=True)
-    ours = current / "user-data.json"
-    theirs = target / "user-data.json"
-    has_ours = ours.is_file() and not _is_link(ours)
-    if os.path.lexists(theirs) and not (has_ours and _holds_all_of(theirs, ours)):
-        logger.info("stems move: the target has a user-data.json of its own; ours stays")
-        return nothing
 
     # Every file is copied under its temporary name first, and only then are
     # they renamed into place, user-data.json last. A stop during the copies
     # leaves only temporary names, which validate_target accepts and the next
     # move clears; one during the renames (a few milliseconds) leaves copies
-    # with no user-data.json of ours among them, which a later save in the
-    # old folder can make differ from it.
+    # with no user-data.json of ours among them, which a retry sets aside.
     staged: list[tuple[Path, Path]] = []
-    placed: list[Path] = []
-    copied: list[str] = []
+    placed = 0
     moved_bytes = 0
     name = ""
     try:
@@ -626,73 +810,24 @@ def move_store(current: Path, target: Path) -> MoveResult:
                 continue
             if os.path.lexists(destination):
                 if _holds_all_of(destination, entry):
-                    copied.append(name)
                     continue
-                if not has_ours or _is_link(destination) or not destination.is_file():
-                    logger.info("stems move: a different %s is at the target", name)
-                    continue
+                _set_aside_stale(destination)
             staged.append((_copy_staged(entry, destination), destination))
-            copied.append(name)
             moved_bytes += size
         for partial, destination in staged:
             name = destination.name
             os.replace(partial, destination)
-            placed.append(destination)
+            placed += 1
         fsync_dir(target)
     except OSError as e:
-        for partial, _ in staged:
-            with contextlib.suppress(OSError):
-                partial.unlink()
-        left = remove_placed(target, tuple(d.name for d in placed))
-        reason = e.strerror or "it could not be copied"
-        if left:
-            # Only copies of the old folder's files, user-data.json taken away
-            # first; a retry replaces them (_holds_another_library).
-            raise StemsLocationError(
-                f"Could not move {name}: {reason}. The library list is still in the old "
-                f"folder, and some of its copies could not be taken back from the new one: "
-                f"{', '.join(left)}."
-            ) from e
+        for partial, destination in staged:
+            _remove_partial(partial, current / destination.name)
+        take_store_back(current, target)
         raise StemsLocationError(
-            f"Could not move {name}: {reason}. The library list is still in the old folder."
+            f"Could not move {name}: {e.strerror or 'it could not be copied'}. "
+            f"The library list is still in the old folder."
         ) from e
-    return MoveResult(
-        str(current),
-        str(target),
-        len(placed),
-        moved_bytes,
-        tuple(copied),
-        tuple(d.name for d in placed),
-    )
-
-
-def remove_placed(target: Path, names: tuple[str, ...]) -> list[str]:
-    """Take the store files move_store wrote into `target` away again:
-    user-data.json first, so what may be left is copies without it, which a
-    retry treats as this library's own. Returns the names that could not be
-    removed (logged)."""
-    left: list[str] = []
-    for name in sorted(names, key=lambda n: n != "user-data.json"):
-        try:
-            (target / name).unlink(missing_ok=True)
-        except OSError:
-            logger.warning("stems move: could not take %s back from the target", name)
-            left.append(name)
-    with contextlib.suppress(OSError):
-        fsync_dir(target)
-    return left
-
-
-def remove_moved(current: Path, names: tuple[str, ...]) -> None:
-    """Delete the originals of the entries move_library copied, once the new
-    location is saved. The records go first, so an old folder this stops
-    partway through holds no registry that could later read as another
-    library. One that cannot be deleted is only a leftover copy: logged."""
-    for name in sorted(names, key=lambda n: n not in _LIBRARY_RECORDS):
-        try:
-            _remove(current / name)
-        except OSError:
-            logger.warning("stems move: could not remove the original of %s", name, exc_info=True)
+    return MoveResult(str(current), str(target), placed, moved_bytes)
 
 
 def _is_link(path: Path) -> bool:
@@ -805,13 +940,18 @@ def _copy_verified(entry: Path, destination: Path) -> None:
     user-data.json)."""
     partial = _copy_staged(entry, destination)
     try:
-        # A folder in the way (a song cut short) has to go first.
+        # A folder in the way (a song an earlier attempt cut short) goes first:
+        # removed when it is a part of the original byte for byte, set aside
+        # otherwise (a copy whose data was lost, or anything else), never
+        # removed then (#1167 review).
         if destination.is_dir() and not _is_link(destination):
-            shutil.rmtree(destination)
+            if _is_part_of(destination, entry):
+                _remove(destination)
+            else:
+                _set_aside_stale(destination)
         os.replace(partial, destination)
     except OSError:
-        with contextlib.suppress(OSError):
-            _remove(partial)
+        _remove_partial(partial, entry)
         raise
     fsync_dir(destination.parent)
 
@@ -836,7 +976,6 @@ def _copy_staged(entry: Path, destination: Path) -> Path:
             raise OSError(errno.EIO, "the copy does not match the original")
     except OSError:
         # The error that stopped the copy is the one to report.
-        with contextlib.suppress(OSError):
-            _remove(partial)
+        _remove_partial(partial, entry)
         raise
     return partial

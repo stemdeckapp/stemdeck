@@ -183,11 +183,11 @@ def test_store_copies_with_no_user_data_json_beside_them_are_our_leftovers(tmp_p
 def _move_all(current: Path, target: Path) -> None:
     """The whole move as the endpoint makes it: the songs, then the store,
     then the originals that were copied, once the new place is saved."""
-    from app.core.stems_location import move_store, remove_moved
+    from app.core.stems_location import move_store, remove_originals
 
-    songs = move_library(current, target)
-    store = move_store(current, target)
-    remove_moved(current, songs.copied + store.copied)
+    move_library(current, target)
+    move_store(current, target)
+    remove_originals(current, target)
 
 
 def test_a_move_takes_the_store_copies_along(tmp_path):
@@ -212,7 +212,7 @@ def test_a_move_takes_the_store_copies_along(tmp_path):
 def test_the_songs_move_without_the_store_and_the_store_comes_last(tmp_path):
     """#1167: move_library leaves the store where it is, so the desktop shell
     can go on saving to the old folder while the songs move; move_store then
-    copies it, and the old folder keeps it whole until remove_moved."""
+    copies it, and the old folder keeps it whole until the cleanup."""
     from app.core.stems_location import move_store
 
     current = tmp_path / "old"
@@ -222,17 +222,15 @@ def test_the_songs_move_without_the_store_and_the_store_comes_last(tmp_path):
     target = tmp_path / "new"
     target.mkdir()
 
-    songs = move_library(current, target)
+    move_library(current, target)
     assert (target / "aaaaaaaaaaaa").is_dir()
     assert not (target / "user-data.json").exists()
     assert (current / "user-data.json").read_text(encoding="utf-8") == '{"mine": 1}'
 
     store = move_store(current, target)
-    assert sorted(store.copied) == ["user-data.json", "user-data.json.bak"]
     assert store.moved_entries == 2
     assert (target / "user-data.json").read_text(encoding="utf-8") == '{"mine": 1}'
     assert (current / "user-data.json").read_text(encoding="utf-8") == '{"mine": 1}'
-    assert songs.copied == ()
 
 
 @pytest.mark.parametrize("failing", ["user-data.json", "user-data.json.bak"])
@@ -372,7 +370,7 @@ def test_a_finish_that_could_not_move_the_store_keeps_the_move_on_until_it_is_fi
     assert r.json()["persisted"] is True
     assert (target / "user-data.json").read_text(encoding="utf-8") == '{"mine": 1}'
     assert settings_mod.get_jobs_dir() == str(target.resolve())
-    assert stems_location.songs_moved() is None
+    assert stems_location.pending_target() is None
 
 
 def test_a_location_that_could_not_be_saved_takes_the_store_back_from_the_target(
@@ -463,43 +461,50 @@ def test_a_move_replaces_a_stale_store_copy_at_the_target(tmp_path):
     assert (target / "user-data.json").read_text(encoding="utf-8") == '{"mine": 2}'
     assert (target / "user-data.json.bak").read_text(encoding="utf-8") == '{"mine": 1}'
     assert not (current / "user-data.json.bak").exists()
+    # #1167 review: the stale one is set aside, never written over.
+    stale = target / ".user-data.json.bak.stale-1"
+    assert stale.read_text(encoding="utf-8") == '{"stale": 1}'
 
 
-def test_a_move_keeps_the_target_copy_when_our_store_did_not_get_there(tmp_path):
-    """Before our user-data.json is at the target (theirs differs), the
-    target's copy is not ours to replace."""
+def test_a_move_that_points_at_the_library_there_brings_nothing_of_the_store(tmp_path):
+    """A move that began pointing at the library already in the target
+    (points_at_library: no songs here, another library there) leaves that
+    library's store as it is, and ours stays in the old folder."""
+    from app.core import stems_location
+
+    current = tmp_path / "old"
+    current.mkdir()
+    (current / "user-data.json").write_text('{"stray": 1}', encoding="utf-8")
+    target = tmp_path / "new"
+    _job_dir(target, "aaaaaaaaaaaa")
+    (target / "user-data.json").write_text('{"theirs": 2}', encoding="utf-8")
+    (target / "user-data.json.bak").write_text('{"theirs": 1}', encoding="utf-8")
+    assert stems_location.points_at_library(current, target)
+    stems_location.set_pending_target(target, True)
+
+    stems_location.move_store(current, target)
+
+    assert (target / "user-data.json").read_text(encoding="utf-8") == '{"theirs": 2}'
+    assert (target / "user-data.json.bak").read_text(encoding="utf-8") == '{"theirs": 1}'
+    assert (current / "user-data.json").read_text(encoding="utf-8") == '{"stray": 1}'
+
+
+def test_a_store_file_in_the_way_is_set_aside_never_written_over(tmp_path):
+    """Any other move brings ours: a store file in the target that differs is
+    a stale copy (the move began with no other library there), and is set
+    aside under a hidden name, never written over or removed (#1167 review)."""
     current = tmp_path / "old"
     _job_dir(current, "aaaaaaaaaaaa")
     (current / "user-data.json").write_text('{"mine": 2}', encoding="utf-8")
-    (current / "user-data.json.bak").write_text('{"mine": 1}', encoding="utf-8")
     target = tmp_path / "new"
     target.mkdir()
-    (target / "user-data.json").write_text('{"theirs": 2}', encoding="utf-8")
-    (target / "user-data.json.bak").write_text('{"theirs": 1}', encoding="utf-8")
+    (target / "user-data.json").write_text('{"stale": 1}', encoding="utf-8")
 
     _move_all(current, target)
 
-    assert (target / "user-data.json.bak").read_text(encoding="utf-8") == '{"theirs": 1}'
-    assert (current / "user-data.json.bak").read_text(encoding="utf-8") == '{"mine": 1}'
-
-
-def test_a_source_with_only_store_copies_never_replaces_the_target_copies(tmp_path):
-    """A source holding a .bak but no user-data.json (a save that stopped
-    partway) does not put its copy over a different one at the target: our
-    user-data.json never got there, so the target's copy is not a leftover of
-    ours (#1023)."""
-    current = tmp_path / "old"
-    _job_dir(current, "aaaaaaaaaaaa")
-    (current / "user-data.json.bak").write_text('{"mine": 1}', encoding="utf-8")
-    target = tmp_path / "new"
-    target.mkdir()
-    (target / "user-data.json").write_text('{"theirs": 2}', encoding="utf-8")
-    (target / "user-data.json.bak").write_text('{"theirs": 1}', encoding="utf-8")
-
-    _move_all(current, target)
-
-    assert (target / "user-data.json.bak").read_text(encoding="utf-8") == '{"theirs": 1}'
-    assert (current / "user-data.json.bak").read_text(encoding="utf-8") == '{"mine": 1}'
+    assert (target / "user-data.json").read_text(encoding="utf-8") == '{"mine": 2}'
+    stale = target / ".user-data.json.stale-1"
+    assert stale.read_text(encoding="utf-8") == '{"stale": 1}'
 
 
 def test_the_songs_move_never_touches_the_store(tmp_path):
@@ -545,7 +550,7 @@ def test_a_store_move_skips_a_file_that_vanished_since_the_listing(tmp_path, mon
     result = move_store(current, target)
     monkeypatch.setattr(Path, "stat", real_stat)
 
-    assert result.copied == ("user-data.json",)
+    assert result.moved_entries == 1
     assert (target / "user-data.json").is_file()
     assert not (target / "user-data.json.tmp").exists()
 
@@ -1307,8 +1312,8 @@ def test_a_partial_copy_from_an_earlier_attempt_is_replaced(tmp_path, left):
     partial.mkdir(parents=True)
     (partial / "vocals.wav").write_bytes(left)
 
-    result = move_library(current, target)
-    stems_location.remove_moved(current, result.copied)
+    move_library(current, target)
+    stems_location.remove_originals(current, target)
 
     assert (target / "aaaaaaaaaaaa" / "stems" / "vocals.wav").read_bytes() == b"R" * 32
 
@@ -1330,11 +1335,11 @@ def test_a_move_killed_mid_copy_leaves_the_old_library_whole_and_can_be_finished
     assert not (target / "bbbbbbbbbbbb").exists(), "no song cut short under its real name"
     power["fail"] = False
 
-    result = move_library(current, target)
+    move_library(current, target)
 
     assert _snapshot(target) == before
     assert _snapshot(current) == before, "the originals wait until the setting is saved"
-    stems_location.remove_moved(current, result.copied)
+    stems_location.remove_originals(current, target)
     assert list(current.iterdir()) == []
 
 
@@ -1412,7 +1417,9 @@ def test_a_copy_that_fails_keeps_the_old_library_and_the_setting(
     assert detail.startswith(f"Could not move bbbbbbbbbbbb: {reason}.")
     assert str(tmp_path) not in detail, "no paths in errors"
     assert _snapshot(client.jobs_dir) == before
-    assert sorted(p.name for p in target.iterdir()) == ["aaaaaaaaaaaa"], "no half copy left"
+    # Nothing left the old folder (a move across drives copies): the move is
+    # over, and the copies the old folder holds whole are taken back (#1167).
+    assert sorted(p.name for p in target.iterdir()) == [], "no copy left behind"
     assert settings_mod.get_jobs_dir() is None
     assert stems_location.is_relocating() is False
 
@@ -1499,8 +1506,8 @@ def test_a_move_across_drives_works_where_stat_names_no_junction_tag(
     before = _library(current)
     target = tmp_path / "new"
 
-    result = move_library(current, target)
-    stems_location.remove_moved(current, result.copied)
+    move_library(current, target)
+    stems_location.remove_originals(current, target)
 
     assert _snapshot(target) == before
     assert list(current.iterdir()) == []
@@ -1553,8 +1560,9 @@ def test_a_dot_moving_file_that_is_no_copy_of_ours_is_still_someone_elses(tmp_pa
 def test_a_half_failed_move_names_the_entry_and_keeps_the_setting(client, tmp_path, monkeypatch):
     """The second of two songs cannot be moved. The first is already in the new
     folder and stays there (no rollback of a multi-gigabyte copy); the setting
-    is not written, so this process keeps reading the old folder, and the app
-    stays usable rather than waiting for a restart that would change nothing."""
+    is not written. As the library is now split between the two folders, the
+    move stays on with writes refused (#1167 review): nothing lands in a folder
+    that is no longer all of the library, and the same folder finishes it."""
     import app.core.settings as settings_mod
     from app.core import stems_location
 
@@ -1566,13 +1574,15 @@ def test_a_half_failed_move_names_the_entry_and_keeps_the_setting(client, tmp_pa
     r = _move(client, str(target))
 
     assert r.status_code == 500
+    assert r.json()["code"] == "move_unfinished"
     detail = r.json()["detail"]
     assert "bbbbbbbbbbbb" in detail and "already moved is in the new folder" in detail
     assert str(tmp_path) not in detail, "no paths in errors"
     assert (target / "aaaaaaaaaaaa").is_dir()
     assert (client.jobs_dir / "bbbbbbbbbbbb").is_dir(), "the failed entry is not lost"
     assert settings_mod.get_jobs_dir() is None
-    assert stems_location.is_relocating() is False
+    assert stems_location.is_relocating() is True
+    assert stems_location.pending_target() == target.resolve()
 
 
 def test_a_half_failed_move_can_be_finished_by_trying_again(client, tmp_path, monkeypatch):
@@ -1783,7 +1793,8 @@ def test_a_move_that_failed_after_the_registry_can_still_be_finished(client, tmp
     r = _move(client, str(target))
 
     assert r.status_code == 200, r.text
-    assert r.json()["moved_entries"] == 3, "the song and registry.json, then the store"
+    # The songs phase runs again and finds the song and registry.json there.
+    assert r.json()["moved_entries"] == 1, "the store"
     assert (target / "registry.json").read_text(encoding="utf-8") == mine
     assert (target / "user-data.json").read_text(encoding="utf-8") == '{"mine": 1}'
     assert list(client.jobs_dir.iterdir()) == []
@@ -1881,13 +1892,23 @@ def _simulate_restart() -> None:
     stems_location._relocating = False
     stems_location._songs_moved = None
     stems_location._pending_target = None
+    stems_location._adopt_target_store = False
+    stems_location._cleanup_running = None
+
+
+def _stage() -> str | None:
+    from app.core import stems_location
+
+    record = stems_location.read_pending()
+    return record[0] if record else None
 
 
 def test_a_cleanup_cut_off_is_resumed_at_the_next_start(client, tmp_path, monkeypatch, other_drive):
     """#1167 review: the originals of a cross-drive move are removed after
     the answer, and a close, a restart or an update right then left
-    gigabytes of them with nothing to say so. The pending record says so, and
-    the next start removes each original whose copy is whole."""
+    gigabytes of them with nothing to say so. The pending record says the
+    cleanup is due; the next start removes each original whose copy is whole
+    at that moment, read from the disk."""
     import app.main as main_mod
     from app.core import stems_location
 
@@ -1896,33 +1917,91 @@ def test_a_cleanup_cut_off_is_resumed_at_the_next_start(client, tmp_path, monkey
     (client.jobs_dir / "user-data.json").write_text('{"mine": 1}', encoding="utf-8")
     target = tmp_path / "elsewhere"
     # The process stops before its cleanup runs.
-    monkeypatch.setattr(main_mod, "finish_cleanup", lambda *a, **k: None)
+    monkeypatch.setattr(main_mod, "run_cleanup", lambda *a, **k: None)
 
     r = _move(client, str(target))
     assert r.status_code == 200 and r.json()["persisted"] is True
     assert (client.jobs_dir / "aaaaaaaaaaaa").is_dir(), "the originals are still there"
-    assert stems_location.read_pending()["stage"] == "cleanup"
+    assert _stage() == "cleanup"
     # A copy that is no longer whole keeps its original.
     (target / "bbbbbbbbbbbb" / "stems" / "vocals.wav").write_bytes(b"changed")
 
     _simulate_restart()
     cleanup = stems_location.resume_pending_move(target)
-    assert cleanup is not None
-    stems_location.finish_cleanup(*cleanup)
+    assert cleanup == (client.jobs_dir.resolve(), target.resolve())
+    assert stems_location.cleanup_running() == cleanup, "a new move waits from now"
+    stems_location.run_cleanup(*cleanup)
 
     assert not (client.jobs_dir / "aaaaaaaaaaaa").exists()
     assert not (client.jobs_dir / "user-data.json").exists()
     assert (client.jobs_dir / "bbbbbbbbbbbb").is_dir(), "its copy is not whole"
-    assert stems_location.read_pending() is None
-    assert stems_location.is_relocating() is False
+    assert _stage() is None
+    assert stems_location.cleanup_running() is None
+
+
+def test_a_move_waits_while_a_cleanup_runs_and_a_cleanup_keeps_a_new_moves_record(client, tmp_path):
+    """#1167 review: a start-up cleanup in the background and a new move in
+    the same folders could lose a song from both; and the cleanup deleted the
+    record, a new move's too. The move is refused with its own code while the
+    cleanup runs, and the cleanup removes only its own record."""
+    from app.core import stems_location
+
+    _job_dir(client.jobs_dir, "aaaaaaaaaaaa")
+    old, new = tmp_path / "a", tmp_path / "b"
+    old.mkdir()
+    new.mkdir()
+    stems_location._cleanup_running = (old.resolve(), new.resolve())
+    r = client.post(
+        "/api/settings/stems-location", json={"path": str(tmp_path / "x"), "phase": "songs"}
+    )
+    assert r.status_code == 409
+    assert r.json()["code"] == "move_cleanup_running"
+    stems_location._cleanup_running = None
+
+    stems_location.record_pending("songs", client.jobs_dir.resolve(), (tmp_path / "x").resolve())
+    stems_location.run_cleanup(old.resolve(), new.resolve())
+    assert _stage() == "songs", "another move's record is kept"
+
+
+def test_a_songs_phase_is_never_taken_from_a_record_after_a_restart(
+    client, tmp_path, monkeypatch, other_drive
+):
+    """#1167 review, the scenario: a cross-drive move whose finish failed, then
+    the new folder deleted (or another drive in its place) before the next
+    start. Trusting the recorded songs phase, the retry made the folder, saved
+    it as the location and deleted every original, with no copy anywhere. Now
+    the retry runs the songs phase again, which copies what is missing, and
+    nothing is removed without a whole copy."""
+    import shutil
+
+    import app.core.settings as settings_mod
+
+    _job_dir(client.jobs_dir, "aaaaaaaaaaaa")
+    _job_dir(client.jobs_dir, "bbbbbbbbbbbb")
+    (client.jobs_dir / "user-data.json").write_text('{"mine": 1}', encoding="utf-8")
+    target = tmp_path / "usb"
+    disk = _fail_on(monkeypatch, "user-data.json")
+    assert _move(client, str(target)).json()["code"] == "store_not_moved"
+    disk["fail"] = False
+
+    _simulate_restart()
+    from app.core import stems_location
+
+    stems_location.resume_pending_move(client.jobs_dir)
+    shutil.rmtree(target)
+
+    r = _move(client, str(target))
+    assert r.status_code == 200, r.text
+    assert settings_mod.get_jobs_dir() == str(target.resolve())
+    for song in ("aaaaaaaaaaaa", "bbbbbbbbbbbb"):
+        assert (target / song / "stems" / "vocals.wav").is_file(), song
+    assert (target / "user-data.json").read_text(encoding="utf-8") == '{"mine": 1}'
 
 
 def test_a_failed_finish_is_still_waiting_after_a_restart(client, tmp_path, monkeypatch):
     """#1167 review: a failed finish was known only in memory. After a
-    restart on the same drive the library opened from an old folder the
-    registry had left, and an import then had the retry refused as another
-    library. The next start puts the move back on: writes refused with their
-    own code, Settings told, and the same folder finishes it."""
+    restart the move is back on: writes refused with their own code,
+    Settings told, and the same folder finishes it."""
     import app.core.settings as settings_mod
     from app.core import stems_location
 
@@ -1932,16 +2011,15 @@ def test_a_failed_finish_is_still_waiting_after_a_restart(client, tmp_path, monk
     target = tmp_path / "elsewhere"
     disk = _fail_on(monkeypatch, "user-data.json")
     assert _move(client, str(target)).json()["code"] == "store_not_moved"
-    assert stems_location.read_pending()["stage"] == "moved"
+    assert _stage() == "songs"
 
     _simulate_restart()
     assert stems_location.resume_pending_move(client.jobs_dir) is None
     assert stems_location.is_relocating() is True
-    assert stems_location.songs_moved_to(target) is not None
+    assert stems_location.pending_target() == target.resolve()
     refused = client.post("/api/reset")
     assert refused.status_code == 409
     assert refused.json()["code"] == "move_unfinished"
-    assert str(target.resolve()) in refused.json()["detail"]
     assert client.get("/api/settings/stems-location").json()["unfinished"] == str(target.resolve())
 
     disk["fail"] = False
@@ -1949,47 +2027,255 @@ def test_a_failed_finish_is_still_waiting_after_a_restart(client, tmp_path, monk
     assert r.status_code == 200, r.text
     assert r.json()["persisted"] is True
     assert settings_mod.get_jobs_dir() == str(target.resolve())
-    assert (target / "user-data.json").read_text(encoding="utf-8") == '{"mine": 1}'
-    assert stems_location.read_pending() is None, "cleaned up and gone"
+    assert _stage() is None, "cleaned up and gone"
 
 
-def test_a_songs_phase_cut_off_goes_on_from_where_it_stopped(client, tmp_path):
-    """A quit or a crash during the songs: the record says the move began, the
-    next start keeps writes refused, and the same folder moves the rest."""
+def test_a_move_with_nothing_out_of_the_old_folder_can_be_cancelled(
+    client, tmp_path, monkeypatch, other_drive
+):
+    """#1167 review: a cut-off move could leave writes refused with no way out
+    in the app. When the disk shows nothing has left the old folder (a move
+    across drives copies), it can be cancelled: the copies the old folder
+    holds whole are removed, a different one is kept, and writes open."""
     from app.core import stems_location
 
     _job_dir(client.jobs_dir, "aaaaaaaaaaaa")
     _job_dir(client.jobs_dir, "bbbbbbbbbbbb")
     (client.jobs_dir / "user-data.json").write_text('{"mine": 1}', encoding="utf-8")
     target = tmp_path / "elsewhere"
-    target.mkdir()
-    # Cut off after the first song.
-    (client.jobs_dir / "aaaaaaaaaaaa").rename(target / "aaaaaaaaaaaa")
+    _fail_on(monkeypatch, "user-data.json")
+    assert _move(client, str(target)).json()["code"] == "store_not_moved"
+    (target / "bbbbbbbbbbbb" / "stems" / "extra.wav").write_bytes(b"x")
+
+    r = client.post("/api/settings/stems-location/cancel")
+    assert r.status_code == 200, r.text
+    assert not (target / "aaaaaaaaaaaa").exists(), "a whole copy is removed"
+    assert (target / "bbbbbbbbbbbb" / "stems" / "extra.wav").is_file(), "a different one is kept"
+    assert (client.jobs_dir / "aaaaaaaaaaaa" / "stems" / "vocals.wav").is_file()
+    assert stems_location.is_relocating() is False
+    assert _stage() is None
+
+
+def test_a_move_whose_songs_left_the_old_folder_is_not_cancelled(client, tmp_path, monkeypatch):
+    """On the same drive the songs are renamed: the library is split, and
+    the cancel says which folder holds what instead."""
+    from app.core import stems_location
+
+    _job_dir(client.jobs_dir, "aaaaaaaaaaaa")
+    (client.jobs_dir / "user-data.json").write_text('{"mine": 1}', encoding="utf-8")
+    target = tmp_path / "elsewhere"
+    _fail_on(monkeypatch, "user-data.json")
+    assert _move(client, str(target)).json()["code"] == "store_not_moved"
+
+    r = client.post("/api/settings/stems-location/cancel")
+    assert r.status_code == 409
+    body = r.json()
+    assert body["code"] == "move_split"
+    assert body["target"] == str(target.resolve())
+    assert body["source"] == str(client.jobs_dir)
+    assert stems_location.is_relocating() is True
+    assert (target / "aaaaaaaaaaaa").is_dir()
+
+
+def test_the_sweep_waits_while_a_move_is_pending_or_its_cleanup_runs(client, monkeypatch):
+    """#1167 review: with auto-delete on, the start-up sweep ran while a
+    pending move had the library split between two folders. It waits until
+    the move is over and its cleanup has ended."""
+    import asyncio
+    import contextlib
+
+    import app.main as main_mod
+    from app.core import stems_location
+
+    class Stop(BaseException):
+        pass
+
+    async def one_pass(_seconds):
+        raise Stop
+
+    swept: list[str] = []
+    monkeypatch.setattr(main_mod, "get_auto_delete_jobs", lambda: True)
+    monkeypatch.setattr(main_mod, "sweep_old_jobs", lambda *a: swept.append("old"))
+    monkeypatch.setattr(main_mod, "sweep_failed_jobs", lambda *a: swept.append("failed"))
+    monkeypatch.setattr(main_mod.asyncio, "sleep", one_pass)
+
+    def run_once() -> None:
+        with contextlib.suppress(Stop):
+            asyncio.run(main_mod._sweep_loop())
+
+    stems_location.begin_relocation()
+    run_once()
+    stems_location.abandon_relocation()
+    stems_location._cleanup_running = (Path("a"), Path("b"))
+    run_once()
+    stems_location._cleanup_running = None
+    assert swept == [], "nothing swept while a move or its cleanup is on"
+    run_once()
+    assert swept == ["old", "failed"]
+
+
+def test_cancelling_a_move_that_points_at_the_library_there_removes_nothing(client, tmp_path):
+    """A move to a folder that already holds this library (the old folder had
+    no song when it began) brought nothing: its songs there were never the
+    old folder's, so the cancel removes none of them and is not refused as a
+    split library."""
+    from app.core import stems_location
+
+    target = tmp_path / "usb"
+    _job_dir(target, "aaaaaaaaaaaa")
+    (target / "user-data.json").write_text('{"theirs": 1}', encoding="utf-8")
+    stems_location.begin_relocation()
+    stems_location.set_pending_target(target.resolve(), True)
     stems_location.record_pending("songs", client.jobs_dir.resolve(), target.resolve())
+
+    r = client.post("/api/settings/stems-location/cancel")
+    assert r.status_code == 200, r.text
+    assert (target / "aaaaaaaaaaaa" / "stems" / "vocals.wav").is_file()
+    assert (target / "user-data.json").read_text(encoding="utf-8") == '{"theirs": 1}'
+    assert stems_location.is_relocating() is False
+    assert _stage() is None
+
+
+def test_a_cancel_and_a_move_never_work_on_the_same_folders_at_once(
+    client, tmp_path, monkeypatch, other_drive
+):
+    """The cancel comes from the page, the move from the shell: while one
+    works on a pair of folders, the other is refused, never run beside it."""
+    import app.main as main_mod
+
+    _job_dir(client.jobs_dir, "aaaaaaaaaaaa")
+    (client.jobs_dir / "user-data.json").write_text('{"mine": 1}', encoding="utf-8")
+    target = tmp_path / "elsewhere"
+    disk = _fail_on(monkeypatch, "user-data.json")
+    assert _move(client, str(target)).json()["code"] == "store_not_moved"
+    disk["fail"] = False
+
+    main_mod._MOVE_BUSY.add(target.resolve())
+    try:
+        again = client.post(
+            "/api/settings/stems-location", json={"path": str(target), "phase": "songs"}
+        )
+        assert again.status_code == 409, again.text
+        assert client.post("/api/settings/stems-location/cancel").status_code == 409
+    finally:
+        main_mod._MOVE_BUSY.discard(target.resolve())
+    assert (target / "aaaaaaaaaaaa").is_dir(), "nothing done while it was busy"
+
+
+def test_a_store_step_cut_off_is_taken_back_and_a_stale_copy_set_aside(client, tmp_path):
+    """#1167 review: a close between the store reaching the target and the
+    record saying so left a stale store a retry adopted. The record is now
+    written before the store moves; the next start removes the copies the old
+    folder holds whole, and sets aside one that differs (the old folder saved
+    on since), never removing it, so no later finish takes it for the
+    library."""
+    from app.core import stems_location
+
+    target = tmp_path / "elsewhere"
+    _job_dir(target, "aaaaaaaaaaaa")
+    (client.jobs_dir / "user-data.json").write_text('{"mine": 2}', encoding="utf-8")
+    (client.jobs_dir / "user-data.json.bak").write_text('{"mine": 1}', encoding="utf-8")
+    (target / "user-data.json").write_text('{"mine": 1}', encoding="utf-8")
+    (target / "user-data.json.bak").write_text('{"mine": 1}', encoding="utf-8")
+    stems_location.record_pending("store", client.jobs_dir.resolve(), target.resolve())
 
     _simulate_restart()
     stems_location.resume_pending_move(client.jobs_dir)
-    assert stems_location.is_relocating() is True
-    assert stems_location.songs_moved() is None
-    other = client.post(
-        "/api/settings/stems-location", json={"path": str(tmp_path / "x"), "phase": "songs"}
-    )
-    assert other.status_code == 409, "another folder waits"
+    assert not (target / "user-data.json.bak").exists(), "the same as the old folder's"
+    assert not (target / "user-data.json").exists()
+    stale = [e.name for e in target.iterdir() if e.name.startswith(".user-data.json")]
+    assert stale == [".user-data.json.stale-1"], stale
+    assert (target / stale[0]).read_text(encoding="utf-8") == '{"mine": 1}', "kept, not removed"
+    assert _stage() == "songs"
+    assert validate_target(target, client.jobs_dir, resuming=True) == target.resolve()
 
-    r = _move(client, str(target))
-    assert r.status_code == 200, r.text
-    assert (target / "bbbbbbbbbbbb").is_dir()
-    assert (target / "user-data.json").is_file()
+
+def test_a_malformed_or_waiting_record_never_stops_the_start(client, tmp_path):
+    """#1167 review: a malformed record raised at import and the backend did
+    not start. It is ignored, logged, and left. A cleanup record whose new
+    folder is not the one in use (a drive not connected) waits, kept."""
+    from app.core import stems_location
+
+    path = stems_location._pending_path()
+    path.write_text('{"stage": "songs", "source": 5, "target": []}', encoding="utf-8")
+    _simulate_restart()
+    assert stems_location.resume_pending_move(client.jobs_dir) is None
+    assert stems_location.is_relocating() is False
+    assert path.is_file(), "left as it is"
+
+    stems_location.record_pending(
+        "cleanup", client.jobs_dir.resolve(), (tmp_path / "gone").resolve()
+    )
+    _simulate_restart()
+    assert stems_location.resume_pending_move(client.jobs_dir) is None
+    assert _stage() == "cleanup", "kept for a start that finds the folder"
 
 
 def test_a_record_for_folders_no_longer_in_use_is_dropped(client, tmp_path):
     from app.core import stems_location
 
-    stems_location.record_pending("moved", tmp_path / "a", tmp_path / "b")
+    stems_location.record_pending("songs", tmp_path / "a", tmp_path / "b")
     _simulate_restart()
     assert stems_location.resume_pending_move(client.jobs_dir) is None
     assert stems_location.is_relocating() is False
     assert stems_location.read_pending() is None
+
+
+# ── the delete rule: nothing goes without a whole copy (#1167 review) ───────
+
+
+def test_remove_originals_keeps_an_original_whose_copy_is_missing_or_differs(tmp_path, caplog):
+    from app.core.stems_location import remove_originals
+
+    current, target = tmp_path / "old", tmp_path / "new"
+    _job_dir(current, "aaaaaaaaaaaa")
+    _job_dir(current, "bbbbbbbbbbbb")
+    _job_dir(current, "cccccccccccc")
+    shutil.copytree(current / "aaaaaaaaaaaa", target / "aaaaaaaaaaaa")
+    shutil.copytree(current / "bbbbbbbbbbbb", target / "bbbbbbbbbbbb")
+    (target / "bbbbbbbbbbbb" / "stems" / "vocals.wav").write_bytes(b"other")
+
+    with caplog.at_level("WARNING"):
+        removed = remove_originals(current, target)
+    assert removed == ["aaaaaaaaaaaa"]
+    assert (current / "bbbbbbbbbbbb").is_dir(), "its copy differs"
+    assert (current / "cccccccccccc").is_dir(), "it has no copy"
+    assert "does not hold all of it" in caplog.text
+
+
+def test_a_song_in_the_way_is_removed_only_when_it_is_part_of_the_original(tmp_path, other_drive):
+    """A song folder in the target that is no part of the original (a file
+    the original does not have) is set aside, never removed; one cut short
+    (each file a start of the original's) is replaced."""
+    current, target = tmp_path / "old", tmp_path / "new"
+    _job_dir(current, "aaaaaaaaaaaa", size=32)
+    _job_dir(current, "bbbbbbbbbbbb", size=32)
+    (target / "aaaaaaaaaaaa" / "stems").mkdir(parents=True)
+    (target / "aaaaaaaaaaaa" / "stems" / "mine.txt").write_text("not the original's")
+    (target / "bbbbbbbbbbbb" / "stems").mkdir(parents=True)
+    (target / "bbbbbbbbbbbb" / "stems" / "vocals.wav").write_bytes(b"R" * 10)
+
+    move_library(current, target)
+    aside = target / ".aaaaaaaaaaaa.stale-1"
+    assert (aside / "stems" / "mine.txt").is_file(), "set aside, never removed"
+    assert (target / "aaaaaaaaaaaa" / "stems" / "vocals.wav").read_bytes() == b"R" * 32
+    assert (target / "bbbbbbbbbbbb" / "stems" / "vocals.wav").read_bytes() == b"R" * 32
+    assert not (target / ".bbbbbbbbbbbb.stale-1").exists(), "a part of the original goes"
+    assert validate_target(target, current) == target.resolve(), "the stale one is ours"
+
+
+def test_a_temporary_copy_that_is_not_part_of_its_original_is_kept(tmp_path):
+    from app.core.stems_location import _remove_partial
+
+    original = tmp_path / "registry.json"
+    original.write_text('{"jobs": [1, 2, 3]}', encoding="utf-8")
+    part = tmp_path / ".registry.json.moving"
+    part.write_text('{"jobs": [1', encoding="utf-8")
+    _remove_partial(part, original)
+    assert not part.exists(), "a start of the original goes"
+    part.write_text('{"other": true}', encoding="utf-8")
+    _remove_partial(part, original)
+    assert part.is_file(), "anything else stays"
 
 
 def test_the_shell_secret_is_taken_out_of_the_environment(tmp_path):

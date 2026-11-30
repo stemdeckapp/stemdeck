@@ -4,7 +4,17 @@
 //
 // Run:  node tests/js/error-reason.test.mjs
 
-import { codeMessage, errorReason, failureCause, importFailure, JOB_BUSY, RESTART_REQUIRED, responseErrorMessage } from "../../static/js/errorReason.js";
+import {
+  codeMessage,
+  errorReason,
+  failureCause,
+  importFailure,
+  JOB_BUSY,
+  MOVE_CLEANUP_RUNNING,
+  MOVE_SPLIT,
+  RESTART_REQUIRED,
+  responseErrorMessage,
+} from "../../static/js/errorReason.js";
 import { TRANSLATIONS } from "../../static/js/i18n.js";
 
 let pass = 0,
@@ -63,6 +73,27 @@ for (const lang of ["pl", "ja", "zh-Hans", "de", "pt", "pt-PT", "id", "fr", "es"
   check(`the busy sentence is translated in ${lang}`, typeof text === "string" && text && text !== TRANSLATIONS.en["library.songBusy"]);
 }
 check("pt-PT has its own busy sentence", TRANSLATIONS["pt-PT"]["library.songBusy"] !== TRANSLATIONS.pt["library.songBusy"]);
+
+// A stems move refused while the last move's cleanup runs, and a cancel
+// refused because songs have left the old folder (#1167 review): each its own
+// translated sentence, the split one naming both folders.
+eq("the cleanup code the server sends", MOVE_CLEANUP_RUNNING, "move_cleanup_running");
+eq("the split code the server sends", MOVE_SPLIT, "move_split");
+eq(
+  "a move refused while a cleanup runs gives its sentence",
+  codeMessage({ detail: "server words", code: MOVE_CLEANUP_RUNNING }),
+  TRANSLATIONS.en["settings.stemsLocation.cleanupRunning"],
+);
+const split = codeMessage({ detail: "server words", code: MOVE_SPLIT, source: "C:\\Old", target: "E:\\New" });
+check("a split names the folder the songs went to", split.includes("E:\\New"), split);
+check("a split names the folder the rest stayed in", split.includes("C:\\Old"), split);
+check("a split says nothing of a placeholder", !split.includes("{"), split);
+for (const key of ["settings.stemsLocation.cleanupRunning", "settings.stemsLocation.moveSplit"]) {
+  for (const lang of ["pl", "ja", "zh-Hans", "de", "pt", "pt-PT", "id", "fr", "es", "ko"]) {
+    const text = TRANSLATIONS[lang]?.[key];
+    check(`${key} is translated in ${lang}`, typeof text === "string" && text && text !== TRANSLATIONS.en[key]);
+  }
+}
 
 // errorReason
 eq("an Error's message", errorReason(new Error("Failed to fetch")), "Failed to fetch");

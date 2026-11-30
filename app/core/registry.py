@@ -1218,7 +1218,9 @@ def quarantine_dirs(jobs_dir: Path) -> list[Path]:
 # start that found the store damaged.
 _OWN_FILE_RE = re.compile(
     r"(registry\.json(\.(corrupt|bad)-[0-9a-f-]+)?|\.registry\.json\.[\w.-]+\.tmp"
-    r"|user-data\.json(\.(bak|tmp|copying|corrupt-[0-9]+))?)\Z"
+    r"|user-data\.json(\.(bak|tmp|copying|corrupt-[0-9]+))?"
+    # A stale copy of the store a stems move set aside (stems_location, #1167).
+    r"|\.user-data\.json(\.[a-z0-9-]+)?\.stale-[0-9]+)\Z"
 )
 
 

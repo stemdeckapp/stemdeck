@@ -152,6 +152,88 @@ test("a move left unfinished, before the last quit too, asks for the same folder
     "Moving the stems folder to D:\\StemDeckData has not finished. Press Change and pick that folder again to finish it.",
   );
   await expect(msg).toHaveClass(/\berror\b/);
+  await expect(page.locator(".cancel-stems-move")).toBeVisible();
+});
+
+test("with no move waiting there is nothing to cancel", async ({ page }) => {
+  await stubStemsLocation(page, { get: DESKTOP_GET, post: { json: {} } });
+  await stubTauri(page);
+  await openSettings(page, "library");
+  await expect(page.locator(".stems-location-path")).toHaveAttribute("title", DESKTOP_GET.path);
+  await expect(page.locator(".cancel-stems-move")).toBeHidden();
+});
+
+test("a move that fails and waits offers its cancel at once", async ({ page }) => {
+  let gets = 0;
+  await stubStemsLocation(page, {
+    // The first GET opens Settings; the next one follows the failed move.
+    get: () => ({ ...DESKTOP_GET, unfinished: gets++ ? "E:\\Stems" : null }),
+    post: { json: {} },
+  });
+  await stubShellMove(page, {
+    picked: "E:\\Stems",
+    moved: { status: 500, body: { detail: "server words", code: "move_unfinished" }, heldError: null },
+  });
+  await openSettings(page, "library");
+  await expect(page.locator(".cancel-stems-move")).toBeHidden();
+  await page.locator(".set-stems-location").click();
+  await expect(page.locator(".stems-location-msg")).toHaveText(
+    "Moving the stems folder has not finished. Finish it first in Settings, StemData location.",
+  );
+  await expect(page.locator(".cancel-stems-move")).toBeVisible();
+});
+
+/** Answer the cancel as the backend would; returns how often it was asked. */
+async function stubCancel(page, { status, json }) {
+  const asked = [];
+  await page.route("**/api/settings/stems-location/cancel", (route) => {
+    asked.push(route.request().method());
+    return route.fulfill({ status, json });
+  });
+  return asked;
+}
+
+test("a waiting move with nothing out of the old folder is cancelled from Settings", async ({ page }) => {
+  // #1167 review: the backend reads the disk, removes the copies the old
+  // folder holds whole, and opens writes again.
+  let waiting = true;
+  await stubStemsLocation(page, {
+    get: () => ({ ...DESKTOP_GET, unfinished: waiting ? "E:\\Stems" : null }),
+    post: { json: {} },
+  });
+  const asked = await stubCancel(page, { status: 200, json: { cancelled: true, path: DESKTOP_GET.path } });
+  page.on("request", (r) => {
+    if (r.url().endsWith("/api/settings/stems-location/cancel")) waiting = false;
+  });
+  await stubTauri(page);
+  await openSettings(page, "library");
+  await page.locator(".cancel-stems-move").click();
+  const msg = page.locator(".stems-location-msg");
+  await expect(msg).toHaveText(`The move is cancelled. The library stays in ${DESKTOP_GET.path}.`);
+  await expect(msg).toHaveClass(/\bok\b/);
+  expect(asked).toEqual(["POST"]);
+  await expect(page.locator(".cancel-stems-move")).toBeHidden();
+  await expect(page.locator(".set-stems-location")).toBeEnabled();
+});
+
+test("a waiting move whose songs left the old folder says which folder holds what", async ({ page }) => {
+  await stubStemsLocation(page, {
+    get: { ...DESKTOP_GET, unfinished: "E:\\Stems" },
+    post: { json: {} },
+  });
+  await stubCancel(page, {
+    status: 409,
+    json: { detail: "server words", code: "move_split", source: "C:\\Old", target: "E:\\Stems" },
+  });
+  await stubTauri(page);
+  await openSettings(page, "library");
+  await page.locator(".cancel-stems-move").click();
+  const msg = page.locator(".stems-location-msg");
+  await expect(msg).toHaveText(
+    "The move cannot be cancelled: some songs are already in E:\\Stems, and the other songs and the library list are in C:\\Old. Press Change and pick E:\\Stems again to finish the move.",
+  );
+  await expect(msg).toHaveClass(/\berror\b/);
+  await expect(page.locator(".cancel-stems-move")).toBeEnabled();
 });
 
 // The desktop app asks the shell for the move (#1167): the shell holds the

@@ -29,6 +29,12 @@ export const STORE_NOT_MOVED = "store_not_moved";
 // The server's code for a write it refuses while a stems move that started,
 // this run or before the last quit, waits to be finished (#1167 review).
 export const MOVE_UNFINISHED = "move_unfinished";
+// The server's code for a stems move asked for while the last move's cleanup
+// still removes the originals it copied (run_cleanup, #1167 review).
+export const MOVE_CLEANUP_RUNNING = "move_cleanup_running";
+// The server's code for a cancel it refuses because songs have already left
+// the old folder; the body names both folders (cancel_stems_location).
+export const MOVE_SPLIT = "move_split";
 
 /** The translated sentence for a code this side knows, or "". */
 export function codeMessage(data) {
@@ -37,6 +43,10 @@ export function codeMessage(data) {
   if (data?.code === ONLINE_SOURCES_OFF) return t("onlineSources.off");
   if (data?.code === STORE_NOT_MOVED) return t("settings.stemsLocation.storeNotMoved");
   if (data?.code === MOVE_UNFINISHED) return t("settings.stemsLocation.moveUnfinished");
+  if (data?.code === MOVE_CLEANUP_RUNNING) return t("settings.stemsLocation.cleanupRunning");
+  if (data?.code === MOVE_SPLIT) {
+    return t("settings.stemsLocation.moveSplit", { source: data.source ?? "", target: data.target ?? "" });
+  }
   return "";
 }
 

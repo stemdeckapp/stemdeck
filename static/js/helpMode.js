@@ -674,6 +674,8 @@ const SETTINGS = [
   ]],
   ["settings.tab.library", [
     ["settings.stemsLocation.title", "help.set.stemsLocation"],
+    // Shown only while a move waits to be finished (#1167 review).
+    ["settings.stemsLocation.cancelMove", "help.set.stemsCancelMove"],
     ["settings.exportsLocation.title", "help.set.exportsLocation"],
     ["settings.reaper.title", "help.set.reaper"],
     ["settings.stemFormat.title", "help.set.stemFormat"],

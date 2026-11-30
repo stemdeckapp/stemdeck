@@ -5175,6 +5175,7 @@ async function wireStemsLocation(overlay) {
   const pathEl = overlay.querySelector(".stems-location-path");
   const sizeEl = overlay.querySelector(".stems-location-size");
   const btn = overlay.querySelector(".set-stems-location");
+  const cancelBtn = overlay.querySelector(".cancel-stems-move");
   const msg = overlay.querySelector(".stems-location-msg");
   if (!pathEl || !btn) return;
 
@@ -5196,6 +5197,25 @@ async function wireStemsLocation(overlay) {
     // A move that started and has not finished, this run or before the last
     // quit (#1167 review): the same folder finishes it.
     if (d.unfinished) setMessage(i18nT("settings.stemsLocation.unfinished", { path: d.unfinished }), "error");
+    // Offered while such a move waits; the backend decides from the disk
+    // whether it can still be cancelled, and says which folder holds what
+    // when it cannot.
+    if (cancelBtn) cancelBtn.hidden = !d.unfinished;
+  };
+
+  // Read where the stems are again rather than trust the answer that changed
+  // it: the GET reports the size and any move still waiting.
+  const refresh = async (fallbackPath) => {
+    try {
+      const again = await fetch("/api/settings/stems-location", { cache: "no-store" });
+      if (again.ok) {
+        apply(await again.json());
+        return;
+      }
+    } catch (e) {
+      console.warn("[settings] refresh failed:", e);
+    }
+    apply({ path: fallbackPath, bytes: 0 });
   };
 
   // Only the desktop shell can move the library (#1167 review): it holds the
@@ -5284,19 +5304,13 @@ async function wireStemsLocation(overlay) {
       const say = (text, kind) =>
         setMessage([text, heldNotSaved].filter(Boolean).join(" "), heldNotSaved ? "error" : kind);
       if (!ok) {
+        // A move left waiting now offers its cancel without reopening
+        // Settings; the failure is said after.
+        await refresh(pathEl.title);
         say(codeMessage(data) || data.detail || i18nT("settings.stemsLocation.moveFailed"), "error");
         return;
       }
-      // Re-read rather than trust the POST: the GET reports where the stems
-      // actually are now, including the size at the new location.
-      try {
-        const again = await fetch("/api/settings/stems-location", { cache: "no-store" });
-        if (again.ok) apply(await again.json());
-        else apply({ path: data.path, bytes: 0 });
-      } catch (e) {
-        console.warn("[settings] refresh failed:", e);
-        apply({ path: data.path, bytes: 0 });
-      }
+      await refresh(data.path);
       if (data.persisted === false) {
         // The physical move genuinely succeeded (moved_entries is real) --
         // but settings.json didn't take the new path, so a restart right now
@@ -5311,6 +5325,30 @@ async function wireStemsLocation(overlay) {
       setMessage(i18nT("settings.stemsLocation.serverUnreachable"), "error");
     } finally {
       btn.disabled = false;
+    }
+  });
+
+  // A move that waits to be finished, cancelled when the disk shows no song
+  // has left the old folder (#1167 review). The backend removes only the
+  // copies the old folder holds whole, and refuses while a move runs.
+  cancelBtn?.addEventListener("click", async () => {
+    btn.disabled = true;
+    cancelBtn.disabled = true;
+    try {
+      const r = await fetch("/api/settings/stems-location/cancel", { method: "POST" });
+      const data = await r.json().catch(() => ({}));
+      if (!r.ok) {
+        setMessage(codeMessage(data) || data.detail || i18nT("settings.stemsLocation.moveFailed"), "error");
+        return;
+      }
+      await refresh(data.path);
+      setMessage(i18nT("settings.stemsLocation.cancelled", { path: data.path }), "ok");
+    } catch (e) {
+      console.warn("[settings] cancelling the move failed:", e);
+      setMessage(i18nT("settings.stemsLocation.serverUnreachable"), "error");
+    } finally {
+      btn.disabled = false;
+      cancelBtn.disabled = false;
     }
   });
 }
@@ -6825,6 +6863,7 @@ ${transcriptionLaneRows()}
                 <code class="stems-location-path" title=""></code>
                 <span class="stems-location-size"></span>
                 <button class="settings-btn set-stems-location" type="button" data-i18n="settings.stemsLocation.change">Change…</button>
+                <button class="settings-btn cancel-stems-move" type="button" hidden data-i18n="settings.stemsLocation.cancelMove">Cancel the move</button>
               </div>
               <div class="stems-location-msg" role="status" aria-live="polite"></div>
             </div>

@@ -131,19 +131,22 @@ from app.core.stems_location import (
     StemsLocationError,
     abandon_relocation,
     begin_relocation,
+    cancel_move,
+    cleanup_running,
     directory_size,
-    finish_cleanup,
     hold_songs_moved,
     is_relocating,
     move_library,
     move_store,
     pending_target,
+    points_at_library,
     record_pending,
-    remove_placed,
     resume_pending_move,
+    run_cleanup,
     set_pending_target,
     songs_move_finished,
     songs_moved_to,
+    take_store_back,
     validate_target,
 )
 from app.core.stems_location import progress as stems_move_progress
@@ -231,7 +234,12 @@ async def _sweep_loop() -> None:
         try:
             # Read every pass rather than once at startup. This is a live
             # setting, so turning deletion on or off has to take effect without
-            # a restart, the same as every other setting in the panel.
+            # a restart, the same as every other setting in the panel. Never
+            # while a stems move is on or its cleanup runs (#1167 review): the
+            # library is split between two folders then, or being removed.
+            if is_relocating() or cleanup_running() is not None:
+                await asyncio.sleep(3600)
+                continue
             if get_auto_delete_jobs():
                 ttl = get_auto_delete_days() * 86400
                 await asyncio.to_thread(sweep_old_jobs, JOBS_DIR, ttl)
@@ -264,8 +272,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # The originals a cut-off stems move left in the old folder, each removed
     # only while its copy is whole (resume_pending_move, #1167 review).
     if _PENDING_CLEANUP is not None:
-        source, target, names = _PENDING_CLEANUP
-        ct = asyncio.create_task(asyncio.to_thread(finish_cleanup, source, target, names))
+        source, target = _PENDING_CLEANUP
+        ct = asyncio.create_task(asyncio.to_thread(run_cleanup, source, target))
         _background_tasks.add(ct)
         ct.add_done_callback(_background_tasks.discard)
     # The single queue consumer. Started here rather than at import time because
@@ -999,9 +1007,9 @@ async def set_stems_location(request: Request) -> dict[str, object]:
     the new location, while the shell holds its saves. There is no request
     that does both: one from a browser tab would skip the hold.
 
-    Asked again for the folder whose songs already moved and wait for their
-    finish, it answers what that phase did and moves nothing, so the shell can
-    try the finish again (refuse_writes_until_restart lets it through then).
+    Asked again for the folder a move began to (a failed finish, or one a
+    quit or a crash cut off), it runs the songs phase again, reading the disk
+    (refuse_writes_until_restart lets it through then).
     """
     _require_shell_request(request)
     try:
@@ -1017,18 +1025,29 @@ async def set_stems_location(request: Request) -> dict[str, object]:
         raise HTTPException(status_code=422, detail="That is not a folder path.")
     if body.get("phase") != "songs":
         raise HTTPException(status_code=422, detail='phase must be "songs"')
+    running = cleanup_running()
+    if running is not None:
+        # Both would work in the same folders (#1167 review).
+        return JSONResponse(
+            {
+                "detail": "StemDeck is still removing the copies the last move left in "
+                f"{running[0]}. Try again in a moment.",
+                "code": CLEANUP_RUNNING_CODE,
+            },
+            status_code=409,
+        )
     started = pending_target()
-    if started is not None:
-        if Path(raw).expanduser().resolve() != started:
-            raise HTTPException(
-                status_code=409,
-                detail=f"Finish moving the stems folder to {started} first",
-            )
-        waiting = songs_moved_to(started)
-        if waiting is not None:
-            return _songs_answer(waiting)
-        # A songs phase that a quit or a crash cut off (resume_pending_move):
-        # it goes on from where it stopped, below.
+    if started is not None and Path(raw).expanduser().resolve() != started:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Finish moving the stems folder to {started} first",
+        )
+    if started is not None and started in _MOVE_BUSY:
+        # A cancel from the page working on the same folders right now.
+        raise HTTPException(status_code=409, detail="The stems folder is moving right now")
+    # A move begun before (a failed finish, or one a quit or a crash cut off):
+    # the songs phase runs again, reading the disk, never what was recorded.
+    resuming = started is not None
 
     # Close the door first. Validation touches the disk (it creates the target
     # and lists it), and an import accepted during that would have its directory
@@ -1053,35 +1072,41 @@ async def set_stems_location(request: Request) -> dict[str, object]:
                 status_code=409,
                 detail="Wait for the benchmark to finish before moving the stems folder",
             )
-        target = validate_target(Path(raw), JOBS_DIR)
+        target = validate_target(Path(raw), JOBS_DIR, resuming=resuming)
     except StemsLocationError as e:
-        if started is None:
+        if not resuming:
             abandon_relocation()
         raise HTTPException(status_code=422, detail=str(e)) from None
     except Exception:
-        if started is None:
+        if not resuming:
             abandon_relocation()
         raise
 
-    set_pending_target(target)
+    if not resuming:
+        set_pending_target(target, points_at_library(JOBS_DIR, target))
     record_pending("songs", JOBS_DIR, target)
+    _MOVE_BUSY.add(target)
     try:
-        songs = await asyncio.to_thread(move_library, JOBS_DIR, target)
+        songs = await asyncio.to_thread(move_library, JOBS_DIR, target, resuming=resuming)
     except Exception as e:
-        if started is not None:
-            # A move the last process left: the library is split already, so
-            # writes stay refused until it is finished (#1167 review).
-            _log.warning("resuming the stems move failed: %s", e)
-            return JSONResponse({"detail": str(e), "code": MOVE_UNFINISHED_CODE}, status_code=500)
-        abandon_relocation()
         if isinstance(e, StemsLocationError):
-            raise HTTPException(status_code=500, detail=str(e)) from None
-        _log.exception("moving the stems library failed")
-        raise HTTPException(status_code=500, detail="Could not move the stems folder") from None
+            detail = str(e)
+        else:
+            _log.exception("moving the stems library failed")
+            detail = "Could not move the stems folder"
+        # Nothing left the old folder, as the disk shows: the move is over
+        # and writes open again. Anything did: the library is split, and
+        # writes stay refused until the same folder finishes it (#1167
+        # review), or the person cancels it once nothing has left.
+        moved = await asyncio.to_thread(cancel_move, JOBS_DIR, target)
+        if moved:
+            return JSONResponse({"detail": detail, "code": MOVE_UNFINISHED_CODE}, status_code=500)
+        raise HTTPException(status_code=500, detail=detail) from None
+    finally:
+        _MOVE_BUSY.discard(target)
 
     # Still relocating: imports stay refused until the finish, or the restart.
     hold_songs_moved(songs)
-    record_pending("moved", JOBS_DIR, target, songs=songs)
     return _songs_answer(songs)
 
 
@@ -1098,30 +1123,38 @@ def _songs_answer(songs: MoveResult) -> dict[str, object]:
 # the store: the songs are in the new folder, and the same move can be
 # finished (#1167 review).
 STORE_NOT_MOVED_CODE = "store_not_moved"
-# The code for a write refused, or a resumed move that failed, while a move
-# the last process did not finish waits to be finished (resume_pending_move).
+# The code for a write refused, or a songs phase that failed, while a move
+# that has moved songs waits to be finished (resume_pending_move).
 MOVE_UNFINISHED_CODE = "move_unfinished"
+# A move asked for while the last one's cleanup still runs (run_cleanup).
+CLEANUP_RUNNING_CODE = "move_cleanup_running"
+# A cancel refused because the disk shows songs have left the old folder.
+MOVE_SPLIT_CODE = "move_split"
+# The new folders a songs phase, a finish or a cancel is working on right now,
+# so none of them races another on the same folders.
+_MOVE_BUSY: set[Path] = set()
 
 
 @app.post("/api/settings/stems-location/finish", tags=["settings"])
 async def finish_stems_location(request: Request, background: BackgroundTasks) -> object:
     """The second request of the desktop shell's move (#1167): bring the store
-    after the songs that `"phase": "songs"` moved to the same folder, and save
-    the new location. 409 when no songs phase to that folder is waiting. Let
-    through while relocating (refuse_writes_until_restart): it is the end of
-    that move.
+    after the songs that `"phase": "songs"` moved to the same folder in this
+    process, and save the new location. 409 when no such songs phase is
+    waiting: after a restart the shell runs the songs phase again first, as
+    the disk may have changed. Let through while relocating
+    (refuse_writes_until_restart): it is the end of that move.
 
     A store that could not be moved leaves the move as it is: the songs, and
     on the same drive registry.json with them, are in the new folder while
     JOBS_DIR names the old one, so reopening writes there would send imports
     and registry changes to a folder that is no longer the library. The move
-    stays on, the songs phase stays waiting, and a finish to the same folder
-    completes it. 500, with STORE_NOT_MOVED_CODE.
+    stays on, and the same folder, asked again, completes it. 500, with
+    STORE_NOT_MOVED_CODE.
 
-    Answered as soon as the new location is saved: the originals the move
-    copied are removed after the answer (remove_moved, a background task), so
-    the shell's hold on the store's saves ends without waiting for a
-    cross-drive deletion of every song."""
+    Answered as soon as the new location is saved: the originals in the old
+    folder are removed after the answer (run_cleanup, a background task, each
+    only while its copy is whole), so the shell's hold on the store's saves
+    ends without waiting for a cross-drive deletion of every song."""
     _require_shell_request(request)
     try:
         body = await request.json()
@@ -1136,41 +1169,43 @@ async def finish_stems_location(request: Request, background: BackgroundTasks) -
     songs = songs_moved_to(target) if is_relocating() else None
     if songs is None:
         raise HTTPException(status_code=409, detail="There is no stems move to finish")
+    if target in _MOVE_BUSY:
+        raise HTTPException(status_code=409, detail="The stems folder is moving right now")
+    # Before the store moves (#1167 review): a quit or a crash from here on is
+    # known at the next start, which takes back what reached the target.
+    record_pending("store", JOBS_DIR, target)
+    _MOVE_BUSY.add(target)
     try:
         store = await asyncio.to_thread(move_store, JOBS_DIR, target)
-    except StemsLocationError as e:
-        return JSONResponse({"detail": str(e), "code": STORE_NOT_MOVED_CODE}, status_code=500)
-    except Exception:
-        _log.exception("moving the library list failed")
-        return JSONResponse(
-            {"detail": "Could not move the library list", "code": STORE_NOT_MOVED_CODE},
-            status_code=500,
-        )
+    except Exception as e:
+        record_pending("songs", JOBS_DIR, target)
+        if isinstance(e, StemsLocationError):
+            detail = str(e)
+        else:
+            _log.exception("moving the library list failed")
+            detail = "Could not move the library list"
+        return JSONResponse({"detail": detail, "code": STORE_NOT_MOVED_CODE}, status_code=500)
+    finally:
+        _MOVE_BUSY.discard(target)
 
     moved_entries = songs.moved_entries + store.moved_entries
     bytes_moved = songs.bytes_moved + store.bytes_moved
-    # Before the location is saved: a start that finds this and the new
-    # location knows only the originals are left to remove; one that finds it
-    # and the old location takes the store back from the target.
-    record_pending("finishing", JOBS_DIR, target, songs=songs, store=store)
     _, persisted = set_jobs_dir(str(target))
     if persisted:
         songs_move_finished()
-        record_pending("cleanup", JOBS_DIR, target, songs=songs, store=store)
+        record_pending("cleanup", JOBS_DIR, target)
         # Not before: until the new location is saved, a restart reads the old
         # folder, so it has to stay whole. After the answer: see above. Cut
-        # off by a quit or a restart, the next start resumes it from the
+        # off by a quit or a restart, the next start goes on with it from the
         # pending record (resume_pending_move).
-        background.add_task(
-            finish_cleanup, JOBS_DIR, target, songs.copied + store.copied, verify=False
-        )
+        background.add_task(run_cleanup, JOBS_DIR, target)
     else:
         # The old folder is still what a restart reads, and it saves on: a
         # store left in the new folder would go stale there, and a retry
-        # would take it for the library (#1167 review). Taken back; the songs
-        # phase stays waiting for a finish that can save the location.
-        await asyncio.to_thread(remove_placed, target, store.placed)
-        record_pending("moved", JOBS_DIR, target, songs=songs)
+        # would take it for the library (#1167 review). Taken back; the same
+        # folder, asked again, finishes the move once the location saves.
+        await asyncio.to_thread(take_store_back, JOBS_DIR, target)
+        record_pending("songs", JOBS_DIR, target)
     _log.info(
         "stems library moved to %s (%d entries, %d bytes, persisted=%s)",
         target,
@@ -1196,6 +1231,40 @@ async def finish_stems_location(request: Request, background: BackgroundTasks) -
         "restart_required": True,
         "persisted": persisted,
     }
+
+
+@app.post("/api/settings/stems-location/cancel", tags=["settings"])
+async def cancel_stems_location() -> object:
+    """Cancel a move that has not finished (Settings, StemData location,
+    #1167 review), when the disk shows nothing has left the old folder: the
+    copies in the new folder that the old one holds whole are removed, and
+    writes open again. When songs have left it, 409 with MOVE_SPLIT_CODE and
+    both folders: only finishing the move puts the library back together.
+    Safe to ask from the page: it removes nothing that has no whole copy, and
+    never while a move request runs."""
+    _require_desktop_shell()
+    target = pending_target()
+    if target is None:
+        raise HTTPException(status_code=409, detail="There is no stems move to cancel")
+    if target in _MOVE_BUSY:
+        raise HTTPException(status_code=409, detail="The stems folder is moving right now")
+    _MOVE_BUSY.add(target)
+    try:
+        moved = await asyncio.to_thread(cancel_move, JOBS_DIR, target)
+    finally:
+        _MOVE_BUSY.discard(target)
+    if moved:
+        return JSONResponse(
+            {
+                "detail": f"{len(moved)} entries are already in {target}; finish the move there.",
+                "code": MOVE_SPLIT_CODE,
+                "source": str(JOBS_DIR),
+                "target": str(target),
+            },
+            status_code=409,
+        )
+    _log.info("stems move to %s cancelled; the library stays in %s", target, JOBS_DIR)
+    return {"cancelled": True, "path": str(JOBS_DIR)}
 
 
 @app.post("/api/reset", tags=["settings"])
@@ -1591,6 +1660,7 @@ _WRITES_ALLOWED_DURING_MOVE = frozenset(
         "/api/search",
         "/api/playlist/preview",
         "/api/settings/stems-location/finish",
+        "/api/settings/stems-location/cancel",
     }
 )
 
