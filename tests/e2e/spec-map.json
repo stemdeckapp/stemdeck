@@ -371,7 +371,7 @@
     {
       "why": "The boot failure screen",
       "paths": ["static/js/boot-diagnostics.js"],
-      "specs": ["boot-failure"]
+      "specs": ["boot-failure", "dj-decks"]
     },
     {
       "why": "The reason a failed request shows in the error box",
