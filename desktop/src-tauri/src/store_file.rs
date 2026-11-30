@@ -370,7 +370,7 @@ pub fn write_replacing(path: &Path, bytes: &[u8], keep_previous: bool) -> io::Re
             Err(e) if e.kind() == io::ErrorKind::NotFound => false,
             Err(e) => {
                 // The current file is untouched and still the store.
-                let _ = fs::remove_file(&temp);
+                remove_temp_beside_a_store(path, &temp);
                 return Err(e);
             }
         };
@@ -389,14 +389,22 @@ pub fn write_replacing(path: &Path, bytes: &[u8], keep_previous: bool) -> io::Re
                 ));
             }
         }
-        // The previous file is in place, so the .tmp is only the save that
-        // failed: removed, not left to sit beside the store until the next
-        // save (#1168 review: a reset on a locked file left one).
-        let _ = fs::remove_file(&temp);
+        remove_temp_beside_a_store(path, &temp);
         return Err(e);
     }
     sync_folder(dir);
     Ok(())
+}
+
+/// After a save that failed: the .tmp goes only when a complete store is at
+/// `path`, the save that failed being all it holds then (#1168 review: a
+/// reset on a locked file left one). With none there (the file missing after
+/// an earlier failed save, or not readable), the .tmp is the newest complete
+/// copy, which the next start reads, and stays.
+fn remove_temp_beside_a_store(path: &Path, temp: &Path) {
+    if read_entries(path).is_ok() {
+        let _ = fs::remove_file(temp);
+    }
 }
 
 /// Move `file`, a damaged store file or copy of the store at `path`, aside as
@@ -1890,19 +1898,82 @@ mod tests {
     /// library, so the reset fails whole: the store file and the entries are
     /// as they were, and the empty store is never written.
     /// Seen in a real run (#1168 review): a reset on a locked user-data.json
-    /// left its 2-byte .tmp beside the store until the next save. A save whose
-    /// last rename fails takes its .tmp away, the file in place untouched.
-    /// Here a folder in the store's place, which no rename of a file replaces
-    /// on any platform.
+    /// left its 2-byte .tmp beside the store until the next save. A save that
+    /// fails takes its .tmp away when a complete store is in place, and only
+    /// then (#1168 review, a regression): with none there, after an earlier
+    /// failed save took the file away, the .tmp is the newest complete copy
+    /// and stays for the next start.
     #[test]
-    fn a_save_whose_rename_fails_leaves_no_tmp() {
+    fn a_failed_save_removes_its_tmp_only_beside_a_complete_store() {
+        let dir = scratch();
+        let path = dir.path().join("user-data.json");
+        let temp = temp_path(&path);
+
+        fs::write(&path, r#"{"a":1}"#).unwrap();
+        fs::write(&temp, "{}").unwrap();
+        remove_temp_beside_a_store(&path, &temp);
+        assert!(!temp.exists(), "beside a complete store it goes");
+
+        fs::remove_file(&path).unwrap();
+        fs::write(&temp, r#"{"a":2}"#).unwrap();
+        remove_temp_beside_a_store(&path, &temp);
+        assert_eq!(
+            read_json(&temp),
+            json!({ "a": 2 }),
+            "with none there it stays"
+        );
+
+        fs::write(&path, r#"{"a":"#).unwrap();
+        remove_temp_beside_a_store(&path, &temp);
+        assert!(temp.exists(), "beside a damaged one it stays");
+    }
+
+    /// Two failed saves in a row with no complete store in place, the second
+    /// reaching the last rename with nothing kept as .bak (the branch a save
+    /// takes when an earlier failed one left no file to move aside). Here a
+    /// folder stands in that place, which no rename of a file replaces on any
+    /// platform. Each save leaves its .tmp, the second the newest, which the
+    /// next start reads; the .bak is never touched.
+    #[test]
+    fn two_failed_saves_in_a_row_keep_the_newest_tmp() {
         let dir = scratch();
         let path = dir.path().join("user-data.json");
         fs::create_dir(&path).unwrap();
-        fs::write(path.join("inside"), "x").unwrap();
+        fs::write(backup_path(&path), r#"{"a":0}"#).unwrap();
+        for n in 1..=2 {
+            let bytes = format!(r#"{{"a":{n}}}"#);
+            assert!(write_replacing(&path, bytes.as_bytes(), false).is_err());
+            assert_eq!(read_json(&temp_path(&path)), json!({ "a": n }), "save {n}");
+        }
+        assert_eq!(
+            read_json(&backup_path(&path)),
+            json!({ "a": 0 }),
+            "untouched"
+        );
+    }
+
+    /// A complete store that another program holds open for reading only
+    /// (Windows: shared for reading, not for delete), so the rename onto it
+    /// fails while it can still be read: the .tmp of the failed save goes.
+    /// A store held so that it cannot even be read is not known to be
+    /// complete, and keeps the .tmp beside it.
+    #[cfg(windows)]
+    #[test]
+    fn a_save_on_a_held_store_leaves_no_tmp() {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_SHARE_READ: u32 = 1;
+        let dir = scratch();
+        let path = dir.path().join("user-data.json");
+        fs::write(&path, r#"{"a":1}"#).unwrap();
+        let held = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ)
+            .open(&path)
+            .unwrap();
         assert!(write_replacing(&path, b"{}", false).is_err());
+        drop(held);
         assert!(!temp_path(&path).exists(), "no .tmp left");
-        assert!(path.join("inside").is_file(), "the file in place untouched");
+        assert_eq!(read_json(&path), json!({ "a": 1 }), "the store untouched");
     }
 
     #[test]
