@@ -79,10 +79,14 @@ def camera_file(folder: Path) -> Path | None:
 #
 # referenceNudgeMs (Studio video track only): the picture of a video
 # track's take is measured against the audio take recorded beside it
-# (video.syncRef), so it is pinned to that take's sound. That take's sound
-# nudge (its user_nudge_ms, positive: earlier) is kept here and moves the
-# picture with it, so a nudged sound keeps its picture. Counted only while
-# the offset is measured: an estimate is on the take's own clock.
+# (video.syncRef), so it is pinned to that take's sound, and that take's
+# sound nudge (its user_nudge_ms, positive: earlier) moves the picture with
+# it. It is that take's nudge as it is now, read by the caller from the
+# take's record in job.takes (app/api/takes.py _reference_nudge): nothing is
+# ever written into this take when the other is nudged. video.referenceNudgeMs
+# is only the value at the measurement, used when that take is gone, and its
+# presence marks a picture measured against it. Counted only while the
+# offset is measured: an estimate is on the take's own clock.
 #
 # drawAgeMs (video.drawAgeMs, Performance only) is how old the camera frame
 # was when the canvas drew it: the recorded frames carry the draw time, the
@@ -91,11 +95,12 @@ def camera_file(folder: Path) -> Path | None:
 # later), set through POST .../sync.
 #
 # cameraOffsetMs is the Studio's older correction (positive: the picture
-# earlier), on takes saved before the Studio had the one nudge. It is never
-# written any more and still counts, so an old take is placed and exported
-# exactly as before. The sync view shows it folded into the one nudge
-# (nudgeMs - cameraOffsetMs), and the first nudge set through POST .../sync
-# replaces both (app/api/takes.py set_take_sync).
+# earlier), on takes saved before the Studio had the one nudge, and written
+# only by a page left open from before it (PATCH camera_offset_ms, in its old
+# meaning). It still counts, so an old take is placed and exported exactly as
+# before. The sync view shows it folded into the one nudge (nudgeMs -
+# cameraOffsetMs), and the first nudge set through POST .../sync replaces both
+# (app/api/takes.py set_take_sync).
 #
 # camera_start_sec is song time as heard: a player drawing the picture
 # against AudioContext.currentTime shows it early by the output latency.
@@ -126,6 +131,10 @@ def _finite(value: Any, default: float = 0.0) -> float:
     return n if math.isfinite(n) else default
 
 
+def _bounded_nudge(value: Any) -> float:
+    return max(-SYNC_NUDGE_MAX_MS, min(SYNC_NUDGE_MAX_MS, _finite(value)))
+
+
 def placement_sec(sidecar: dict[str, Any]) -> float:
     """Song time of raw audio frame 0: the browser's placement (round trip
     folded in) less the user's nudge."""
@@ -149,7 +158,7 @@ def sync_block(
     """The video.sync block written to take.json. A measured offset is used
     only with reason "ok"; anything else keeps the estimate."""
     measured = reason == "ok" and measured_ms is not None and math.isfinite(measured_ms)
-    nudge = max(-SYNC_NUDGE_MAX_MS, min(SYNC_NUDGE_MAX_MS, _finite(nudge_ms)))
+    nudge = _bounded_nudge(nudge_ms)
     base = "measured" if measured else "estimated"
     conf = None
     if confidence is not None and math.isfinite(confidence):
@@ -171,15 +180,27 @@ def sync_block(
 def stored_nudge_ms(video: dict[str, Any]) -> float:
     """The nudge written in video.sync, without the older cameraOffsetMs."""
     stored = video.get("sync")
-    nudge = _finite(stored.get("nudgeMs")) if isinstance(stored, dict) else 0.0
-    return max(-SYNC_NUDGE_MAX_MS, min(SYNC_NUDGE_MAX_MS, nudge))
+    return _bounded_nudge(stored.get("nudgeMs")) if isinstance(stored, dict) else 0.0
 
 
-def video_sync(video: dict[str, Any]) -> dict[str, Any]:
+def sync_reference(video: dict[str, Any]) -> str | None:
+    """The take this picture was measured against (video.syncRef, kept with
+    video.referenceNudgeMs only for a measurement against it), or None."""
+    ref = video.get("syncRef")
+    if isinstance(ref, str) and TAKE_ID_RE.match(ref) and "referenceNudgeMs" in video:
+        return ref
+    return None
+
+
+def video_sync(video: dict[str, Any], reference_nudge_ms: float | None = None) -> dict[str, Any]:
     """The take's sync as it applies now, for any take with a camera: the
     stored block, checked, or for a take finished before sync was measured
     the browser's estimate (reason "legacy", never written back). Adds
     pictureOffsetMs, the sum the picture is placed with.
+
+    `reference_nudge_ms` is the sound nudge of the take this picture was
+    measured against, as it is now; None (that take is gone, or the caller
+    has no job at hand) uses the value at the measurement.
 
     An older Studio take's cameraOffsetMs is shown as part of the one nudge
     (nudgeMs is the stored nudge less it, and the source "manual" when the
@@ -210,10 +231,9 @@ def video_sync(video: dict[str, Any]) -> dict[str, Any]:
     draw_age = max(0.0, min(DRAW_AGE_MAX_MS, _finite(video.get("drawAgeMs"))))
     legacy = _finite(video.get("cameraOffsetMs"))
     ref_nudge = 0.0
-    if block["base"] == "measured" and "referenceNudgeMs" in video:
-        ref_nudge = max(
-            -SYNC_NUDGE_MAX_MS, min(SYNC_NUDGE_MAX_MS, _finite(video.get("referenceNudgeMs")))
-        )
+    if block["base"] == "measured" and sync_reference(video) is not None:
+        live = reference_nudge_ms if reference_nudge_ms is not None else video["referenceNudgeMs"]
+        ref_nudge = _bounded_nudge(live)
     block["drawAgeMs"] = round(draw_age, 3)
     block["referenceNudgeMs"] = round(ref_nudge, 3)
     # The same sum, in the same order, as before the one nudge: an old
@@ -228,24 +248,31 @@ def video_sync(video: dict[str, Any]) -> dict[str, Any]:
     return block
 
 
-def picture_offset_ms(video: dict[str, Any]) -> float:
+def picture_offset_ms(video: dict[str, Any], reference_nudge_ms: float | None = None) -> float:
     """offsetMs - drawAgeMs + nudgeMs - cameraOffsetMs - referenceNudgeMs."""
-    return video_sync(video)["pictureOffsetMs"]
+    return video_sync(video, reference_nudge_ms)["pictureOffsetMs"]
 
 
-def camera_start_sec(sidecar: dict[str, Any]) -> float:
+def camera_start_sec(sidecar: dict[str, Any], reference_nudge_ms: float | None = None) -> float:
     """Song time of the camera file's first frame: the review and every
-    export (any fit) place the picture here."""
+    export (any fit) place the picture here. `reference_nudge_ms`: see
+    video_sync."""
     video = sidecar.get("video") or {}
-    return placement_sec(sidecar) + picture_offset_ms(video) / 1000.0
+    return placement_sec(sidecar) + picture_offset_ms(video, reference_nudge_ms) / 1000.0
 
 
-def take_entry(job_id: str, sidecar: dict[str, Any], has_camera: bool) -> dict[str, Any]:
+def take_entry(
+    job_id: str,
+    sidecar: dict[str, Any],
+    has_camera: bool,
+    reference_nudge_ms: float | None = None,
+) -> dict[str, Any]:
     """The record a finished take gets in job.takes, built from its sidecar.
 
     This is what the studio reads to add the lane, so it carries everything
     the lane needs and nothing it does not: the full sidecar stays in
-    take.json."""
+    take.json. `sync_ref` names the take its picture was measured against
+    (its nudge moves this picture: app/api/takes.py patch_take)."""
     take_id = str(sidecar["id"])
     latency = sidecar.get("latency") or {}
     video = sidecar.get("video") or {}
@@ -262,8 +289,11 @@ def take_entry(job_id: str, sidecar: dict[str, Any], has_camera: bool) -> dict[s
         "has_camera": has_camera,
         "camera_offset_ms": camera_offset_ms,
         "camera_url": f"{base}/camera" if has_camera else None,
-        "camera_start_sec": round(camera_start_sec(sidecar), 4) if has_camera else None,
-        "video_sync": video_sync(video) if has_camera else None,
+        "camera_start_sec": (
+            round(camera_start_sec(sidecar, reference_nudge_ms), 4) if has_camera else None
+        ),
+        "video_sync": video_sync(video, reference_nudge_ms) if has_camera else None,
+        "sync_ref": sync_reference(video) if has_camera else None,
     }
 
 
@@ -273,11 +303,13 @@ def recover_takes(job_dir: Path) -> list[dict[str, Any]]:
     Used when a job is rebuilt from its folder (registry restore without a
     record), so a crash between finishing a take and persisting the registry
     does not lose the lane: the files are the truth. A take counts as
-    finished once it has both its sidecar and its playable audio."""
+    finished once it has both its sidecar and its playable audio. A picture
+    measured against another take is placed with that take's nudge as its
+    own sidecar says it now."""
     root = job_dir / TAKES_DIRNAME
     if not root.is_dir():
         return []
-    entries: list[dict[str, Any]] = []
+    found: list[tuple[dict[str, Any], dict[str, Any], bool]] = []
     for folder in sorted(root.iterdir()):
         if not folder.is_dir() or not TAKE_ID_RE.match(folder.name):
             continue
@@ -289,10 +321,18 @@ def recover_takes(job_dir: Path) -> list[dict[str, Any]]:
         try:
             sidecar = json.loads(sidecar_path.read_text(encoding="utf-8"))
             sidecar["id"] = folder.name
-            entry = take_entry(job_dir.name, sidecar, camera_file(folder) is not None)
+            has_camera = camera_file(folder) is not None
+            entry = take_entry(job_dir.name, sidecar, has_camera)
         except (OSError, ArithmeticError, AttributeError, RecursionError, TypeError, ValueError):
             logger.warning("could not read %s", sidecar_path, exc_info=True)
             continue
+        found.append((entry, sidecar, has_camera))
+    nudges = {entry["id"]: entry["user_nudge_ms"] for entry, _s, _c in found}
+    entries: list[dict[str, Any]] = []
+    for entry, sidecar, has_camera in found:
+        ref = entry.get("sync_ref")
+        if ref in nudges:
+            entry = take_entry(job_dir.name, sidecar, has_camera, nudges[ref])
         entries.append(entry)
     entries.sort(key=lambda e: e["created_at"])
     return entries

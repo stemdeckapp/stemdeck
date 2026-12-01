@@ -572,25 +572,31 @@ have no stored block: they read as `source: "estimated"`, `reason: "legacy"`,
 placed by their estimate as the review always placed them. Their Performance
 export (`fit: "fill"`) no longer adds the take's round trip to the picture.
 
-`referenceNudgeMs` (`video.referenceNudgeMs`, Studio video track only, 0
-otherwise): a picture measured against the take beside it is pinned to that
-take's sound, so that take's sound nudge (its `user_nudge_ms`) is kept here
-and moves the picture with it. `PATCH` of that take's `user_nudge_ms` writes
-it to every take measured against it, drops their exports, and is refused
-(409 `video render running`) while one of them renders. It counts only while
-the offset is measured: an estimate is on the take's own clock.
+`referenceNudgeMs` (Studio video track only, 0 otherwise): a picture
+measured against the take beside it is pinned to that take's sound, so that
+take's sound nudge (its `user_nudge_ms`) moves the picture with it. It is
+read as it is now from that take's record in `job.takes` (memory, never its
+`take.json`) wherever the picture is placed: the take entry, `GET .../sync`
+and every export (under that take's lock). Nothing is ever written into the
+video take when the other is nudged. `video.referenceNudgeMs` in the video
+take's `take.json` is that take's nudge at the measurement, used once that
+take is deleted, and marks a picture measured against it (the entry's
+`sync_ref`). A nudge of that take drops the video take's exports first (500,
+nothing changed, when one cannot be removed), is refused (409 `video render
+running`) while it renders, and builds its entry again; deleting that take
+does the same when the picture moves back. It counts only while the offset is
+measured: an estimate is on the take's own clock.
 
 `cameraOffsetMs` is the Studio's older hand correction (positive: the picture
-earlier), on takes saved before the one nudge. It is never written any more (a
-sent one is ignored at `/finish`) and it still counts, so an old take is
-placed and exported exactly as before. `video_sync.nudgeMs` shows it folded in
-(the stored nudge less it), and the first `nudgeMs` set through `POST .../sync`
-replaces both; a `remeasure` alone keeps it. A page left open from before the
-one nudge still sends `camera_offset_ms`: `PATCH` takes it in its old meaning
-as the one nudge (`nudgeMs - camera_offset_ms`, removing `cameraOffsetMs`,
-dropping the exports; 422 `take has no camera` without a picture, 422 `camera
-offset out of range` when that nudge is outside +-2000 ms), and `POST
-.../render` accepts it and ignores it.
+earlier), on takes saved before the one nudge. It still counts, so an old take
+is placed and exported exactly as before; a sent one is ignored at `/finish`.
+`video_sync.nudgeMs` shows it folded in (the stored nudge less it), and the
+first `nudgeMs` set through `POST .../sync` replaces both; a `remeasure` alone
+keeps it. A page left open from before the one nudge still sends
+`camera_offset_ms`, absolute, every time: `PATCH` stores it as that page meant
+it, as `cameraOffsetMs` (-5000 to 5000; 422 `take has no camera` without a
+picture), dropping the exports when the picture moves, and `POST .../render`
+accepts it and ignores it.
 
 `video_sync`, in every take entry with a camera (null without one), and
 stored in `take.json` as `video.sync` (without `pictureOffsetMs`):
@@ -607,7 +613,7 @@ stored in `take.json` as `video.sync` (without `pictureOffsetMs`):
 | `measuredAt` | Epoch seconds of the measurement, or null |
 | `metrics` | Diagnostics of the best window (`pmr`, `peakRatio`, `widthMs`, `windowSec`, `windowStartSec`, and `referenceTake` with `referenceShiftMs` when measured against the take beside it); not a stable shape |
 | `drawAgeMs` | Performance only (entry only, from `video.drawAgeMs`): how old the camera frame was when the canvas drew it, median over the take, 0 to 1000; the recorded frames carry the draw time, so the picture is placed that much earlier. 0 when the engine did not report it |
-| `referenceNudgeMs` | Entry only: the take beside it's sound nudge, as counted in the sum (0 when it does not count) |
+| `referenceNudgeMs` | Entry only: the sound nudge of the take beside it, as counted in the sum (0 when it does not count) |
 | `pictureOffsetMs` | The sum above (entry only) |
 
 `POST .../sync` takes `{"nudgeMs": 40}` (absolute, a JSON number), `{"remeasure":

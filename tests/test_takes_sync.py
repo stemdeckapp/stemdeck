@@ -844,35 +844,123 @@ async def test_the_picture_follows_the_sound_nudge_of_the_take_beside_it(
 ):
     """Nudging the audio take moves its sound; the picture measured against
     it moves with it, in the take entry (the review), the sync route and
-    every export, and its earlier exports are dropped."""
+    every export, and its earlier exports are dropped. Nothing is written
+    into the video take: it reads the audio take's nudge when it is placed."""
     skip_without_ffmpeg()
     _make_job(jobs_dir)
     async with client as c:
         entry, audio_tid = await _studio_pass(c, tmp_path)
         video_tid = entry["id"]
-        render = jobs_dir / JOB / "takes" / video_tid / "render.mp4"
+        vfolder = jobs_dir / JOB / "takes" / video_tid
+        render = vfolder / "render.mp4"
         render.write_bytes(b"old")
+        side_before = (vfolder / "take.json").read_bytes()
+        mtime = (vfolder / "take.json").stat().st_mtime_ns
         r = await c.patch(f"/api/jobs/{JOB}/takes/{audio_tid}", json={"user_nudge_ms": 50})
         assert r.status_code == 200, r.text
         got = (await c.get(f"/api/jobs/{JOB}/takes/{video_tid}/sync")).json()
         job_take = next(t for t in _jobs[JOB].takes if t["id"] == video_tid)
-        side = json.loads((jobs_dir / JOB / "takes" / video_tid / "take.json").read_text("utf-8"))
         # A render of the picture running: the sound's nudge is refused, so
         # the export never disagrees with the review.
         busy = takes_mod._render_busy
         monkeypatch.setattr(takes_mod, "_render_busy", lambda _j, t: t == video_tid)
         refused = await c.patch(f"/api/jobs/{JOB}/takes/{audio_tid}", json={"user_nudge_ms": 80})
         monkeypatch.setattr(takes_mod, "_render_busy", busy)
+        start = await takes_mod._export_camera_start(JOB, json.loads(side_before.decode("utf-8")))
     moved = entry["camera_start_sec"] - 0.05
     assert got["camera_start_sec"] == pytest.approx(moved, abs=2e-4)
     assert got["video_sync"]["referenceNudgeMs"] == 50
-    assert job_take["camera_start_sec"] == pytest.approx(moved, abs=2e-4)
-    assert side["video"]["referenceNudgeMs"] == 50
-    assert takes_mod.camera_start_sec(side) == pytest.approx(moved, abs=2e-4)
+    assert job_take["camera_start_sec"] == got["camera_start_sec"]
+    assert job_take["video_sync"] == got["video_sync"]
+    # The export places it the same way.
+    assert round(start, 4) == got["camera_start_sec"]
+    # Only the nudged take's own take.json was written.
+    assert (vfolder / "take.json").read_bytes() == side_before
+    assert (vfolder / "take.json").stat().st_mtime_ns == mtime
+    assert json.loads(side_before)["video"]["referenceNudgeMs"] == 0.0
     assert not render.exists()
     # Still where the audio take's sound now starts.
     assert got["camera_start_sec"] == pytest.approx(FIRST - 0.05 + SHIFT_MS / 1000, abs=0.01)
     assert refused.status_code == 409 and refused.json()["detail"] == "video render running"
+
+
+async def test_a_nudge_while_the_video_take_finishes_is_followed(
+    jobs_dir, client, tmp_path, monkeypatch
+):
+    """The audio take nudged while the video take beside it is still being
+    measured: the video take's record, its sync route and its export all
+    place the picture with the new nudge, none of them 100 ms off."""
+    skip_without_ffmpeg()
+    _make_job(jobs_dir)
+    real = takes_mod.av_sync.measure_take_offset
+
+    def slow(*a, **k):
+        time.sleep(1.5)
+        return real(*a, **k)
+
+    monkeypatch.setattr(takes_mod.av_sync, "measure_take_offset", slow)
+    nudged = {}
+
+    async def nudge_meanwhile(c, audio_tid):
+        async def later():
+            await asyncio.sleep(0.6)
+            nudged["r"] = await c.patch(
+                f"/api/jobs/{JOB}/takes/{audio_tid}", json={"user_nudge_ms": 100}
+            )
+
+        nudged["task"] = asyncio.create_task(later())
+
+    async with client as c:
+        entry, _audio_tid = await _studio_pass(c, tmp_path, before_video=nudge_meanwhile)
+        await nudged["task"]
+        assert nudged["r"].status_code == 200, nudged["r"].text
+        video_tid = entry["id"]
+        got = (await c.get(f"/api/jobs/{JOB}/takes/{video_tid}/sync")).json()
+        job_take = next(t for t in _jobs[JOB].takes if t["id"] == video_tid)
+        side = json.loads((jobs_dir / JOB / "takes" / video_tid / "take.json").read_text("utf-8"))
+        start = await takes_mod._export_camera_start(JOB, side)
+    assert got["video_sync"]["base"] == "measured"
+    expected = FIRST - 0.1 + SHIFT_MS / 1000
+    assert got["camera_start_sec"] == pytest.approx(expected, abs=0.01)
+    assert job_take["camera_start_sec"] == got["camera_start_sec"]
+    assert round(start, 4) == got["camera_start_sec"]
+    assert got["video_sync"]["referenceNudgeMs"] == 100
+
+
+@pytest.mark.parametrize("how", ["deleted", "damaged"])
+async def test_the_take_beside_it_gone_or_damaged_at_placement(jobs_dir, client, tmp_path, how):
+    """Deleted: the picture goes back to that take's nudge at the
+    measurement, in the record, the sync route and the export, and the
+    exports made with the later nudge are dropped. Damaged (its take.json
+    unreadable): placement never reads that file, so nothing changes."""
+    skip_without_ffmpeg()
+    _make_job(jobs_dir)
+    async with client as c:
+        entry, audio_tid = await _studio_pass(c, tmp_path)
+        video_tid = entry["id"]
+        assert (
+            await c.patch(f"/api/jobs/{JOB}/takes/{audio_tid}", json={"user_nudge_ms": 50})
+        ).status_code == 200
+        nudged = (await c.get(f"/api/jobs/{JOB}/takes/{video_tid}/sync")).json()
+        render = jobs_dir / JOB / "takes" / video_tid / "render.mp4"
+        render.write_bytes(b"made with the nudge")
+        if how == "deleted":
+            assert (await c.delete(f"/api/jobs/{JOB}/takes/{audio_tid}")).status_code == 200
+        else:
+            (jobs_dir / JOB / "takes" / audio_tid / "take.json").write_text("{not json", "utf-8")
+        got = (await c.get(f"/api/jobs/{JOB}/takes/{video_tid}/sync")).json()
+        job_take = next(t for t in _jobs[JOB].takes if t["id"] == video_tid)
+        side = json.loads((jobs_dir / JOB / "takes" / video_tid / "take.json").read_text("utf-8"))
+        start = await takes_mod._export_camera_start(JOB, side)
+    assert job_take["camera_start_sec"] == got["camera_start_sec"]
+    assert round(start, 4) == got["camera_start_sec"]
+    if how == "deleted":
+        assert got["camera_start_sec"] == entry["camera_start_sec"]
+        assert got["video_sync"]["referenceNudgeMs"] == 0.0
+        assert not render.exists()
+    else:
+        assert got == nudged
+        assert render.exists()
 
 
 async def test_an_estimate_does_not_follow_the_take_beside_it(
@@ -900,30 +988,40 @@ async def test_an_estimate_does_not_follow_the_take_beside_it(
 # ─── A page left open from before the one nudge ──────────────────────────
 
 
-async def test_an_old_page_camera_offset_becomes_the_one_nudge(jobs_dir, client, tmp_path):
-    """The old meaning, pictureOffsetMs = ... + nudgeMs - camera_offset_ms,
-    kept exactly: the nudge stored is nudgeMs - camera_offset_ms, any older
-    cameraOffsetMs goes, and the exports are dropped."""
+async def test_an_old_page_camera_offset_keeps_its_old_meaning(jobs_dir, client, tmp_path):
+    """The old page sends its camera delay as an absolute value each time
+    (pictureOffsetMs = ... + nudgeMs - camera_offset_ms): two in a row and a
+    reset to 0 land exactly where that page put them. The new page sees one
+    nudge with it folded in, and its next nudge replaces both."""
     skip_without_ffmpeg()
     _make_job(jobs_dir)
     async with client as c:
         tid, entry = await _take(c, tmp_path)
         measured = entry["video_sync"]["offsetMs"]
         await c.post(f"/api/jobs/{JOB}/takes/{tid}/sync", json={"nudgeMs": 10})
-        _with_old_offset(jobs_dir, tid, 25.0)
         folder = jobs_dir / JOB / "takes" / tid
-        (folder / "render.mp4").write_bytes(b"old")
-        r = await c.patch(f"/api/jobs/{JOB}/takes/{tid}", json={"camera_offset_ms": 40})
-        assert r.status_code == 200, r.text
-        stored = json.loads((folder / "take.json").read_text("utf-8"))["video"]
-    sync = r.json()["video_sync"]
-    assert "cameraOffsetMs" not in stored
-    assert stored["sync"]["nudgeMs"] == -30.0 and sync["nudgeMs"] == -30.0
-    # As the old page meant it: the measured offset, the nudge, less 40.
-    assert sync["pictureOffsetMs"] == pytest.approx(measured + 10 - 40)
-    assert sync["base"] == "measured" and sync["reason"] == "ok"
-    assert r.json()["camera_offset_ms"] == 0.0
-    assert not (folder / "render.mp4").exists()
+        placed = []
+        for offset in (40, 50, 0):
+            (folder / "render.mp4").write_bytes(b"old")
+            r = await c.patch(f"/api/jobs/{JOB}/takes/{tid}", json={"camera_offset_ms": offset})
+            assert r.status_code == 200, r.text
+            stored = json.loads((folder / "take.json").read_text("utf-8"))["video"]
+            assert stored["cameraOffsetMs"] == offset and stored["sync"]["nudgeMs"] == 10
+            assert not (folder / "render.mp4").exists()
+            got = (await c.get(f"/api/jobs/{JOB}/takes/{tid}/sync")).json()["video_sync"]
+            # One nudge for the new page: the stored one with the delay in it.
+            assert got["nudgeMs"] == 10 - offset
+            placed.append(got["pictureOffsetMs"])
+        new = await c.post(f"/api/jobs/{JOB}/takes/{tid}/sync", json={"nudgeMs": 5})
+        after = json.loads((folder / "take.json").read_text("utf-8"))["video"]
+    assert placed == [
+        pytest.approx(measured + 10 - 40),
+        pytest.approx(measured + 10 - 50),
+        pytest.approx(measured + 10),
+    ]
+    assert new.status_code == 200
+    assert "cameraOffsetMs" not in after and after["sync"]["nudgeMs"] == 5
+    assert new.json()["video_sync"]["pictureOffsetMs"] == pytest.approx(measured + 5)
 
 
 async def test_an_old_page_camera_offset_out_of_range_changes_nothing(jobs_dir, client, tmp_path):
@@ -931,11 +1029,10 @@ async def test_an_old_page_camera_offset_out_of_range_changes_nothing(jobs_dir, 
     _make_job(jobs_dir)
     async with client as c:
         tid, _entry = await _take(c, tmp_path)
-        await c.post(f"/api/jobs/{JOB}/takes/{tid}/sync", json={"nudgeMs": 1990})
         folder = jobs_dir / JOB / "takes" / tid
         before = (folder / "take.json").read_bytes()
-        r = await c.patch(f"/api/jobs/{JOB}/takes/{tid}", json={"camera_offset_ms": -100})
-    assert r.status_code == 422 and r.json()["detail"] == "camera offset out of range"
+        r = await c.patch(f"/api/jobs/{JOB}/takes/{tid}", json={"camera_offset_ms": 5001})
+    assert r.status_code == 422
     assert (folder / "take.json").read_bytes() == before
 
 
