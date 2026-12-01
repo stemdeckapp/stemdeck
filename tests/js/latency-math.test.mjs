@@ -24,7 +24,7 @@ import {
   makeSweep, fft, measureRoundTrips, heardDuringTest, summariseCalibration, analyseCalibration,
   parseManualLatencyMs, latencySourceOf, sidecarLatencySource,
   CAL_SWEEPS, CAL_SPACING_SEC, CAL_SWEEP_SEC, CAL_MIN_SCORE, CAL_MIN_MATCH, CAL_MAX_RT_SEC, MANUAL_MAX_MS,
-  CAL_LISTEN_AFTER_SEC, monitorDelayView,
+  CAL_LISTEN_AFTER_SEC, monitorDelayView, CAL_MAX_PART_SHARE,
 } from "../../static/js/capture/latencyMath.js";
 import { monitorLatency } from "../../static/js/fx/inputChainModel.js";
 import { buildSidecar, startTake, onTakeAudio } from "../../static/js/capture/takeRecorder.js";
@@ -329,6 +329,127 @@ console.log(`      worst shape of a room sound that stood out: ${worstStandingSh
   check("random room sounds and no sweep: rejected", !res2.ok && res2.found === 0, JSON.stringify(res2));
   worstShape = Math.max(worstShape, ...res2.matches);
   console.log(`      worst room-sound shape: ${worstShape.toFixed(2)} (threshold ${CAL_MIN_MATCH})`);
+}
+
+// ─── Review of 5b8dab3: thumps, the late-echo slot, band-limit edges ───
+const addAt = (x, snd, at) => { for (let i = 0; i < snd.length && at + i < x.length; i++) if (at + i >= 0) x[at + i] += snd[i]; };
+const thump = (f, tau, A = 0.5) => (rate) =>
+  Float32Array.from({ length: Math.round(0.3 * rate) }, (_, i) => A * Math.exp(-i / rate / tau) * Math.sin((2 * Math.PI * f * i) / rate));
+const expChirp = (f1, f2, T, A = 0.4) => (rate) => {
+  const n = Math.round(T * rate);
+  const k = Math.log(f2 / f1);
+  return Float32Array.from({ length: n }, (_, i) => {
+    const t = i / rate;
+    return A * Math.sin(((2 * Math.PI * f1 * T) / k) * (Math.exp((t / T) * k) - 1)) * Math.min(1, i / 200, (n - i) / 200);
+  });
+};
+const linChirp = (f1, f2, T, A = 0.4) => (rate) => {
+  const n = Math.round(T * rate);
+  return Float32Array.from({ length: n }, (_, i) => {
+    const t = i / rate;
+    return A * Math.sin(2 * Math.PI * (f1 * t + ((f2 - f1) * t * t) / (2 * T))) * Math.min(1, i / 200, (n - i) / 200);
+  });
+};
+const chime = (rate) => Float32Array.from({ length: Math.round(0.4 * rate) }, (_, i) => {
+  const t = i / rate;
+  return 0.4 * Math.exp(-t / 0.12) * (Math.sin(2 * Math.PI * 1318 * t) + 0.5 * Math.sin(2 * Math.PI * 2637 * t) + 0.3 * Math.sin(2 * Math.PI * 1760 * t));
+});
+const ring220 = (rate) => Float32Array.from({ length: Math.round(0.3 * rate) }, (_, i) => 0.5 * Math.exp(-i / rate / 0.1) * Math.sin((2 * Math.PI * 220 * i) / rate));
+const bandPass = (lo, hi) => (x, rate) => biquad(biquad(biquad(biquad(x, rate, "hp", lo), rate, "hp", lo), rate, "lp", hi), rate, "lp", hi);
+{
+  // 1. One thump after the last sweep, from handling the microphone as the
+  // instructions say: the late-echo slot is read at the lag the sweeps agree
+  // on, where the thump is not, so a good measurement stands.
+  for (const [f, tau, A] of [[90, 0.01, 0.5], [150, 0.02, 0.2], [220, 0.01, 0.1], [90, 0.01, 0.05]]) {
+    for (const tel of [true, false]) {
+      const r = analyse(capture({
+        delaySec: 0.0415, gain: tel ? 0.03 : 0.3, noise: 0.005, channel: tel ? telephoneBand : null,
+        roomNoise: (x, rate, start, frames) => addAt(x, thump(f, tau, A)(rate), frames[4] - start + Math.round(0.85 * rate)),
+      }));
+      check(`one ${f} Hz thump after the last sweep (${tel ? "telephone band" : "full band"}): still measured, 41.5 ms within 1 ms`,
+        r.ok && Math.abs(r.roundTripSec - 0.0415) <= 0.001, JSON.stringify(r));
+    }
+  }
+  // A round trip over the spacing never saves a figure, even when the slot's
+  // sweep is too noisy to pass the checks on its own (it used to save
+  // d - 600 ms in 3 of 40 noisy runs at 650 ms).
+  let wrong = 0;
+  for (const d of [0.65, 0.9]) {
+    for (let s = 1; s <= 40; s++) {
+      const r = analyse(capture({ delaySec: d, gain: 0.03, noise: 0.055, channel: telephoneBand, seed: s * 7919 }));
+      if (r.ok) wrong++;
+    }
+  }
+  check("80 noisy runs at 650 and 900 ms: no figure saved", wrong === 0, `${wrong} saved`);
+}
+{
+  // 2. Low thumps and a kick drum, on time five times: they stand out and
+  // can have a fair shape, but only in the sweep's lowest stretch.
+  for (const [f, tau] of [[40, 0.005], [40, 0.06], [90, 0.02], [150, 0.005], [220, 0.01]]) {
+    const r = analyse(capture({ sound: thump(f, tau), gain: 1, noise: 0.002 }));
+    check(`a ${f} Hz thump (${tau * 1000} ms) five times on time: rejected`, !r.ok && r.found === 0, JSON.stringify(r));
+    check(`a ${f} Hz thump: shape never over 1`, r.matches.every((m) => m <= 1), r.matches.join(","));
+  }
+  for (const [f, tau] of [[60, 0.01], [90, 0.02], [150, 0.02]]) {
+    // At 100 BPM (one beat every 600 ms), through every window and the slot.
+    const r = analyse(capture({
+      gain: 0, noise: 0.002,
+      roomNoise: (x, rate, start, frames) => {
+        for (let k = -1; k < 8; k++) addAt(x, thump(f, tau)(rate), frames[0] - start + Math.round((0.12 + k * 0.6) * rate));
+      },
+    }));
+    check(`a ${f} Hz kick drum at 100 BPM: rejected`, !r.ok && r.found === 0, JSON.stringify(r));
+  }
+  const others = [
+    ["a linear chirp over the same band", linChirp(200, 10000, 0.1)],
+    ["a linear chirp, 800 Hz to 2.5 kHz", linChirp(800, 2500, 0.15)],
+    ["an exponential chirp, 500 Hz to 5 kHz", expChirp(500, 5000, 0.08)],
+    ["a falling exponential chirp", (rate) => expChirp(500, 5000, 0.08)(rate).reverse()],
+    ["a slow exponential chirp, 300 Hz to 6 kHz", expChirp(300, 6000, 0.3)],
+    ["a phone chime", chime],
+    ["a 220 Hz ring", ring220],
+  ];
+  for (const [name, sound] of others) {
+    for (const channel of [null, telephoneBand]) {
+      const r = analyse(capture({ sound, channel, noise: 0.002 }));
+      check(`${name}${channel ? " (telephone band)" : ""} five times on time: rejected`, !r.ok && r.found === 0, JSON.stringify(r));
+    }
+  }
+  // Real sweeps through narrow microphones keep passing the part-share check,
+  // with a margin.
+  let worstReal = 0;
+  for (const [name, lo, hi] of [["800 Hz to 2 kHz", 800, 2000], ["500 Hz to 2.5 kHz", 500, 2500],
+    ["200 Hz to 1 kHz", 200, 1000], ["2 to 8 kHz", 2000, 8000], ["100 Hz to 7 kHz", 100, 7000]]) {
+    const r = analyse(capture({ delaySec: 0.0415, channel: bandPass(lo, hi), gain: 0.5, noise: 0.01 }));
+    worstReal = Math.max(worstReal, ...(r.shares || [1]));
+    check(`a sweep heard only from ${name}: measured, 41.5 ms within 1 ms`, r.ok && Math.abs(r.roundTripSec - 0.0415) <= 0.001, JSON.stringify(r));
+  }
+  check("real sweeps: part share at least 0.04 under the threshold", worstReal <= CAL_MAX_PART_SHARE - 0.04, worstReal.toFixed(2));
+  // The linear chirp passes score and shape: it is the closest room sound to
+  // the part-share threshold.
+  const lin = analyse(capture({ sound: linChirp(200, 10000, 0.1), noise: 0.002 }));
+  const passTwo = lin.scores.map((s, i) => i).filter((i) => lin.scores[i] >= CAL_MIN_SCORE && lin.matches[i] >= CAL_MIN_MATCH);
+  check("a linear chirp passes score and shape, and is stopped by the part share with a margin",
+    passTwo.length >= 4 && passTwo.every((i) => (lin.shares || [])[i] >= CAL_MAX_PART_SHARE + 0.05) && lin.found === 0, JSON.stringify(lin));
+  console.log(`      part share: worst real sweep ${worstReal.toFixed(2)}, linear chirp ${Math.min(...passTwo.map((i) => (lin.shares || [])[i])).toFixed(2)}, threshold ${CAL_MAX_PART_SHARE}`);
+}
+{
+  // 3. A DC offset with a faint tone in each window and no sweep: the tone
+  // was heard, so "no clear match", not "nothing was heard". The band limit
+  // used to ring from the DC step at the capture's start and raise the
+  // lead-in's level above the tone.
+  for (const dc of [0.02, 0.05]) {
+    const r = analyse(capture({
+      gain: 0, noise: 0.001,
+      roomNoise: (x, rate, start, frames) => {
+        for (let i = 0; i < x.length; i++) x[i] += dc;
+        for (const sf of frames) {
+          addAt(x, Float32Array.from({ length: Math.round(0.1 * rate) }, (_, i) => 0.003 * Math.sin((2 * Math.PI * 1000 * i) / rate)), sf - start + Math.round(0.05 * rate));
+        }
+      },
+    }));
+    check(`DC ${dc} and a faint tone in each window: heard, no clear match`, !r.ok && r.reason === "no-match" && r.heard, JSON.stringify(r));
+  }
 }
 
 // ─── What was heard ───

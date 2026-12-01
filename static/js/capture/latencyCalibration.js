@@ -197,7 +197,8 @@ export async function runCalibration(capture, { onProgress, signal } = {}) {
   if (!summary.ok) {
     // What the detector saw, for a report from a headset that still fails.
     console.info("[capture] latency test failed:", summary.reason,
-      "scores", summary.scores.join(","), "shape", summary.matches.join(","), "heard", summary.heard);
+      "scores", summary.scores.join(","), "shape", summary.matches.join(","),
+      "part share", summary.shares.join(","), "heard", summary.heard);
     return summary;
   }
   const cal = {
