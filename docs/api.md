@@ -578,11 +578,22 @@ estimate). Where they match is where the camera file starts on the take's
 audio timeline. Without a clear match the estimate stands, and the take says
 why.
 
+The Studio and Performance share all of it: the measurement, the rule below,
+the one nudge (`POST .../sync`) and the Sound and picture sync control. A
+Studio video track's take records silence (a capture with no input,
+`capture.silent: true`), so its camera's sound is compared with the audio take
+recorded beside it in the same pass, named in `video.syncRef`; that take's
+`/finish` comes first. With neither its own sound nor a take beside it,
+nothing is measured and the reason is `no-take-sound`; with a take named that
+is gone or cannot be read (discarded meanwhile, a damaged `take.json`), the
+reason is `reference-gone`. Either way the take keeps its picture: the sync
+step never fails a `/finish`.
+
 One rule places the picture, for the in-app review (`camera_start_sec` in the
 take entry) and every export (`POST .../render`, any `fit`):
 
 ```
-pictureOffsetMs  = offsetMs - drawAgeMs + nudgeMs - cameraOffsetMs
+pictureOffsetMs  = offsetMs - drawAgeMs + nudgeMs - cameraOffsetMs - referenceNudgeMs
 camera_start_sec = first_sample_song_sec - user_nudge_ms / 1000 + pictureOffsetMs / 1000
 ```
 
@@ -590,6 +601,35 @@ camera_start_sec = first_sample_song_sec - user_nudge_ms / 1000 + pictureOffsetM
 have no stored block: they read as `source: "estimated"`, `reason: "legacy"`,
 placed by their estimate as the review always placed them. Their Performance
 export (`fit: "fill"`) no longer adds the take's round trip to the picture.
+
+`referenceNudgeMs` (Studio video track only, 0 otherwise): a picture
+measured against the take beside it is pinned to that take's sound, so that
+take's sound nudge (its `user_nudge_ms`) moves the picture with it. It is
+read as it is now from that take's record in `job.takes` (memory, never its
+`take.json`) wherever the picture is placed: the take entry, `GET .../sync`
+and every export (under that take's lock). Nothing is ever written into the
+video take when the other is nudged. `video.referenceNudgeMs` in the video
+take's `take.json` is that take's nudge at the measurement, and marks a picture
+measured against it (the entry's `sync_ref`). A nudge of that take drops the
+video take's exports first, is refused (409 `video render running`) while it
+renders, and builds its entry again. Deleting that take (or its track) first
+writes its last nudge into each video take measured against it, so the
+picture stays where it was lined up and its exports stay current. A nudge or
+a delete is refused (500 `a take measured against this one cannot be read:
+nothing changed`) when one of those takes cannot be read or written, and
+(500) when one of their exports cannot be removed. It counts only while the
+offset is measured: an estimate is on the take's own clock.
+
+`cameraOffsetMs` is the Studio's older hand correction (positive: the picture
+earlier), on takes saved before the one nudge. It still counts, so an old take
+is placed and exported exactly as before; a sent one is ignored at `/finish`.
+`video_sync.nudgeMs` shows it folded in (the stored nudge less it), and the
+first `nudgeMs` set through `POST .../sync` replaces both; a `remeasure` alone
+keeps it. A page left open from before the one nudge still sends
+`camera_offset_ms`, absolute, every time: `PATCH` stores it as that page meant
+it, as `cameraOffsetMs` (-5000 to 5000; 422 `take has no camera` without a
+picture), dropping the exports when the picture moves, and `POST .../render`
+accepts it and ignores it.
 
 `video_sync`, in every take entry with a camera (null without one), and
 stored in `take.json` as `video.sync` (without `pictureOffsetMs`):
@@ -600,12 +640,13 @@ stored in `take.json` as `video.sync` (without `pictureOffsetMs`):
 | `base` | `measured` or `estimated`: where `offsetMs` came from |
 | `offsetMs` | The camera file's first frame on the take's audio timeline, ms after raw audio frame 0 (positive: the picture starts after the sound) |
 | `estimateMs` | The browser's estimate (`video.firstFrameAtMs`) |
-| `nudgeMs` | The manual correction, -2000 to 2000 ms, positive: the picture later |
+| `nudgeMs` | The one manual correction, -2000 to 2000 ms as stored, positive: the picture later; an older take's `cameraOffsetMs` is shown folded in |
 | `confidence` | 0 to 1, 0.5 or more for a measured base; null when nothing was compared |
-| `reason` | `ok`, `no-camera-audio`, `no-camera-mic`, `camera-mic-denied`, `camera-mic-not-asked` (microphone access not granted yet; a take never stops to ask), `camera-mic-failed`, `silent`, `low-confidence`, `measure-failed` or `legacy` |
+| `reason` | `ok`, `no-camera-audio`, `no-camera-mic`, `camera-mic-denied`, `camera-mic-not-asked` (microphone access not granted yet; a take never stops to ask), `camera-mic-failed`, `silent`, `low-confidence`, `measure-failed`, `no-take-sound` (a take that records no sound, with no take beside it to compare with), `reference-gone` (the take beside it is gone or cannot be read) or `legacy` |
 | `measuredAt` | Epoch seconds of the measurement, or null |
-| `metrics` | Diagnostics of the best window (`pmr`, `peakRatio`, `widthMs`, `windowSec`, `windowStartSec`); not a stable shape |
+| `metrics` | Diagnostics of the best window (`pmr`, `peakRatio`, `widthMs`, `windowSec`, `windowStartSec`, and `referenceTake` with `referenceShiftMs` when measured against the take beside it); not a stable shape |
 | `drawAgeMs` | Performance only (entry only, from `video.drawAgeMs`): how old the camera frame was when the canvas drew it, median over the take, 0 to 1000; the recorded frames carry the draw time, so the picture is placed that much earlier. 0 when the engine did not report it |
+| `referenceNudgeMs` | Entry only: the sound nudge of the take beside it, as counted in the sum (0 when it does not count) |
 | `pictureOffsetMs` | The sum above (entry only) |
 
 `POST .../sync` takes `{"nudgeMs": 40}` (absolute, a JSON number), `{"remeasure":
@@ -615,7 +656,10 @@ true}`, or both. A changed `pictureOffsetMs` deletes `render.mp4` and
 Refusals: 404 for an unknown or malformed job or take, 409 `take not finished`
 or `video render running`, 503 `measurement could not run: nothing changed` (a
 `remeasure` whose ffmpeg or file read failed: the stored sync, the nudge and
-the render are kept, nothing is written), 422 `nothing to change`, `take has no camera`, or a
+the render are kept, nothing is written), 503 `the take beside this one is
+gone: nothing changed` (a `remeasure` of a Studio video track's take whose
+reference take is gone: measuring again would only drop a good offset for the
+estimate), 422 `nothing to change`, `take has no camera`, or a
 body out of range, not a number or with another key.
 
 The camera's microphone is opened by `static/js/video/cameraAudio.js` (the

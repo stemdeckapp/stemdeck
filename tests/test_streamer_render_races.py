@@ -288,7 +288,9 @@ def test_a_composed_scene_is_placed_like_a_filmed_camera():
     assert not hasattr(takes_mod, "_scene_start_sec")
     assert takes_mod._placement_sec(side) == pytest.approx(29.72 - 0.04)
     assert camera_start_sec(side) == pytest.approx(29.72 - 0.04 + 0.022)
-    # A render's own camera_offset_ms (positive: earlier) is taken off.
-    assert camera_start_sec(side, 10.0) == pytest.approx(29.72 - 0.04 + 0.012)
+    # An older Studio take's stored cameraOffsetMs (positive: earlier) is
+    # taken off; a render request has no offset of its own any more.
+    side["video"]["cameraOffsetMs"] = 10.0
+    assert camera_start_sec(side) == pytest.approx(29.72 - 0.04 + 0.012)
     no_latency = {"timeline": {"first_sample_song_sec": 5.0}}
     assert camera_start_sec(no_latency) == pytest.approx(5.0)

@@ -23,7 +23,14 @@ from app.api import stems as stems_mod
 from app.api import takes as takes_mod
 from app.core.models import Job
 from app.core.registry import _jobs
-from app.core.takes import SYNC_REASONS, camera_start_sec, sync_block, take_entry, video_sync
+from app.core.takes import (
+    SYNC_REASONS,
+    camera_start_sec,
+    recover_takes,
+    sync_block,
+    take_entry,
+    video_sync,
+)
 from tests.ffmpeg_probe import skip_without_ffmpeg
 from tests.test_av_sync import RATE, _camera_file, music
 
@@ -323,29 +330,82 @@ def _sidecar(video):
 
 def test_an_older_take_is_placed_by_its_estimate():
     """No sync block (a take finished before it existed): the estimate, as
-    the review always placed it, and the round trip is not added."""
+    the review always placed it, and the round trip is not added. Its old
+    camera offset shows as the one nudge (positive: later)."""
     side = _sidecar({"firstFrameAtMs": 456.0, "cameraOffsetMs": 30.0})
     sync = video_sync(side["video"])
-    assert sync["source"] == "estimated" and sync["reason"] == "legacy"
+    assert sync["base"] == "estimated" and sync["reason"] == "legacy"
+    assert sync["source"] == "manual" and sync["nudgeMs"] == -30.0
     assert sync["pictureOffsetMs"] == 426.0
     assert camera_start_sec(side) == pytest.approx(2.0 - 0.02 + 0.426)
     entry = take_entry(JOB, side, True)
     assert entry["camera_start_sec"] == pytest.approx(2.406)
     assert entry["video_sync"]["reason"] == "legacy"
     assert take_entry(JOB, side, False)["video_sync"] is None
+    plain = video_sync({"firstFrameAtMs": 456.0})
+    assert plain["source"] == "estimated" and plain["nudgeMs"] == 0.0
 
 
-def test_the_measured_offset_and_both_nudges_add_up():
+def test_an_older_camera_offset_and_the_nudge_show_as_one():
     block = sync_block(
         estimate_ms=456.0, measured_ms=-70.0, confidence=0.9, reason="ok", nudge_ms=15.0
     )
     side = _sidecar({"firstFrameAtMs": 456.0, "cameraOffsetMs": 10.0, "sync": block})
     sync = video_sync(side["video"])
     assert sync["source"] == "manual" and sync["base"] == "measured"
+    assert sync["nudgeMs"] == pytest.approx(5.0)
     assert sync["pictureOffsetMs"] == pytest.approx(-70.0 + 15.0 - 10.0)
     assert camera_start_sec(side) == pytest.approx(1.98 - 0.065)
-    # A render request's own camera_offset_ms replaces the stored one.
-    assert camera_start_sec(side, 0.0) == pytest.approx(1.98 - 0.055)
+    # Cancelling each other: shown as no hand adjustment at all.
+    side["video"]["cameraOffsetMs"] = 15.0
+    assert video_sync(side["video"])["source"] == "measured"
+
+
+# An old Studio take's export, pinned: (video block, camera_start_sec) as the
+# placement rule gave it before the one nudge, with first_sample_song_sec 2.0
+# and a sound nudge of 20 ms. Each value is 2.0 - 0.02 + (firstFrameAtMs -
+# cameraOffsetMs) / 1000, written out so a change to the rule cannot move it.
+_OLD_STUDIO_TAKES = [
+    # Before the sync was measured: no sync block.
+    ({"firstFrameAtMs": 456.0, "cameraOffsetMs": 30.0}, 2.406),
+    ({"firstFrameAtMs": 456.0, "cameraOffsetMs": -120.0}, 2.556),
+    # A camera offset beyond the nudge's own range still counts in full.
+    ({"firstFrameAtMs": 100.0, "cameraOffsetMs": 4000.0}, -1.92),
+    ({"firstFrameAtMs": 33.25, "cameraOffsetMs": 0.25}, 2.013),
+    # After it (#1104), the Studio's camera with no sound: the estimate.
+    (
+        {
+            "firstFrameAtMs": 456.0,
+            "cameraOffsetMs": 47.0,
+            "sync": {
+                "v": 1,
+                "source": "estimated",
+                "base": "estimated",
+                "offsetMs": 456.0,
+                "estimateMs": 456.0,
+                "nudgeMs": 0.0,
+                "confidence": None,
+                "reason": "no-camera-audio",
+                "measuredAt": 1.0,
+                "metrics": None,
+            },
+        },
+        2.389,
+    ),
+]
+
+
+@pytest.mark.parametrize(("video", "start"), _OLD_STUDIO_TAKES)
+def test_an_old_studio_take_is_placed_exactly_as_before(video, start):
+    side = _sidecar(video)
+    assert round(camera_start_sec(side), 6) == start
+    assert take_entry(JOB, side, True)["camera_start_sec"] == round(start, 4)
+    # The sync view shows the old offset as the one nudge, and adds up.
+    sync = video_sync(video)
+    assert sync["nudgeMs"] == pytest.approx(-video["cameraOffsetMs"])
+    assert sync["pictureOffsetMs"] == pytest.approx(
+        video["firstFrameAtMs"] - video["cameraOffsetMs"]
+    )
 
 
 def test_the_canvas_frame_age_moves_the_picture_earlier():
@@ -486,7 +546,7 @@ def _busy_sequence(monkeypatch, answers):
 
 @pytest.mark.parametrize(
     ("path", "body"),
-    [("/sync", {"nudgeMs": 40}), ("", {"camera_offset_ms": 40})],
+    [("/sync", {"nudgeMs": 40}), ("", {"user_nudge_ms": 40})],
 )
 async def test_a_render_queued_meanwhile_is_seen_under_the_lock(
     jobs_dir, client, tmp_path, monkeypatch, path, body
@@ -511,7 +571,7 @@ async def test_a_render_queued_meanwhile_is_seen_under_the_lock(
 
 @pytest.mark.parametrize(
     ("path", "body"),
-    [("/sync", {"nudgeMs": 40}), ("", {"camera_offset_ms": 40})],
+    [("/sync", {"nudgeMs": 40}), ("", {"user_nudge_ms": 40})],
 )
 async def test_a_moved_picture_never_drops_a_running_render(
     jobs_dir, client, tmp_path, monkeypatch, path, body
@@ -554,6 +614,521 @@ async def test_an_older_take_can_be_nudged_and_measured(jobs_dir, client, tmp_pa
     sync = r.json()["video_sync"]
     assert sync["base"] == "measured" and sync["nudgeMs"] == 10
     assert abs(sync["offsetMs"] - SHIFT_MS) < 10.0
+
+
+def _with_old_offset(jobs_dir, tid: str, offset_ms: float) -> None:
+    path = jobs_dir / JOB / "takes" / tid / "take.json"
+    side = json.loads(path.read_text("utf-8"))
+    side["video"]["cameraOffsetMs"] = offset_ms
+    path.write_text(json.dumps(side), "utf-8")
+
+
+async def test_a_nudge_replaces_an_older_camera_offset(jobs_dir, client, tmp_path, monkeypatch):
+    """An old Studio take with a camera offset: a measurement alone keeps it;
+    the first nudge set is the one nudge and the old offset is gone."""
+    skip_without_ffmpeg()
+    _make_job(jobs_dir)
+    async with client as c:
+        tid, entry = await _take(c, tmp_path)
+        _with_old_offset(jobs_dir, tid, 40.0)
+        path = jobs_dir / JOB / "takes" / tid / "take.json"
+        got = (await c.get(f"/api/jobs/{JOB}/takes/{tid}/sync")).json()
+        assert got["video_sync"]["nudgeMs"] == -40.0
+        assert got["video_sync"]["source"] == "manual"
+        measured = entry["video_sync"]["offsetMs"]
+        assert got["video_sync"]["pictureOffsetMs"] == pytest.approx(measured - 40.0)
+        monkeypatch.setattr(
+            takes_mod.av_sync,
+            "measure_take_offset",
+            lambda *_a, **_k: takes_mod.av_sync.SyncResult(True, "ok", -60.0, 0.9),
+        )
+        r = await c.post(f"/api/jobs/{JOB}/takes/{tid}/sync", json={"remeasure": True})
+        assert r.status_code == 200, r.text
+        assert json.loads(path.read_text("utf-8"))["video"]["cameraOffsetMs"] == 40.0
+        assert r.json()["video_sync"]["pictureOffsetMs"] == pytest.approx(-100.0)
+        r = await c.post(f"/api/jobs/{JOB}/takes/{tid}/sync", json={"nudgeMs": 10})
+        assert r.status_code == 200, r.text
+        stored = json.loads(path.read_text("utf-8"))["video"]
+    assert "cameraOffsetMs" not in stored
+    sync = r.json()["video_sync"]
+    assert sync["nudgeMs"] == 10 and stored["sync"]["nudgeMs"] == 10
+    assert sync["pictureOffsetMs"] == pytest.approx(-50.0)
+    assert r.json()["camera_offset_ms"] == 0.0
+
+
+# ─── A Studio video track: measured against the take beside it ───────────
+
+
+async def _finish(c, tid, body) -> dict:
+    r = await c.post(f"/api/jobs/{JOB}/takes/{tid}/finish", json=body)
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+async def _open_take(c) -> str:
+    track = (await c.post(f"/api/jobs/{JOB}/tracks", json={})).json()["id"]
+    return (await c.post(f"/api/jobs/{JOB}/takes", json={"track_id": track})).json()["take_id"]
+
+
+# The video track's silent capture stamps its frame 0 later in song time
+# than the audio take's (no input half in its round trip).
+VIDEO_FIRST = FIRST + 0.2
+
+
+async def _studio_pass(
+    c, tmp_path, *, sync_ref=True, ref_finished=True, video_first=VIDEO_FIRST, before_video=None
+):
+    """An audio take (the playing) and a video track's take (silence and the
+    camera, whose sound is the same playing) recorded in one pass. `sync_ref`
+    True names the audio take, "self" names the video take itself, False
+    names none. `before_video(c, audio_tid)` runs just before the video take
+    finishes. Returns (video take entry, audio take id)."""
+    raw, cam = _media(tmp_path)
+    audio_tid = await _open_take(c)
+    await c.put(f"/api/jobs/{JOB}/takes/{audio_tid}/parts/audio?seq=0", content=raw)
+    if ref_finished:
+        await _finish(
+            c,
+            audio_tid,
+            {
+                "v": 1,
+                "timeline": {"first_sample_song_sec": FIRST, "tempo": 1.0},
+                "capture": {"rate": RATE, "channels": 1},
+            },
+        )
+    video_tid = await _open_take(c)
+    silence = np.zeros(len(raw) // 4, dtype="<f4").tobytes()
+    await c.put(f"/api/jobs/{JOB}/takes/{video_tid}/parts/audio?seq=0", content=silence)
+    await c.put(f"/api/jobs/{JOB}/takes/{video_tid}/parts/camera?seq=0", content=cam)
+    # The camera's first frame on the video take's own clock, and the
+    # browser's estimate of it, 400 ms off as on the StreamCam.
+    true_ms = SHIFT_MS + (FIRST - video_first) * 1000
+    video = {"mime": "video/mp4", "firstFrameAtMs": true_ms + 400.0, "parts": 1}
+    video["cameraAudio"] = {"state": "recorded", "label": "Test Cam"}
+    if sync_ref == "self":
+        video["syncRef"] = video_tid
+    elif sync_ref:
+        video["syncRef"] = audio_tid
+    if before_video is not None:
+        await before_video(c, audio_tid)
+    entry = await _finish(
+        c,
+        video_tid,
+        {
+            "v": 1,
+            "timeline": {"first_sample_song_sec": video_first, "tempo": 1.0},
+            "capture": {"rate": RATE, "channels": 1, "silent": True},
+            "video": video,
+        },
+    )
+    return entry, audio_tid
+
+
+# 1.5 s apart: an estimate carried to the other take's clock with the wrong
+# sign lands 3 s off, outside the 2 s search, and nothing is measured.
+@pytest.mark.parametrize("video_first", [VIDEO_FIRST, FIRST + 1.5])
+async def test_a_video_track_take_is_measured_against_the_take_beside_it(
+    jobs_dir, client, tmp_path, video_first
+):
+    skip_without_ffmpeg()
+    _make_job(jobs_dir)
+    async with client as c:
+        entry, audio_tid = await _studio_pass(c, tmp_path, video_first=video_first)
+    sync = entry["video_sync"]
+    assert sync["base"] == "measured" and sync["reason"] == "ok", sync
+    expected = SHIFT_MS + (FIRST - video_first) * 1000
+    assert abs(sync["offsetMs"] - expected) < 10.0, sync
+    assert sync["metrics"]["referenceTake"] == audio_tid
+    assert sync["referenceNudgeMs"] == 0.0
+    # In song time the picture starts where the audio take's sound says.
+    assert entry["camera_start_sec"] == pytest.approx(FIRST + SHIFT_MS / 1000, abs=0.01)
+
+
+@pytest.mark.parametrize(
+    ("sync_ref", "ref_finished", "reason"),
+    [
+        (False, True, "no-take-sound"),
+        ("self", True, "no-take-sound"),
+        (True, False, "reference-gone"),
+    ],
+)
+async def test_a_video_track_take_with_nothing_beside_it_keeps_the_estimate(
+    jobs_dir, client, tmp_path, monkeypatch, sync_ref, ref_finished, reason
+):
+    """Silence matches nothing: no measurement is run, the estimate stands
+    and the reason says why (its own silence is never the reference)."""
+    skip_without_ffmpeg()
+    _make_job(jobs_dir)
+    calls = []
+    monkeypatch.setattr(takes_mod.av_sync, "measure_take_offset", lambda *a, **_k: calls.append(a))
+    async with client as c:
+        entry, _audio_tid = await _studio_pass(
+            c, tmp_path, sync_ref=sync_ref, ref_finished=ref_finished
+        )
+    sync = entry["video_sync"]
+    assert calls == []
+    assert sync["base"] == "estimated" and sync["reason"] == reason
+    assert sync["offsetMs"] == sync["estimateMs"]
+
+
+async def _discard(c, audio_tid):
+    assert (await c.delete(f"/api/jobs/{JOB}/takes/{audio_tid}")).status_code == 200
+
+
+def _rewrite_sidecar(jobs_dir, text):
+    async def damage(_c, audio_tid):
+        (jobs_dir / JOB / "takes" / audio_tid / "take.json").write_text(text, "utf-8")
+
+    return damage
+
+
+@pytest.mark.parametrize(
+    "damage",
+    [
+        "discarded",
+        "{not json",
+        "[1, 2]",
+        '{"timeline": 5}',
+        '{"timeline": {"first_sample_song_sec": "x"}}',
+    ],
+)
+async def test_a_reference_gone_while_finishing_never_costs_the_video(
+    jobs_dir, client, tmp_path, damage
+):
+    """The audio take discarded, or its take.json damaged, while the video
+    take finishes: the video take keeps its picture, with the estimate and
+    the reason, and a second finish is never needed."""
+    skip_without_ffmpeg()
+    _make_job(jobs_dir)
+    hook = _discard if damage == "discarded" else _rewrite_sidecar(jobs_dir, damage)
+    async with client as c:
+        entry, audio_tid = await _studio_pass(c, tmp_path, before_video=hook)
+    folder = jobs_dir / JOB / "takes" / entry["id"]
+    assert entry["has_camera"] is True
+    assert (folder / "camera.mp4").is_file() and not (folder / "camera.part").exists()
+    sync = entry["video_sync"]
+    assert sync["base"] == "estimated" and sync["reason"] == "reference-gone"
+    assert sync["metrics"]["referenceTake"] == audio_tid
+    assert entry["camera_start_sec"] == pytest.approx(
+        VIDEO_FIRST + sync["estimateMs"] / 1000, abs=1e-4
+    )
+
+
+async def test_a_studio_take_is_measured_again_against_the_take_beside_it(
+    jobs_dir, client, tmp_path
+):
+    skip_without_ffmpeg()
+    _make_job(jobs_dir)
+    async with client as c:
+        entry, audio_tid = await _studio_pass(c, tmp_path)
+        r = await c.post(f"/api/jobs/{JOB}/takes/{entry['id']}/sync", json={"remeasure": True})
+    assert r.status_code == 200, r.text
+    sync = r.json()["video_sync"]
+    assert sync["base"] == "measured" and sync["metrics"]["referenceTake"] == audio_tid
+    assert abs(sync["offsetMs"] - entry["video_sync"]["offsetMs"]) < 1.0
+
+
+async def test_a_remeasure_with_the_take_beside_it_gone_changes_nothing(jobs_dir, client, tmp_path):
+    """Measuring again with nothing to compare would only drop a good
+    offset for the estimate: 503, and take.json is not written."""
+    skip_without_ffmpeg()
+    _make_job(jobs_dir)
+    async with client as c:
+        entry, audio_tid = await _studio_pass(c, tmp_path)
+        assert entry["video_sync"]["base"] == "measured"
+        folder = jobs_dir / JOB / "takes" / entry["id"]
+        before = (folder / "take.json").read_bytes()
+        await _discard(c, audio_tid)
+        r = await c.post(f"/api/jobs/{JOB}/takes/{entry['id']}/sync", json={"remeasure": True})
+        got = (await c.get(f"/api/jobs/{JOB}/takes/{entry['id']}/sync")).json()
+    assert r.status_code == 503 and r.json()["detail"] == takes_mod.REFERENCE_GONE_DETAIL
+    assert (folder / "take.json").read_bytes() == before
+    assert got["video_sync"]["base"] == "measured"
+
+
+async def test_the_picture_follows_the_sound_nudge_of_the_take_beside_it(
+    jobs_dir, client, tmp_path, monkeypatch
+):
+    """Nudging the audio take moves its sound; the picture measured against
+    it moves with it, in the take entry (the review), the sync route and
+    every export, and its earlier exports are dropped. Nothing is written
+    into the video take: it reads the audio take's nudge when it is placed."""
+    skip_without_ffmpeg()
+    _make_job(jobs_dir)
+    async with client as c:
+        entry, audio_tid = await _studio_pass(c, tmp_path)
+        video_tid = entry["id"]
+        vfolder = jobs_dir / JOB / "takes" / video_tid
+        render = vfolder / "render.mp4"
+        render.write_bytes(b"old")
+        side_before = (vfolder / "take.json").read_bytes()
+        mtime = (vfolder / "take.json").stat().st_mtime_ns
+        r = await c.patch(f"/api/jobs/{JOB}/takes/{audio_tid}", json={"user_nudge_ms": 50})
+        assert r.status_code == 200, r.text
+        got = (await c.get(f"/api/jobs/{JOB}/takes/{video_tid}/sync")).json()
+        job_take = next(t for t in _jobs[JOB].takes if t["id"] == video_tid)
+        # A render of the picture running: the sound's nudge is refused, so
+        # the export never disagrees with the review.
+        busy = takes_mod._render_busy
+        monkeypatch.setattr(takes_mod, "_render_busy", lambda _j, t: t == video_tid)
+        refused = await c.patch(f"/api/jobs/{JOB}/takes/{audio_tid}", json={"user_nudge_ms": 80})
+        monkeypatch.setattr(takes_mod, "_render_busy", busy)
+        start = await takes_mod._export_camera_start(JOB, json.loads(side_before.decode("utf-8")))
+    moved = entry["camera_start_sec"] - 0.05
+    assert got["camera_start_sec"] == pytest.approx(moved, abs=2e-4)
+    assert got["video_sync"]["referenceNudgeMs"] == 50
+    assert job_take["camera_start_sec"] == got["camera_start_sec"]
+    assert job_take["video_sync"] == got["video_sync"]
+    # The export places it the same way.
+    assert round(start, 4) == got["camera_start_sec"]
+    # Only the nudged take's own take.json was written.
+    assert (vfolder / "take.json").read_bytes() == side_before
+    assert (vfolder / "take.json").stat().st_mtime_ns == mtime
+    assert json.loads(side_before)["video"]["referenceNudgeMs"] == 0.0
+    assert not render.exists()
+    # Still where the audio take's sound now starts.
+    assert got["camera_start_sec"] == pytest.approx(FIRST - 0.05 + SHIFT_MS / 1000, abs=0.01)
+    assert refused.status_code == 409 and refused.json()["detail"] == "video render running"
+
+
+async def test_a_nudge_while_the_video_take_finishes_is_followed(
+    jobs_dir, client, tmp_path, monkeypatch
+):
+    """The audio take nudged while the video take beside it is still being
+    measured: the video take's record, its sync route and its export all
+    place the picture with the new nudge, none of them 100 ms off."""
+    skip_without_ffmpeg()
+    _make_job(jobs_dir)
+    real = takes_mod.av_sync.measure_take_offset
+
+    def slow(*a, **k):
+        time.sleep(1.5)
+        return real(*a, **k)
+
+    monkeypatch.setattr(takes_mod.av_sync, "measure_take_offset", slow)
+    nudged = {}
+
+    async def nudge_meanwhile(c, audio_tid):
+        async def later():
+            await asyncio.sleep(0.6)
+            nudged["r"] = await c.patch(
+                f"/api/jobs/{JOB}/takes/{audio_tid}", json={"user_nudge_ms": 100}
+            )
+
+        nudged["task"] = asyncio.create_task(later())
+
+    async with client as c:
+        entry, _audio_tid = await _studio_pass(c, tmp_path, before_video=nudge_meanwhile)
+        await nudged["task"]
+        assert nudged["r"].status_code == 200, nudged["r"].text
+        video_tid = entry["id"]
+        got = (await c.get(f"/api/jobs/{JOB}/takes/{video_tid}/sync")).json()
+        job_take = next(t for t in _jobs[JOB].takes if t["id"] == video_tid)
+        side = json.loads((jobs_dir / JOB / "takes" / video_tid / "take.json").read_text("utf-8"))
+        start = await takes_mod._export_camera_start(JOB, side)
+    assert got["video_sync"]["base"] == "measured"
+    expected = FIRST - 0.1 + SHIFT_MS / 1000
+    assert got["camera_start_sec"] == pytest.approx(expected, abs=0.01)
+    assert job_take["camera_start_sec"] == got["camera_start_sec"]
+    assert round(start, 4) == got["camera_start_sec"]
+    assert got["video_sync"]["referenceNudgeMs"] == 100
+
+
+@pytest.mark.parametrize("how", ["deleted", "track-deleted", "damaged"])
+async def test_the_take_beside_it_gone_or_damaged_at_placement(jobs_dir, client, tmp_path, how):
+    """Deleted (alone or with its track): the picture stays where the
+    person lined it up, its last nudge kept in the video take, so the
+    record, the sync route and the export are as before and its exports
+    stay current. Damaged (its take.json unreadable): placement never reads
+    that file, so nothing changes."""
+    skip_without_ffmpeg()
+    _make_job(jobs_dir)
+    async with client as c:
+        entry, audio_tid = await _studio_pass(c, tmp_path)
+        video_tid = entry["id"]
+        assert (
+            await c.patch(f"/api/jobs/{JOB}/takes/{audio_tid}", json={"user_nudge_ms": 50})
+        ).status_code == 200
+        nudged = (await c.get(f"/api/jobs/{JOB}/takes/{video_tid}/sync")).json()
+        nudged_take = dict(next(t for t in _jobs[JOB].takes if t["id"] == video_tid))
+        render = jobs_dir / JOB / "takes" / video_tid / "render.mp4"
+        render.write_bytes(b"made with the nudge")
+        if how == "deleted":
+            assert (await c.delete(f"/api/jobs/{JOB}/takes/{audio_tid}")).status_code == 200
+        elif how == "track-deleted":
+            track = next(t for t in _jobs[JOB].takes if t["id"] == audio_tid)["track_id"]
+            assert (await c.delete(f"/api/jobs/{JOB}/tracks/{track}")).status_code == 200
+        else:
+            (jobs_dir / JOB / "takes" / audio_tid / "take.json").write_text("{not json", "utf-8")
+        got = (await c.get(f"/api/jobs/{JOB}/takes/{video_tid}/sync")).json()
+        job_take = next(t for t in _jobs[JOB].takes if t["id"] == video_tid)
+        side = json.loads((jobs_dir / JOB / "takes" / video_tid / "take.json").read_text("utf-8"))
+        start = await takes_mod._export_camera_start(JOB, side)
+    # Placement identical before and after, everywhere.
+    assert got == nudged
+    assert job_take["camera_start_sec"] == nudged_take["camera_start_sec"]
+    assert job_take["video_sync"] == nudged_take["video_sync"]
+    assert round(start, 4) == got["camera_start_sec"]
+    assert render.exists()
+    if how != "damaged":
+        assert not (jobs_dir / JOB / "takes" / audio_tid).exists()
+        assert side["video"]["referenceNudgeMs"] == 50
+
+
+async def test_a_dependent_that_cannot_be_read_refuses_the_change(jobs_dir, client, tmp_path):
+    """The video take's take.json unreadable: a nudge or a delete of the take
+    beside it is refused with a clear reason, and nothing changes, so no
+    record or export is left behind a sound that moved."""
+    skip_without_ffmpeg()
+    _make_job(jobs_dir)
+    async with client as c:
+        entry, audio_tid = await _studio_pass(c, tmp_path)
+        video_tid = entry["id"]
+        afolder = jobs_dir / JOB / "takes" / audio_tid
+        vfolder = jobs_dir / JOB / "takes" / video_tid
+        (vfolder / "render.mp4").write_bytes(b"made before")
+        (vfolder / "take.json").write_text("{damaged", "utf-8")
+        audio_before = (afolder / "take.json").read_bytes()
+        records_before = json.dumps(_jobs[JOB].takes, sort_keys=True)
+        nudge = await c.patch(f"/api/jobs/{JOB}/takes/{audio_tid}", json={"user_nudge_ms": 50})
+        delete = await c.delete(f"/api/jobs/{JOB}/takes/{audio_tid}")
+        records_after = json.dumps(_jobs[JOB].takes, sort_keys=True)
+    for r in (nudge, delete):
+        assert r.status_code == 500
+        assert r.json()["detail"] == takes_mod.DEPENDENT_UNREADABLE_DETAIL
+    assert (afolder / "take.json").read_bytes() == audio_before
+    assert records_after == records_before
+    assert (vfolder / "render.mp4").read_bytes() == b"made before"
+
+
+async def test_a_song_rebuilt_from_its_folder_places_with_the_live_nudge(
+    jobs_dir, client, tmp_path
+):
+    """A song rebuilt from its folder (no registry record): the video take is
+    placed with the audio take's nudge as that take's own take.json says it
+    now, as the sync route and the export place it."""
+    skip_without_ffmpeg()
+    _make_job(jobs_dir)
+    async with client as c:
+        entry, audio_tid = await _studio_pass(c, tmp_path)
+        video_tid = entry["id"]
+        assert (
+            await c.patch(f"/api/jobs/{JOB}/takes/{audio_tid}", json={"user_nudge_ms": 50})
+        ).status_code == 200
+        got = (await c.get(f"/api/jobs/{JOB}/takes/{video_tid}/sync")).json()
+    rebuilt = {t["id"]: t for t in recover_takes(jobs_dir / JOB)}
+    assert rebuilt[video_tid]["camera_start_sec"] == got["camera_start_sec"]
+    assert rebuilt[video_tid]["video_sync"]["referenceNudgeMs"] == 50
+    assert rebuilt[video_tid]["camera_start_sec"] == pytest.approx(
+        entry["camera_start_sec"] - 0.05, abs=2e-4
+    )
+
+
+async def test_a_remeasure_and_a_nudge_of_the_take_beside_it_never_wait_on_each_other(
+    jobs_dir, client, tmp_path, monkeypatch
+):
+    """Measuring the video take again while the audio take beside it is
+    nudged: both finish. The re-measure reads that take under its lock
+    before it takes its own, the nudge takes the audio take's lock and then
+    the video take's; holding one while waiting for the other in the
+    opposite order would wait for ever."""
+    skip_without_ffmpeg()
+    _make_job(jobs_dir)
+    async with client as c:
+        entry, audio_tid = await _studio_pass(c, tmp_path)
+        real = takes_mod.av_sync.measure_take_offset
+
+        def slow(*a, **k):
+            time.sleep(0.3)
+            return real(*a, **k)
+
+        monkeypatch.setattr(takes_mod.av_sync, "measure_take_offset", slow)
+        remeasure = asyncio.create_task(
+            c.post(f"/api/jobs/{JOB}/takes/{entry['id']}/sync", json={"remeasure": True})
+        )
+        await asyncio.sleep(0)
+        nudge = asyncio.create_task(
+            c.patch(f"/api/jobs/{JOB}/takes/{audio_tid}", json={"user_nudge_ms": 40})
+        )
+        done, pending = await asyncio.wait({remeasure, nudge}, timeout=15)
+        for task in pending:
+            task.cancel()
+        assert not pending, "a re-measure and a nudge waited on each other"
+    assert remeasure.result().status_code == 200, remeasure.result().text
+    assert nudge.result().status_code in (200, 409), nudge.result().text
+
+
+async def test_an_estimate_does_not_follow_the_take_beside_it(
+    jobs_dir, client, tmp_path, monkeypatch
+):
+    """Not measured against the audio take: the estimate is on the video
+    take's own clock, so that take's nudge does not move it."""
+    skip_without_ffmpeg()
+    _make_job(jobs_dir)
+    monkeypatch.setattr(
+        takes_mod.av_sync,
+        "measure_take_offset",
+        lambda *_a, **_k: takes_mod.av_sync.SyncResult(False, "low-confidence", None, 0.2),
+    )
+    async with client as c:
+        entry, audio_tid = await _studio_pass(c, tmp_path)
+        r = await c.patch(f"/api/jobs/{JOB}/takes/{audio_tid}", json={"user_nudge_ms": 50})
+        assert r.status_code == 200, r.text
+        got = (await c.get(f"/api/jobs/{JOB}/takes/{entry['id']}/sync")).json()
+    assert entry["video_sync"]["base"] == "estimated"
+    assert got["camera_start_sec"] == entry["camera_start_sec"]
+    assert got["video_sync"]["referenceNudgeMs"] == 0.0
+
+
+# ─── A page left open from before the one nudge ──────────────────────────
+
+
+async def test_an_old_page_camera_offset_keeps_its_old_meaning(jobs_dir, client, tmp_path):
+    """The old page sends its camera delay as an absolute value each time
+    (pictureOffsetMs = ... + nudgeMs - camera_offset_ms): two in a row and a
+    reset to 0 land exactly where that page put them. The new page sees one
+    nudge with it folded in, and its next nudge replaces both."""
+    skip_without_ffmpeg()
+    _make_job(jobs_dir)
+    async with client as c:
+        tid, entry = await _take(c, tmp_path)
+        measured = entry["video_sync"]["offsetMs"]
+        await c.post(f"/api/jobs/{JOB}/takes/{tid}/sync", json={"nudgeMs": 10})
+        folder = jobs_dir / JOB / "takes" / tid
+        placed = []
+        for offset in (40, 50, 0):
+            (folder / "render.mp4").write_bytes(b"old")
+            r = await c.patch(f"/api/jobs/{JOB}/takes/{tid}", json={"camera_offset_ms": offset})
+            assert r.status_code == 200, r.text
+            stored = json.loads((folder / "take.json").read_text("utf-8"))["video"]
+            assert stored["cameraOffsetMs"] == offset and stored["sync"]["nudgeMs"] == 10
+            assert not (folder / "render.mp4").exists()
+            got = (await c.get(f"/api/jobs/{JOB}/takes/{tid}/sync")).json()["video_sync"]
+            # One nudge for the new page: the stored one with the delay in it.
+            assert got["nudgeMs"] == 10 - offset
+            placed.append(got["pictureOffsetMs"])
+        new = await c.post(f"/api/jobs/{JOB}/takes/{tid}/sync", json={"nudgeMs": 5})
+        after = json.loads((folder / "take.json").read_text("utf-8"))["video"]
+    assert placed == [
+        pytest.approx(measured + 10 - 40),
+        pytest.approx(measured + 10 - 50),
+        pytest.approx(measured + 10),
+    ]
+    assert new.status_code == 200
+    assert "cameraOffsetMs" not in after and after["sync"]["nudgeMs"] == 5
+    assert new.json()["video_sync"]["pictureOffsetMs"] == pytest.approx(measured + 5)
+
+
+async def test_an_old_page_camera_offset_out_of_range_changes_nothing(jobs_dir, client, tmp_path):
+    skip_without_ffmpeg()
+    _make_job(jobs_dir)
+    async with client as c:
+        tid, _entry = await _take(c, tmp_path)
+        folder = jobs_dir / JOB / "takes" / tid
+        before = (folder / "take.json").read_bytes()
+        r = await c.patch(f"/api/jobs/{JOB}/takes/{tid}", json={"camera_offset_ms": 5001})
+    assert r.status_code == 422
+    assert (folder / "take.json").read_bytes() == before
 
 
 async def test_sync_refusals(jobs_dir, client, tmp_path, monkeypatch):

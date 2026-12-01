@@ -6,7 +6,7 @@ Contract (agreed with the recording and video frontends):
     PUT    /api/jobs/{id}/takes/{take_id}/parts/{kind}?seq=n raw bytes, kind audio|camera
     GET    /api/jobs/{id}/takes/{take_id}/parts              upload state, to resync
     POST   /api/jobs/{id}/takes/{take_id}/finish             sidecar -> audio.wav, job.takes
-    PATCH  /api/jobs/{id}/takes/{take_id}                    label, user_nudge_ms, camera_offset_ms
+    PATCH  /api/jobs/{id}/takes/{take_id}                    label, user_nudge_ms (camera_offset_ms: an old page)
     GET    /api/jobs/{id}/takes/{take_id}/sync               picture sync (video.sync)
     POST   /api/jobs/{id}/takes/{take_id}/sync               nudgeMs, remeasure
     DELETE /api/jobs/{id}/takes/{take_id}
@@ -36,7 +36,10 @@ app/core/takes.py (camera_start_sec). The camera file's own sound is
 compared with audio.raw.wav at finish (app/pipeline/av_sync.py) to measure
 where the camera file starts on the take's audio timeline; without a clear
 match the browser's estimate (video.firstFrameAtMs) stands, and
-video.sync says which and why.
+video.sync says which and why. A Studio video track's take records silence,
+so its camera is measured against the audio take recorded beside it
+(video.syncRef, _sync_source). The Studio and Performance share that rule,
+the measurement and the one manual nudge (POST .../sync).
 
 Render length (RenderBody.span): "take" (the default) covers the take's own
 span, from its count-in to where it stopped, clamped to the song; "song"
@@ -63,6 +66,7 @@ holds for both, and one take never runs both at once.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import math
@@ -129,7 +133,9 @@ from app.core.takes import (
     new_track_id,
     normalise_tracks,
     placement_sec,
+    stored_nudge_ms,
     sync_block,
+    sync_reference,
     take_dir,
     take_entry,
     video_sync,
@@ -172,11 +178,19 @@ _EXPORT_FILES = {"mp4": _RENDER_FILE, "resolve": _PACKAGE_FILE}
 _LABEL_MAX = 80
 _SESSION_MAX_BYTES = 8 * 1024
 _NUDGE_MAX_MS = 2000.0
+# A page left open from before the one nudge sends its Studio camera delay
+# within this (PATCH camera_offset_ms, ignored on a render).
 _CAMERA_OFFSET_MAX_MS = 5000.0
 _RENDER_MAX_LANES = 32
 # The 422 detail of a render asked of a take without a picture. The page
 # matches it exactly (recordModel.exportErrorCode).
 NO_CAMERA_DETAIL = "take has no camera"
+# The 503 detail of a re-measure whose reference take is gone. The page
+# matches it exactly (static/js/video/avSync.js refusalText).
+REFERENCE_GONE_DETAIL = "the take beside this one is gone: nothing changed"
+# The 500 detail of a nudge or delete refused because a take whose picture
+# was measured against this one cannot be read or written.
+DEPENDENT_UNREADABLE_DETAIL = "a take measured against this one cannot be read: nothing changed"
 _CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]")
 
 # One lock per take: parts, finish, edit and delete of the same take never
@@ -347,17 +361,188 @@ _CAMERA_AUDIO_REASON = {
 }
 
 
+class _SyncSource(NamedTuple):
+    """What the camera's own sound is compared with.
+
+    `raw` is a take's audio.raw.wav, or None when there is nothing to compare
+    with, and `reason` then says why ("no-take-sound": the take recorded
+    silence and names no take beside it; "reference-gone": the take it names
+    is not there or cannot be read). `shift_ms` is how much later in song
+    time this take's raw frame 0 is than the reference's (0 for the take's
+    own sound); `ref_nudge_ms` the reference take's sound nudge when it was
+    read (kept as video.referenceNudgeMs, updated to its last nudge when it is deleted)."""
+
+    raw: Path | None
+    shift_ms: float = 0.0
+    ref_id: str | None = None
+    ref_nudge_ms: float = 0.0
+    reason: str | None = None
+
+
+class _Reference(NamedTuple):
+    """The take a video track's picture is measured against, read under its
+    own lock (_reference_snapshot): its audio.raw.wav (never rewritten once
+    the take is finished), its frame 0 as recorded and its sound nudge."""
+
+    take_id: str
+    raw: Path
+    first_sample_sec: float
+    nudge_ms: float
+
+
+def _read_json_quiet(path: Path) -> dict[str, Any] | None:
+    """A JSON object from `path`, or None (missing, unreadable, not an
+    object). Never raises: for the sync, which is never worth a take."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError, RecursionError):
+        logger.warning("could not read %s", path, exc_info=True)
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _first_sample_sec(sidecar: dict[str, Any]) -> float | None:
+    """Song time of raw frame 0 as recorded, without the user's sound nudge,
+    or None when the sidecar does not say."""
+    timeline = sidecar.get("timeline")
+    if not isinstance(timeline, dict):
+        return None
+    try:
+        value = float(timeline.get("first_sample_song_sec"))
+    except (TypeError, ValueError):
+        return None
+    return value if math.isfinite(value) else None
+
+
+def _entry_nudge_ms(entry: dict[str, Any]) -> float:
+    """A take record's sound nudge (user_nudge_ms), bounded; 0 when absent."""
+    try:
+        value = float(entry.get("user_nudge_ms") or 0.0)
+    except (TypeError, ValueError):
+        return 0.0
+    if not math.isfinite(value):
+        return 0.0
+    return max(-SYNC_NUDGE_MAX_MS, min(SYNC_NUDGE_MAX_MS, value))
+
+
+def _finished_take_sound(job_id: str, take_id: str) -> tuple[Path, float] | None:
+    """Blocking, under that take's lock. (audio.raw.wav, frame 0 as
+    recorded) of a finished take of this job, or None when it is not there
+    (deleted, never finished, unreadable). Never raises."""
+    folder = take_dir(job_id, take_id)
+    try:
+        if folder is None or not folder.is_dir():
+            return None
+        raw = folder / "audio.raw.wav"
+        state = _read_json_quiet(folder / _STATE_FILE)
+        if not state or not state.get("finished") or not raw.is_file():
+            return None
+    except OSError:
+        logger.warning("sync reference take %s could not be read", take_id, exc_info=True)
+        return None
+    sidecar = _read_json_quiet(folder / _SIDECAR_FILE)
+    first = _first_sample_sec(sidecar) if sidecar is not None else None
+    return None if first is None else (raw, first)
+
+
+async def _reference_snapshot(job: Job, take_id: str, ref_id: Any) -> _Reference | None:
+    """The take `ref_id` (another finished take of this job) read under its
+    own lock, or None. Taken before the caller locks its own take: a take's
+    lock is never held while its reference's is taken (patch_take holds the
+    reference's, then its dependents'), so the two never wait on each other."""
+    if not isinstance(ref_id, str) or not TAKE_ID_RE.match(ref_id) or ref_id == take_id:
+        return None
+    async with _lock_for(job.id, ref_id):
+        entry = _entry(job, ref_id)
+        if entry is None:
+            return None
+        found = await asyncio.to_thread(_finished_take_sound, job.id, ref_id)
+        if found is None:
+            return None
+        return _Reference(ref_id, found[0], found[1], _entry_nudge_ms(entry))
+
+
+def _reference_nudge(job: Job, video: dict[str, Any]) -> float | None:
+    """The sound nudge, as it is now, of the take this picture was measured
+    against: from that take's record in job.takes (memory, never its
+    take.json), or None when it is gone (the placement then uses the value kept
+    in this take, its last nudge: app/core/takes.py video_sync)."""
+    ref = sync_reference(video)
+    entry = _entry(job, ref) if ref else None
+    return _entry_nudge_ms(entry) if entry is not None else None
+
+
+def _sync_source(
+    take_id: str, folder: Path, sidecar: dict[str, Any], reference: _Reference | None
+) -> _SyncSource:
+    """What the camera's sound is measured against. Pure: the reference
+    take was read before (_reference_snapshot). Never raises.
+
+    A take records its own sound (an audio track, or Performance), and that
+    is the reference. A Studio video track's take records silence, so the
+    reference is the audio take recorded beside it in the same pass
+    (video.syncRef): its sound was placed in the song with its own round
+    trip, so the camera's start in song time is that take's frame 0 plus the
+    offset measured on it. Kept on this take's clock with the difference of
+    the two takes' frame 0 (first_sample_song_sec, as recorded); that take's
+    sound nudge then moves the picture at placement (_reference_nudge)."""
+    video = sidecar.get("video") if isinstance(sidecar.get("video"), dict) else {}
+    ref_id = video.get("syncRef")
+    if isinstance(ref_id, str) and TAKE_ID_RE.match(ref_id) and ref_id != take_id:
+        own = _first_sample_sec(sidecar)
+        if reference is None or reference.take_id != ref_id or own is None:
+            logger.warning("take %s: the take beside it (%s) is not there", take_id, ref_id)
+            return _SyncSource(None, ref_id=ref_id, reason="reference-gone")
+        shift = (reference.first_sample_sec - own) * 1000.0
+        return _SyncSource(reference.raw, shift, ref_id, reference.nudge_ms)
+    capture = sidecar.get("capture")
+    if isinstance(capture, dict) and capture.get("silent") is True:
+        return _SyncSource(None, reason="no-take-sound")
+    return _SyncSource(folder / "audio.raw.wav")
+
+
+def _apply_reference(video: dict[str, Any], block: dict[str, Any], source: _SyncSource) -> None:
+    """Mark a picture measured against the take beside it, with that take's
+    nudge at the measurement (video.referenceNudgeMs: the fallback once that
+    take is gone), and only then: an estimate is on this take's own clock."""
+    if source.ref_id is not None and source.raw is not None and block.get("base") == "measured":
+        video["referenceNudgeMs"] = round(source.ref_nudge_ms, 3)
+    else:
+        video.pop("referenceNudgeMs", None)
+
+
 def _measure_sync(
-    folder: Path, camera: Path, video: dict[str, Any], nudge_ms: float = 0.0
+    folder: Path,
+    camera: Path,
+    video: dict[str, Any],
+    nudge_ms: float = 0.0,
+    source: _SyncSource | None = None,
 ) -> tuple[dict[str, Any], bool]:
     """Blocking. (block, failed): the video.sync block for a take whose
-    camera file and audio.raw.wav are on disk, measured or the estimate and
-    why, and whether the measurement itself could not run (ffmpeg, a file, a
+    camera file and `source` sound (_sync_source; the take's own
+    audio.raw.wav when None) are on disk, measured or the estimate and why,
+    and whether the measurement itself could not run (ffmpeg, a file, a
     timeout), as opposed to a genuine "no clear match". Never raises: the
     sync is worth having, never worth the take."""
     estimate = float(video.get("firstFrameAtMs") or 0.0)
+    if source is None:
+        source = _SyncSource(folder / "audio.raw.wav")
+    if source.raw is None:
+        # Nothing to compare the camera's sound with: the estimate, and the
+        # reason that says why.
+        reason = source.reason or "measure-failed"
+        block = sync_block(
+            estimate_ms=estimate,
+            reason=reason,
+            nudge_ms=nudge_ms,
+            measured_at=round(time.time(), 3),
+            metrics={"referenceTake": source.ref_id} if source.ref_id else None,
+        )
+        return block, reason == "measure-failed"
     try:
-        result = av_sync.measure_take_offset(camera, folder / "audio.raw.wav", estimate)
+        # The estimate on the reference's clock, and the result back on this
+        # take's: a point x ms into this take is x - shift_ms into the other.
+        result = av_sync.measure_take_offset(camera, source.raw, estimate - source.shift_ms)
     except Exception:
         logger.exception("av sync measurement failed for %s", folder.name)
         result = av_sync.SyncResult(False, "measure-failed")
@@ -368,16 +553,180 @@ def _measure_sync(
         # sound in the file, or sound that failed part way (cameraRecorder.js).
         state = (video.get("cameraAudio") or {}).get("state")
         reason = _CAMERA_AUDIO_REASON.get(state, reason)
+    metrics = dict(result.metrics or {})
+    if source.ref_id is not None:
+        metrics["referenceTake"] = source.ref_id
+        metrics["referenceShiftMs"] = round(source.shift_ms, 3)
+    measured = None
+    if result.ok and result.offset_ms is not None:
+        measured = result.offset_ms + source.shift_ms
     block = sync_block(
         estimate_ms=estimate,
-        measured_ms=result.offset_ms if result.ok else None,
+        measured_ms=measured,
         confidence=result.confidence,
         reason=reason,
         nudge_ms=nudge_ms,
         measured_at=round(time.time(), 3),
-        metrics=result.metrics or None,
+        metrics=metrics or None,
     )
     return block, failed
+
+
+def _dependents(job: Job, ref_id: str) -> list[str]:
+    """The finished takes whose picture was measured against `ref_id` (their
+    record's sync_ref): that take's nudge or its delete moves them."""
+    return sorted(
+        str(t["id"]) for t in job.takes if t.get("sync_ref") == ref_id and t.get("id") != ref_id
+    )
+
+
+async def _lock_and_read_dependents(
+    job: Job,
+    ref_ids: list[str],
+    stack: contextlib.AsyncExitStack,
+    locked: set[str],
+    gone: frozenset[str] = frozenset(),
+) -> dict[str, dict[str, Any]]:
+    """Lock each finished take measured against one of `ref_ids` (and not in
+    `gone`) and read its take.json under its own lock: {take id: sidecar}.
+    The references' locks are held, so the order is the one
+    _reference_snapshot relies on. Refuses (500, DEPENDENT_UNREADABLE_DETAIL)
+    when one cannot be read, before anything changes: its picture could then
+    be neither placed again nor kept where it is."""
+    out: dict[str, dict[str, Any]] = {}
+    for ref_id in ref_ids:
+        for dep in _dependents(job, ref_id):
+            if dep in gone or dep in out:
+                continue
+            if dep not in locked:
+                await stack.enter_async_context(_lock_for(job.id, dep))
+                locked.add(dep)
+            folder = take_dir(job.id, dep)
+            sidecar = (
+                await asyncio.to_thread(_read_json_quiet, folder / _SIDECAR_FILE)
+                if folder
+                else None
+            )
+            if sidecar is None or not isinstance(sidecar.get("video"), dict):
+                logger.warning(
+                    "[%s] take %s measured against %s cannot be read", job.id, dep, ref_id
+                )
+                raise HTTPException(status_code=500, detail=DEPENDENT_UNREADABLE_DETAIL)
+            sidecar["id"] = dep
+            out[dep] = sidecar
+    return out
+
+
+async def _refresh_dependents(
+    job: Job,
+    ref_id: str,
+    stack: contextlib.AsyncExitStack,
+    locked: set[str],
+    sidecars: dict[str, dict[str, Any]],
+) -> None:
+    """The takes measured against `ref_id` take its sound nudge as it is now
+    (or, once it is gone, the value kept in them): their records in
+    job.takes, which the review reads, are built again from their take.json
+    as read under their own lock (`sidecars`, _lock_and_read_dependents), so
+    each record is what placement computes. A take that finished against it
+    during this request is read here; it has no export yet."""
+    for dep in _dependents(job, ref_id):
+        if dep not in locked:
+            await stack.enter_async_context(_lock_for(job.id, dep))
+            locked.add(dep)
+        old = _entry(job, dep)
+        folder = take_dir(job.id, dep)
+        if old is None or folder is None:
+            continue
+        sidecar = sidecars.get(dep)
+        if sidecar is None:
+            sidecar = await asyncio.to_thread(_read_json_quiet, folder / _SIDECAR_FILE)
+            if sidecar is None:
+                # Written by its own finish a moment ago and unreadable now:
+                # its record stays as that finish built it.
+                logger.error("take %s finished against %s cannot be read", dep, ref_id)
+                continue
+            sidecar["id"] = dep
+        has_camera = await asyncio.to_thread(camera_file, folder) is not None
+        video = sidecar.get("video") if isinstance(sidecar.get("video"), dict) else {}
+        entry = take_entry(job.id, sidecar, has_camera, _reference_nudge(job, video))
+        if entry.get("camera_start_sec") != old.get("camera_start_sec") and not _render_busy(
+            job.id, dep
+        ):
+            _renders.pop((job.id, dep), None)
+        _replace_entry(job, entry, dep)
+
+
+async def _export_camera_start(job_id: str, sidecar: dict[str, Any]) -> float:
+    """camera_start_sec for an export, with the nudge of the take its picture
+    was measured against as it is now, read under that take's lock: a nudge
+    of it either finishes first (and this reads it) or waits, and then sees
+    this export registered as running (patch_take refuses with 409). Called
+    without this take's lock held (_reference_snapshot's order)."""
+    job = _job_or_404(job_id)
+    video = sidecar.get("video") if isinstance(sidecar.get("video"), dict) else {}
+    ref = sync_reference(video)
+    if ref is None:
+        return camera_start_sec(sidecar)
+    async with _lock_for(job_id, ref):
+        return camera_start_sec(sidecar, _reference_nudge(job, video))
+
+
+async def _pin_dependents(
+    job: Job, ref_ids: list[str], stack: contextlib.AsyncExitStack, locked: set[str]
+) -> dict[str, dict[str, Any]]:
+    """Before the takes `ref_ids` are deleted: each finished take measured
+    against one of them (and not deleted with them) keeps that take's sound
+    nudge as it is now (video.referenceNudgeMs, written atomically under its
+    own lock, the references' locks held), so deleting the sound does not
+    move a picture the person lined up: its placement, and so its exports,
+    stay as they are. Refuses (500, nothing deleted) when one cannot be read
+    or written. Returns the sidecars as written, for _refresh_dependents."""
+    gone = frozenset(ref_ids)
+    sidecars = await _lock_and_read_dependents(job, ref_ids, stack, locked, gone)
+    writes: list[tuple[Path, dict[str, Any]]] = []
+    for dep, sidecar in sidecars.items():
+        video = sidecar["video"]
+        now = _reference_nudge(job, video)
+        folder = take_dir(job.id, dep)
+        if now is None or folder is None or video.get("referenceNudgeMs") == round(now, 3):
+            continue
+        video["referenceNudgeMs"] = round(now, 3)
+        writes.append((folder / _SIDECAR_FILE, sidecar))
+
+    def write() -> None:
+        for path, sidecar in writes:
+            _write_json_atomic(path, sidecar)
+
+    try:
+        await asyncio.to_thread(write)
+    except OSError:
+        logger.warning("[%s] could not keep the nudge of %s", job.id, ref_ids, exc_info=True)
+        raise HTTPException(status_code=500, detail=DEPENDENT_UNREADABLE_DETAIL) from None
+    return sidecars
+
+
+async def _drop_dependent_exports(job: Job, deps: list[str]) -> None:
+    """Blocking work in a thread, under each dependent's lock (held by the
+    caller). Their videos and packages no longer match once the sound they
+    were measured against moves. Raises HTTPException 500 when one cannot be
+    removed, before anything else changes."""
+
+    def drop() -> None:
+        for dep in deps:
+            folder = take_dir(job.id, dep)
+            if folder is not None:
+                _drop_exports(folder)
+
+    try:
+        await asyncio.to_thread(drop)
+    except OSError:
+        logger.warning("[%s] exports of %s could not be removed", job.id, deps, exc_info=True)
+        raise HTTPException(
+            status_code=500,
+            detail="the videos of the takes measured against this one could not be "
+            "removed: nothing changed",
+        ) from None
 
 
 def _refresh_peaks(job_id: str, take_id: str, folder: Path, *, remove: bool = False) -> None:
@@ -623,6 +972,9 @@ class CaptureModel(BaseModel):
     channels: Literal[1, 2]
     device_label: str | None = Field(default=None, max_length=200)
     dropped_quanta: int | None = Field(default=None, ge=0, le=10**12)
+    # True for a capture with no input (a video track's take): its sound is
+    # silence, nothing to measure the picture against.
+    silent: StrictBool | None = None
 
 
 class CameraAudioModel(BaseModel):
@@ -645,7 +997,8 @@ class VideoModel(BaseModel):
     h: int | None = Field(default=None, ge=1, le=4096)
     fps_nominal: float | None = _finite(1, 240)
     deviceLabel: str | None = Field(default=None, max_length=200)  # noqa: N815 -- agreed wire name
-    cameraOffsetMs: float = _finite(-_CAMERA_OFFSET_MAX_MS, _CAMERA_OFFSET_MAX_MS, 0.0)  # noqa: N815
+    # No cameraOffsetMs: a new take has the one nudge (video.sync.nudgeMs),
+    # and a sent cameraOffsetMs is ignored (app/core/takes.py).
     mirrorPreview: StrictBool | None = None  # noqa: N815
     startedAtAudioCtx: float | None = _finite(-1e12, 1e12)  # noqa: N815
     startedAtPerf: float | None = _finite(-1e15, 1e15)  # noqa: N815
@@ -659,7 +1012,17 @@ class VideoModel(BaseModel):
     # show was captured (median, static/js/video/frameAge.js). The picture is
     # placed that much earlier than its recorded frames (app/core/takes.py).
     drawAgeMs: float | None = _finite(0, DRAW_AGE_MAX_MS)  # noqa: N815
+    # The Studio's video track records no sound of its own (silence): the
+    # take recorded beside it in the same pass, whose sound the camera's is
+    # measured against (_sync_source). A malformed id is dropped, never the
+    # take: the sync then falls back to the estimate.
+    syncRef: str | None = Field(default=None, max_length=32)  # noqa: N815
     # video.sync is the server's (measured at finish): a sent one is ignored.
+
+    @field_validator("syncRef")
+    @classmethod
+    def _sync_ref(cls, v: str | None) -> str | None:
+        return v if v is not None and TAKE_ID_RE.match(v) else None
 
 
 class FinishBody(BaseModel):
@@ -710,6 +1073,11 @@ async def finish_take(job_id: str, take_id: str, request: Request) -> dict[str, 
     song_sec = frames / TAKE_RATE
     if body.timeline.first_sample_song_sec > song_sec + 600:
         raise HTTPException(status_code=422, detail="take starts after the song")
+    # The take beside a video track's take, read under its own lock before
+    # this take's lock is taken (_reference_snapshot): never both at once.
+    reference = None
+    if body.video is not None and body.video.syncRef is not None:
+        reference = await _reference_snapshot(job, take_id, body.video.syncRef)
 
     async with _lock_for(job_id, take_id):
         state_path = folder / _STATE_FILE
@@ -787,7 +1155,12 @@ async def finish_take(job_id: str, take_id: str, request: Request) -> dict[str, 
                 os.replace(camera_part, camera)
                 # A failed measurement at finish still writes the estimate:
                 # there is no earlier block to keep.
-                sidecar["video"]["sync"], _failed = _measure_sync(folder, camera, sidecar["video"])
+                # Never raises: a take beside it that is discarded or damaged
+                # meanwhile costs the measurement, never this take's video.
+                source = _sync_source(take_id, folder, sidecar, reference)
+                block, _failed = _measure_sync(folder, camera, sidecar["video"], source=source)
+                sidecar["video"]["sync"] = block
+                _apply_reference(sidecar["video"], block, source)
             else:
                 camera_part.unlink(missing_ok=True)
             render_take_audio(raw_wav, folder / "audio.wav", placement, frames, rate, channels)
@@ -802,7 +1175,11 @@ async def finish_take(job_id: str, take_id: str, request: Request) -> dict[str, 
             logger.warning("[%s] take %s render failed", job_id, take_id, exc_info=True)
             raise HTTPException(status_code=500, detail="take render failed") from None
 
-        entry = take_entry(job_id, sidecar, camera_ext is not None)
+        # Built and stored in one step on the loop, with the nudge of the
+        # take beside it as it is now: a nudge of that take after this is
+        # seen by its PATCH (_refresh_dependents).
+        video = sidecar.get("video") or {}
+        entry = take_entry(job_id, sidecar, camera_ext is not None, _reference_nudge(job, video))
         _replace_entry(job, entry, take_id, activate=True)
     logger.info("[%s] take %s finished (placement %.3f s)", job_id, take_id, placement)
     return entry
@@ -816,6 +1193,9 @@ class PatchTakeBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     label: str | None = Field(default=None, max_length=_LABEL_MAX * 4)
     user_nudge_ms: float | None = _finite(-_NUDGE_MAX_MS, _NUDGE_MAX_MS)
+    # A page left open from before the one nudge (#1103) still sends its
+    # Studio camera delay here, absolute, in the old meaning (positive: the
+    # picture earlier). Stored as that page meant it: see patch_take.
     camera_offset_ms: float | None = _finite(-_CAMERA_OFFSET_MAX_MS, _CAMERA_OFFSET_MAX_MS)
 
     @field_validator("label")
@@ -824,11 +1204,42 @@ class PatchTakeBody(BaseModel):
         return _clean_label(v)
 
 
+def _resynced(video: dict[str, Any], nudge_ms: float) -> dict[str, Any]:
+    """The stored sync block with another nudge, everything else as it was."""
+    before = video_sync(video)
+    block = sync_block(
+        estimate_ms=before["estimateMs"],
+        measured_ms=before["offsetMs"] if before["base"] == "measured" else None,
+        confidence=before["confidence"],
+        reason=before["reason"],
+        nudge_ms=nudge_ms,
+        measured_at=before["measuredAt"],
+        metrics=before["metrics"],
+    )
+    if not isinstance(video.get("sync"), dict):
+        # A take from before sync was measured: its estimate is written down
+        # with the nudge, still marked "legacy".
+        block["reason"] = "legacy"
+    return block
+
+
 @router.patch("/{job_id}/takes/{take_id}")
 async def patch_take(job_id: str, take_id: str, request: Request) -> dict[str, Any]:
-    """Rename, nudge (re-renders audio.wav from the raw capture), or set the
-    camera offset. A changed nudge or offset drops an earlier video render
-    and DaVinci Resolve package: they no longer match what the user hears."""
+    """Rename, or nudge the sound (re-renders audio.wav from the raw
+    capture). A changed nudge drops an earlier video render and DaVinci
+    Resolve package: they no longer match what the user hears.
+
+    A picture measured against this take's sound (a Studio video track's
+    take) follows the nudge at placement (app/core/takes.py): nothing is
+    written into that take. Its exports are dropped under its own lock
+    before the nudge is saved, a render of it running refuses the nudge, and
+    its record in job.takes (what the review reads) is built again.
+
+    camera_offset_ms (a page left open from before the one nudge) is stored
+    as that page meant it, video.cameraOffsetMs, the older correction the
+    placement rule still subtracts: each request sets it, absolute, as the
+    page always did. The one nudge the new page shows folds it in, and the
+    first nudge set through POST .../sync replaces it."""
     job, folder = _take_or_404(job_id, take_id)
     body: PatchTakeBody = await _parse_body(request, PatchTakeBody)
     if body.label is None and body.user_nudge_ms is None and body.camera_offset_ms is None:
@@ -838,27 +1249,45 @@ async def patch_take(job_id: str, take_id: str, request: Request) -> dict[str, A
     if _render_busy(job_id, take_id):
         raise HTTPException(status_code=409, detail="video render running")
 
-    async with _lock_for(job_id, take_id):
-        # Again under the lock: a render queued while the body was read.
-        if _render_busy(job_id, take_id):
-            raise HTTPException(status_code=409, detail="video render running")
+    async with contextlib.AsyncExitStack() as stack:
+        # This take's lock first, then the takes measured against it: the
+        # one order (_reference_snapshot).
+        await stack.enter_async_context(_lock_for(job_id, take_id))
+        locked = {take_id}
         sidecar = await asyncio.to_thread(_read_json, folder / _SIDECAR_FILE)
         has_camera = await asyncio.to_thread(camera_file, folder)
-        if body.camera_offset_ms is not None and has_camera is None:
-            raise HTTPException(status_code=422, detail="take has no camera")
         latency = sidecar.setdefault("latency", {})
         old_nudge = float(latency.get("user_nudge_ms") or 0.0)
-        video = sidecar.get("video") or {}
-        old_offset = float(video.get("cameraOffsetMs") or 0.0)
+        nudged = body.user_nudge_ms is not None and body.user_nudge_ms != old_nudge
+        # The pictures measured against this take's sound, each read under
+        # its own lock now: one that cannot be read refuses the nudge, so no
+        # record or export is left behind the sound.
+        dep_sidecars: dict[str, dict[str, Any]] = {}
+        if nudged:
+            dep_sidecars = await _lock_and_read_dependents(job, [take_id], stack, locked)
+        dependents = sorted(dep_sidecars)
+        # Again under the locks: a render queued while the body was read.
+        if any(_render_busy(job_id, t) for t in locked):
+            raise HTTPException(status_code=409, detail="video render running")
+
+        offset_moved = False
+        if body.camera_offset_ms is not None:
+            video = sidecar.get("video")
+            if has_camera is None or not isinstance(video, dict):
+                raise HTTPException(status_code=422, detail=NO_CAMERA_DETAIL)
+            ref_nudge = _reference_nudge(job, video)
+            before = video_sync(video, ref_nudge)["pictureOffsetMs"]
+            video["cameraOffsetMs"] = body.camera_offset_ms
+            offset_moved = video_sync(video, ref_nudge)["pictureOffsetMs"] != before
 
         if body.label is not None:
             sidecar["label"] = body.label
-        nudged = body.user_nudge_ms is not None and body.user_nudge_ms != old_nudge
         if body.user_nudge_ms is not None:
             latency["user_nudge_ms"] = body.user_nudge_ms
-        offset_moved = body.camera_offset_ms is not None and body.camera_offset_ms != old_offset
-        if body.camera_offset_ms is not None:
-            sidecar.setdefault("video", {})["cameraOffsetMs"] = body.camera_offset_ms
+        if nudged and dependents:
+            # Before anything of this take changes: a video that cannot be
+            # removed leaves the nudge unsaved (500).
+            await _drop_dependent_exports(job, dependents)
 
         def apply() -> None:
             if nudged:
@@ -886,8 +1315,12 @@ async def patch_take(job_id: str, take_id: str, request: Request) -> dict[str, A
             # A finished run's view is dropped; a running one never is (its
             # Cancel must still reach it).
             _renders.pop((job_id, take_id), None)
-        entry = take_entry(job_id, sidecar, has_camera is not None)
+        video = sidecar.get("video") if isinstance(sidecar.get("video"), dict) else {}
+        entry = take_entry(job_id, sidecar, has_camera is not None, _reference_nudge(job, video))
         _replace_entry(job, entry, take_id)
+        if nudged:
+            # Includes a take that finished against this one meanwhile.
+            await _refresh_dependents(job, take_id, stack, locked, dep_sidecars)
     return entry
 
 
@@ -907,13 +1340,15 @@ class SyncBody(BaseModel):
 async def get_take_sync(job_id: str, take_id: str) -> dict[str, Any]:
     """The take's picture sync (video.sync, as it applies now) and the song
     time its camera starts at."""
-    _job, folder, _entry_ = _finished_or_404(job_id, take_id)
+    job, folder, _entry_ = _finished_or_404(job_id, take_id)
     if await asyncio.to_thread(camera_file, folder) is None:
         raise HTTPException(status_code=422, detail="take has no camera")
     sidecar = await asyncio.to_thread(_read_json, folder / _SIDECAR_FILE)
+    video = sidecar.get("video") if isinstance(sidecar.get("video"), dict) else {}
+    ref_nudge = _reference_nudge(job, video)
     return {
-        "video_sync": video_sync(sidecar.get("video") or {}),
-        "camera_start_sec": round(camera_start_sec(sidecar), 4),
+        "video_sync": video_sync(video, ref_nudge),
+        "camera_start_sec": round(camera_start_sec(sidecar, ref_nudge), 4),
     }
 
 
@@ -930,6 +1365,15 @@ async def set_take_sync(job_id: str, take_id: str, request: Request) -> dict[str
         raise HTTPException(status_code=409, detail="take not finished")
     if _render_busy(job_id, take_id):
         raise HTTPException(status_code=409, detail="video render running")
+    reference = None
+    if body.remeasure:
+        # The take beside it (a Studio video track's take), read under its
+        # own lock before this take's is taken: never both at once.
+        async with _lock_for(job_id, take_id):
+            first = await asyncio.to_thread(_read_json, folder / _SIDECAR_FILE)
+        first_video = first.get("video") if isinstance(first.get("video"), dict) else {}
+        if first_video.get("syncRef") is not None:
+            reference = await _reference_snapshot(job, take_id, first_video.get("syncRef"))
 
     async with _lock_for(job_id, take_id):
         # Again under the lock: a render queued while the body was read.
@@ -940,33 +1384,41 @@ async def set_take_sync(job_id: str, take_id: str, request: Request) -> dict[str
         video = sidecar.get("video")
         if camera is None or not isinstance(video, dict):
             raise HTTPException(status_code=422, detail="take has no camera")
-        before = video_sync(video)
-        nudge = body.nudgeMs if body.nudgeMs is not None else before["nudgeMs"]
+        before = video_sync(video, _reference_nudge(job, video))
+        # A nudge set here is the one nudge: it replaces the stored one and an
+        # older Studio take's cameraOffsetMs together (the view showed them as
+        # one value). A measurement alone keeps both as they are.
+        if body.nudgeMs is not None:
+            nudge = body.nudgeMs
+            video.pop("cameraOffsetMs", None)
+        else:
+            nudge = stored_nudge_ms(video)
         if body.remeasure:
-            block, failed = await asyncio.to_thread(_measure_sync, folder, camera, video, nudge)
+
+            def remeasure() -> tuple[_SyncSource, dict[str, Any], bool]:
+                source = _sync_source(take_id, folder, sidecar, reference)
+                if source.reason == "reference-gone":
+                    return source, {}, True
+                return source, *_measure_sync(folder, camera, video, nudge, source)
+
+            source, block, failed = await asyncio.to_thread(remeasure)
+            if source.reason == "reference-gone":
+                # The take it was measured against is gone: measuring again
+                # would only drop a good offset for the estimate. Nothing
+                # changes.
+                raise HTTPException(status_code=503, detail=REFERENCE_GONE_DETAIL)
             if failed:
                 # The measurement could not run: the stored sync, the nudge
                 # and the render stay exactly as they were.
                 raise HTTPException(
                     status_code=503, detail="measurement could not run: nothing changed"
                 )
+            _apply_reference(video, block, source)
         else:
-            stored = video.get("sync") if isinstance(video.get("sync"), dict) else None
-            block = sync_block(
-                estimate_ms=before["estimateMs"],
-                measured_ms=before["offsetMs"] if before["base"] == "measured" else None,
-                confidence=before["confidence"],
-                reason=before["reason"],
-                nudge_ms=nudge,
-                measured_at=before["measuredAt"],
-                metrics=before["metrics"],
-            )
-            if stored is None:
-                # A take from before sync was measured: its estimate is
-                # written down with the nudge, still marked "legacy".
-                block["reason"] = "legacy"
+            block = _resynced(video, nudge)
         video["sync"] = block
-        moved = video_sync(video)["pictureOffsetMs"] != before["pictureOffsetMs"]
+        ref_nudge = _reference_nudge(job, video)
+        moved = video_sync(video, ref_nudge)["pictureOffsetMs"] != before["pictureOffsetMs"]
 
         def apply() -> None:
             if moved:
@@ -978,16 +1430,22 @@ async def set_take_sync(job_id: str, take_id: str, request: Request) -> dict[str
             # A finished run's view is dropped; a running one never is (its
             # Cancel must still reach it).
             _renders.pop((job_id, take_id), None)
-        entry = take_entry(job_id, sidecar, True)
+        entry = take_entry(job_id, sidecar, True, ref_nudge)
         _replace_entry(job, entry, take_id)
     return entry
 
 
 @router.delete("/{job_id}/takes/{take_id}")
 async def delete_take(job_id: str, take_id: str) -> dict[str, str]:
-    """Remove a take, finished or not: folder, lane and waveform."""
+    """Remove a take, finished or not: folder, lane and waveform. A picture
+    measured against this take's sound keeps this take's nudge as it is now
+    (_pin_dependents), so it stays where the person lined it up, with its
+    exports; one that cannot be read or written refuses the delete."""
     job, folder = _take_or_404(job_id, take_id)
-    async with _lock_for(job_id, take_id):
+    async with contextlib.AsyncExitStack() as stack:
+        await stack.enter_async_context(_lock_for(job_id, take_id))
+        locked = {take_id}
+        dep_sidecars = await _pin_dependents(job, [take_id], stack, locked)
         # A render of this take stops first (its ffmpeg would hold the files
         # open on Windows) and is waited for.
         run = _renders.pop((job_id, take_id), None)
@@ -996,6 +1454,7 @@ async def delete_take(job_id: str, take_id: str) -> dict[str, str]:
         removed = await asyncio.to_thread(_remove_take_folder, job_id, take_id, folder)
         if _entry(job, take_id) is not None:
             _replace_entry(job, None, take_id)
+        await _refresh_dependents(job, take_id, stack, locked, dep_sidecars)
     _take_locks.pop(f"{job_id}/{take_id}", None)
     _forget_filmstrip_locks(folder)
     if not removed:
@@ -1170,13 +1629,22 @@ async def delete_track(job_id: str, track_id: str) -> dict[str, Any]:
         return sorted(ids)
 
     take_ids = await asyncio.to_thread(owned)
-    # The track goes first, so a take finishing meanwhile cannot make it
-    # active again; its takes follow.
-    _commit(
-        job,
-        [t for t in job.takes if t.get("id") not in take_ids],
-        [t for t in job.tracks if t["id"] != track_id],
-    )
+    async with contextlib.AsyncExitStack() as stack:
+        # Pictures of other tracks measured against these takes keep these
+        # takes' nudges as they are now (_pin_dependents), so they stay
+        # where they were lined up, under their own locks only (never with
+        # one of these takes' locks: _reference_snapshot's order).
+        locked: set[str] = set()
+        dep_sidecars = await _pin_dependents(job, take_ids, stack, locked)
+        # The track goes first, so a take finishing meanwhile cannot make it
+        # active again; its takes follow.
+        _commit(
+            job,
+            [t for t in job.takes if t.get("id") not in take_ids],
+            [t for t in job.tracks if t["id"] != track_id],
+        )
+        for take_id in take_ids:
+            await _refresh_dependents(job, take_id, stack, locked, dep_sidecars)
     failed = False
     for take_id in take_ids:
         run = _renders.pop((job_id, take_id), None)
@@ -1608,6 +2076,10 @@ class RenderBody(BaseModel):
     gains: list[float] = Field(default_factory=list, max_length=_RENDER_MAX_LANES)
     pitches: list[int] | None = Field(default=None, max_length=_RENDER_MAX_LANES)
     take_gain: float = Field(default=1.0, ge=0, le=4, allow_inf_nan=False)
+    # Accepted and ignored: a page left open from before the one nudge sends
+    # its Studio camera delay here, after saving it (PATCH camera_offset_ms).
+    # The picture is placed by the take's own sync (POST .../sync), the same
+    # for the review and every export.
     camera_offset_ms: float | None = _finite(-_CAMERA_OFFSET_MAX_MS, _CAMERA_OFFSET_MAX_MS)
     canvas: Literal["16:9", "9:16", "1:1"] = "16:9"
     # "fill": the picture is already the canvas's shape (Streamer's scene).
@@ -1981,7 +2453,7 @@ async def _prepare_render(
     sidecar = await asyncio.to_thread(_read_json, folder / _SIDECAR_FILE)
     # The one placement the review uses too (app/core/takes.py), for every
     # fit: Performance's scene is the camera alone, filmed with the take.
-    camera_start = camera_start_sec(sidecar, body.camera_offset_ms)
+    camera_start = await _export_camera_start(job_id, sidecar)
     frames = await asyncio.to_thread(_song_frames, job_id)
     song_sec = frames / TAKE_RATE
     if body.span == "range" and _range_outside_take(
@@ -2366,7 +2838,7 @@ async def _prepare_package(
     """Every file's command, the timeline and the length, from the take's
     sidecar and the request; refuses (507) when the disk cannot hold it."""
     sidecar = await asyncio.to_thread(_read_json, folder / _SIDECAR_FILE)
-    camera_start = camera_start_sec(sidecar, body.camera_offset_ms)
+    camera_start = await _export_camera_start(job.id, sidecar)
     song_sec = await asyncio.to_thread(_song_frames, job.id) / TAKE_RATE
     if body.span == "range" and _range_outside_take(
         sidecar, song_sec, body.range_in, body.range_out

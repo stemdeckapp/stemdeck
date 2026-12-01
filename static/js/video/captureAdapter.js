@@ -134,6 +134,19 @@ export async function registerTakeParticipant(fn) {
   return () => _localParticipants.delete(fn);
 }
 
+// ── Loaded takes ────────────────────────────────────────────────────────
+
+/**
+ * A take's entry changed on the server (its sync): the studio's loaded take
+ * takes it, so the review places the picture as the export does. Nothing
+ * to update without the capture layer.
+ */
+export async function updateTakeEntry(jobId, entry) {
+  const lanes = await _load("takeLanes");
+  if (lanes?.updateTakeEntry) return lanes.updateTakeEntry(jobId, entry);
+  return false;
+}
+
 // ── Upload ──────────────────────────────────────────────────────────────
 
 const _RETRIES = 3;

@@ -100,18 +100,6 @@ export function cutParts(blob, final = false, partBytes = PART_BYTES) {
   return { parts, rest };
 }
 
-// Sync nudge range. Webcam latency is tens to a few hundred ms; a full second
-// either way covers every camera seen so far with room to spare.
-export const OFFSET_MIN_MS = -1000;
-export const OFFSET_MAX_MS = 1000;
-
-/** Integer milliseconds within the nudge range; anything not finite is 0. */
-export function clampOffsetMs(value) {
-  const n = Math.round(Number(value));
-  if (!Number.isFinite(n)) return 0;
-  return Math.max(OFFSET_MIN_MS, Math.min(OFFSET_MAX_MS, n));
-}
-
 function _round(n, digits = 3) {
   const f = 10 ** digits;
   return Math.round(n * f) / f;
@@ -173,13 +161,14 @@ export function firstRecordedCapture(captures, startCallMs) {
  * without it the recorder's "start" event stands in ("recorder-start"),
  * which fires 11 to 61 ms after the first frame depending on the codec and
  * the main thread's load (measured). Camera latency is invisible to the
- * browser and is what cameraOffsetMs (positive = video late, subtract)
- * corrects.
+ * browser: the server measures the picture's real place from the camera's
+ * own sound (cameraAudio), and the take's one nudge (POST .../sync,
+ * ./syncControl.js) corrects what is left. No offset is sent here.
  */
 export function buildVideoBlock({
   mime, ext, width, height, fps, deviceLabel, mirrorPreview,
   perfMsAtFrame0, ctxTimeAtFrame0, startedAtPerf, firstChunkAtPerf, firstCapturePerf,
-  parts, cameraOffsetMs = 0, cameraAudio = null,
+  parts, cameraAudio = null,
 }) {
   // The server validates every number as finite and bounded, so a value the browser
   // did not report is left out rather than sent as null.
@@ -188,7 +177,6 @@ export function buildVideoBlock({
     mime: String(mime || "").slice(0, 100),
     fps_nominal: Number.isFinite(fps) && fps >= 1 && fps <= 240 ? _round(fps, 2) : FRAME_RATE,
     deviceLabel: String(deviceLabel || "").slice(0, 200),
-    cameraOffsetMs: clampOffsetMs(cameraOffsetMs),
     mirrorPreview: Boolean(mirrorPreview),
     parts: Number.isInteger(parts) && parts >= 0 ? parts : 0,
   };
@@ -222,6 +210,42 @@ export const CAMERA_AUDIO_STATES = ["recorded", "no-mic", "denied", "not-asked",
 /** A known camera-audio state, or null. */
 export function cameraAudioState(state) {
   return CAMERA_AUDIO_STATES.includes(state) ? state : null;
+}
+
+/**
+ * The video lanes to draw again when a loaded take's picture moved
+ * (./videoLane.js): each video track whose active take is `takeId`.
+ */
+export function lanesShowingTake(tracks, takeId) {
+  return (Array.isArray(tracks) ? tracks : [])
+    .filter((tr) => tr?.kind === "video" && takeId != null && tr.active?.id === takeId)
+    .map((tr) => tr.id);
+}
+
+/**
+ * The takes whose picture moved between two loads of the same song's
+ * tracks (capture/takeLanes.js syncTakeLanes): their camera_start_sec or
+ * their sync changed, as it does for a video track's take when the take it
+ * was measured against is nudged or deleted. Takes in only one of the two
+ * are left out. Each track's takes are its `takes` and its `active` one.
+ */
+export function movedPictures(before, after) {
+  const pictures = (tracks) => {
+    const out = new Map();
+    for (const tr of Array.isArray(tracks) ? tracks : []) {
+      for (const tk of [...(Array.isArray(tr?.takes) ? tr.takes : []), tr?.active]) {
+        if (!tk?.id || !tk.has_camera) continue;
+        out.set(tk.id, `${tk.camera_start_sec}|${JSON.stringify(tk.video_sync ?? null)}`);
+      }
+    }
+    return out;
+  };
+  const old = pictures(before);
+  const moved = [];
+  for (const [id, now] of pictures(after)) {
+    if (old.has(id) && old.get(id) !== now) moved.push(id);
+  }
+  return moved;
 }
 
 /** Does a registry take entry carry a camera recording? */

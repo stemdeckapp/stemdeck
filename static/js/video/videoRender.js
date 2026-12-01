@@ -26,34 +26,23 @@ async function _detail(res) {
   return `HTTP ${res.status}`;
 }
 
-/** Save the sync nudge on the take, so the next render and a reload see it. */
-export async function saveCameraOffset(jobId, takeId, cameraOffsetMs) {
-  const res = await fetch(_base(jobId, takeId), {
-    method: "PATCH",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ camera_offset_ms: cameraOffsetMs }),
-  });
-  if (!res.ok) throw new Error(await _detail(res));
-  return res.json().catch(() => ({}));
-}
-
 /**
  * Ask for a render. `mix` is the backing as heard: { names, gains, pitches } with the
  * take itself left out, and `takeGain` the take lane's own level. `span` is
  * "take" (from the count-in to where the take stopped) or "song" (all of it).
  * `fx` is the export EQ parameter (base64url), "" for none; `master` the
- * export's master= value, "" for none.
+ * export's master= value, "" for none. The picture is placed by the take's
+ * own sync (./syncControl.js), as the review places it: no offset is sent.
  * Resolves the server's status object ({status, progress, error, url}).
  */
 export async function requestRender(jobId, takeId, {
-  cameraOffsetMs, mix, takeGain = 1, canvas = "16:9", mirror = false, span = "take", fx = "",
+  mix, takeGain = 1, canvas = "16:9", mirror = false, span = "take", fx = "",
   master = "",
 }) {
   const body = {
     stems: mix?.names || [],
     gains: mix?.gains || [],
     take_gain: takeGain,
-    camera_offset_ms: cameraOffsetMs,
     canvas,
     fit: "cover",
     mirror: Boolean(mirror),

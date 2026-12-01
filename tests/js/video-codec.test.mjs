@@ -1,11 +1,11 @@
-// Pure helpers behind the camera take: the codec ladder, part cutting, the
-// nudge clamp and the take.json "video" block the server validates.
+// Pure helpers behind the camera take: the codec ladder, part cutting and
+// the take.json "video" block the server validates.
 //
 // Run:  node tests/js/video-codec.test.mjs
 
 import {
-  pickRecorderMime, extForMime, cutParts, PART_BYTES, clampOffsetMs, buildVideoBlock,
-  cameraConstraints, takeHasVideo, MIME_LADDER, firstRecordedCapture, AUDIO_STAMP_LAG_MS,
+  pickRecorderMime, extForMime, cutParts, PART_BYTES, buildVideoBlock,
+  cameraConstraints, takeHasVideo, MIME_LADDER, firstRecordedCapture, AUDIO_STAMP_LAG_MS, lanesShowingTake, movedPictures,
 } from '../../static/js/video/videoCodec.js';
 
 let passed = 0;
@@ -70,12 +70,6 @@ r = cutParts(fake(80), true, 40);
 check('an exact multiple leaves no empty tail part', r.parts.length === 2);
 check('part size is the server body cap, 4 MiB', PART_BYTES === 4 * 1024 * 1024);
 
-// ── Nudge clamp ──
-check('rounds to whole ms', clampOffsetMs('33.6') === 34);
-check('clamps high', clampOffsetMs(99999) === 1000);
-check('clamps low', clampOffsetMs(-99999) === -1000);
-check('garbage is 0', clampOffsetMs('abc') === 0 && clampOffsetMs(NaN) === 0);
-
 // ── take.json video block ──
 const block = buildVideoBlock({
   mime: 'video/webm;codecs=vp9', width: 1280, height: 720, fps: 30, deviceLabel: 'Fake cam',
@@ -85,7 +79,51 @@ const block = buildVideoBlock({
 check('file name follows the type', block.file === 'camera.webm');
 check('firstFrameAtMs is camera start minus audio frame 0 (positive = later)', block.firstFrameAtMs === 120.25, String(block.firstFrameAtMs));
 check('dimensions and fps carried', block.w === 1280 && block.h === 720 && block.fps_nominal === 30);
-check('default offset is 0', block.cameraOffsetMs === 0);
+// The one nudge is the take's sync (POST .../sync): no second one in the block.
+check('no camera offset is sent', !('cameraOffsetMs' in block));
+
+// ── A song's tracks loaded again: the takes whose picture moved ──
+// The audio take was nudged (or deleted): the video track's take measured
+// against it moved, and its row and lane must follow (capture/takeLanes.js
+// syncTakeLanes announces it, video/videoTake.js reads its sync again).
+{
+  const take = (id, start, nudge = 0, extra = {}) => ({
+    id, has_camera: true, camera_start_sec: start,
+    video_sync: { pictureOffsetMs: 100, referenceNudgeMs: nudge }, ...extra,
+  });
+  const audio = { id: 'ta', has_camera: false, camera_start_sec: null, video_sync: null, user_nudge_ms: 0 };
+  const before = [
+    { id: 'ka', kind: 'audio', takes: [audio], active: audio },
+    { id: 'kv', kind: 'video', takes: [take('tv', 2.4)], active: take('tv', 2.4) },
+    { id: 'kw', kind: 'video', takes: [take('tw', 5.0)], active: take('tw', 5.0) },
+  ];
+  const nudgedAudio = { ...audio, user_nudge_ms: 50 };
+  const after = [
+    { id: 'ka', kind: 'audio', takes: [nudgedAudio], active: nudgedAudio },
+    { id: 'kv', kind: 'video', takes: [take('tv', 2.35, 50)], active: take('tv', 2.35, 50) },
+    { id: 'kw', kind: 'video', takes: [take('tw', 5.0)], active: take('tw', 5.0) },
+  ];
+  check('the video take measured against the nudged take moved', JSON.stringify(movedPictures(before, after)) === '["tv"]');
+  check('nothing moved when nothing changed', movedPictures(before, before).length === 0);
+  const syncOnly = [before[0], { id: 'kv', kind: 'video', takes: [take('tv', 2.4, 0, { video_sync: { reason: 'reference-gone' } })], active: null }, before[2]];
+  check('a changed sync alone counts', JSON.stringify(movedPictures(before, syncOnly)) === '["tv"]');
+  check('a take in only one load is left out', movedPictures(before, [before[0]]).length === 0 && movedPictures([], after).length === 0);
+  check('no tracks, nothing', movedPictures(null, undefined).length === 0);
+}
+
+// ── The video lanes drawn again when a take's picture moved ──
+{
+  const tracks = [
+    { id: 'kv1', kind: 'video', active: { id: 't1' } },
+    { id: 'ka1', kind: 'audio', active: { id: 't1' } },
+    { id: 'kv2', kind: 'video', active: { id: 't2' } },
+    { id: 'kv3', kind: 'video', active: null },
+  ];
+  check('the video lane playing that take', JSON.stringify(lanesShowingTake(tracks, 't1')) === '["kv1"]');
+  check('none for a take no video lane plays', lanesShowingTake(tracks, 't9').length === 0);
+  check('none without an id', lanesShowingTake(tracks, undefined).length === 0);
+  check('none without tracks', lanesShowingTake(null, 't1').length === 0);
+}
 check('parts counted', block.parts === 3);
 check('no null anywhere (the server rejects non-finite numbers)', !Object.values(block).some((v) => v === null || (typeof v === 'number' && !Number.isFinite(v))));
 

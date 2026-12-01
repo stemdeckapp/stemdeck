@@ -1,8 +1,13 @@
-// Sound and picture sync in Performance's export step (streamer.js
-// buildSide): how the last take's picture was placed against its sound, in
-// words, and a nudge to move the picture earlier or later, saved on the take
-// (POST .../sync) so the next export and the review use it. The wording and
-// the route are in video/avSync.js.
+// Sound and picture sync of a take with a camera: how its picture was placed
+// against its sound, in words, and the one nudge to move the picture earlier
+// or later, saved on the take (POST .../sync) so the next export and the
+// review use it. The wording and the route are in ./avSync.js.
+//
+// One control for both places a take is exported: Performance's export step
+// (streamer.js buildSide, the last take) and the Studio's list of camera
+// takes (./videoTake.js, one per take). `prefix` names its classes
+// ("sm-sync-title" in Performance, "vid-sync-title" in the Studio) and
+// `buttonClass` is the place's own button style.
 //
 // A slider (5 ms steps, a second either way), a step button each side, and
 // Reset. A slider move is shown at once and saved when it is let go; step
@@ -12,9 +17,12 @@
 import { t } from "../i18n.js";
 import {
   NUDGE_MIN_MS, NUDGE_MAX_MS, NUDGE_STEP_MS, clampNudgeMs, readSync, syncView, signedMs, postSync, refusalText,
-} from "../video/avSync.js";
+} from "./avSync.js";
 
 const STEP_SAVE_MS = 400;
+
+// Each control's ids are its own: the Studio shows one per take.
+let instances = 0;
 
 function el(tag, cls, text) {
   const e = document.createElement(tag);
@@ -32,48 +40,50 @@ function button(cls) {
 /**
  * Build the control. `onSaved(jobId, entry)` is called with the take entry
  * the server answered after a change (the caller puts it where the take is
- * read from). Returns { el, paint({ jobId, take, locked }) }: `take` is the
+ * read from). Returns { el, paint({ jobId, take, locked }), flush() }: `take` is the
  * server's take entry (or null), `locked` disables changes (an export runs,
  * a take records). paint does nothing when nothing it shows changed.
  */
-export function createSyncControl({ onSaved = () => {} } = {}) {
-  const root = el("div", "sm-sync");
+export function createSyncControl({ onSaved = () => {}, prefix = "sm", buttonClass = "sm-ib" } = {}) {
+  const cls = (part) => `${prefix}-sync${part ? `-${part}` : ""}`;
+  const id = (part) => `${prefix}Sync${part}${++instances}`;
+  const root = el("div", cls());
   root.setAttribute("role", "group");
   root.hidden = true;
-  const title = el("p", "sm-sync-title");
-  root.setAttribute("aria-labelledby", "smSyncTitle");
-  title.id = "smSyncTitle";
-  const state = el("p", "sm-sync-state");
-  const offset = el("p", "sm-sync-offset");
-  const warn = el("p", "sm-sync-warn");
+  const title = el("p", cls("title"));
+  title.id = id("Title");
+  root.setAttribute("aria-labelledby", title.id);
+  const state = el("p", cls("state"));
+  const offset = el("p", cls("offset"));
+  const warn = el("p", cls("warn"));
   warn.hidden = true;
 
-  const label = el("label", "sm-sync-label");
-  label.htmlFor = "smSyncRange";
-  const row = el("div", "sm-sync-row");
-  const minus = button("sm-ib sm-sync-step sm-sync-earlier");
+  const label = el("label", cls("label"));
+  const row = el("div", cls("row"));
+  const minus = button(`${buttonClass} ${cls("step")} ${cls("earlier")}`);
   minus.textContent = "−";
-  const range = el("input", "sm-sync-range");
+  const range = el("input", cls("range"));
   range.type = "range";
-  range.id = "smSyncRange";
+  range.id = id("Range");
+  label.htmlFor = range.id;
   range.min = String(NUDGE_MIN_MS);
   range.max = String(NUDGE_MAX_MS);
   range.step = String(NUDGE_STEP_MS);
   range.value = "0";
-  const plus = button("sm-ib sm-sync-step sm-sync-later");
+  const plus = button(`${buttonClass} ${cls("step")} ${cls("later")}`);
   plus.textContent = "+";
-  const value = el("output", "sm-sync-value");
-  value.htmlFor = "smSyncRange";
+  const value = el("output", cls("value"));
+  value.htmlFor = range.id;
   row.append(minus, range, plus, value);
-  const hint = el("p", "sm-sync-hint");
-  hint.id = "smSyncHint";
-  range.setAttribute("aria-describedby", "smSyncHint");
+  const hint = el("p", cls("hint"));
+  hint.id = id("Hint");
+  range.setAttribute("aria-describedby", hint.id);
 
-  const actions = el("div", "sm-sync-actions");
-  const reset = button("sm-ib sm-sync-reset");
-  const measure = button("sm-ib sm-sync-measure");
+  const actions = el("div", cls("actions"));
+  const reset = button(`${buttonClass} ${cls("reset")}`);
+  const measure = button(`${buttonClass} ${cls("measure")}`);
   actions.append(reset, measure);
-  const status = el("p", "sm-sync-status");
+  const status = el("p", cls("status"));
   status.setAttribute("role", "status");
 
   root.append(title, state, offset, warn, label, row, hint, actions, status);
@@ -86,6 +96,11 @@ export function createSyncControl({ onSaved = () => {} } = {}) {
   let queued = null;
   let note = "";
   let stepTimer = 0;
+  // A step press waiting STEP_SAVE_MS to be saved, the save on its way (a
+  // promise), and whether the last save went through (flush).
+  let stepPending = false;
+  let inflight = null;
+  let lastOk = true;
   let sig = "";
 
   const sync = () => readSync(cur.take);
@@ -135,7 +150,14 @@ export function createSyncControl({ onSaved = () => {} } = {}) {
     status.hidden = !note;
   }
 
-  async function send(body, busyKey) {
+  function send(body, busyKey) {
+    const p = doSend(body, busyKey);
+    inflight = p;
+    p.finally(() => { if (inflight === p) inflight = null; });
+    return p;
+  }
+
+  async function doSend(body, busyKey) {
     const { jobId, take } = cur;
     if (!jobId || !take) return;
     saving = true;
@@ -145,8 +167,10 @@ export function createSyncControl({ onSaved = () => {} } = {}) {
       const entry = await postSync(jobId, take.id, body);
       if (entry && typeof entry === "object" && entry.id === take.id) onSaved(jobId, entry);
       note = t("avsync.saved");
+      lastOk = true;
     } catch (err) {
-      console.warn("[streamer] saving the sync failed:", err);
+      lastOk = false;
+      console.warn("[avsync] saving the sync failed:", err);
       note = refusalText(err, t);
       // The take's own value again: nothing was saved.
       queued = null;
@@ -186,7 +210,29 @@ export function createSyncControl({ onSaved = () => {} } = {}) {
     note = "";
     render();
     clearTimeout(stepTimer);
-    stepTimer = setTimeout(() => saveNudge(draft), STEP_SAVE_MS);
+    stepPending = true;
+    stepTimer = setTimeout(() => { stepPending = false; saveNudge(draft); }, STEP_SAVE_MS);
+  }
+
+  function cancelStep() {
+    clearTimeout(stepTimer);
+    stepPending = false;
+  }
+
+  /**
+   * Save now what is waiting (step presses not yet saved), and wait for
+   * every save on its way. Resolves true when nothing failed: an export
+   * awaits it first, so it never starts before the nudge it is meant to
+   * use is saved (a save sent while an export runs is refused).
+   */
+  async function flush() {
+    lastOk = true;
+    if (stepPending) {
+      cancelStep();
+      if (draft !== null) saveNudge(draft);
+    }
+    while (inflight) await inflight;
+    return lastOk;
   }
 
   minus.addEventListener("click", () => step(-NUDGE_STEP_MS));
@@ -199,11 +245,11 @@ export function createSyncControl({ onSaved = () => {} } = {}) {
     render();
   });
   range.addEventListener("change", () => {
-    clearTimeout(stepTimer);
+    cancelStep();
     saveNudge(range.value);
   });
   reset.addEventListener("click", () => {
-    clearTimeout(stepTimer);
+    cancelStep();
     saveNudge(0);
   });
   measure.addEventListener("click", () => {
@@ -214,7 +260,7 @@ export function createSyncControl({ onSaved = () => {} } = {}) {
   function paint({ jobId = null, take = null, locked = false } = {}) {
     if (take?.id !== cur.take?.id || jobId !== cur.jobId) {
       // Another take: what was being moved and said was about the last one.
-      clearTimeout(stepTimer);
+      cancelStep();
       draft = null;
       queued = null;
       note = "";
@@ -223,5 +269,5 @@ export function createSyncControl({ onSaved = () => {} } = {}) {
     render();
   }
 
-  return { el: root, paint };
+  return { el: root, paint, flush };
 }

@@ -230,17 +230,20 @@ test("the camera and the sound of a take line up in the rendered video", async (
   // The take's own sound only (no backing), so the bursts stand alone.
   const r0 = join(dir, `render-${take.id}-0.mp4`);
   const r120 = join(dir, `render-${take.id}-120.mp4`);
-  await render(page, take.id, { stems: [], gains: [], camera_offset_ms: 0 }, r0);
+  await render(page, take.id, { stems: [], gains: [] }, r0);
   const at0 = meanOffsetMs(flashes(r0), bursts(r0, 44100).map((i) => i / 44100));
   console.log(`[video-sync] reference ${reference.mean.toFixed(1)} ms (${reference.n}), render ${at0.mean.toFixed(1)} ms (${at0.n})`);
   expect(Math.abs(at0.mean - reference.mean)).toBeLessThan(40);
 
-  // +120 ms means the camera was late: the picture moves 120 ms earlier
-  // (to within one frame: both renders round to the 30 fps grid).
-  await render(page, take.id, { stems: [], gains: [], camera_offset_ms: 120 }, r120);
+  // The take's one nudge (POST .../sync), -120 ms: the picture moves 120 ms
+  // earlier (to within one frame: both renders round to the 30 fps grid).
+  // The render sends no offset of its own.
+  const nudged = await page.request.post(`/api/jobs/${JOB_ID}/takes/${take.id}/sync`, { data: { nudgeMs: -120 } });
+  expect(nudged.status(), await nudged.text()).toBe(200);
+  await render(page, take.id, { stems: [], gains: [] }, r120);
   const at120 = meanOffsetMs(flashes(r120), bursts(r120, 44100).map((i) => i / 44100));
   const shift = at120.mean - at0.mean;
-  console.log(`[video-sync] +120 ms offset moved the picture by ${shift.toFixed(1)} ms`);
+  console.log(`[video-sync] a -120 ms nudge moved the picture by ${shift.toFixed(1)} ms`);
   expect(shift).toBeGreaterThan(-120 - 34);
   expect(shift).toBeLessThan(-120 + 34);
 

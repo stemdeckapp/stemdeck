@@ -116,9 +116,17 @@ def _white_camera(path, seconds=1.0, container="mp4") -> bytes:
     return path.read_bytes()
 
 
-async def _take_with_camera(
-    c, tmp_path, first_frame_ms=1000.0, camera_offset_ms=0.0, container="mp4"
-) -> str:
+def _make_old_studio_take(jobs_dir, tid: str, camera_offset_ms: float) -> None:
+    """Rewrite a finished take's take.json as the Studio saved it before the
+    one nudge: no video.sync block, and its own cameraOffsetMs."""
+    path = jobs_dir / JOB / "takes" / tid / "take.json"
+    sidecar = json.loads(path.read_text(encoding="utf-8"))
+    sidecar["video"].pop("sync", None)
+    sidecar["video"]["cameraOffsetMs"] = camera_offset_ms
+    path.write_text(json.dumps(sidecar), encoding="utf-8")
+
+
+async def _take_with_camera(c, tmp_path, first_frame_ms=1000.0, container="mp4") -> str:
     track = (await c.post(f"/api/jobs/{JOB}/tracks", json={})).json()["id"]
     r = await c.post(f"/api/jobs/{JOB}/takes", json={"track_id": track})
     tid = r.json()["take_id"]
@@ -137,7 +145,6 @@ async def _take_with_camera(
         "video": {
             "mime": f"video/{container}",
             "firstFrameAtMs": first_frame_ms,
-            "cameraOffsetMs": camera_offset_ms,
         },
     }
     r = await c.post(f"/api/jobs/{JOB}/takes/{tid}/finish", json=body)
@@ -317,14 +324,18 @@ def test_render_span(sidecar, span, expected):
 async def test_render_places_the_camera_and_writes_a_faststart_mp4(
     jobs_dir, client, tmp_path, container
 ):
-    """Camera frame 0 at song 1.0 s (firstFrameAtMs), offset +500 ms (video
-    late, subtract): the white clip shows from 0.5 s to 1.5 s, black around
-    it, and the file is the song's length."""
+    """Camera frame 0 at song 1.0 s (firstFrameAtMs), nudged 500 ms earlier
+    (the take's own sync): the white clip shows from 0.5 s to 1.5 s, black
+    around it, and the file is the song's length."""
     _needs_x264()
     _make_job(jobs_dir)
     async with client as c:
         tid = await _take_with_camera(c, tmp_path, first_frame_ms=1000.0, container=container)
         assert (jobs_dir / JOB / "takes" / tid / f"camera.{container}").is_file()
+        await _nudge(c, tid, -500)
+        # A page open from before the one nudge still sends its camera
+        # delay: accepted and ignored (counted, the clip would show from
+        # 0.0 s), the take's own sync places the picture.
         r = await c.post(
             f"/api/jobs/{JOB}/takes/{tid}/render",
             json={"stems": ["drums"], "gains": [1.0], "camera_offset_ms": 500},
@@ -364,13 +375,20 @@ async def test_render_places_the_camera_and_writes_a_faststart_mp4(
     assert _brightness(out, 2.5) < 20
 
 
-async def test_render_uses_the_stored_offset_and_portrait_canvas(jobs_dir, client, tmp_path):
+async def test_an_old_studio_take_exports_where_it_did(jobs_dir, client, tmp_path):
+    """A Studio take saved before the one nudge, with its own camera offset
+    and no sync block, exports with its picture exactly where it was: the
+    stored offset still counts, and nothing rewrites the take."""
     _needs_x264()
     _make_job(jobs_dir)
     async with client as c:
-        tid = await _take_with_camera(c, tmp_path, first_frame_ms=0.0, camera_offset_ms=0.0)
-        r = await c.patch(f"/api/jobs/{JOB}/takes/{tid}", json={"camera_offset_ms": -1500})
-        assert r.json()["camera_offset_ms"] == -1500
+        tid = await _take_with_camera(c, tmp_path, first_frame_ms=0.0)
+        _make_old_studio_take(jobs_dir, tid, -1500.0)
+        before = (jobs_dir / JOB / "takes" / tid / "take.json").read_bytes()
+        sync = (await c.get(f"/api/jobs/{JOB}/takes/{tid}/sync")).json()
+        # Shown as the one nudge (positive: later), placed as before.
+        assert sync["video_sync"]["nudgeMs"] == 1500 and sync["video_sync"]["source"] == "manual"
+        assert sync["camera_start_sec"] == 1.5
         r = await c.post(f"/api/jobs/{JOB}/takes/{tid}/render", json={"canvas": "9:16"})
         assert r.status_code == 202, r.text
         assert (await _wait(c, tid))["status"] == "done"
@@ -380,6 +398,8 @@ async def test_render_uses_the_stored_offset_and_portrait_canvas(jobs_dir, clien
     # Offset -1500 ms: the camera was early, so it is shown 1.5 s later.
     assert _brightness(out, 1.0) < 20
     assert _brightness(out, 2.0) > 200
+    # Reading and exporting it wrote nothing back.
+    assert (jobs_dir / JOB / "takes" / tid / "take.json").read_bytes() == before
 
 
 async def test_render_refusals(jobs_dir, client, tmp_path, monkeypatch):
@@ -420,7 +440,6 @@ async def test_render_refusals(jobs_dir, client, tmp_path, monkeypatch):
             {"canvas": "4:3"},
             {"fit": "stretch"},
             {"mirror": "yes"},
-            {"camera_offset_ms": 6000},
             {"unknown": 1},
             {"fx": "!!!"},
             {"fx": "A" * 9000},
@@ -617,6 +636,12 @@ async def _flash_take(c, tmp_path, *, first_frame_ms, timeline=None, beep_at=Non
     return tid
 
 
+async def _nudge(c, tid, nudge_ms: float) -> dict:
+    r = await c.post(f"/api/jobs/{JOB}/takes/{tid}/sync", json={"nudgeMs": nudge_ms})
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
 async def _render(c, tid, **body) -> None:
     r = await c.post(f"/api/jobs/{JOB}/takes/{tid}/render", json=body)
     assert r.status_code == 202, r.text
@@ -645,7 +670,11 @@ async def test_the_flash_lands_on_the_nearest_video_frame(
     _make_job(jobs_dir)
     async with client as c:
         tid = await _flash_take(c, tmp_path, first_frame_ms=first_frame_ms)
-        await _render(c, tid, camera_offset_ms=offset_ms)
+        if offset_ms:
+            # The one nudge: positive shows the picture later, so a camera
+            # offset (positive: earlier) is its opposite.
+            await _nudge(c, tid, -offset_ms)
+        await _render(c, tid)
     means = _frame_means(jobs_dir / JOB / "takes" / tid / "render.mp4")
     bright = np.flatnonzero(means > 128)
     assert len(bright) == 1, means

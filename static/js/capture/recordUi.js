@@ -678,8 +678,44 @@ async function startRecording() {
       return;
     }
   }
-  if (audioEngine !== eng) { silent?.close(); return; }
-  beginTakes(eng, { audio: c, silent }, tracks, inputs);
+  // With the camera on, its microphone opens now (video/videoTake.js), so the
+  // picture's file has the camera's sound for the server to measure the sync
+  // from. The take's own input stream is passed so a shared microphone is
+  // reused, never opened a second time. A video track recording alone has
+  // no sound to compare it with (its take is silence): not opened then.
+  let video = null;
+  if (audioTracks.length) {
+    try {
+      video = await import("../video/videoTake.js");
+      // It can take up to 3 s (cameraAudio.OPEN_TIMEOUT_MS): Record says
+      // what it waits for.
+      if (video.cameraLive()) setStatus("rec.status.cameraMic");
+      await video.prepareCameraSound([c?.stream]);
+    } catch (e) {
+      console.warn("[rec] opening the camera microphone failed:", e);
+    }
+  }
+  // Every way out from here that does not start the takes lets the camera
+  // microphone go: nothing else would.
+  const dropSound = () => {
+    try {
+      video?.dropCameraSound();
+    } catch (e) {
+      console.warn("[rec] letting the camera microphone go failed:", e);
+    }
+  };
+  if (audioEngine !== eng) {
+    silent?.close();
+    dropSound();
+    if ($("recStatus")?.textContent === t("rec.status.cameraMic")) setStatus("");
+    return;
+  }
+  try {
+    beginTakes(eng, { audio: c, silent }, tracks, inputs);
+  } catch (e) {
+    dropSound();
+    throw e;
+  }
 }
 
 function beginTakes(eng, caps, tracks, inputs) {
@@ -694,6 +730,10 @@ function beginTakes(eng, caps, tracks, inputs) {
   applyTakeMutes(jobId);
   setStatus("rec.status.recording");
   const recorders = [];
+  // The camera films the first track's take. A video track's take records
+  // silence, so its picture is measured against the first audio track's
+  // take of this pass (takeRecorder.js syncReference).
+  const refIndex = tracks[0]?.kind === "video" ? tracks.findIndex((tr) => tr.kind !== "video") : -1;
   const sessions = tracks.map((track, i) => {
     const video = track.kind === "video";
     const cap = video ? caps.silent : caps.audio;
@@ -708,6 +748,7 @@ function beginTakes(eng, caps, tracks, inputs) {
       recorder,
       primary: first,
       startSongSec: startPos,
+      syncReference: first && refIndex > 0 ? () => sessions[refIndex] : null,
       // The transport starts once, from the first track's frame 0; every
       // take stamps its own frame 0, so the others are placed exactly too.
       startPlayback: first ? () => { if (!eng.isPlaying()) togglePlayPause(); renderRecButton(); } : () => {},
