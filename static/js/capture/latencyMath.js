@@ -9,8 +9,8 @@
 // little, and 2 ms carries little energy to begin with. A user's level meter
 // moved while the test said no click was heard (not reproduced on that
 // headset). On a synthetic telephone-band channel (300 Hz to 3.4 kHz, 30 dB
-// down, in noise) the burst scored 3.8 to 4.3 against the threshold of 6,
-// while the sweep scores 15 to 16 on the same channel. A 100 ms exponential
+// down, in noise) the burst scored 3.8 to 4.6 against the threshold of 6,
+// while the sweep scores 15 to 17 on the same channel. A 100 ms exponential
 // sweep from 200 Hz to 10 kHz spends the same time in every octave, so the
 // telephone band still holds 52% of its energy, and it is 50 times longer.
 // Found by matched filter (cross-correlation with the sweep), its peak is as
@@ -35,10 +35,18 @@ export const CAL_SWEEP_F2 = 10000;
 export const CAL_SWEEP_GAIN = 0.4;
 const FADE_SEC = 0.005;
 
-// Longest round trip searched for. Bluetooth can reach 300 ms; anything past
-// this is not a loopback that can be trusted. Lag window plus sweep must stay
-// within the spacing, so two sweeps never share a search window.
-export const CAL_MAX_RT_SEC = 0.5;
+// Longest round trip measured: the whole spacing. Each sweep's search
+// window is the lags [0, spacing) after it was played. The next sweep's
+// echo cannot peak inside it (its peak is at a lag of at least the spacing);
+// at most its first part overlaps the window's end, where a sweep that is
+// misaligned with itself correlates only weakly. Bluetooth reaches 300 ms.
+export const CAL_MAX_RT_SEC = CAL_SPACING_SEC;
+// An echo later than the spacing would land in the next sweep's window and
+// read as a short delay. So the test listens through one more, silent slot
+// after the last sweep: a sweep found there came back too late to measure.
+// It needs the slot, its search window and a sweep's length after the last
+// sweep, plus a margin for the recorder's last batch.
+export const CAL_LISTEN_AFTER_SEC = CAL_SPACING_SEC + CAL_MAX_RT_SEC + CAL_SWEEP_SEC + 0.05;
 export const CAL_AGREE_SEC = 0.002;
 export const CAL_MIN_AGREE = 4;
 
@@ -46,23 +54,35 @@ export const CAL_MIN_AGREE = 4;
 //
 // It stands out: the envelope's peak is at least 6 times its RMS over the
 // search window (the same peak-to-noise ratio of 6 the 2 ms burst used).
-// It has the sweep's shape: the envelope at the peak is at least 0.25 of the
-// product of the sweep's energy and the energy that arrived under it.
+// It has the sweep's shape: the envelope at the peak is at least 0.2 of the
+// product of the sweep's energy and the energy that arrived under it inside
+// the sweep's band. Only the band counts, as for the matched filter itself:
+// a DC offset, mains hum or hiss above the band must not hide a sweep that
+// stood out clearly (a cheap USB headset has DC or hum, and the capture
+// turns no processing on to remove it).
 //
 // Measured on the synthetic captures in latency-math.test.mjs:
-//   clean sweep                              score 40,      shape 1.0
-//   telephone band (300 Hz to 3.4 kHz)       score 28,      shape 0.74
-//   telephone band, 30 dB down, in noise     score 15 to 16, shape 0.32 to 0.36
-//   steady room noise, no sweep              score 3,       shape 0.06 to 0.15
-//   a voiced sound on time, five times       score 4,       shape 0.12 to 0.14
-//   a single click on time, five times       score 5 to 6,  shape 0.03 to 0.07
-//   a 1 kHz tone burst on time               score 3,       shape 0.09
-//   a 100 ms noise burst on time             score 6.2 to 6.4, shape 0.05 to 0.13
+//   clean sweep                                   score 44,          shape 1.0
+//   telephone band (300 Hz to 3.4 kHz)            score 31,          shape 0.74
+//   telephone band, 30 dB down, in noise          score 15 to 17,    shape 0.44 to 0.48
+//     the same with a DC offset of 0.1            score 11 to 12.5,  shape 0.47 to 0.51
+//     the same with 50 Hz hum of 0.1              score 9.6 to 10.9, shape 0.46 to 0.51
+//     the same in twice the noise                 score 7.9 to 9.8,  shape 0.25 to 0.30
+//     the weakest sweeps that still stand out     score 6.4 to 7,    shape 0.20 to 0.22
+//   steady room noise, no sweep                   score 2.7 to 4.2,  shape 0.09 to 0.20
+//   a voiced sound on time, five times            score 4.2 to 4.6,  shape 0.12 to 0.15
+//   a single click on time, five times            score 4.2 to 6.3,  shape 0.03 to 0.11
+//   a 1 kHz tone burst on time                    score 3,           shape 0.08 to 0.09
+//   a 100 ms noise burst on time                  score 5.8 to 7.1,  shape 0.08 to 0.13
 // The noise burst is why the shape check exists: a sound as long as the
-// sweep, arriving five times at exactly the right moment, can stand out
-// as much as a faint sweep does, but it never has the sweep's shape.
+// sweep, arriving five times at exactly the right moment, can stand out as
+// much as a faint sweep does, but it never has the sweep's shape. Of the
+// room sounds that stand out (score 6 or more) none has a shape over 0.13,
+// 0.07 under the threshold. The highest shape of any room-sound window is
+// 0.20, in telephone-band noise, at a score of 4.2, well under 6: no room
+// sound measured passes both checks.
 export const CAL_MIN_SCORE = 6;
-export const CAL_MIN_MATCH = 0.25;
+export const CAL_MIN_MATCH = 0.2;
 
 // "Something was heard": the loudest 20 ms of the listening windows is at
 // least 6 dB over the loudest 20 ms before the first sweep could arrive, and
@@ -162,12 +182,39 @@ export function sweepSpectrum(sweep, size) {
 }
 
 /**
- * Find where the sweep starts in `signal`, searching lags [from, to).
- * Returns { lag, score }: `lag` in frames (to a fraction, by a parabola
- * through the envelope's peak), `score` the envelope's peak over its RMS
- * across the window (a peak-to-noise ratio). Null when there is no window.
+ * `signal` with everything outside the sweep's band (CAL_SWEEP_F1 to its top
+ * frequency) removed, by FFT. The matched filter ignores what is outside the
+ * band (DC offset, mains hum, hiss above 10 kHz), so the shape check and the
+ * "something was heard" check must ignore it too, or a cheap headset's DC or
+ * hum hides a sweep that was found clearly. Zero-padded by at least 4096
+ * frames so the filter's ringing does not wrap onto the start.
  */
-export function findSweep(signal, spec, from, to) {
+export function bandLimit(signal, sampleRate) {
+  const size = nextPow2(signal.length + 4096);
+  const re = new Float64Array(size);
+  const im = new Float64Array(size);
+  for (let i = 0; i < signal.length; i++) re[i] = signal[i];
+  fft(re, im);
+  const lo = Math.ceil((CAL_SWEEP_F1 * size) / sampleRate);
+  const hi = Math.floor((sweepTop(sampleRate) * size) / sampleRate);
+  for (let k = 0; k <= size >> 1; k++) {
+    if (k >= lo && k <= hi) continue;
+    re[k] = 0; im[k] = 0;
+    if (k > 0 && k < size >> 1) { re[size - k] = 0; im[size - k] = 0; }
+  }
+  fft(re, im, true);
+  return Float32Array.from(re.subarray(0, signal.length));
+}
+
+/**
+ * Find where the sweep starts in `signal`, searching lags [from, to).
+ * Returns { lag, score, match }: `lag` in frames (to a fraction, by a
+ * parabola through the envelope's peak), `score` the envelope's peak over
+ * its RMS across the window (a peak-to-noise ratio), `match` the shape check
+ * (see CAL_MIN_MATCH), measured against `banded`, the same capture limited to
+ * the sweep's band (bandLimit). Null when there is no window.
+ */
+export function findSweep(signal, spec, from, to, banded = signal) {
   const start = Math.max(0, from | 0);
   const lags = Math.min(to | 0, signal.length - spec.n + 1) - start;
   if (lags <= 1) return null;
@@ -213,17 +260,21 @@ export function findSweep(signal, spec, from, to) {
     if (d < 0) frac = Math.max(-0.5, Math.min(0.5, (0.5 * (a - c)) / d));
   }
   const rms = Math.sqrt(sumSq / count);
-  // How much of what arrived under the peak has the sweep's shape: the
-  // envelope there over the product of the two energies (1 for an exact
-  // copy at any level, near 0 for a sound of another shape).
+  // How much of what arrived under the peak, inside the sweep's band, has
+  // the sweep's shape: the envelope there over the product of the two
+  // energies (1 for an exact copy at any level, near 0 for a sound of
+  // another shape).
   let segSq = 0;
   const at = start + bestLag;
-  for (let i = 0; i < spec.n && at + i < signal.length; i++) segSq += signal[at + i] * signal[at + i];
+  for (let i = 0; i < spec.n && at + i < banded.length; i++) segSq += banded[at + i] * banded[at + i];
   const norm = Math.sqrt(segSq * spec.energy);
   return {
     lag: at + frac,
     score: rms > 0 ? best / rms : Infinity,
     match: norm > 0 ? best / norm : 0,
+    // The highest point is the window's first or last lag: the real peak
+    // may lie outside it (a sweep just before or after the window).
+    edge: bestLag === 0 || bestLag === count - 1,
   };
 }
 
@@ -232,26 +283,34 @@ export function findSweep(signal, spec, from, to) {
  *
  * `signal` is mono, starting at context frame `signalStartFrame`;
  * `sweepFrames` are the context frames each sweep was scheduled at.
- * Returns one entry per sweep: { rt, score }, `rt` in seconds or null when
- * the sweep was not found clearly enough (score under CAL_MIN_SCORE).
+ * Returns one entry per sweep: { rt, score, match, stoodOut }, `rt` in
+ * seconds or null when the sweep was not found clearly enough (both checks,
+ * CAL_MIN_SCORE and CAL_MIN_MATCH), `stoodOut` true when the first check
+ * alone passed. `banded` is the capture limited to the sweep's band.
  */
-export function measureRoundTrips(signal, sampleRate, signalStartFrame, sweepFrames, sweep) {
+export function measureRoundTrips(signal, sampleRate, signalStartFrame, sweepFrames, sweep,
+  banded = bandLimit(signal, sampleRate)) {
   const maxLag = Math.round(CAL_MAX_RT_SEC * sampleRate);
   const spec = sweepSpectrum(sweep, nextPow2(maxLag + sweep.length));
   return sweepFrames.map((sf) => {
     const rel = sf - signalStartFrame;
-    const hit = findSweep(signal, spec, rel, rel + maxLag);
-    if (!hit) return { rt: null, score: 0, match: 0 };
-    const clear = hit.score >= CAL_MIN_SCORE && hit.match >= CAL_MIN_MATCH;
-    return { rt: clear ? (hit.lag - rel) / sampleRate : null, score: hit.score, match: hit.match };
+    const hit = findSweep(signal, spec, rel, rel + maxLag, banded);
+    if (!hit) return { rt: null, score: 0, match: 0, stoodOut: false };
+    const stoodOut = hit.score >= CAL_MIN_SCORE;
+    // A peak on the window's edge is not a measurement: its sweep may sit
+    // just outside the window, in the neighbouring slot's range.
+    const clear = stoodOut && hit.match >= CAL_MIN_MATCH && !hit.edge;
+    return { rt: clear ? (hit.lag - rel) / sampleRate : null, score: hit.score, match: hit.match, stoodOut };
   });
 }
 
 /**
  * Was any sound heard while the sweeps played? Compares the loudest 20 ms of
  * the listening windows with the loudest 20 ms before the first sweep was
- * played (nothing the test played can be in it). Returns { heard, ratio },
- * `ratio` the power ratio (Infinity over a silent lead-in).
+ * played (nothing the test played can be in it). Pass the capture limited to
+ * the sweep's band (bandLimit), so a DC offset or hum in both does not hide
+ * the rise. Returns { heard, ratio }, `ratio` the power ratio (Infinity over
+ * a silent lead-in).
  */
 export function heardDuringTest(signal, sampleRate, signalStartFrame, sweepFrames, sweepLen) {
   const frame = Math.max(1, Math.round(CAL_HEARD_FRAME_SEC * sampleRate));
@@ -286,9 +345,11 @@ export function heardDuringTest(signal, sampleRate, signalStartFrame, sweepFrame
  *
  * When it fails, `reason` says what was heard, so the message can too:
  *   "nothing-heard"  no sweep was found and no sound rose over the room's;
- *   "no-match"       sound was heard (or a sweep or more was found), but
- *                    fewer than four sweeps were clear enough to measure;
+ *   "no-match"       sound was heard (or a sweep or more was found, or a
+ *                    window's peak stood out), but fewer than four sweeps
+ *                    were clear enough to measure;
  *   "inconsistent"   four or more were found but did not agree.
+ * analyseCalibration adds "too-late" (see CAL_LISTEN_AFTER_SEC).
  */
 export function summariseCalibration(roundTrips, { heard = false, spacingSec = CAL_SPACING_SEC } = {}) {
   const found = roundTrips
@@ -332,12 +393,26 @@ function driftPpm(points) {
 
 /**
  * The whole decision for one capture: find each sweep, check whether
- * anything was heard, and summarise. `scores` are kept for diagnosis.
+ * anything was heard, and summarise. The capture must run on for
+ * CAL_LISTEN_AFTER_SEC after the last sweep: a sweep found clearly in the
+ * silent slot that follows it came back more than CAL_MAX_RT_SEC late, and
+ * then the windows before it hold earlier sweeps' echoes, not their own, so
+ * the result is "too-late" whatever they agree on. `heard` is true when the
+ * level rose or any window's peak stood out. `scores` and `matches` are per
+ * sweep, kept for diagnosis.
  */
 export function analyseCalibration(signal, sampleRate, signalStartFrame, sweepFrames, sweep) {
-  const hits = measureRoundTrips(signal, sampleRate, signalStartFrame, sweepFrames, sweep);
-  const { heard } = heardDuringTest(signal, sampleRate, signalStartFrame, sweepFrames, sweep.length);
-  const summary = summariseCalibration(hits.map((h) => h.rt), { heard });
+  const banded = bandLimit(signal, sampleRate);
+  const lastFrame = sweepFrames[sweepFrames.length - 1];
+  const silentSlot = lastFrame + Math.round(CAL_SPACING_SEC * sampleRate);
+  const all = measureRoundTrips(signal, sampleRate, signalStartFrame, [...sweepFrames, silentSlot], sweep, banded);
+  const hits = all.slice(0, sweepFrames.length);
+  const late = Number.isFinite(all[all.length - 1].rt);
+  const rose = heardDuringTest(banded, sampleRate, signalStartFrame, sweepFrames, sweep.length).heard;
+  const heard = rose || late || hits.some((h) => h.stoodOut);
+  const summary = late
+    ? { ok: false, reason: "too-late", found: hits.filter((h) => Number.isFinite(h.rt)).length, total: hits.length }
+    : summariseCalibration(hits.map((h) => h.rt), { heard });
   return {
     ...summary,
     heard,
@@ -350,15 +425,17 @@ export function analyseCalibration(signal, sampleRate, signalStartFrame, sweepFr
 
 /**
  * What the hand-set latency field holds: { clear: true } when it is empty
- * (go back to the browser's estimate), { ms } within 0 to MANUAL_MAX_MS to a
- * tenth of a millisecond, or null when it is not a number.
+ * (go back to the browser's estimate), { ms } to a tenth of a millisecond,
+ * or null when it is not a number or is outside 0 to MANUAL_MAX_MS. A value
+ * out of range is refused, never clamped: a clamped figure would be stored
+ * as if the person had typed it.
  */
 export function parseManualLatencyMs(value) {
   const text = String(value ?? "").trim().replace(",", ".");
   if (!text) return { clear: true };
   const n = Number(text);
-  if (!Number.isFinite(n)) return null;
-  return { ms: Math.round(Math.max(0, Math.min(MANUAL_MAX_MS, n)) * 10) / 10 };
+  if (!Number.isFinite(n) || n < 0 || n > MANUAL_MAX_MS) return null;
+  return { ms: Math.round(n * 10) / 10 };
 }
 
 /**

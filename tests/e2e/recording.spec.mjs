@@ -351,6 +351,12 @@ test.describe("Settings, Recording tab", () => {
       .filter((k) => k.startsWith("stemdeck:capture:latency:"))
       .map((k) => JSON.parse(localStorage.getItem(k))));
     expect(stored.some((c) => c.source === "manual" && c.roundTripMs === 45)).toBe(true);
+    // Out of range is refused, not clamped and stored.
+    await manual.fill("5000");
+    await manual.press("Enter");
+    await expect(page.locator("#setRecCalStatus")).toHaveText(/from 0 to 1000/);
+    await expect(page.locator("#setRecLatency")).toHaveText(/45\.0 ms, set by hand/);
+    await expect(manual).toHaveValue("45.0");
     await page.locator(".settings-done").click();
 
     // While recording, the panel says the latency was set by hand. The new

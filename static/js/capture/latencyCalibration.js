@@ -15,14 +15,14 @@
 // why this exists.
 
 import {
-  CAL_SWEEPS, CAL_SPACING_SEC, makeSweep, analyseCalibration,
+  CAL_SWEEPS, CAL_SPACING_SEC, CAL_LISTEN_AFTER_SEC, makeSweep, analyseCalibration,
 } from "./latencyMath.js";
 
 const KEY_PREFIX = "stemdeck:capture:latency:";
 const LEAD_SEC = 0.3;
-// The last sweep's search window (500 ms of lag) plus the sweep itself, and
-// a margin for the recorder's last batch.
-const TAIL_SEC = 0.7;
+// The last sweep's search window, the silent slot after it that catches an
+// echo too late to measure, and a margin (latencyMath.CAL_LISTEN_AFTER_SEC).
+const TAIL_SEC = CAL_LISTEN_AFTER_SEC;
 
 export function calibrationKey(deviceId, rate) {
   return `${KEY_PREFIX}${deviceId || "default"}@${rate}`;
@@ -79,66 +79,121 @@ export function clearManualLatency(capture) {
   return cleared;
 }
 
+const CANCEL = Symbol("cancelled");
+
+/**
+ * A promise that resolves CANCEL once `cancelled()` turns true or `signal`
+ * aborts, checked every 100 ms: a closed AudioContext's clock stops and
+ * fires nothing, so it cannot be waited on. `stop()` ends the watch.
+ */
+function watchCancel(cancelled, signal) {
+  let timer = 0;
+  let resolveFn = null;
+  const promise = new Promise((resolve) => { resolveFn = resolve; });
+  const done = () => { stop(); resolveFn(CANCEL); };
+  const onAbort = () => done();
+  function stop() {
+    clearTimeout(timer);
+    signal?.removeEventListener?.("abort", onAbort);
+  }
+  signal?.addEventListener?.("abort", onAbort);
+  const tick = () => { if (cancelled()) done(); else timer = setTimeout(tick, 100); };
+  tick();
+  return { promise, stop };
+}
+
 /**
  * Run one calibration on an open capture. Playback must be stopped first.
  * Resolves { ok: true, roundTripMs, driftPpm, ... } and stores it, or
  * { ok: false, reason, found, total } with reason "nothing-heard",
- * "no-match", "inconsistent" (latencyMath.summariseCalibration) or "busy".
+ * "no-match", "inconsistent", "too-late" (latencyMath.analyseCalibration),
+ * "busy" (the recorder would not start) or "cancelled": `signal` aborted, or
+ * the capture or its context closed (Settings was left mid-test). It always
+ * ends, and always stops the recorder it started and the sweeps it scheduled.
  */
-export async function runCalibration(capture, { onProgress } = {}) {
+export async function runCalibration(capture, { onProgress, signal } = {}) {
   const ctx = capture.ctx;
+  const cancelled = () => !!signal?.aborted || ctx.state === "closed" || capture.closed === true;
+  if (cancelled()) return { ok: false, reason: "cancelled" };
   if (ctx.state === "suspended") {
     try { await ctx.resume(); } catch (e) { console.warn("[capture] resume failed:", e); }
   }
   const rate = ctx.sampleRate;
   const sweep = makeSweep(rate);
-  const buf = ctx.createBuffer(1, sweep.length, rate);
-  buf.copyToChannel(sweep, 0);
 
   const blocks = [];
+  const sources = [];
   let frame0;
-  try {
-    ({ frame: frame0 } = await capture.recorder.start((m) => {
-      const chs = m.channels;
-      if (chs.length === 1) { blocks.push(chs[0]); return; }
-      const mono = new Float32Array(chs[0].length);
-      for (let i = 0; i < mono.length; i++) mono[i] = (chs[0][i] + chs[1][i]) / 2;
-      blocks.push(mono);
-    }));
-  } catch (e) {
-    console.warn("[capture] calibration could not start the recorder:", e);
-    return { ok: false, reason: "busy" };
-  }
-
-  const t0 = ctx.currentTime + LEAD_SEC;
   const sweepFrames = [];
-  for (let k = 0; k < CAL_SWEEPS; k++) {
-    const when = t0 + k * CAL_SPACING_SEC;
-    const src = ctx.createBufferSource();
-    src.buffer = buf;
-    src.connect(ctx.destination);
-    src.start(when);
-    sweepFrames.push(Math.round(when * rate));
+  // Set once start() was called and did not fail: the recorder may be
+  // running and must be stopped, even when the start was cancelled.
+  let recorderStarted = false;
+  const watch = watchCancel(cancelled, signal);
+  try {
+    let started;
+    try {
+      const startP = capture.recorder.start((m) => {
+        const chs = m.channels;
+        if (chs.length === 1) { blocks.push(chs[0]); return; }
+        const mono = new Float32Array(chs[0].length);
+        for (let i = 0; i < mono.length; i++) mono[i] = (chs[0][i] + chs[1][i]) / 2;
+        blocks.push(mono);
+      });
+      recorderStarted = true;
+      // A start that fails after a cancel won the race is not unhandled.
+      startP.catch(() => {});
+      started = await Promise.race([startP, watch.promise]);
+    } catch (e) {
+      recorderStarted = false;
+      console.warn("[capture] calibration could not start the recorder:", e);
+      return { ok: false, reason: "busy" };
+    }
+    if (started === CANCEL) return { ok: false, reason: "cancelled" };
+    frame0 = started.frame;
+
+    const buf = ctx.createBuffer(1, sweep.length, rate);
+    buf.copyToChannel(sweep, 0);
+    const t0 = ctx.currentTime + LEAD_SEC;
+    for (let k = 0; k < CAL_SWEEPS; k++) {
+      const when = t0 + k * CAL_SPACING_SEC;
+      const src = ctx.createBufferSource();
+      src.buffer = buf;
+      src.connect(ctx.destination);
+      src.start(when);
+      sources.push(src);
+      sweepFrames.push(Math.round(when * rate));
+    }
+    const endAt = t0 + (CAL_SWEEPS - 1) * CAL_SPACING_SEC + TAIL_SEC;
+    const finished = new Promise((resolve) => {
+      const tick = () => {
+        if (cancelled()) return; // the watch answers
+        const left = endAt - ctx.currentTime;
+        onProgress?.(Math.max(0, Math.min(1, 1 - left / (endAt - t0 + LEAD_SEC))));
+        if (left <= 0) resolve(true);
+        else setTimeout(tick, 100);
+      };
+      tick();
+    });
+    if ((await Promise.race([finished, watch.promise])) === CANCEL) {
+      return { ok: false, reason: "cancelled" };
+    }
+  } finally {
+    watch.stop();
+    for (const src of sources) {
+      try { src.stop(); } catch { /* already ended, or its context closed */ }
+    }
+    if (recorderStarted) {
+      try { await capture.recorder.stop(); } catch (e) { console.warn("[capture] calibration could not stop the recorder:", e); }
+    }
   }
-  const endAt = t0 + (CAL_SWEEPS - 1) * CAL_SPACING_SEC + TAIL_SEC;
-  await new Promise((resolve) => {
-    const tick = () => {
-      const left = endAt - ctx.currentTime;
-      onProgress?.(Math.max(0, Math.min(1, 1 - left / (endAt - t0 + LEAD_SEC))));
-      if (left <= 0) resolve();
-      else setTimeout(tick, 100);
-    };
-    tick();
-  });
-  await capture.recorder.stop();
 
   let total = 0;
   for (const b of blocks) total += b.length;
-  const signal = new Float32Array(total);
+  const captured = new Float32Array(total);
   let off = 0;
-  for (const b of blocks) { signal.set(b, off); off += b.length; }
+  for (const b of blocks) { captured.set(b, off); off += b.length; }
 
-  const summary = analyseCalibration(signal, rate, frame0, sweepFrames, sweep);
+  const summary = analyseCalibration(captured, rate, frame0, sweepFrames, sweep);
   if (!summary.ok) {
     // What the detector saw, for a report from a headset that still fails.
     console.info("[capture] latency test failed:", summary.reason,

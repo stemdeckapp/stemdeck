@@ -189,6 +189,16 @@ export function startTake({
   const rec = recorder || capture.recorder;
   const channels = rec.channels || capture.channels;
   const queue = new AudioPartQueue({ channels });
+  // The latency this take is placed with, read once as it starts. Settings
+  // can change the input's figure at any time (the hand-set field, or a test
+  // run once playback stopped while this take still finishes), and that
+  // reaches the shared capture; it applies to the next take, never to part
+  // of this one (the live waveform and the sidecar use this copy).
+  const latency = {
+    roundTripSeconds: capture.roundTripSeconds,
+    latencySource: capture.latencySource,
+    calibration: capture.calibration,
+  };
   const session = {
     state: "starting",
     jobId,
@@ -283,7 +293,7 @@ export function startTake({
       channels: m.channels,
       sampleRate: capture.sampleRate,
       mapping: session.mapping,
-      roundTripSec: capture.roundTripSeconds || 0,
+      roundTripSec: latency.roundTripSeconds || 0,
     };
     for (const cb of audioListeners) {
       try { cb(ev); } catch (e) { console.warn("[takes] take audio listener failed:", e); }
@@ -363,7 +373,7 @@ export function startTake({
         return session;
       }
       console.warn(`[takes] take ${session.takeId} has no song clock; keeping ${(session.frames / capture.sampleRate).toFixed(1)} s at an estimated place`);
-      session.mapping = estimatedMapping(session.ctxTimeAtFrame0, startSongSec, capture.roundTripSeconds);
+      session.mapping = estimatedMapping(session.ctxTimeAtFrame0, startSongSec, latency.roundTripSeconds);
     }
     session.placement = session.mapping.estimated ? "estimated" : "clock";
     const video = await collectParticipants(session.takeId);
@@ -380,7 +390,7 @@ export function startTake({
       ctxTimeAtFrame0: session.ctxTimeAtFrame0,
       perfMsAtFrame0: session.perfMsAtFrame0,
       frames: session.frames,
-      capture: { ...capture, channels },
+      capture: { ...capture, ...latency, channels },
       dropped: session.dropped,
       video,
     });

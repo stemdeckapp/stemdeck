@@ -24,9 +24,11 @@ import {
   makeSweep, fft, measureRoundTrips, heardDuringTest, summariseCalibration, analyseCalibration,
   parseManualLatencyMs, latencySourceOf, sidecarLatencySource,
   CAL_SWEEPS, CAL_SPACING_SEC, CAL_SWEEP_SEC, CAL_MIN_SCORE, CAL_MIN_MATCH, CAL_MAX_RT_SEC, MANUAL_MAX_MS,
+  CAL_LISTEN_AFTER_SEC,
 } from "../../static/js/capture/latencyMath.js";
 import { monitorLatency } from "../../static/js/fx/inputChainModel.js";
-import { buildSidecar } from "../../static/js/capture/takeRecorder.js";
+import { buildSidecar, startTake, onTakeAudio } from "../../static/js/capture/takeRecorder.js";
+import { runCalibration } from "../../static/js/capture/latencyCalibration.js";
 import { TRANSLATIONS } from "../../static/js/i18n.js";
 
 let pass = 0;
@@ -82,7 +84,7 @@ function capture({
   const startFrame = 1000;
   const t0 = startFrame + Math.round(0.3 * rate);
   const sweepFrames = Array.from({ length: CAL_SWEEPS }, (_, k) => t0 + Math.round(k * CAL_SPACING_SEC * rate));
-  const len = Math.round((0.3 + (CAL_SWEEPS - 1) * CAL_SPACING_SEC + 0.7) * rate);
+  const len = Math.round((0.3 + (CAL_SWEEPS - 1) * CAL_SPACING_SEC + CAL_LISTEN_AFTER_SEC) * rate);
   let arrived = new Float32Array(len);
   sweepFrames.forEach((sf, k) => {
     if (missing.includes(k)) return;
@@ -159,13 +161,49 @@ const ms = (s) => (s * 1000).toFixed(3);
   console.log(`      attenuated: read ${ms(res.roundTripSec)} ms for 41.500, scores ${res.scores.join(", ")}`);
 }
 {
-  // A Bluetooth headset's 300 ms, the longest round trip searched is 500 ms.
+  // A Bluetooth headset's 300 ms.
   const c = capture({ delaySec: 0.3, gain: 0.3, noise: 0.005, channel: telephoneBand });
   const res = analyse(c);
   check("300 ms Bluetooth delay: within 1 ms", res.ok && Math.abs(res.roundTripSec - 0.3) <= 0.001, ms(res.roundTripSec));
-  const far = analyse(capture({ delaySec: 0.45 }));
-  check("450 ms, near the search limit: within 0.05 ms", far.ok && Math.abs(far.roundTripSec - 0.45) <= 0.00005, ms(far.roundTripSec));
-  check("the search limit is 500 ms", CAL_MAX_RT_SEC === 0.5);
+  // The search covers the whole 600 ms spacing (it stopped at 500 ms, and
+  // 500.5 to 520 ms read as "no clear match, hold the microphone closer").
+  check("the search covers the whole spacing", CAL_MAX_RT_SEC === CAL_SPACING_SEC && CAL_MAX_RT_SEC === 0.6);
+  for (const d of [0.45, 0.5005, 0.51, 0.52, 0.55, 0.59, 0.5995]) {
+    const r = analyse(capture({ delaySec: d, gain: 0.3, noise: 0.005, channel: telephoneBand }));
+    check(`${(d * 1000).toFixed(1)} ms: measured within 1 ms`, r.ok && Math.abs(r.roundTripSec - d) <= 0.001, JSON.stringify(r));
+  }
+  // Later than the spacing, each window holds the previous sweep's echo and
+  // the four would agree on a short, wrong delay. The silent slot after the
+  // last sweep catches it.
+  for (const d of [0.605, 0.65, 0.75, 1.0, 1.5]) {
+    const r = analyse(capture({ delaySec: d, gain: 0.3, noise: 0.005, channel: telephoneBand }));
+    check(`${(d * 1000).toFixed(0)} ms: too late, never a short delay`, !r.ok && r.reason === "too-late", JSON.stringify(r));
+  }
+}
+{
+  // A cheap USB headset with processing off: a DC offset or mains hum under
+  // a faint telephone-band sweep. The matched filter ignores both; the shape
+  // check must too, and so must the "something was heard" check.
+  const faint = { delaySec: 0.0415, gain: 0.03, noise: 0.02, channel: telephoneBand, seed: 11 };
+  const addDc = (v) => (x) => { for (let i = 0; i < x.length; i++) x[i] += v; };
+  const addHum = (v) => (x, rate) => { for (let i = 0; i < x.length; i++) x[i] += v * Math.sin((2 * Math.PI * 50 * i) / rate); };
+  for (const [name, extra] of [
+    ["DC offset 0.02", { roomNoise: addDc(0.02) }],
+    ["DC offset 0.1", { roomNoise: addDc(0.1) }],
+    ["50 Hz hum 0.02", { roomNoise: addHum(0.02) }],
+    ["50 Hz hum 0.1", { roomNoise: addHum(0.1) }],
+    ["twice the noise (0.04)", { noise: 0.04 }],
+  ]) {
+    const r = analyse(capture({ ...faint, ...extra }));
+    check(`faint sweep with ${name}: calibrates, 41.5 ms within 1 ms`, r.ok && Math.abs(r.roundTripSec - 0.0415) <= 0.001, JSON.stringify(r));
+    console.log(`      faint sweep with ${name}: scores ${r.scores.join(", ")}, shape ${r.matches.join(", ")}`);
+  }
+  // Weaker still: some windows stand out but too few pass the shape check.
+  // The sweep was heard, so the answer is "no clear match", never "nothing
+  // was heard".
+  const weak = analyse(capture({ ...faint, noise: 0.06, roomNoise: addDc(0.05) }));
+  check("windows that stood out: no-match, not nothing-heard",
+    !weak.ok && weak.reason === "no-match" && weak.heard && weak.scores.some((s) => s >= CAL_MIN_SCORE), JSON.stringify(weak));
 }
 {
   // A noise gate or voice processing that eats the first 30 ms of every
@@ -230,15 +268,25 @@ const impostors = [
   ["a telephone-band click", click, telephoneBand],
 ];
 let worstShape = 0;
+let worstStandingShape = 0;
+const addDcHum = (x, rate) => {
+  for (let i = 0; i < x.length; i++) x[i] += 0.05 + 0.05 * Math.sin((2 * Math.PI * 50 * i) / rate);
+};
 for (const [name, sound, channel] of impostors) {
-  const c = capture({ sound, channel, noise: 0.002 });
-  const res = analyse(c);
-  worstShape = Math.max(worstShape, ...res.matches);
-  check(`${name} five times on time: rejected`, !res.ok && res.found === 0, JSON.stringify(res));
-  check(`${name}: says sound was heard but did not match`, res.reason === "no-match" && res.heard, JSON.stringify(res));
-  check(`${name}: never the sweep's shape`, res.matches.every((m) => m < CAL_MIN_MATCH), res.matches.join(", "));
-  console.log(`      ${name}: scores ${res.scores.join(", ")}, shape ${res.matches.join(", ")}`);
+  for (const [how, extra] of [["", {}], [" over DC and hum", { roomNoise: addDcHum }]]) {
+    const res = analyse(capture({ sound, channel, noise: 0.002, ...extra }));
+    worstShape = Math.max(worstShape, ...res.matches);
+    res.scores.forEach((s, i) => { if (s >= CAL_MIN_SCORE) worstStandingShape = Math.max(worstStandingShape, res.matches[i]); });
+    check(`${name}${how} five times on time: rejected`, !res.ok && res.found === 0, JSON.stringify(res));
+    check(`${name}${how}: says sound was heard but did not match`, res.reason === "no-match" && res.heard, JSON.stringify(res));
+    check(`${name}${how}: never the sweep's shape`, res.matches.every((m) => m < CAL_MIN_MATCH), res.matches.join(", "));
+    console.log(`      ${name}${how}: scores ${res.scores.join(", ")}, shape ${res.matches.join(", ")}`);
+  }
 }
+// Margin: a room sound that stands out stays well under the shape threshold.
+check("room sounds that stand out: shape at least 0.05 under the threshold",
+  worstStandingShape <= CAL_MIN_MATCH - 0.05, worstStandingShape.toFixed(2));
+console.log(`      worst shape of a room sound that stood out: ${worstStandingShape.toFixed(2)} (threshold ${CAL_MIN_MATCH})`);
 {
   // A noise burst as long as the sweep, on time, stands out as much as a
   // faint sweep does: the peak-to-noise check alone would take it. The shape
@@ -246,7 +294,7 @@ for (const [name, sound, channel] of impostors) {
   const res = analyse(capture({ sound: noiseBurst, noise: 0.002 }));
   check("a noise burst passes the stand-out check alone", res.scores.every((s) => s >= CAL_MIN_SCORE), res.scores.join(", "));
   check("and fails the shape check", res.found === 0 && res.matches.every((m) => m < CAL_MIN_MATCH), res.matches.join(", "));
-  check("the thresholds are 6 and 0.25", CAL_MIN_SCORE === 6 && CAL_MIN_MATCH === 0.25);
+  check("the thresholds are 6 and 0.2", CAL_MIN_SCORE === 6 && CAL_MIN_MATCH === 0.2);
 }
 {
   // Room noise all along (a fan, traffic) and no sweep at all.
@@ -351,8 +399,10 @@ for (const [name, sound, channel] of impostors) {
   check("empty clears", parseManualLatencyMs("").clear === true && parseManualLatencyMs("  ").clear === true);
   check("a number is kept to 0.1 ms", parseManualLatencyMs("62.34").ms === 62.3);
   check("a decimal comma is read", parseManualLatencyMs("12,5").ms === 12.5);
-  check("negative is clamped to 0", parseManualLatencyMs("-5").ms === 0);
-  check(`over ${MANUAL_MAX_MS} ms is clamped`, parseManualLatencyMs("5000").ms === MANUAL_MAX_MS);
+  // Out of range is refused, never clamped and stored as if typed.
+  check("negative is refused", parseManualLatencyMs("-5") === null);
+  check(`over ${MANUAL_MAX_MS} ms is refused`, parseManualLatencyMs("5000") === null && parseManualLatencyMs("1000.1") === null);
+  check("0 and the maximum are kept", parseManualLatencyMs("0").ms === 0 && parseManualLatencyMs(String(MANUAL_MAX_MS)).ms === MANUAL_MAX_MS);
   check("not a number is refused", parseManualLatencyMs("abc") === null);
   check("no stored figure: estimated", latencySourceOf(null) === "estimated");
   check("a stored figure from before #1102 was measured", latencySourceOf({ roundTripMs: 12.3 }) === "measured");
@@ -381,6 +431,7 @@ for (const [name, sound, channel] of impostors) {
     "settings.rec.latency.manual.title", "settings.rec.latency.manual.desc", "rec.cal.manualSaved",
     "rec.cal.manualCleared", "rec.cal.manualInvalid", "rec.monitorDelay.measured", "rec.monitorDelay.estimated",
     "rec.monitorDelay.manual", "rec.liveFx.manual", "help.set.recLatency", "help.set.recLatencyManual",
+    "rec.cal.tooLate",
   ];
   const full = Object.keys(TRANSLATIONS).filter((l) => l !== "pt-PT");
   check("the tables are the ten full languages", full.length === 10, full.join(","));
@@ -392,6 +443,7 @@ for (const [name, sound, channel] of impostors) {
     const same = KEYS.filter((k) => TRANSLATIONS[lang][k] === TRANSLATIONS.en[k]);
     check(`${lang} translates every latency sentence`, same.length === 0, same.join(", "));
     check(`${lang} keeps {found} and {total}`, /\{found\}/.test(TRANSLATIONS[lang]["rec.cal.noMatch"]) && /\{total\}/.test(TRANSLATIONS[lang]["rec.cal.noMatch"]));
+    check(`${lang} keeps {max} in the too-late message`, /\{max\}/.test(TRANSLATIONS[lang]["rec.cal.tooLate"]));
   }
   for (const lang of Object.keys(TRANSLATIONS)) {
     const stale = ["rec.cal.tooQuiet", "rec.latency.calibrated", "rec.monitorDelay"].filter((k) => k in TRANSLATIONS[lang]);
@@ -401,6 +453,132 @@ for (const [name, sound, channel] of impostors) {
   const help = readFileSync(`${here}../../static/js/helpMode.js`, "utf8");
   check("the Guide lists the hand-set latency", help.includes('["settings.rec.latency.manual.title", "help.set.recLatencyManual"]'));
 }
+
+// ─── The test ends when Settings is left ───
+// A fake context whose clock runs until it is closed, as a real one stops.
+function fakeCapture({ startThrows = false, stopThrows = false, startHangs = false } = {}) {
+  const calls = { start: 0, stop: 0, srcStop: 0 };
+  let t = 1;
+  const ctx = {
+    state: "running",
+    sampleRate: 48000,
+    destination: {},
+    get currentTime() { if (ctx.state !== "closed") t += 0.05; return t; },
+    createBuffer: () => ({ copyToChannel() {} }),
+    createBufferSource: () => ({ connect() {}, start() {}, stop() { calls.srcStop++; } }),
+    resume: async () => {},
+  };
+  const capture = {
+    ctx,
+    closed: false,
+    deviceId: "fake",
+    applyCalibration() {},
+    recorder: {
+      start() {
+        calls.start++;
+        if (startThrows) return Promise.reject(new Error("worklet gone"));
+        if (startHangs) return new Promise(() => {});
+        return Promise.resolve({ frame: 48000 });
+      },
+      stop() {
+        calls.stop++;
+        return stopThrows ? Promise.reject(new Error("stop failed")) : Promise.resolve({ dropped: 0 });
+      },
+    },
+  };
+  return { capture, ctx, calls };
+}
+const within = (p, ms) => Promise.race([p, new Promise((r) => setTimeout(() => r("TIMEOUT"), ms))]);
+async function cancellation() {
+  {
+    // Settings left mid-test: its context closes, the clock stops.
+    const { capture, ctx, calls } = fakeCapture();
+    const run = runCalibration(capture);
+    setTimeout(() => { ctx.state = "closed"; }, 150);
+    const res = await within(run, 2000);
+    check("a context closed mid-test ends the test as cancelled", res?.reason === "cancelled", JSON.stringify(res));
+    check("and stops the recorder and the sweeps", calls.stop === 1 && calls.srcStop === CAL_SWEEPS, JSON.stringify(calls));
+  }
+  {
+    const { capture, calls } = fakeCapture({ stopThrows: true });
+    const abort = new AbortController();
+    const run = runCalibration(capture, { signal: abort.signal });
+    setTimeout(() => abort.abort(), 150);
+    const res = await within(run, 2000);
+    check("an abort ends the test as cancelled, even when stopping the recorder fails", res?.reason === "cancelled" && calls.stop === 1, JSON.stringify(res));
+  }
+  {
+    // The recorder never answers "started" (its context closed first).
+    const { capture, ctx, calls } = fakeCapture({ startHangs: true });
+    const run = runCalibration(capture);
+    setTimeout(() => { ctx.state = "closed"; }, 150);
+    const res = await within(run, 2000);
+    check("a start that never answers still ends as cancelled, and is stopped", res?.reason === "cancelled" && calls.stop === 1, JSON.stringify(res));
+  }
+  {
+    const { capture, calls } = fakeCapture({ startThrows: true });
+    const res = await within(runCalibration(capture), 2000);
+    check("a recorder that will not start: busy, nothing to stop", res?.reason === "busy" && calls.stop === 0, JSON.stringify({ res, calls }));
+  }
+  {
+    const { capture, ctx } = fakeCapture();
+    ctx.state = "closed";
+    const res = await within(runCalibration(capture), 2000);
+    check("a closed context: cancelled before anything starts", res?.reason === "cancelled", JSON.stringify(res));
+  }
+}
+
+// ─── A take keeps the latency it started with ───
+async function takeSnapshot() {
+  const finishes = [];
+  globalThis.fetch = async (url, opts = {}) => {
+    const reply = (body) => new Response(JSON.stringify(body), { status: 200 });
+    if (opts.method === "POST" && /\/takes$/.test(url)) return reply({ take_id: "t0011aabb", label: "Take 1" });
+    const part = /parts\/audio\?seq=(\d+)/.exec(url);
+    if (part) return reply({ seq: Number(part[1]), bytes: opts.body?.byteLength ?? 0, duplicate: false });
+    if (/\/finish$/.test(url)) { finishes.push(JSON.parse(opts.body)); return reply({ id: "t0011aabb" }); }
+    return reply({ audio: { next_seq: 0 }, camera: { next_seq: 0 } });
+  };
+  let onBatch = null;
+  const capture = {
+    ctx: { state: "running", getOutputTimestamp: () => null },
+    sampleRate: 48000, channels: 1, deviceLabel: "Fake", estimate: {},
+    roundTripSeconds: 0.02, latencySource: "measured", calibration: { roundTripMs: 20, driftPpm: 0 },
+    recorder: {
+      channels: 1,
+      start(cb) { onBatch = cb; return Promise.resolve({ frame: 48000 }); },
+      stop() { return Promise.resolve({ dropped: 0 }); },
+    },
+  };
+  const engine = {
+    isClockReady: () => true,
+    getOutputMapping: () => ({ startCtxTime: 1.1, startOffset: 0, rate: 1, pipelineLatencySeconds: 0, epoch: 1 }),
+    getScheduleEpoch: () => 1,
+    isDestroyed: () => false,
+  };
+  const heardRt = [];
+  const off = onTakeAudio((ev) => heardRt.push(ev.roundTripSec));
+  const session = startTake({
+    engine, capture, jobId: "e2e0deadbeef", label: "", trackId: "k00000001",
+    startPlayback() {}, stopPlayback() {},
+  });
+  await session.ready;
+  onBatch({ channels: [new Float32Array(4800)], frame: 48000 });
+  // Settings sets 300 ms by hand while the take runs: it reaches the shared
+  // capture (recordUi applies the stored figure to it).
+  Object.assign(capture, { roundTripSeconds: 0.3, latencySource: "manual", calibration: { roundTripMs: 300, source: "manual" } });
+  onBatch({ channels: [new Float32Array(4800)], frame: 52800 });
+  await session.stop();
+  off();
+  check("the live waveform keeps the take's starting latency", heardRt.length === 2 && heardRt.every((v) => v === 0.02), heardRt.join(","));
+  const sc = finishes[0];
+  check("the sidecar records the latency the take started with",
+    sc && sc.latency.round_trip_ms === 20 && sc.latency.source === "calibrated", JSON.stringify(sc?.latency));
+  check("and places the take with it", sc && Math.abs(sc.timeline.first_sample_song_sec - (1 - 0.02 - 1.1)) < 1e-6, JSON.stringify(sc?.timeline));
+}
+
+await cancellation();
+await takeSnapshot();
 
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

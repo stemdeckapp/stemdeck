@@ -25,7 +25,7 @@ import { buildDevicePicker, getRememberedDevice } from "./captureDevices.js";
 import { openCapture, meterFraction } from "./captureGraph.js";
 import { buildRolePicker } from "./trackInputs.js";
 import { runCalibration, setManualLatency, clearManualLatency } from "./latencyCalibration.js";
-import { parseManualLatencyMs, MANUAL_MAX_MS } from "./latencyMath.js";
+import { parseManualLatencyMs, MANUAL_MAX_MS, CAL_MAX_RT_SEC } from "./latencyMath.js";
 import {
   announce, getCameraQuality, setCameraQuality, getMirrorPreview, setMirrorPreview, CAMERA_QUALITIES,
 } from "./captureSettings.js";
@@ -42,6 +42,7 @@ const CAL_FAIL_KEY = {
   "nothing-heard": "rec.cal.nothingHeard",
   "no-match": "rec.cal.noMatch",
   inconsistent: "rec.cal.inconsistent",
+  "too-late": "rec.cal.tooLate",
   busy: "rec.cal.needInputSettings",
 };
 
@@ -205,6 +206,8 @@ export function buildRecordingPane(pane) {
   let camStream = null;
   let camToken = 0;
   let calibrating = false;
+  // The running test's cancel, or null.
+  let calAbort = null;
 
   // ── Microphone ──
 
@@ -343,24 +346,33 @@ export function buildRecordingPane(pane) {
     for (const inp of Object.values(inputs)) inp.sel.disabled = true;
     calBar.style.transform = "scaleX(0)";
     calStatus.textContent = t("rec.cal.running");
+    // Leaving the tab or closing Settings cancels the test (leave()), so it
+    // never waits on a context that was closed under it.
+    const abort = new AbortController();
+    calAbort = abort;
     try {
       const res = await runCalibration(c, {
+        signal: abort.signal,
         onProgress: (p) => { calBar.style.transform = `scaleX(${p.toFixed(3)})`; },
       });
       if (res.ok) {
         calStatus.textContent = t("rec.cal.done", { ms: res.roundTripMs.toFixed(1) });
         announce("calibration");
+      } else if (res.reason === "cancelled") {
+        calStatus.textContent = "";
       } else {
         // Say what was heard: nothing, sound with no clear match (and how
-        // many sweeps did match), or matches that disagree.
+        // many sweeps did match), matches that disagree, or sweeps that came
+        // back later than the test measures.
         calStatus.textContent = t(CAL_FAIL_KEY[res.reason] || "rec.cal.inconsistent", {
-          found: res.found ?? 0, total: res.total ?? 0,
+          found: res.found ?? 0, total: res.total ?? 0, max: Math.round(CAL_MAX_RT_SEC * 1000),
         });
       }
     } catch (e) {
       console.warn("[rec] calibration failed:", e);
       calStatus.textContent = t("rec.cal.inconsistent");
     } finally {
+      if (calAbort === abort) calAbort = null;
       calibrating = false;
       calBtn.disabled = false;
       for (const inp of Object.values(inputs)) inp.picker.refresh();
@@ -440,6 +452,9 @@ export function buildRecordingPane(pane) {
     leave() {
       if (!active) return;
       active = false;
+      // Before the inputs and the context close: the test ends as cancelled,
+      // stops its recorder and releases the controls.
+      calAbort?.abort();
       if (raf) cancelAnimationFrame(raf);
       raf = 0;
       stopCamera();
