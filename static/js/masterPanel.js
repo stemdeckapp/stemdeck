@@ -21,6 +21,9 @@ import { onModeChange } from "./mode.js";
 
 const EXCERPT_SEC = 30;
 const METER_MS = 100;
+// Export formats whose encoder adds peak of its own, so the master ends in
+// the lossy ceiling (app/api/stems.py _LOSSY_MIXDOWN_EXTS; MP4's AAC too).
+const LOSSY_FORMATS = ["mp3", "ogg", "opus", "mp4"];
 
 let drawer = null;
 let chip = null;
@@ -380,7 +383,7 @@ function paint() {
   paintReadout();
   ui.exBtn.disabled = !on && !excerpt;
   ui.exBtn.textContent = excerpt ? t("master.excerptStop") : t("master.excerpt");
-  const lossy = ["mp3", "ogg", "mp4"].includes(exportFormat()) && p.ceiling_dbtp > LOSSY_CEILING_DBTP;
+  const lossy = LOSSY_FORMATS.includes(exportFormat()) && p.ceiling_dbtp > LOSSY_CEILING_DBTP;
   ui.note.textContent = lossy ? `${t("master.approx")} ${t("master.lossyNote")}` : t("master.approx");
   const eqOn = !eq.getLaneEq(eq.MASTER).bypass;
   ui.eqPower.classList.toggle("on", eqOn);
@@ -487,7 +490,7 @@ async function startExcerpt() {
   if (!span || !ui || excerptCtl) return;
   // MP3 for a lossy export (its own ceiling), WAV otherwise: the excerpt is
   // what that export will be.
-  const ext = ["mp3", "ogg", "mp4"].includes(exportFormat()) ? "mp3" : "wav";
+  const ext = LOSSY_FORMATS.includes(exportFormat()) ? "mp3" : "wav";
   const mUrl = excerptUrl(ext, span.start, span.end, true);
   const oUrl = excerptUrl(ext, span.start, span.end, false);
   if (!mUrl || !oUrl) return;
@@ -609,7 +612,7 @@ export function initMasterPanel() {
   onLanguageChange(() => { relabel(); paintChip(); });
   // Practice mode has no master: its drawer closes.
   onModeChange((m) => { if (m === "practice") setOpen(false); });
-  for (const id of ["t-fmt-wav", "t-fmt-mp3", "t-fmt-flac", "t-fmt-ogg", "t-fmt-mp4"]) {
+  for (const id of ["t-fmt-wav", "t-fmt-mp3", "t-fmt-flac", "t-fmt-ogg", "t-fmt-opus", "t-fmt-mp4"]) {
     document.getElementById(id)?.addEventListener("click", () => paint());
   }
   paintChip();

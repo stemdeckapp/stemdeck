@@ -3,8 +3,10 @@
 0.20.x had neither key: every song kept WAV stems, and every import looked up
 its lyrics. So a 0.20.x settings.json has no stem_format and no auto_lyrics.
 The decision is that it reads exactly like a fresh install (MP3 at 128 kbps,
-Detect lyrics off) and that the release notes say so. These tests pin that,
-so a later change cannot give upgraders something else without failing here.
+Detect lyrics off) and that the release notes say so. Opus (#1178) is a choice
+in Settings, never given to an install that did not save it. These tests pin
+that, so a later change cannot give upgraders something else without failing
+here.
 """
 
 from __future__ import annotations
@@ -70,6 +72,8 @@ def client(install):
 
 
 def test_new_songs_store_mp3_at_128_kbps(client):
+    """An install with no saved choice stores new songs as MP3 at 128 kbps;
+    Opus (#1178) only when chosen."""
     assert (_settings.get_stem_format(), _settings.get_stem_mp3_kbps()) == ("mp3", 128)
     body = client.get("/api/settings").json()
     assert (body["stem_format"], body["stem_mp3_kbps"]) == ("mp3", 128)

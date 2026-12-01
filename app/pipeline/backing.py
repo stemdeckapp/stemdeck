@@ -43,7 +43,7 @@ import numpy as np
 import soundfile as sf
 
 from app.core.config import CACHE_DIR, EXTRA_STEM_NAMES, JOB_ID_RE, STEM_NAMES
-from app.core.stem_files import stem_exists, stem_path
+from app.core.stem_files import open_stem, stem_exists, stem_info, stem_path
 
 logger = logging.getLogger("stemdeck.backing")
 
@@ -85,7 +85,8 @@ def backing_inputs(stems_dir: Path, remove: str) -> list[Path]:
     if remove not in REMOVABLE:
         raise ValueError(f"unknown stem {remove!r}")
     names = [n for n in STEM_NAMES if n != remove]
-    # WAV or MP3, whichever the song keeps (#783); libsndfile reads both.
+    # WAV, MP3 or Opus, whichever the song keeps (#783, #1178); open_stem
+    # reads each in the stems' own samples.
     paths = [stem_path(stems_dir, n) for n in names]
     present = [p for p in paths if p.is_file()]
     vocals_gone = not stem_exists(stems_dir, "vocals")
@@ -136,7 +137,7 @@ def _mix(paths: list[Path], out: Path) -> float:
     """Sum `paths` into `out` (16-bit PCM). Returns the gain applied (1.0
     unless the sum passed full scale). Two passes over the files, a block at
     a time: the peak, then the write."""
-    infos = [sf.info(str(p)) for p in paths]
+    infos = [stem_info(p) for p in paths]
     rate = infos[0].samplerate
     channels = max(i.channels for i in infos)
     if any(i.samplerate != rate for i in infos):
@@ -144,8 +145,12 @@ def _mix(paths: list[Path], out: Path) -> float:
     frames = max(i.frames for i in infos)
 
     def blocks():
-        handles = [sf.SoundFile(str(p)) for p in paths]
+        # One at a time, so a stem that will not open closes the ones before
+        # it (an Opus stem's reader is an ffmpeg process).
+        handles = []
         try:
+            for p in paths:
+                handles.append(open_stem(p))
             done = 0
             while done < frames:
                 n = min(_BLOCK, frames - done)

@@ -122,6 +122,7 @@ for (const c of downloadChoices({ hasMidi: true })) {
 eq("the format of a WAV stem", audioFormat("/api/jobs/a/stems/bass.wav"), "wav");
 eq("of an MP3 stem with a query", audioFormat("/api/jobs/a/stems/bass.mp3?v=2"), "mp3");
 eq("an unknown one is WAV", audioFormat("#"), "wav");
+eq("of an Opus stem, so the zip keeps it as stored", audioFormat("/api/jobs/a/stems/bass.opus"), "opus");
 eq("the Audio and MIDI zip asks for the one stem and its MIDI", bothZipUrl("abc", "bass", "/api/jobs/abc/stems/bass.mp3"), "/api/jobs/abc/stems/all.zip?format=mp3&stems=bass&midi=1");
 eq("its name", bothZipName("My_Song", "piano"), "My_Song_piano_audio_midi.zip");
 eq("its name without a title", bothZipName("", "bass"), "bass_audio_midi.zip");

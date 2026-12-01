@@ -38,8 +38,8 @@ a link that serves another cut or master now is refused (source_changed)
 rather than leaving the old stem's sound in "other".
 
 Every file is computed in a work folder inside the song's folder, encoded and
-checked like the storage stage does (stem_storage.verify_mp3) when the song
-keeps MP3s, put on the disk, and only then renamed into place, one rename per
+checked like the storage stage does (stem_storage.encode_and_verify) when
+the song keeps MP3s or Opus, put on the disk, and only then renamed into place, one rename per
 file, so no stem is ever half-written. A failure or a cancel before the
 renames leaves the song as it was.
 
@@ -74,7 +74,7 @@ from app.core.models import Job, JobCancelled, _set
 from app.core.online_sources import OnlineSourcesOff
 from app.core.registry import refresh_stem_urls, stem_revision
 from app.core.settings import fsync_dir
-from app.core.stem_files import stem_exists, stem_path, stem_url
+from app.core.stem_files import STEM_EXTS, open_stem, stem_exists, stem_info, stem_path, stem_url
 from app.core.stem_models import SELECTABLE_STEMS
 from app.pipeline import stem_plan
 from app.pipeline.cancel import check_cancel
@@ -82,7 +82,7 @@ from app.pipeline.collect import merge_stem_peaks, presence_for_split
 from app.pipeline.download import download
 from app.pipeline.separate import separate
 from app.pipeline.stem_fill import FALLBACK_QUALITY, _as_wav
-from app.pipeline.stem_storage import _correlation, _encode, _fsync, verify_mp3
+from app.pipeline.stem_storage import _correlation, _fsync, encode_and_verify, kept_like
 
 logger = logging.getLogger("stemdeck.stem_reextract")
 
@@ -92,7 +92,7 @@ UNDO_DIRNAME = "stem-undo"
 # read: a record is a file on disk.
 _UNDO_DIR_RE = re.compile(r"^(vocals|drums|bass|guitar|piano)-[0-9a-f]{8}\Z")
 _UNDO_FILE_RE = re.compile(
-    r"^(vocals|drums|bass|guitar|piano|lead_vocals|backing_vocals)\.(wav|mp3)\Z"
+    r"^(vocals|drums|bass|guitar|piano|lead_vocals|backing_vocals)\.(wav|mp3|opus)\Z"
 )
 
 # Frames read at a time: about 3 s of audio, a few MB per file.
@@ -589,10 +589,9 @@ def fit_scale(old: list[Path], new: list[Path]) -> float:
     ReextractRefused("source_changed") when the two sums are not the same
     audio (another length, a residual over _MAX_RESIDUAL, a lag)."""
     import numpy as np
-    import soundfile as sf
 
-    old_info = [sf.info(str(p)) for p in old]
-    new_info = [sf.info(str(p)) for p in new]
+    old_info = [stem_info(p) for p in old]
+    new_info = [stem_info(p) for p in new]
     shapes = {(i.samplerate, i.channels) for i in (*old_info, *new_info)}
     if len(shapes) != 1:
         raise ReextractRefused("source_changed")
@@ -629,10 +628,11 @@ def fit_scale(old: list[Path], new: list[Path]) -> float:
 def _sum_blocks(paths: list[Path]) -> Iterator[Any]:
     """The sum of ``paths``, block by block, in int16 units (float64)."""
     import numpy as np
-    import soundfile as sf
 
-    readers = [sf.SoundFile(str(p)) for p in paths]
+    readers: list[Any] = []
     try:
+        for p in paths:
+            readers.append(open_stem(p))
         while True:
             parts = [r.read(_BLOCK, dtype="float32", always_2d=True) for r in readers]
             n = max(len(p) for p in parts)
@@ -669,9 +669,8 @@ class _Reader:
     end."""
 
     def __init__(self, path: Path, channels: int) -> None:
-        import soundfile as sf
-
-        self.file = sf.SoundFile(str(path))
+        # Any stem format, in the stems' own samples (app/core/stem_files.py).
+        self.file = open_stem(path)
         self.channels = channels
 
     def read(self, n: int) -> Any:
@@ -744,7 +743,7 @@ def _apply(
     import soundfile as sf
 
     stems_dir = job_dir / "stems"
-    info = sf.info(str(stem_path(stems_dir, stem)))
+    info = stem_info(stem_path(stems_dir, stem))
     frames, channels, rate = info.frames, info.channels, info.samplerate
     composites = _composites(job, stems_dir)
     vocals = stem == "vocals"
@@ -828,24 +827,20 @@ def _apply(
         for w in writers.values():
             w.close()
 
-    # Each file as the song keeps that stem: an MP3 song's files are encoded
-    # and checked the way the storage stage does it, then all are on the disk.
+    # Each file as the song keeps that stem: an MP3 or Opus song's files are
+    # encoded and checked the way the storage stage does it, then all are on
+    # the disk.
     finals: dict[str, Path] = {}
     for name, wav in wavs.items():
-        current = stem_path(stems_dir, name)
-        mp3 = (
-            current.suffix.lower() == ".mp3" or (not current.is_file() and job.stem_format == "mp3")
-        ) and bool(job.stem_mp3_kbps)
-        suffix = ".mp3" if mp3 else ".wav"
+        kept = kept_like(job, stem_path(stems_dir, name))
+        suffix = kept.ext if kept is not None else ".wav"
         if name == stem and exact and restore is not None and restore.file.suffix == suffix:
             # Back at the level it was saved at: its own bytes go back, never
             # a second encode of them.
             finals[name] = restore.file
-        elif mp3:
-            dest = out_dir / f"{name}.mp3"
-            _encode(stand_in, wav, dest, int(job.stem_mp3_kbps or 0))
-            verify_mp3(stand_in, wav, dest)
-            _fsync(dest)
+        elif kept is not None:
+            dest = out_dir / f"{name}{kept.ext}"
+            encode_and_verify(stand_in, wav, dest, kept)
             finals[name] = dest
         else:
             _fsync(wav)
@@ -897,7 +892,7 @@ def _apply(
             for name in EXTRA_STEM_NAMES:
                 if name in saved or not stem_exists(stems_dir, name):
                     continue
-                for ext in (".wav", ".mp3"):
+                for ext in STEM_EXTS:
                     _unlink(stems_dir / f"{name}{ext}")
                 removed.append(name)
             if not pair_written:
@@ -966,16 +961,20 @@ def _unlink(path: Path) -> None:
 
 
 def _drop_sibling(dest: Path) -> None:
-    """Remove the file of the same stem under the other extension. Should it
-    stay held past the retries, a WAV beside a cached MP3 is touched so the
-    cache (which is kept while it is not older than its WAV) is made again."""
-    sibling = dest.with_suffix(".wav" if dest.suffix == ".mp3" else ".mp3")
-    try:
-        _unlink(sibling)
-    except PermissionError:
-        logger.warning("could not remove %s; it is still in use", sibling.name)
-        if dest.suffix == ".wav" and dest.is_file():
-            os.utime(dest)
+    """Remove the files of the same stem under the other extensions. Should
+    a cached download MP3 stay held past the retries, the new WAV or Opus
+    file beside it is touched so the cache (which is kept while it is not
+    older than its stem) is made again."""
+    for ext in STEM_EXTS:
+        if ext == dest.suffix.lower():
+            continue
+        sibling = dest.with_suffix(ext)
+        try:
+            _unlink(sibling)
+        except PermissionError:
+            logger.warning("could not remove %s; it is still in use", sibling.name)
+            if ext == ".mp3" and dest.suffix.lower() != ".mp3" and dest.is_file():
+                os.utime(dest)
 
 
 def _forget_undo_folder(job_dir: Path, record: dict[str, Any]) -> None:

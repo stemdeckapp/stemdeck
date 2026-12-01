@@ -19,7 +19,8 @@ from __future__ import annotations
 import time
 
 # REAPER's source block type for each export format.
-_SOURCE_TYPES = {"wav": "WAVE", "flac": "FLAC", "mp3": "MP3", "ogg": "VORBIS"}
+# Ogg Opus (.opus) is "OPUS", the type REAPER itself saves for one.
+_SOURCE_TYPES = {"wav": "WAVE", "flac": "FLAC", "mp3": "MP3", "ogg": "VORBIS", "opus": "OPUS"}
 
 DEFAULT_BPM = 120.0
 _MIN_BPM = 1.0

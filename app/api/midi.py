@@ -49,7 +49,7 @@ from app.core.settings import (
     set_muscriptor_dir,
     set_muscriptor_terms,
 )
-from app.core.stem_files import stem_path
+from app.core.stem_files import stem_info, stem_path
 from app.core.stems_location import is_relocating
 from app.pipeline import jobqueue, midi_file, muscriptor, stem_level
 from app.pipeline import midi as midi_run
@@ -160,10 +160,8 @@ def _too_long(job: Job, audio: Path) -> bool:
     be read is left to the worker, which refuses it as no_audio."""
     if isinstance(job.duration_sec, (int, float)) and job.duration_sec > TRANSCRIBE_MAX_SECONDS:
         return True
-    import soundfile as sf
-
     try:
-        info = sf.info(str(audio))
+        info = stem_info(audio)
     except Exception:
         return False
     return bool(info.samplerate) and info.frames / info.samplerate > TRANSCRIBE_MAX_SECONDS

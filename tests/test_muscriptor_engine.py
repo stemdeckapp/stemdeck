@@ -499,12 +499,15 @@ def test_prepare_checks_the_folder_again_and_hands_it_to_the_worker(tmp_path):
     # Not set up: the run ends as "weights", nothing is started.
     assert adapter.prepare(job, run) == "weights"
     with pytest.raises(RuntimeError):
-        adapter.worker_args("cpu", tmp_path / "stems" / "bass.wav")
+        adapter.worker_args("cpu", tmp_path / "stems")
     folder = _folder(tmp_path / "m", "large")
     settings.set_muscriptor_dir(str(folder), root=None)
     settings.set_muscriptor_terms(True)
     assert adapter.prepare(job, run) is None
-    args = adapter.worker_args("cuda", tmp_path / "stems" / "bass.wav")
+    # Without the song's stems folder there is no grid: refused, not guessed.
+    with pytest.raises(RuntimeError):
+        adapter.worker_args("cuda", None)
+    args = adapter.worker_args("cuda", tmp_path / "stems")
     assert args[args.index("--muscriptor-weights") + 1] == str(folder.resolve())
     assert args[args.index("--grid") + 1] == str(tmp_path / "stems")
     assert adapter.gpu_min_free_mb() == 8192 and adapter.batch("cuda") == 1
@@ -800,7 +803,7 @@ async def test_a_run_writes_which_weights_made_the_file(client, tmp_path, monkey
     )
     seen = []
 
-    def cmd(audio, out, stem, params, plan, engine="basic_pitch", device="cpu"):
+    def cmd(audio, out, stem, params, plan, engine="basic_pitch", device="cpu", stems_dir=None):
         seen.append((engine, params))
         return [sys.executable, str(stub), str(out)]
 
@@ -823,6 +826,72 @@ async def test_a_run_writes_which_weights_made_the_file(client, tmp_path, monkey
     }
     assert info["onset_delay_ms"] == 12.5 and info["model_sha256"] is None
     assert "secret-folder-name" not in json.dumps(info)
+
+
+async def test_an_opus_stem_runs_on_a_decoded_wav_with_the_songs_grid(
+    client, tmp_path, monkeypatch
+):
+    """A song stored as Opus (#1178): the worker reads a WAV decoded from the
+    stem, which lives in a temporary folder, and --grid is still the song's
+    stems folder, where beats.json is. Taken from the audio file's folder, it
+    pointed at the temporary one and MuScriptor ran with no grid at all."""
+    from tests.ffmpeg_probe import skip_without_opus
+
+    skip_without_opus()
+    from app.core.config import ffmpeg_executable
+
+    job_dir = _song()
+    stems = job_dir / "stems"
+    wav = stems / "bass.wav"
+    sf.write(str(wav), 0.1 * np.sin(np.arange(44100) / 10.0).astype("float32"), 44100)
+    (stems / "beats.json").write_text(json.dumps({"beats": [0.5, 1.0]}), encoding="utf-8")
+    subprocess.run(
+        [ffmpeg_executable(), "-v", "error", "-i", str(wav), "-c:a", "libopus", "-b:a", "96k"]
+        + ["-metadata", "STEMDECK_SOURCE_RATE=44100", "-metadata", "STEMDECK_SOURCE_CHANNELS=1"]
+        + ["-metadata", "STEMDECK_SOURCE_FRAMES=44100", "-f", "opus", str(stems / "bass.opus")],
+        check=True,
+    )
+    wav.unlink()
+    folder = _folder(tmp_path / "w", "small")
+    settings.set_muscriptor_dir(str(folder), root=None)
+    settings.set_muscriptor_terms(True)
+    settings.set_midi_setting("transcribe_bass_engine", "muscriptor")
+    stub = tmp_path / "stub.py"
+    stub.write_text(
+        textwrap.dedent(
+            """
+            import json, sys
+            open(sys.argv[1], "wb").write(b"MThd")
+            print(json.dumps({"event": "done", "notes": 1, "seconds_audio": 1.0,
+                              "device": "cpu", "onset_delay_ms": 0.0}), flush=True)
+            """
+        ),
+        encoding="utf-8",
+    )
+    real = midi_run._spawn_worker_cmd
+    seen = []
+
+    def cmd(audio, out, stem, params, plan, engine="basic_pitch", device="cpu", stems_dir=None):
+        built = real(audio, out, stem, params, plan, engine, device, stems_dir=stems_dir)
+        seen.append((Path(audio), built, Path(audio).is_file() and sf.info(str(audio)).frames))
+        return [sys.executable, str(stub), str(out)]
+
+    monkeypatch.setattr(midi_run, "_spawn_worker_cmd", cmd)
+    async with client as c:
+        r = await c.post(f"/api/jobs/{JOB}/midi", json={"stem": "bass"})
+        assert r.status_code == 202, r.text
+        for _ in range(200):
+            entry = (await c.get(f"/api/jobs/{JOB}")).json()["midi"]["bass"]
+            if entry["state"] != "running":
+                break
+            await asyncio.sleep(0.05)
+    assert entry["state"] == "done"
+    ((audio, built, frames),) = seen
+    assert audio.suffix == ".wav" and audio.parent != stems
+    assert frames == 44100
+    assert built[built.index("--audio") + 1] == str(audio)
+    assert built[built.index("--grid") + 1] == str(stems)
+    assert not audio.exists()  # the decoded WAV is removed after the run
 
 
 # -- no network, ever

@@ -1,6 +1,7 @@
 // Stem storage format (#783). Settings > Library chooses how new songs' stems
-// are kept (MP3 at 128 kbps unless WAV is chosen), and a song stored as MP3
-// plays, mixes, clicks and downloads like one stored as WAV.
+// are kept (MP3 at 128 kbps unless Opus or WAV is chosen; Opus songs have
+// their own spec, stem-opus.spec.mjs), and a song stored as MP3 plays, mixes,
+// clicks and downloads like one stored as WAV.
 //
 // The MP3 song is seed.py's e2e0f00dface: the fixture track's stems encoded
 // the way the storage stage encodes them, its WAVs gone. Its vocals are the
@@ -81,12 +82,15 @@ async function playsFor(page, seconds = 0.6) {
 
 // ── The setting ──
 
-test("a fresh profile shows MP3 at 128 kbps, the bitrate visible", async ({ page }) => {
+test("a fresh profile shows MP3 at 128 kbps, and Opus hides the bitrate", async ({ page }) => {
   await openSettingsLibrary(page);
   await expect(page.locator(".set-stem-format")).toHaveValue("mp3");
+  await expect(page.locator(".set-stem-format option")).toHaveText(["MP3 (default)", "Opus (smallest)", "WAV (lossless)"]);
   await expect(page.locator(".stem-bitrate-row")).toBeVisible();
   await expect(page.locator(".set-stem-kbps")).toHaveValue("128");
   await expect(page.locator(".set-stem-kbps option")).toHaveText(["128 kbps", "192 kbps", "256 kbps"]);
+  await page.locator(".set-stem-format").selectOption("opus");
+  await expect(page.locator(".stem-bitrate-row")).toBeHidden();
 });
 
 test("WAV hides the bitrate, and both choices survive a reload without a restart", async ({ page, request }) => {
@@ -119,6 +123,7 @@ test("WAV hides the bitrate, and both choices survive a reload without a restart
 
 test("settings search finds the storage format and, with MP3, the bitrate", async ({ page }) => {
   await openSettingsLibrary(page);
+  await page.locator(".set-stem-format").selectOption("mp3");
   const search = page.locator(".settings-search-input");
   await search.fill("storage format");
   await expect(page.locator(".settings-results-list li")).toContainText(["Stem storage format"]);

@@ -158,6 +158,7 @@ from app.pipeline.audio_encoders import (
 )
 from app.pipeline.collect import sweep_crash_leftovers, sweep_failed_jobs, sweep_old_jobs
 from app.pipeline.sections import sweep_orphaned_workspaces as sweep_orphaned_section_workspaces
+from app.pipeline.stem_storage import opus_encoder_available
 from app.pipeline.vocal_split_status import capability as vocal_split_capability
 
 # Set the stemdeck logger level (Python's default root level of WARNING would
@@ -474,9 +475,10 @@ def health() -> dict[str, object]:
         "status": "ok",
         "version": app_version(),
         "ffmpeg_configured": FFMPEG_BIN.is_file(),
-        # {"wav", "mp3", "flac", "ogg": whether this ffmpeg can encode it}, or
-        # null when that is unknown. OGG is false on an ffmpeg without
-        # libvorbis, which the export menu then shows as unavailable (#824).
+        # {"wav", "mp3", "flac", "ogg", "opus": whether this ffmpeg can encode
+        # it}, or null when that is unknown. OGG is false on an ffmpeg without
+        # libvorbis, Opus on one without libopus, which the export menu then
+        # shows as unavailable (#824, #1178).
         # Probed once per ffmpeg binary, so this stays a cheap poll.
         "export_formats": export_formats(),
         # Whether this ffmpeg has the rubberband filter a transposed export
@@ -605,10 +607,13 @@ def _settings_payload() -> dict[str, object]:
         # (#975), 0 for never; the ceiling so the field can say it.
         "idle_unload_minutes": get_idle_unload_minutes(),
         "idle_unload_minutes_max": IDLE_UNLOAD_MINUTES_MAX,
-        # How new songs' stems are stored (#783). Read when a job finishes;
-        # songs already in the library keep their own format.
+        # How new songs' stems are stored (#783, #1178). Read when a job
+        # finishes; songs already in the library keep their own format.
         "stem_format": get_stem_format(),
         "stem_mp3_kbps": get_stem_mp3_kbps(),
+        # False when this ffmpeg has no libopus: Opus songs are then stored as
+        # MP3 at 128 kbps, and Settings says so under the choice.
+        "stem_opus_available": opus_encoder_available(),
         # Whisper lyrics for a job no lookup found any for: "auto" (on a GPU
         # only) | "on" | "off".
         "transcribe_lyrics": get_transcribe_lyrics(),

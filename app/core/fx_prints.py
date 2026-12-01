@@ -46,6 +46,7 @@ from app.core.config import (
     FX_PRINT_SLACK_SEC,
     FX_PRINT_TAIL_MAX_SEC,
 )
+from app.core.stem_files import stem_info
 
 logger = logging.getLogger("stemdeck.fx_prints")
 
@@ -87,9 +88,10 @@ class Source:
 
 def source_info(path: Path, label: str) -> Source:
     """The source's identity (its label, size and modification time) and its
-    rate and length, read from the file's header."""
+    rate and length, read from the file's header (a stem in its own samples,
+    whatever it is stored as: app/core/stem_files.py)."""
     st = path.stat()
-    info = sf.info(str(path))
+    info = stem_info(path)
     return Source(
         path=path,
         identity=f"{label}@{st.st_size}:{st.st_mtime_ns}",

@@ -5669,11 +5669,18 @@ async function wireGeneralSettings(overlay) {
   const stemFormatSel = overlay.querySelector(".set-stem-format");
   const stemKbpsSel = overlay.querySelector(".set-stem-kbps");
   const stemKbpsRow = overlay.querySelector(".stem-bitrate-row");
+  const stemOpusNote = overlay.querySelector(".stem-opus-unavailable");
+  // Whether this server's FFmpeg can write Opus (/api/settings
+  // stem_opus_available, #1178). Unknown reads as yes.
+  let stemOpusAvailable = true;
   if (!durInput && !playlistInput && !heightSel && !sampleRateSel && !portInput && !deviceSel && !qualitySel && !idleUnloadInput && !transcribeSel && !cookiesInput && !autoDeleteInput && !stemFormatSel) return;
 
   // The bitrate only means anything for MP3, so its row shows only then.
+  // Opus on an FFmpeg without libopus is stored as MP3 at 128 kbps, and the
+  // note under the choice says so while Opus is chosen.
   const syncStemKbps = () => {
     if (stemKbpsRow) stemKbpsRow.hidden = stemFormatSel?.value !== "mp3";
+    if (stemOpusNote) stemOpusNote.hidden = stemOpusAvailable || stemFormatSel?.value !== "opus";
   };
 
   // Last server-confirmed device choice, to revert the select when the server
@@ -5727,10 +5734,11 @@ async function wireGeneralSettings(overlay) {
       el.dataset.i18n = key;
       el.textContent = i18nT(key);
     }
+    if ("stem_opus_available" in d) stemOpusAvailable = d.stem_opus_available !== false;
     if (stemFormatSel && d.stem_format) {
       stemFormatSel.value = d.stem_format;
-      syncStemKbps();
     }
+    syncStemKbps();
     if (stemKbpsSel && d.stem_mp3_kbps) stemKbpsSel.value = String(d.stem_mp3_kbps);
     // Unset is the normal case, so read the key rather than truthiness --
     // clearing the field must survive the round trip and not be repopulated.
@@ -6903,10 +6911,12 @@ ${transcriptionLaneRows()}
             <div class="settings-row stem-format-row">
               <div class="settings-row-text">
                 <div class="settings-row-title" data-i18n="settings.stemFormat.title">Stem storage format</div>
-                <div class="settings-row-desc" data-i18n="settings.stemFormat.desc">How the stems of songs you add from now on are stored. New songs are stored as MP3 unless you choose WAV. Songs you already have keep their format. MP3 takes about a tenth of the space but is lossy; WAV is lossless.</div>
+                <div class="settings-row-desc" data-i18n="settings.stemFormat.desc">How the stems of songs you add from now on are stored. New songs are stored as MP3 unless you choose Opus or WAV. Songs you already have keep their format. Opus files are about a quarter smaller than MP3 and sound as good; both are lossy. WAV is lossless and takes about ten times the space of MP3.</div>
+                <div class="settings-row-desc stem-opus-unavailable" role="status" hidden data-i18n="settings.stemFormat.opusUnavailable">The FFmpeg StemDeck uses cannot write Opus, so songs are stored as MP3 at 128 kbps instead.</div>
               </div>
               <select class="settings-select settings-select-wide set-stem-format" aria-label="Stem storage format" data-i18n-aria-label="settings.stemFormat.title">
-                <option value="mp3" selected data-i18n="settings.stemFormat.mp3">MP3 (smaller)</option>
+                <option value="mp3" selected data-i18n="settings.stemFormat.mp3">MP3 (default)</option>
+                <option value="opus" data-i18n="settings.stemFormat.opus">Opus (smallest)</option>
                 <option value="wav" data-i18n="settings.stemFormat.wav">WAV (lossless)</option>
               </select>
             </div>

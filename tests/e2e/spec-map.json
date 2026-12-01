@@ -115,7 +115,7 @@
     {
       "why": "Which audio formats the backend's ffmpeg can encode and whether it can transpose, read through /api/health by the export menu's OGG button (#824) and its transposed-mix gate (#858)",
       "paths": ["app/pipeline/audio_encoders.py", "static/js/transposeExport.js"],
-      "specs": ["export-ogg", "export-transpose", "export-menu"]
+      "specs": ["export-ogg", "export-opus", "export-transpose", "export-menu"]
     },
     {
       "why": "The main stylesheet. Specs that measure layout (boundingBox, getComputedStyle, scroll and client sizes).",
@@ -319,9 +319,9 @@
       "specs": ["master-live", "eq-suggest", "eq-engine", "eq-panels", "mode-stems", "export-menu", "modes", "help-mode", "partial-stems", "error-banner"]
     },
     {
-      "why": "Stem storage format (#783): the MP3 storage stage and the engine an MP3 song opens on",
-      "paths": ["app/pipeline/stem_storage.py", "static/js/playbackStems.js"],
-      "specs": ["stem-storage", "mode-stems", "karaoke", "streamer"]
+      "why": "Stem storage format (#783, #1178): the MP3 and Opus storage stage, how the server reads a stored stem, the engine a compressed song opens on, and the Opus decode probe with its WAV renditions",
+      "paths": ["app/pipeline/stem_storage.py", "app/core/stem_files.py", "static/js/playbackStems.js", "static/js/stemDecode.js", "static/js/stemDecodeProbe.js"],
+      "specs": ["stem-storage", "stem-opus", "mode-stems", "karaoke", "streamer"]
     },
     {
       "why": "Karaoke mode",
@@ -336,7 +336,7 @@
     {
       "why": "The shared export menu (Performance's Export and the Studio's Export Mix), the take export clients and the DaVinci Resolve package",
       "paths": ["static/js/exportMenu.js", "static/js/video/videoRender.js", "app/pipeline/resolve_package.py", "app/pipeline/resolve_timeline.py"],
-      "specs": ["performance-export-menu", "performance-export-panel", "export-menu", "export-ogg", "export-transpose", "export-all-stems", "reaper-export", "footer-no-clip", "master-live", "streamer", "streamer-media", "video-take", "help-mode"]
+      "specs": ["performance-export-menu", "performance-export-panel", "export-menu", "export-ogg", "export-opus", "export-transpose", "export-all-stems", "reaper-export", "footer-no-clip", "master-live", "streamer", "streamer-media", "video-take", "help-mode"]
     },
     {
       "why": "Sound and picture sync of a take with a camera: the export step's state in words and its nudge (syncControl.js, video/avSync.js), the sync route and the one picture placement on the server, and the loaded take it updates (takeLanes.js updateTakeEntry)",

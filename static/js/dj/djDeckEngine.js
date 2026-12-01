@@ -30,6 +30,7 @@ import { loadStretchWorklet, deckLatencySeconds, deckPrefeedFrames, deckWarmFram
 import { INPUT_COUNT, ZERO_INPUT } from "../pitchBus.js";
 import { createTickLoop } from "../tickLoop.js";
 import { hasCompressedStems } from "../playbackStems.js";
+import { stemFetchUrl } from "../stemDecode.js";
 import { sourceAt, anchorAt, planPieces } from "./djDeckClock.js";
 import { createOutputClock } from "./djWave.js";
 import { deckAudio, buffersBytes } from "./djAudioShare.js";
@@ -319,7 +320,9 @@ export function createDeckEngine(ctx, { output, fxOutput = null, onEnded, onErro
         const out = new Map();
         await Promise.all(list.map(async (s) => {
           try {
-            const res = await fetch(s.url, { signal: shared });
+            // The WAV rendition of an Opus stem where this browser cannot
+            // decode Opus exactly (stemDecode.js, #1178).
+            const res = await fetch(await stemFetchUrl(s.url), { signal: shared });
             if (!res.ok) throw new Error(`fetch ${res.status}`);
             out.set(s.name, await ctx.decodeAudioData(await res.arrayBuffer()));
           } catch (err) {

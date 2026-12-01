@@ -586,15 +586,32 @@ RENDER_CLICK_GAIN = 0.6
 # WAVs, seconds for a song; the ceiling only guards a stuck disk.
 TIMEOUT_BACKING = _env_int("STEMDECK_TIMEOUT_BACKING", 120)
 
-# How a finished song's stems are kept on disk (#783): "wav" (16-bit PCM, as
-# separated) or "mp3" (CBR libmp3lame at one of STEM_MP3_KBPS_CHOICES). The
-# default for an install with no saved choice and no env var. One line to
-# change. 128 kbps is the maintainer's choice: stems summed again in the
-# mixer carry the coding noise of each one.
+# How a finished song's stems are kept on disk (#783, #1178): "wav" (16-bit
+# PCM, as separated), "mp3" (CBR libmp3lame at one of STEM_MP3_KBPS_CHOICES)
+# or "opus" (libopus at STEM_OPUS_KBPS, in Ogg: app/core/stem_files.py says
+# why that container). The default for an install with no saved choice and no
+# env var: (format, MP3 bitrate). One line to change. 128 kbps is the
+# maintainer's choice: stems summed again in the mixer carry the coding noise
+# of each one. MP3 stays the default because a REAPER project from the stems
+# zip (reaper=1) could not be verified to read .opus files (#1178). Opus at
+# 96 kbps sounds as good as MP3 at 128 kbps with files about a quarter smaller;
+# it is a choice in Settings.
 DEFAULT_STEM_STORAGE: tuple[str, int] = ("mp3", 128)
-STEM_FORMAT_CHOICES: tuple[str, ...] = ("wav", "mp3")
+STEM_FORMAT_CHOICES: tuple[str, ...] = ("wav", "mp3", "opus")
 STEM_MP3_KBPS_CHOICES: tuple[int, ...] = (128, 192, 256)
-# The MP3 step at the end of the pipeline (app/pipeline/stem_storage.py): one
+# One Opus rate, not a choice: 96 kbps stereo is where Opus is transparent on
+# music for most listeners, and a stem library gains nothing from more.
+STEM_OPUS_KBPS = 96
+# An Opus song on an FFmpeg without libopus is stored as MP3 at this rate
+# instead (the default MP3 bitrate above), and the log says so once.
+STEM_OPUS_FALLBACK_MP3_KBPS = 128
+# A browser that cannot decode Ogg Opus (app/core/stem_files.py) is served
+# each stem as a WAV decoded on the server, kept in the cache folder: a
+# derived file that can be made again. Oldest first past either limit. A
+# five minute stereo stem is about 106 MB as 32-bit float.
+STEM_DECODE_CACHE_MAX_FILES = 64
+STEM_DECODE_CACHE_MAX_BYTES = 4 * 1024 * 1024 * 1024
+# The MP3 or Opus step at the end of the pipeline (app/pipeline/stem_storage.py): one
 # ffmpeg per stem, a few seconds each. Terminated when ffmpeg is silent this
 # long; the song then keeps its WAVs.
 TIMEOUT_STEM_TRANSCODE_STALL = _env_int("STEMDECK_TIMEOUT_STEM_TRANSCODE_STALL", 120)

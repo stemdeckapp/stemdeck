@@ -52,6 +52,7 @@ The tempo comes from the song's beat grid when it is trusted
 
 from __future__ import annotations
 
+import contextlib
 import errno
 import importlib.util
 import json
@@ -107,6 +108,7 @@ from app.core.models import Job, _set, clean_midi
 from app.core.registry import set_proc
 from app.core.settings import fsync_dir, get_demucs_device, get_transcribe_engine
 from app.core.speed_test import stop_process
+from app.core.stem_files import decoded_wav
 from app.pipeline import muscriptor, piano_hr, ymt3
 from app.pipeline.midi_file import (
     ENGINE_ID,
@@ -327,11 +329,12 @@ class _Engine:
     def seconds_per_minute(self) -> dict[str, float] | None:
         return None
 
-    def worker_args(self, device: str, audio: Path) -> list[str]:
+    def worker_args(self, device: str, stems_dir: Path | None) -> list[str]:
         """What the worker needs besides the stem, the file and Basic Pitch's
-        folder, which every engine's file writer uses. ``audio`` is the stem
-        file the run reads (stem_files.stem_path, in the song's stems
-        folder, beside its beats.json)."""
+        folder, which every engine's file writer uses. ``stems_dir`` is the
+        song's stems folder (beats.json, beats.user.json), given by the run
+        from the job. Not the folder of the file the worker reads: for a song
+        stored as Opus that is a decoded WAV elsewhere (#1178)."""
         return []
 
     def prepare(self, job: Job, run: Run) -> str | None:
@@ -392,7 +395,7 @@ class _PianoHr(_Engine):
     def gpu_min_free_mb(self) -> int:
         return PIANO_HR_GPU_MIN_FREE_MB
 
-    def worker_args(self, device: str, audio: Path) -> list[str]:
+    def worker_args(self, device: str, stems_dir: Path | None) -> list[str]:
         return [
             "--piano-vendor",
             str(piano_hr.VENDOR_DIR),
@@ -451,7 +454,7 @@ class _Ymt3(_Engine):
     def seconds_per_minute(self) -> dict[str, float] | None:
         return dict(YMT3_SECONDS_PER_MINUTE)
 
-    def worker_args(self, device: str, audio: Path) -> list[str]:
+    def worker_args(self, device: str, stems_dir: Path | None) -> list[str]:
         return ["--ymt3-vendor", str(ymt3.VENDOR_DIR), "--checkpoint", str(ymt3.weights_path())]
 
     def prepare(self, job: Job, run: Run) -> str | None:
@@ -564,17 +567,21 @@ class _MuScriptor(_Engine):
         weights = self._weights
         return muscriptor.gpu_min_free_mb(weights.size if weights is not None else None)
 
-    def worker_args(self, device: str, audio: Path) -> list[str]:
+    def worker_args(self, device: str, stems_dir: Path | None) -> list[str]:
         if self._weights is None:
             raise RuntimeError("MuScriptor's worker was asked for before its weights were checked")
+        if stems_dir is None:
+            # A run without its grid would measure the onsets against no
+            # beats and say nothing: refused, loudly.
+            raise RuntimeError("MuScriptor's worker was asked for without the song's stems folder")
         return [
             "--muscriptor-vendor",
             str(muscriptor.VENDOR_DIR),
             "--muscriptor-weights",
             str(self._weights.folder),
-            # The song's beats.json is beside the stem (midi_file.onset_beats).
+            # The song's beats.json (midi_file.onset_beats).
             "--grid",
-            str(audio.parent),
+            str(stems_dir),
         ]
 
     def prepare(self, job: Job, run: Run) -> str | None:
@@ -863,16 +870,19 @@ def _spawn_worker_cmd(
     plan: dict[str, Any],
     engine: str = ENGINE_ID,
     device: str = "cpu",
+    *,
+    stems_dir: Path | None = None,
 ) -> list[str]:
     """The worker invocation. Module-level seam so tests can swap in a stub,
-    the way transcribe.py exposes its own."""
+    the way transcribe.py exposes its own. ``audio`` is the file the worker
+    reads, ``stems_dir`` the song's stems folder (_Engine.worker_args)."""
     adapter = _engine(engine)
     extra: list[str] = []
     if engine != ENGINE_ID:
         extra = [
             "--engine",
             engine,
-            *adapter.worker_args(device, audio),
+            *adapter.worker_args(device, stems_dir),
             "--device",
             device,
             "--batch",
@@ -1202,6 +1212,7 @@ def run_blocking(job: Job, job_dir: Path, run: Run, audio: Path) -> None:
     final = midi_path(job_dir, stem)
     temp = midi_dir(job_dir) / _temp_name(stem)
     had_file = final.is_file()
+    files = contextlib.ExitStack()
     try:
         params = run_params(stem, run.detail, run.engine)
         plan = song_tempo(job_dir)
@@ -1223,8 +1234,24 @@ def run_blocking(job: Job, job_dir: Path, run: Run, audio: Path) -> None:
         def on_pct(pct: int) -> None:
             _update(job, stem, pct=pct)
 
+        # The engines read the file with soundfile or librosa, which read an
+        # Opus stem only at Opus's 48 kHz (#1178): they get a WAV decoded
+        # from it, in the stem's own samples. A WAV stem is handed on as it is.
+        try:
+            worker_audio = files.enter_context(decoded_wav(audio))
+        except RuntimeError as exc:
+            logger.warning("[%s] MIDI %s: %s", job.id, stem, exc)
+            _end(job, run, "error", "no_audio", had_file)
+            return
+        # The song's own stems folder (beats.json, beats.user.json), named
+        # from the job and never from the file the worker reads: that can be
+        # a decoded WAV in a temporary folder (#1178).
+        stems_dir = job_dir / "stems"
+
         def attempt(device: str) -> _Outcome:
-            cmd = _spawn_worker_cmd(audio, temp, stem, params, plan, run.engine, device)
+            cmd = _spawn_worker_cmd(
+                worker_audio, temp, stem, params, plan, run.engine, device, stems_dir=stems_dir
+            )
             return _run_worker(job, run, cmd, on_pct, timeout=adapter.timeout, stall=adapter.stall)
 
         asked = torch_engine_device() if adapter.info.gpu else "cpu"
@@ -1323,6 +1350,7 @@ def run_blocking(job: Job, job_dir: Path, run: Run, audio: Path) -> None:
         logger.exception("[%s] MIDI %s failed", job.id, stem)
         _end(job, run, "error", "engine", final.is_file())
     finally:
+        files.close()
         temp.unlink(missing_ok=True)
         _release(run)
 

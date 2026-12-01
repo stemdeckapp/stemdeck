@@ -30,6 +30,7 @@ import { createEngineFx, engineFxApi } from "./fxChain.js";
 import { reachedEnd } from "./playbackEnd.js";
 import { altSourceStart, laneSourceMode, sourceOn } from "./altSource.js";
 import { scheduleDip } from "./laneDip.js";
+import { stemFetchUrl } from "./stemDecode.js";
 
 export function createAudioEngine(stems, { onTime, onEnded, context } = {}) {
   // Mobile/iOS only starts audio from a context resumed inside a user gesture.
@@ -192,7 +193,9 @@ export function createAudioEngine(stems, { onTime, onEnded, context } = {}) {
         if (!s?.url) return;
         let bytes;
         try {
-          const res = await fetch(s.url, { signal: downloads.signal });
+          // An Opus stem's WAV rendition where this browser cannot decode
+          // Opus exactly (stemDecode.js, #1178).
+          const res = await fetch(await stemFetchUrl(s.url), { signal: downloads.signal });
           if (!res.ok) throw new Error(`fetch ${res.status}`);
           bytes = await res.arrayBuffer();
         } catch (e) {
