@@ -23,7 +23,14 @@ from app.api import stems as stems_mod
 from app.api import takes as takes_mod
 from app.core.models import Job
 from app.core.registry import _jobs
-from app.core.takes import SYNC_REASONS, camera_start_sec, sync_block, take_entry, video_sync
+from app.core.takes import (
+    SYNC_REASONS,
+    camera_start_sec,
+    recover_takes,
+    sync_block,
+    take_entry,
+    video_sync,
+)
 from tests.ffmpeg_probe import skip_without_ffmpeg
 from tests.test_av_sync import RATE, _camera_file, music
 
@@ -927,12 +934,13 @@ async def test_a_nudge_while_the_video_take_finishes_is_followed(
     assert got["video_sync"]["referenceNudgeMs"] == 100
 
 
-@pytest.mark.parametrize("how", ["deleted", "damaged"])
+@pytest.mark.parametrize("how", ["deleted", "track-deleted", "damaged"])
 async def test_the_take_beside_it_gone_or_damaged_at_placement(jobs_dir, client, tmp_path, how):
-    """Deleted: the picture goes back to that take's nudge at the
-    measurement, in the record, the sync route and the export, and the
-    exports made with the later nudge are dropped. Damaged (its take.json
-    unreadable): placement never reads that file, so nothing changes."""
+    """Deleted (alone or with its track): the picture stays where the
+    person lined it up, its last nudge kept in the video take, so the
+    record, the sync route and the export are as before and its exports
+    stay current. Damaged (its take.json unreadable): placement never reads
+    that file, so nothing changes."""
     skip_without_ffmpeg()
     _make_job(jobs_dir)
     async with client as c:
@@ -942,25 +950,112 @@ async def test_the_take_beside_it_gone_or_damaged_at_placement(jobs_dir, client,
             await c.patch(f"/api/jobs/{JOB}/takes/{audio_tid}", json={"user_nudge_ms": 50})
         ).status_code == 200
         nudged = (await c.get(f"/api/jobs/{JOB}/takes/{video_tid}/sync")).json()
+        nudged_take = dict(next(t for t in _jobs[JOB].takes if t["id"] == video_tid))
         render = jobs_dir / JOB / "takes" / video_tid / "render.mp4"
         render.write_bytes(b"made with the nudge")
         if how == "deleted":
             assert (await c.delete(f"/api/jobs/{JOB}/takes/{audio_tid}")).status_code == 200
+        elif how == "track-deleted":
+            track = next(t for t in _jobs[JOB].takes if t["id"] == audio_tid)["track_id"]
+            assert (await c.delete(f"/api/jobs/{JOB}/tracks/{track}")).status_code == 200
         else:
             (jobs_dir / JOB / "takes" / audio_tid / "take.json").write_text("{not json", "utf-8")
         got = (await c.get(f"/api/jobs/{JOB}/takes/{video_tid}/sync")).json()
         job_take = next(t for t in _jobs[JOB].takes if t["id"] == video_tid)
         side = json.loads((jobs_dir / JOB / "takes" / video_tid / "take.json").read_text("utf-8"))
         start = await takes_mod._export_camera_start(JOB, side)
-    assert job_take["camera_start_sec"] == got["camera_start_sec"]
+    # Placement identical before and after, everywhere.
+    assert got == nudged
+    assert job_take["camera_start_sec"] == nudged_take["camera_start_sec"]
+    assert job_take["video_sync"] == nudged_take["video_sync"]
     assert round(start, 4) == got["camera_start_sec"]
-    if how == "deleted":
-        assert got["camera_start_sec"] == entry["camera_start_sec"]
-        assert got["video_sync"]["referenceNudgeMs"] == 0.0
-        assert not render.exists()
-    else:
-        assert got == nudged
-        assert render.exists()
+    assert render.exists()
+    if how != "damaged":
+        assert not (jobs_dir / JOB / "takes" / audio_tid).exists()
+        assert side["video"]["referenceNudgeMs"] == 50
+
+
+async def test_a_dependent_that_cannot_be_read_refuses_the_change(jobs_dir, client, tmp_path):
+    """The video take's take.json unreadable: a nudge or a delete of the take
+    beside it is refused with a clear reason, and nothing changes, so no
+    record or export is left behind a sound that moved."""
+    skip_without_ffmpeg()
+    _make_job(jobs_dir)
+    async with client as c:
+        entry, audio_tid = await _studio_pass(c, tmp_path)
+        video_tid = entry["id"]
+        afolder = jobs_dir / JOB / "takes" / audio_tid
+        vfolder = jobs_dir / JOB / "takes" / video_tid
+        (vfolder / "render.mp4").write_bytes(b"made before")
+        (vfolder / "take.json").write_text("{damaged", "utf-8")
+        audio_before = (afolder / "take.json").read_bytes()
+        records_before = json.dumps(_jobs[JOB].takes, sort_keys=True)
+        nudge = await c.patch(f"/api/jobs/{JOB}/takes/{audio_tid}", json={"user_nudge_ms": 50})
+        delete = await c.delete(f"/api/jobs/{JOB}/takes/{audio_tid}")
+        records_after = json.dumps(_jobs[JOB].takes, sort_keys=True)
+    for r in (nudge, delete):
+        assert r.status_code == 500
+        assert r.json()["detail"] == takes_mod.DEPENDENT_UNREADABLE_DETAIL
+    assert (afolder / "take.json").read_bytes() == audio_before
+    assert records_after == records_before
+    assert (vfolder / "render.mp4").read_bytes() == b"made before"
+
+
+async def test_a_song_rebuilt_from_its_folder_places_with_the_live_nudge(
+    jobs_dir, client, tmp_path
+):
+    """A song rebuilt from its folder (no registry record): the video take is
+    placed with the audio take's nudge as that take's own take.json says it
+    now, as the sync route and the export place it."""
+    skip_without_ffmpeg()
+    _make_job(jobs_dir)
+    async with client as c:
+        entry, audio_tid = await _studio_pass(c, tmp_path)
+        video_tid = entry["id"]
+        assert (
+            await c.patch(f"/api/jobs/{JOB}/takes/{audio_tid}", json={"user_nudge_ms": 50})
+        ).status_code == 200
+        got = (await c.get(f"/api/jobs/{JOB}/takes/{video_tid}/sync")).json()
+    rebuilt = {t["id"]: t for t in recover_takes(jobs_dir / JOB)}
+    assert rebuilt[video_tid]["camera_start_sec"] == got["camera_start_sec"]
+    assert rebuilt[video_tid]["video_sync"]["referenceNudgeMs"] == 50
+    assert rebuilt[video_tid]["camera_start_sec"] == pytest.approx(
+        entry["camera_start_sec"] - 0.05, abs=2e-4
+    )
+
+
+async def test_a_remeasure_and_a_nudge_of_the_take_beside_it_never_wait_on_each_other(
+    jobs_dir, client, tmp_path, monkeypatch
+):
+    """Measuring the video take again while the audio take beside it is
+    nudged: both finish. The re-measure reads that take under its lock
+    before it takes its own, the nudge takes the audio take's lock and then
+    the video take's; holding one while waiting for the other in the
+    opposite order would wait for ever."""
+    skip_without_ffmpeg()
+    _make_job(jobs_dir)
+    async with client as c:
+        entry, audio_tid = await _studio_pass(c, tmp_path)
+        real = takes_mod.av_sync.measure_take_offset
+
+        def slow(*a, **k):
+            time.sleep(0.3)
+            return real(*a, **k)
+
+        monkeypatch.setattr(takes_mod.av_sync, "measure_take_offset", slow)
+        remeasure = asyncio.create_task(
+            c.post(f"/api/jobs/{JOB}/takes/{entry['id']}/sync", json={"remeasure": True})
+        )
+        await asyncio.sleep(0)
+        nudge = asyncio.create_task(
+            c.patch(f"/api/jobs/{JOB}/takes/{audio_tid}", json={"user_nudge_ms": 40})
+        )
+        done, pending = await asyncio.wait({remeasure, nudge}, timeout=15)
+        for task in pending:
+            task.cancel()
+        assert not pending, "a re-measure and a nudge waited on each other"
+    assert remeasure.result().status_code == 200, remeasure.result().text
+    assert nudge.result().status_code in (200, 409), nudge.result().text
 
 
 async def test_an_estimate_does_not_follow_the_take_beside_it(

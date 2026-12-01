@@ -579,13 +579,16 @@ read as it is now from that take's record in `job.takes` (memory, never its
 `take.json`) wherever the picture is placed: the take entry, `GET .../sync`
 and every export (under that take's lock). Nothing is ever written into the
 video take when the other is nudged. `video.referenceNudgeMs` in the video
-take's `take.json` is that take's nudge at the measurement, used once that
-take is deleted, and marks a picture measured against it (the entry's
-`sync_ref`). A nudge of that take drops the video take's exports first (500,
-nothing changed, when one cannot be removed), is refused (409 `video render
-running`) while it renders, and builds its entry again; deleting that take
-does the same when the picture moves back. It counts only while the offset is
-measured: an estimate is on the take's own clock.
+take's `take.json` is that take's nudge at the measurement, and marks a picture
+measured against it (the entry's `sync_ref`). A nudge of that take drops the
+video take's exports first, is refused (409 `video render running`) while it
+renders, and builds its entry again. Deleting that take (or its track) first
+writes its last nudge into each video take measured against it, so the
+picture stays where it was lined up and its exports stay current. A nudge or
+a delete is refused (500 `a take measured against this one cannot be read:
+nothing changed`) when one of those takes cannot be read or written, and
+(500) when one of their exports cannot be removed. It counts only while the
+offset is measured: an estimate is on the take's own clock.
 
 `cameraOffsetMs` is the Studio's older hand correction (positive: the picture
 earlier), on takes saved before the one nudge. It still counts, so an old take

@@ -84,8 +84,10 @@ def camera_file(folder: Path) -> Path | None:
 # it. It is that take's nudge as it is now, read by the caller from the
 # take's record in job.takes (app/api/takes.py _reference_nudge): nothing is
 # ever written into this take when the other is nudged. video.referenceNudgeMs
-# is only the value at the measurement, used when that take is gone, and its
-# presence marks a picture measured against it. Counted only while the
+# is the value at the measurement, set to that take's last nudge when it is
+# deleted (app/api/takes.py _pin_dependents) so the picture does not move,
+# and used once that take is gone; its presence marks a picture measured
+# against it. Counted only while the
 # offset is measured: an estimate is on the take's own clock.
 #
 # drawAgeMs (video.drawAgeMs, Performance only) is how old the camera frame
@@ -200,7 +202,7 @@ def video_sync(video: dict[str, Any], reference_nudge_ms: float | None = None) -
 
     `reference_nudge_ms` is the sound nudge of the take this picture was
     measured against, as it is now; None (that take is gone, or the caller
-    has no job at hand) uses the value at the measurement.
+    has no job at hand) uses the value kept in this take (video.referenceNudgeMs).
 
     An older Studio take's cameraOffsetMs is shown as part of the one nudge
     (nudgeMs is the stored nudge less it, and the source "manual" when the
