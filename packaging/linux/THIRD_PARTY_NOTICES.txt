@@ -280,6 +280,47 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
+MuScriptor (inference code)
+License: MIT
+Website: https://github.com/muscriptor/muscriptor
+         https://huggingface.co/MuScriptor
+StemDeck can make MIDI from any stem with MuScriptor (Rouard, Krause, Roebel,
+Simon-Gabriel and Defossez 2026, "MuScriptor: An Open Model for
+Multi-Instrument Music Transcription", arXiv 2607.08168), by Kyutai and
+Mirelo: its inference code at commit 2d8f3289cd65b743fb2aee9ce78131214a744ca4
+(version 0.4.0), in app/_vendor/muscriptor/src/. One file is patched so that
+it never downloads anything, and nothing else changed;
+app/_vendor/muscriptor/README.md says which and why. The license text is
+app/_vendor/muscriptor/LICENSE:
+
+MIT License
+
+Copyright (c) 2026 Kyutai x Mirelo
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+The MuScriptor model weights are not part of StemDeck and are never
+downloaded by it. They are released by Kyutai and Mirelo under the Creative
+Commons Attribution-NonCommercial 4.0 license (CC BY-NC 4.0), primarily for
+research. A person who wants to use them accepts that license on Hugging Face,
+downloads them, and points StemDeck at the folder.
+
 System Requirements (Not Bundled)
 ---------------------------------
 

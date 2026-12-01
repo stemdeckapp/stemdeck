@@ -120,6 +120,15 @@ eq("YourMT3+ is used for the lanes whose engine it is", usedForLine(ym, { transc
 eq("YourMT3+'s purpose", purposeLine(ym, t, "en"), "Makes MIDI notes from the Drums, Bass, Guitar, Piano and Other lanes when YourMT3+ is their engine, each keeping only its own instrument.");
 eq("YourMT3+'s download size before it is there", stateView(ym, t, "en").text, "Not downloaded, 562 MB to download");
 check("an engine choice carries the plan", hasPlan({ transcribe_drums_engine: "ymt3" }));
+// MuScriptor: weights the person brings, never downloaded here.
+const mu = entry("muscriptor", "transcription", "midi_user", { license: "CC BY-NC 4.0", state: "not_set", available: true });
+eq("MuScriptor not set up says so", stateView(mu, t, "en"), { state: "not_set", text: "Not set up" });
+eq("its folder gone says so", stateView({ ...mu, state: "invalid" }, t, "en"), { state: "invalid", text: "Weights not found" });
+eq("set up: its size on disk", stateView({ ...mu, state: "downloaded", size_bytes: 412_000_000 }, t, "en").text, "Downloaded, 412 MB");
+check("never a Download button", !canDownload({ ...mu, downloadable: false }) && !canDownload({ ...mu, state: "not_set", downloadable: true }));
+eq("used for the lanes whose engine it is", usedForLine(mu, { transcribe_bass_engine: "muscriptor", transcribe_vocals_engine: "muscriptor" }, t, "en"), "Used for: Vocals and Bass.");
+check("its purpose says the weights are yours to download", purposeLine(mu, t, "en").includes("You download its weights yourself"));
+eq("its licence is the weights'", licenceLine(mu, t), "Licence: CC BY-NC 4.0.");
 eq("its download size before it is there", stateView(hr, t, "en").text, "Not downloaded, 172 MB to download");
 eq("a model of yours, by id", usedForLine({ id: "user_aaaaaaaaaaaa", use: "stems" }, SETTINGS, t, "en"), "Used for: Piano.");
 check("a settings answer with the plan carries it", hasPlan(SETTINGS));

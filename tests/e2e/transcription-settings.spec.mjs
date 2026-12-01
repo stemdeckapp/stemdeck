@@ -166,6 +166,70 @@ test("an engine that cannot run here says so, and transcription itself still run
   await expect(engineSel(pane, "bass")).toBeEnabled();
 });
 
+// MuScriptor: weights the person brings (Settings, Models). Every lane can
+// take it; until its weights are set up its note says where, and its terms.
+const MU = {
+  id: "muscriptor", label: "MuScriptor", version: "0.4.0 2d8f328", licence: "MIT", model_licence: "CC BY-NC 4.0",
+  stems: LANES, available: false, reason: "not_configured", source: "user", model: "not_downloaded",
+  download_bytes: null, disk_bytes: null, device: "cpu", seconds_per_minute: null, uses_detail: false,
+};
+const withMu = (over = {}) => ({
+  ...STATUS,
+  engines: [BP, HR, YM, { ...MU, ...over }],
+  stem_engines: Object.fromEntries(LANES.map((l) => [l, [...STEM_ENGINES[l], "muscriptor"]])),
+});
+
+test("MuScriptor is offered for every lane and says where to set it up", async ({ page }) => {
+  await stubServer(page, { status: withMu(), fields: { transcribe_vocals_engine: "muscriptor" } });
+  const pane = await openTab(page);
+  expect(await shownEngines(engineSel(pane, "vocals"))).toEqual(["Basic Pitch", "MuScriptor"]);
+  expect(await shownEngines(engineSel(pane, "drums"))).toEqual(["YourMT3+", "MuScriptor"]);
+  await expect(engineSel(pane, "vocals")).toHaveValue("muscriptor");
+  await expect(note(pane, "vocals")).toHaveText(
+    "MuScriptor is not set up yet. Choose the folder of its weights in Settings, Models. "
+      + "MuScriptor's weights are for non-commercial use only (CC BY-NC 4.0), and you need the rights to the music you transcribe.",
+  );
+  // Detail changes neither its notes nor YourMT3+'s: two engines, so "have" and "their".
+  await expect(pane.locator(".transcription-detail-not-for")).toHaveText(
+    "MuScriptor and YourMT3+ have no Detail setting: their notes are the same at every choice.",
+  );
+});
+
+test("MuScriptor set up says its terms and the size of the weights on disk", async ({ page }) => {
+  await stubServer(page, {
+    status: withMu({ available: true, reason: null, model: "downloaded", disk_bytes: 412_000_000 }),
+    fields: { transcribe_bass_engine: "muscriptor" },
+  });
+  const pane = await openTab(page);
+  await expect(note(pane, "bass")).toContainText("non-commercial use only (CC BY-NC 4.0)");
+  await expect(note(pane, "bass")).toContainText("412 MB");
+});
+
+test("Use folder then Forget folder at once: the tab keeps the later answer", async ({ page }) => {
+  await stubServer(page, { status: withMu(), fields: { transcribe_bass_engine: "muscriptor" } });
+  const pane = await openTab(page);
+  await expect(note(pane, "bass")).toContainText("MuScriptor is not set up yet.");
+  // The next two reads: the first (after Use this folder) answers ready, but
+  // late; the second (after Forget folder) answers not set up, at once.
+  let reads = 0;
+  await page.unroute("**/api/transcribe/status");
+  await page.route("**/api/transcribe/status", async (route) => {
+    reads += 1;
+    if (reads === 1) {
+      await new Promise((resolve) => setTimeout(resolve, 800));
+      return route.fulfill({ json: withMu({ available: true, reason: null, model: "downloaded", disk_bytes: 412_000_000 }) });
+    }
+    return route.fulfill({ json: withMu() });
+  });
+  await page.evaluate(() => {
+    document.dispatchEvent(new CustomEvent("stemdeck:transcribe-status-changed"));
+    setTimeout(() => document.dispatchEvent(new CustomEvent("stemdeck:transcribe-status-changed")), 50);
+  });
+  await expect.poll(() => reads).toBe(2);
+  await page.waitForTimeout(1200);
+  await expect(note(pane, "bass")).toContainText("MuScriptor is not set up yet.");
+});
+
 test("a change is saved to the server and shown", async ({ page }) => {
   const server = await stubServer(page, { fields: { transcribe_bass: "off" } });
   const pane = await openTab(page);

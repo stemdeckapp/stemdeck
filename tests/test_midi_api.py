@@ -242,14 +242,33 @@ async def test_status_describes_the_engines(client):
                 "seconds_per_minute": dict(YMT3_SECONDS_PER_MINUTE),
                 "uses_detail": False,
             },
+            {
+                "id": "muscriptor",
+                "label": "MuScriptor",
+                "version": "0.4.0 2d8f328",
+                "licence": "MIT",
+                "model_licence": "CC BY-NC 4.0",
+                "stems": ["vocals", "drums", "bass", "guitar", "piano", "other"],
+                # The person has not pointed StemDeck at their weights.
+                "available": False,
+                "reason": "not_configured",
+                "source": "user",
+                "model": "not_downloaded",
+                # Never downloaded; its size is the person's own folder's.
+                "download_bytes": None,
+                "disk_bytes": None,
+                "device": device,
+                "seconds_per_minute": None,
+                "uses_detail": False,
+            },
         ],
         "stem_engines": {
-            "vocals": ["basic_pitch"],
-            "drums": ["ymt3"],
-            "bass": ["basic_pitch", "ymt3"],
-            "guitar": ["basic_pitch", "ymt3"],
-            "piano": ["basic_pitch", "piano_hr", "ymt3"],
-            "other": ["basic_pitch", "ymt3"],
+            "vocals": ["basic_pitch", "muscriptor"],
+            "drums": ["ymt3", "muscriptor"],
+            "bass": ["basic_pitch", "ymt3", "muscriptor"],
+            "guitar": ["basic_pitch", "ymt3", "muscriptor"],
+            "piano": ["basic_pitch", "piano_hr", "ymt3", "muscriptor"],
+            "other": ["basic_pitch", "ymt3", "muscriptor"],
         },
         "default_engines": {
             "vocals": "basic_pitch",
@@ -458,9 +477,12 @@ async def test_refusals(jobs_dir, client, worker, monkeypatch):
         _refused(await c.post(f"/api/jobs/{JOB}/midi", json={"stem": "bass"}), 409, "no_stem")
 
         monkeypatch.setattr(midi_run, "availability", lambda: (False, "no_runtime"))
-        _refused(
-            await c.post(f"/api/jobs/{JOB}/midi", json={"stem": "bass"}), 503, "engine_unavailable"
-        )
+        r = await c.post(f"/api/jobs/{JOB}/midi", json={"stem": "bass"})
+        _refused(r, 503, "engine_unavailable")
+        # The engine and its reason, as the status says them; the sentence
+        # stays the general one for a reason the person cannot fix in Settings.
+        assert r.json()["reason"] == "no_runtime" and r.json()["engine"]
+        assert r.json()["detail"] == "MIDI cannot be made on this install"
     assert worker.calls == []
 
 

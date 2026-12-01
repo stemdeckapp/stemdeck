@@ -661,6 +661,14 @@ const SETTINGS = [
     // A built-in model's Download, and its Cancel while it runs.
     ["settings.models.download", "help.set.modelsDownload"],
     ["settings.models.downloadCancel", "help.set.modelsDownloadCancel"],
+    // MuScriptor's row (muscriptorSetup.js): the folder of the weights the
+    // person downloaded, the system's folder picker (desktop app), the
+    // terms box, and keeping or forgetting the folder.
+    ["settings.models.muscriptor.folder.label", "help.set.muscriptorFolder"],
+    ["settings.models.muscriptor.folder.choose", "help.set.muscriptorChoose"],
+    ["settings.models.muscriptor.accept", "help.set.muscriptorAccept"],
+    ["settings.models.muscriptor.use", "help.set.muscriptorUse"],
+    ["settings.models.muscriptor.forget", "help.set.muscriptorForget"],
     ["settings.myModels.title", "help.set.myModels"],
     ["settings.myModels.link.label", "help.set.myModelsLink"],
     ["settings.myModels.file.choose", "help.set.myModelsFile"],

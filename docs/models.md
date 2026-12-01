@@ -20,6 +20,7 @@ page itself on 2026-11-26 (`_SOURCES` in `app/core/model_inventory.py`).
 | Basic Pitch | Spotify | https://github.com/spotify/basic-pitch | Apache-2.0 |
 | ByteDance Piano Transcription | Qiuqiang Kong (ByteDance) | https://zenodo.org/records/4034264 | CC BY 4.0 (the Zenodo record) |
 | YourMT3+ | Sungkyun Chang | https://huggingface.co/mimbres/YourMT3 | Apache-2.0 (the model card) |
+| MuScriptor (weights the person brings, never shipped or downloaded) | Kyutai and Mirelo | https://huggingface.co/MuScriptor | CC BY-NC 4.0, non-commercial (the code is MIT) |
 | Whisper turbo, Whisper small | OpenAI | https://github.com/openai/whisper | MIT (its README: code and weights) |
 | Beat This! (final0) | Foscarin, Schlüter and Widmer (JKU Linz) | https://github.com/CPJKU/beat_this | MIT (its README: code and weights) |
 
@@ -514,6 +515,42 @@ faster there and one at a time keeps the progress coming every few seconds.
 The GPU's notes and the CPU's can differ a little (matrix products at
 different precision feeding an autoregressive decoder): on one dense piano
 the CPU file scored 0.428 against the GPU's 0.357.
+
+### Fourth engine: MuScriptor (muscriptor), weights the person brings
+
+- **Engine**: MuScriptor (Rouard, Krause, Roebel, Simon-Gabriel and
+  Defossez 2026, "MuScriptor: An Open Model for Multi-Instrument Music
+  Transcription", arXiv 2607.08168), by Kyutai and Mirelo. A decoder-only
+  transformer that writes MT3-style tokens for each 5 s of audio, naming each
+  note's instrument group, with drum tokens.
+- **Code**: MIT. Version 0.4.0, commit
+  `2d8f3289cd65b743fb2aee9ce78131214a744ca4`, vendored in
+  `app/_vendor/muscriptor` (its README says what is there and why); one file
+  patched so that nothing in it can download.
+- **Weights**: CC BY-NC 4.0 (non-commercial), gated on Hugging Face,
+  provided primarily for research. **Not shipped and never downloaded by
+  StemDeck.** The person accepts the terms on huggingface.co/MuScriptor,
+  downloads `muscriptor-small` (412 MB), `-medium` (1.23 GB) or `-large`
+  (5.47 GB), and chooses the folder in Settings, Models, accepting the terms
+  there too. The size is read from `config.json`; `model.safetensors` is read
+  with StemDeck's own safetensors reader (the `safetensors` package is not in
+  uv.lock), mapped from the file rather than read into memory, so the large
+  model's weights are held once.
+- **Stems**: all six. Its vocabulary has drum tokens and a voice group. As for
+  YourMT3+, a stem's file keeps only the notes of its own class
+  (`config.MIDI_MUSCRIPTOR_CLASSES`); the vocals keep the voice group and the
+  two singing programs. Never a default.
+- **Beat tracking**: MuScriptor uses beat_this for the file's tempo (StemDeck
+  takes it from the song's grid for every engine) and to measure how late its
+  onsets are (up to about 25 ms). The lag is measured against the song's own
+  beats, tracked with the same beat_this checkpoint ("final0") on the whole
+  mix; beat_this is never run again and its checkpoint never fetched. A song
+  whose grid came from the librosa fallback, or has none, gets no correction,
+  which leaves every note up to about 25 ms late, as MuScriptor's own
+  "best-effort" mode does when it finds no tempo.
+- **Not measured here**: its accuracy on separated stems, its speed, and the
+  GPU memory it needs (the free-memory floors in `config.py` are worked out
+  from the model's size). The weights were not available when it was added.
 
 
 ## UVR-MDX-NET Karaoke 2 (on-demand lead/backing vocal split, #275)

@@ -27,6 +27,8 @@ at startup), so the Settings UI can change them without a restart:
 - `transcribe_<stem>_engine` - the engine that makes that stem's MIDI: one of
                         midi_engines.for_stem(stem) (transcribe_piano_engine
                         predates the others and keeps its name and values).
+- `muscriptor_dir`    - the folder holding the MuScriptor weights the person brings.
+- `muscriptor_terms`  - whether the person accepted those weights' terms.
 - `video_encoder`     - H.264 encoder of the take render: auto | cpu | an encoder.
 - `stem_format`       - how new songs' stems are stored: wav | mp3 (#783).
 - `stem_mp3_kbps`     - the MP3 bitrate when stem_format is mp3: 128 | 192 | 256.
@@ -477,6 +479,56 @@ def set_cookies_file(value: str | None) -> str | None:
         _ensure()["cookies_file"] = str(resolved)
         _save()
         return str(resolved)
+
+
+# ── muscriptor_dir, muscriptor_terms ──
+# The folder that holds the MuScriptor weights the person downloaded
+# (app/core/muscriptor_weights.py says what it must hold), and whether they
+# accepted the weights' terms in Settings, Models: CC BY-NC 4.0,
+# non-commercial, provided primarily for research by Kyutai and Mirelo, and
+# the rights to the music they transcribe are theirs to have. The folder is
+# only ever named here: nothing is copied out of it or written into it.
+#
+# The engine runs only with both (app/pipeline/midi.py): a folder set by
+# hand in settings.json without the terms is not enough. The folder is
+# checked again before every run, since its files may have moved since.
+# Only a stored JSON true is an acceptance, as for online_sources.
+def get_muscriptor_dir() -> str | None:
+    with _LOCK:
+        value = _ensure().get("muscriptor_dir")
+        return value if isinstance(value, str) and value.strip() else None
+
+
+def set_muscriptor_dir(value: str | None, *, root: Path | None) -> str | None:
+    """Keep the folder ``value`` names, or forget it when given empty/None.
+    ``root``: the folder it must be inside (muscriptor_weights.check), None
+    for any local folder. Raises muscriptor_weights.WeightsError, whose
+    message never names the path. Returns the resolved folder kept."""
+    from app.core import muscriptor_weights
+
+    if value is None or not str(value).strip():
+        with _LOCK:
+            _ensure().pop("muscriptor_dir", None)
+            _save()
+        return None
+    # Checked outside the lock: it reads files, which may be slow.
+    weights = muscriptor_weights.check(value, root=root)
+    with _LOCK:
+        _ensure()["muscriptor_dir"] = str(weights.folder)
+        _save()
+    return str(weights.folder)
+
+
+def get_muscriptor_terms() -> bool:
+    with _LOCK:
+        return _ensure().get("muscriptor_terms") is True
+
+
+def set_muscriptor_terms(value: bool) -> bool:
+    with _LOCK:
+        _ensure()["muscriptor_terms"] = value is True
+        _save()
+        return value is True
 
 
 # ── online_sources ──

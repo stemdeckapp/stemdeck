@@ -18,7 +18,8 @@
 // phase (running only): download | prepare | transcribe, notes, engine,
 // detail, tempo_source: song | default | null, at, error_code, has_file }.
 // The song's event stream closes at once for a finished song, so it carries
-// no progress here. A refusal is { detail, code }.
+// no progress here. A refusal is { detail, code }; engine_unavailable adds
+// { engine, reason }, the reason as the status's engines say it.
 //
 // Settings (GET/POST /api/settings), for each of the six stems:
 // transcribe_<stem> is "auto" | "off" (default "auto") and
@@ -45,20 +46,25 @@ export const TRANSCRIPTION_FIELDS = Object.freeze([
 
 export const LANE_CHOICES = Object.freeze(["auto", "off"]);
 export const DETAILS = Object.freeze(["balanced", "detailed", "clean"]);
-/** The engines built in, in the order Settings lists them. */
-export const ENGINES = Object.freeze(["basic_pitch", "piano_hr", "ymt3"]);
+/** The engines this release knows, in the order Settings lists them:
+ *  the three built in, then MuScriptor, whose weights the person brings. */
+export const ENGINES = Object.freeze(["basic_pitch", "piano_hr", "ymt3", "muscriptor"]);
+/** Said on the document when what the status answers changed (MuScriptor's
+ *  weights set up or forgotten in Settings, Models): the chips and the
+ *  Transcription tab read it again. */
+export const TRANSCRIBE_STATUS_CHANGED_EVENT = "stemdeck:transcribe-status-changed";
 /**
  * What each lane can be transcribed with, and its engine until the person
  * picks another, when the status does not say (an older server, a failed
  * read): config.MIDI_ENGINE_STEMS and MIDI_DEFAULT_ENGINES of this release.
  */
 export const LANE_ENGINES = Object.freeze({
-  vocals: ["basic_pitch"],
-  drums: ["ymt3"],
-  bass: ["basic_pitch", "ymt3"],
-  guitar: ["basic_pitch", "ymt3"],
-  piano: ["basic_pitch", "piano_hr", "ymt3"],
-  other: ["basic_pitch", "ymt3"],
+  vocals: ["basic_pitch", "muscriptor"],
+  drums: ["ymt3", "muscriptor"],
+  bass: ["basic_pitch", "ymt3", "muscriptor"],
+  guitar: ["basic_pitch", "ymt3", "muscriptor"],
+  piano: ["basic_pitch", "piano_hr", "ymt3", "muscriptor"],
+  other: ["basic_pitch", "ymt3", "muscriptor"],
 });
 export const DEFAULT_ENGINES = Object.freeze({
   vocals: "basic_pitch", drums: "ymt3", bass: "ymt3", guitar: "basic_pitch", piano: "ymt3", other: "ymt3",
@@ -225,6 +231,24 @@ export function engineLine(status, t) {
   return lines.join(" ");
 }
 
+/**
+ * Why an engine that runs on this computer still cannot run, as the key of
+ * its sentence in Settings ("settings.midi") or on the lane's chip
+ * ("laneMidi"): its weights are the person's own and not set up yet (reason
+ * "not_configured"), or no longer in their folder ("weights"). "" for any
+ * other reason, which is "cannot run on this computer".
+ */
+export function setupKey(status, id, where = "settings.midi") {
+  return setupReasonKey(engineOf(status, id)?.reason, where);
+}
+
+/** setupKey for an engine's reason itself (the status's, or a refused run's). */
+function setupReasonKey(reason, where) {
+  if (reason === "not_configured") return `${where}.engineNotSetUp`;
+  if (reason === "weights") return `${where}.engineWeightsMissing`;
+  return "";
+}
+
 /** The i18n key of an engine's name (a built-in one), or "" for any other. */
 export function engineNameKey(id) {
   return ENGINES.includes(id) ? `settings.midi.engineName.${id}` : "";
@@ -242,6 +266,29 @@ export function engineName(status, id, t) {
 export function usesDetail(status, id) {
   const e = engineOf(status, id);
   return !e || e.uses_detail !== false;
+}
+
+/**
+ * The engines in use (on a lane that is not Off) whose notes Detail does not
+ * change, each once, in the lanes' order.
+ */
+export function detailNotForEngines(status, settings) {
+  const ids = MIDI_LANES.filter((l) => laneChoice(settings, l) !== "off").map((l) => laneEngine(settings, l, status));
+  return [...new Set(ids)].filter((id) => !usesDetail(status, id));
+}
+
+/**
+ * The sentence under Detail that names those engines, or "" when there are
+ * none. One engine and several each have their own sentence: the verb and
+ * the pronoun follow the count ("YourMT3+ has ... its notes", "YourMT3+ and
+ * MuScriptor have ... their notes"). `list` joins the names in the page's
+ * language (myModelsView.js listText).
+ */
+export function detailNotForText(status, settings, t, list) {
+  const ids = detailNotForEngines(status, settings);
+  if (!ids.length) return "";
+  const key = ids.length === 1 ? "settings.midi.detail.notFor" : "settings.midi.detail.notForMany";
+  return t(key, { engines: list(ids.map((id) => engineName(status, id, t))) });
 }
 
 /** Seconds of work per minute of song on `device`, a whole number, or null. */
@@ -263,8 +310,19 @@ export function engineNotes(status, settings, lane, t, sizeText = (b) => `${Math
   const e = engineOf(status, id);
   const engine = engineName(status, id, t);
   if (!e) return [];
-  if (!engineReady(status, id)) return [{ key: "settings.midi.engineUnavailable", vars: { engine } }];
+  if (!engineReady(status, id)) {
+    // Its weights are the person's own: where to set them up, and what
+    // their terms are, before the person chooses to.
+    const setup = engineAvailable(status) ? setupKey(status, id) : "";
+    if (!setup) return [{ key: "settings.midi.engineUnavailable", vars: { engine } }];
+    const said = [{ key: setup, vars: { engine } }];
+    if (e.source === "user") said.push({ key: "settings.midi.userWeightsTerms", vars: { engine } });
+    return said;
+  }
   const notes = [];
+  // Weights the person brings carry their own terms, said before every
+  // first run (the lane's row) and under the choice in Settings.
+  if (e.source === "user") notes.push({ key: "settings.midi.userWeightsTerms", vars: { engine } });
   const download = Number(e.download_bytes);
   const disk = Number(e.disk_bytes);
   if (e.model === "downloaded" && Number.isFinite(disk) && disk > 0) {
@@ -292,7 +350,7 @@ export function engineNoteText(status, settings, lane, t, sizeText) {
  * this computer runs it on the processor. "" when there is nothing to warn of.
  */
 export function rowNoteText(status, settings, lane, t, sizeText) {
-  const said = ["settings.midi.engineModel.notDownloaded", "settings.midi.engineSpeed.cpu"];
+  const said = ["settings.midi.engineModel.notDownloaded", "settings.midi.engineSpeed.cpu", "settings.midi.userWeightsTerms"];
   return engineNotes(status, settings, lane, t, sizeText)
     .filter((n) => said.includes(n.key))
     .map((n) => t(n.key, n.vars))
@@ -376,7 +434,10 @@ export function chipState({ lane, settings, status, job }) {
   const engine = laneEngine(settings, lane, status);
   // The lane's engine is not one this computer can run (or the server does
   // not list it): the chip is off, and its tooltip names the engine.
-  if (!reasonKey && !engineReady(status, engine)) reasonKey = "laneMidi.engineUnavailable";
+  if (!reasonKey && !engineReady(status, engine)) {
+    // Weights the person brings and has not set up: where to do it.
+    reasonKey = setupKey(status, engine, "laneMidi") || "laneMidi.engineUnavailable";
+  }
   return { show: true, off: Boolean(reasonKey), reasonKey, engine };
 }
 
@@ -480,6 +541,8 @@ export function hintLine(m, t, detail = true) {
 export const ERROR_CODES = Object.freeze([
   "too_long", "disk", "io", "interrupted", "engine_unavailable", "worker_failed", "no_audio", "engine", "timeout", "stalled",
   "download", "prepare",
+  // The weights the person brings are no longer in their folder.
+  "weights",
 ]);
 
 /** The i18n key for a run's error_code; one this page does not know gets the general one. */
@@ -512,9 +575,18 @@ export function refusalKey(code) {
   return REFUSAL_CODES.includes(code) ? `laneMidi.refusal.${code}` : "laneMidi.refusal.unknown";
 }
 
-/** A refused request as the row says it: { kind: "error", text, code }. */
+/**
+ * A refused request as the row says it: { kind: "error", text, code }. An
+ * engine_unavailable refusal carries the engine and its reason: when the
+ * reason is weights the person brings and has not set up (or that left their
+ * folder), the row says where to set them up, in the words of the lane's chip.
+ */
 export function refusalNote(status, body, { name, maxMin = 20 }, t) {
   const code = refusalCode(status, body);
+  const setup = code === "engine_unavailable" && typeof body?.engine === "string" && body.engine
+    ? setupReasonKey(body.reason, "laneMidi")
+    : "";
+  if (setup) return { kind: "error", text: t(setup, { name, engine: engineName(null, body.engine, t) }), code };
   return { kind: "error", text: t(refusalKey(code), { name, minutes: maxMin }), code };
 }
 

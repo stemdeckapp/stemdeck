@@ -562,6 +562,17 @@
 .models-side { flex-shrink: 0; display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; }
 .models-row .models-download-msg { color: var(--danger); }
 .models-row .models-download-msg:empty { display: none; }
+/* MuScriptor's row (muscriptorSetup.js): its terms, then the folder of the
+   weights the person downloaded, the terms box and the two buttons. */
+.models-muscriptor { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
+.models-muscriptor-terms { display: flex; flex-direction: column; gap: 4px; padding: 8px 10px; border-left: 3px solid var(--accent); }
+.models-row .models-muscriptor-term { margin: 0; color: var(--fg-2); }
+.models-muscriptor-folder { flex: 1 1 280px; min-width: 0; max-width: 520px; box-sizing: border-box; }
+.models-row .models-muscriptor-where { margin: 0; }
+.models-row .models-muscriptor-msg { margin: 0; }
+.models-row .models-muscriptor-msg:empty { display: none; }
+.models-muscriptor-msg[data-kind="error"], .models-muscriptor-msg[data-kind="invalid"] { color: var(--danger); }
+.models-state[data-state="invalid"] { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 50%, transparent); }
 /* "Source: <author>, <page> ↗": the page opens in the system browser. */
 .models-source, .my-model-source-by { overflow-wrap: anywhere; }
 .models-source-link { color: var(--accent); text-decoration: none; }
