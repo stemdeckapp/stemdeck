@@ -5,7 +5,7 @@
 
 import {
   pickRecorderMime, extForMime, cutParts, PART_BYTES, buildVideoBlock,
-  cameraConstraints, takeHasVideo, MIME_LADDER, firstRecordedCapture, AUDIO_STAMP_LAG_MS, lanesShowingTake,
+  cameraConstraints, takeHasVideo, MIME_LADDER, firstRecordedCapture, AUDIO_STAMP_LAG_MS, lanesShowingTake, movedPictures,
 } from '../../static/js/video/videoCodec.js';
 
 let passed = 0;
@@ -81,6 +81,35 @@ check('firstFrameAtMs is camera start minus audio frame 0 (positive = later)', b
 check('dimensions and fps carried', block.w === 1280 && block.h === 720 && block.fps_nominal === 30);
 // The one nudge is the take's sync (POST .../sync): no second one in the block.
 check('no camera offset is sent', !('cameraOffsetMs' in block));
+
+// ── A song's tracks loaded again: the takes whose picture moved ──
+// The audio take was nudged (or deleted): the video track's take measured
+// against it moved, and its row and lane must follow (capture/takeLanes.js
+// syncTakeLanes announces it, video/videoTake.js reads its sync again).
+{
+  const take = (id, start, nudge = 0, extra = {}) => ({
+    id, has_camera: true, camera_start_sec: start,
+    video_sync: { pictureOffsetMs: 100, referenceNudgeMs: nudge }, ...extra,
+  });
+  const audio = { id: 'ta', has_camera: false, camera_start_sec: null, video_sync: null, user_nudge_ms: 0 };
+  const before = [
+    { id: 'ka', kind: 'audio', takes: [audio], active: audio },
+    { id: 'kv', kind: 'video', takes: [take('tv', 2.4)], active: take('tv', 2.4) },
+    { id: 'kw', kind: 'video', takes: [take('tw', 5.0)], active: take('tw', 5.0) },
+  ];
+  const nudgedAudio = { ...audio, user_nudge_ms: 50 };
+  const after = [
+    { id: 'ka', kind: 'audio', takes: [nudgedAudio], active: nudgedAudio },
+    { id: 'kv', kind: 'video', takes: [take('tv', 2.35, 50)], active: take('tv', 2.35, 50) },
+    { id: 'kw', kind: 'video', takes: [take('tw', 5.0)], active: take('tw', 5.0) },
+  ];
+  check('the video take measured against the nudged take moved', JSON.stringify(movedPictures(before, after)) === '["tv"]');
+  check('nothing moved when nothing changed', movedPictures(before, before).length === 0);
+  const syncOnly = [before[0], { id: 'kv', kind: 'video', takes: [take('tv', 2.4, 0, { video_sync: { reason: 'reference-gone' } })], active: null }, before[2]];
+  check('a changed sync alone counts', JSON.stringify(movedPictures(before, syncOnly)) === '["tv"]');
+  check('a take in only one load is left out', movedPictures(before, [before[0]]).length === 0 && movedPictures([], after).length === 0);
+  check('no tracks, nothing', movedPictures(null, undefined).length === 0);
+}
 
 // ── The video lanes drawn again when a take's picture moved ──
 {

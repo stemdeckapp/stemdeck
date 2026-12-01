@@ -71,6 +71,20 @@ let active = null; // { jobId, takeId, rec, sound } while a take films
 // The camera's microphone opened for the next take ({ track, state, label },
 // ./cameraAudio.js), until "armed" hands it to the picture's recorder.
 let prepared = null;
+// Each listed take's "read its sync again" (its row's), by take id: the
+// rows that a moved picture (stemdeck:take-entry-changed) refreshes.
+const rowRereads = new Map();
+
+/**
+ * A take's picture moved (capture/takeLanes.js: its sync saved, read again,
+ * or the take it was measured against nudged or deleted): the row showing
+ * it reads its sync again, so its control says what the review and the
+ * export now do.
+ */
+function _onPictureMoved(e) {
+  if (e.detail?.jobId && e.detail.jobId !== takesJobId) return;
+  rowRereads.get(e.detail?.takeId)?.();
+}
 let takesJobId = null;
 let renderAbort = null;
 
@@ -360,6 +374,7 @@ async function _refreshTakes(jobId) {
   renderAbort?.abort();
   renderAbort = null;
   takesJobId = jobId || null;
+  rowRereads.clear();
   ui.takes.textContent = "";
   ui.takes.hidden = true;
   if (!jobId) return;
@@ -578,16 +593,27 @@ function _takeRow(jobId, take, signal, songTitle) {
   row.append(name, spanWrap, make, progress, stop, state, download, sync.el);
   paintSync();
 
-  // The sync as take.json says it now: a song's stored entry for an older
-  // take may not carry it, or carry it from before the one nudge. The
-  // loaded take gets the same, so the review agrees with Make video.
-  getSync(jobId, take.id).then((now) => {
+  // The sync as the server places it now: a song's stored entry for an
+  // older take may not carry it, or carry it from before the one nudge, and
+  // a video track's take moves when the take it was measured against is
+  // nudged or deleted (read again then: _onPictureMoved). The loaded take
+  // gets the same, so the review agrees with Make video.
+  const reread = () => getSync(jobId, take.id).then((now) => {
     if (signal.aborted || !now) return;
+    const moved = now.camera_start_sec !== take.camera_start_sec;
     take.video_sync = now.video_sync;
     take.camera_start_sec = now.camera_start_sec;
     paintSync();
+    // A video made before has the old place, and the server dropped it.
+    if (moved && doneStatus) {
+      doneStatus = null;
+      download.hidden = true;
+      state.textContent = t("avsync.exportAgain");
+    }
     return updateTakeEntry(jobId, { id: take.id, ...now });
   }).catch((err) => console.warn("[video] reading the take's sync failed:", err));
+  rowRereads.set(take.id, reread);
+  reread();
 
   // A render started earlier (or before a reload) is picked up where it is.
   renderStatus(jobId, take.id).then((st) => {
@@ -645,6 +671,7 @@ export async function initVideoTake() {
     _refreshTakes(takesJobId);
   });
   document.addEventListener("trackopen", (e) => _refreshTakes(e.detail?.id));
+  document.addEventListener("stemdeck:take-entry-changed", _onPictureMoved);
 
   await onTakeEvent(_onTake);
   await registerTakeParticipant(_participant);

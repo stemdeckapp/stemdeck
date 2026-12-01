@@ -222,6 +222,32 @@ export function lanesShowingTake(tracks, takeId) {
     .map((tr) => tr.id);
 }
 
+/**
+ * The takes whose picture moved between two loads of the same song's
+ * tracks (capture/takeLanes.js syncTakeLanes): their camera_start_sec or
+ * their sync changed, as it does for a video track's take when the take it
+ * was measured against is nudged or deleted. Takes in only one of the two
+ * are left out. Each track's takes are its `takes` and its `active` one.
+ */
+export function movedPictures(before, after) {
+  const pictures = (tracks) => {
+    const out = new Map();
+    for (const tr of Array.isArray(tracks) ? tracks : []) {
+      for (const tk of [...(Array.isArray(tr?.takes) ? tr.takes : []), tr?.active]) {
+        if (!tk?.id || !tk.has_camera) continue;
+        out.set(tk.id, `${tk.camera_start_sec}|${JSON.stringify(tk.video_sync ?? null)}`);
+      }
+    }
+    return out;
+  };
+  const old = pictures(before);
+  const moved = [];
+  for (const [id, now] of pictures(after)) {
+    if (old.has(id) && old.get(id) !== now) moved.push(id);
+  }
+  return moved;
+}
+
 /** Does a registry take entry carry a camera recording? */
 export function takeHasVideo(take) {
   if (!take || typeof take !== "object") return false;

@@ -36,6 +36,7 @@ import { applyMix, ensureMixerStateDefaults, renderMixerRow } from "../mixer.js"
 import { t } from "../i18n.js";
 import { showError } from "../job.js";
 import { patchTake, deleteTake, createTrack, patchTrack, deleteTrack } from "./takeUpload.js";
+import { movedPictures } from "../video/videoCodec.js";
 import {
   FOLDER_STORE_KEY, parseFolderStore, withFolderChoice, isFolderOpen, openFolders, folderRowCount,
   LANE_ORDER_STEP, takeLaneOrder, nudgeText,
@@ -251,12 +252,24 @@ export function syncTakeLanes(jobId, stems) {
     _armed.clear();
     for (const tr of _tracks) unmountLive(tr.id);
   }
+  const sameSong = jobId === _jobId;
+  const before = _tracks;
   _jobId = jobId;
   _tracks = (stems || []).filter((s) => isTakeName(s?.name) && s.track).map((s) => ({
     ...s.track,
     name: s.track.name || s.name,
     url: s.url,
   }));
+  // A reload of the same song (a nudge or a delete through the take menus,
+  // requestTakesReload): a picture that moved with it (a video track's take
+  // measured against the nudged or deleted take) is announced, as
+  // updateTakeEntry does, so what shows it (the lane's frames, the sync
+  // control of its row) follows.
+  if (sameSong) {
+    for (const takeId of movedPictures(before, _tracks)) {
+      document.dispatchEvent(new CustomEvent("stemdeck:take-entry-changed", { detail: { jobId, takeId } }));
+    }
+  }
   for (const id of [..._armed]) if (!_tracks.some((tr) => tr.id === id)) _armed.delete(id);
   setTakeLanes(_tracks.map((tr) => ({ id: tr.id, label: tr.name })));
   ensureMixerStateDefaults();
