@@ -363,7 +363,7 @@ async def test_a_take_entirely_outside_the_song_is_silence_of_the_right_length(j
         lambda b: b["latency"].update(user_nudge_ms=5000),
         lambda b: b["latency"].update(source="guessed"),
         lambda b: b.update(session={"blob": "x" * 9000}),
-        lambda b: b.update(video={"cameraOffsetMs": 99999}),
+        lambda b: b.update(video={"drawAgeMs": 99999}),
         lambda b: b.update(label="a\x00b"),
     ],
 )
@@ -418,7 +418,12 @@ async def test_camera_container_is_sniffed_from_the_bytes(jobs_dir, client):
         tid = await _create(c)
         await _upload(c, tid, _click_take(48000, 0.5, 0))
         await _upload(c, tid, b"\x1a\x45\xdf\xa3" + b"\0" * 60, kind="camera")
-        body = _sidecar(0.0, video={"mime": "video/mp4", "file": "../evil", "cameraOffsetMs": 40})
+        # cameraOffsetMs is no longer taken (the one nudge is POST .../sync),
+        # and a malformed syncRef is dropped, never the take.
+        body = _sidecar(
+            0.0,
+            video={"mime": "video/mp4", "file": "../evil", "cameraOffsetMs": 40, "syncRef": "../x"},
+        )
         r = await c.post(f"/api/jobs/{JOB}/takes/{tid}/finish", json=body)
         assert r.status_code == 200, r.text
         entry = r.json()
@@ -434,7 +439,9 @@ async def test_camera_container_is_sniffed_from_the_bytes(jobs_dir, client):
         no_video = await c.post(f"/api/jobs/{JOB}/takes/{partial}/finish", json=_sidecar(0.0))
     folder = jobs_dir / JOB / "takes" / tid
     assert (folder / "camera.webm").is_file() and not (folder / "camera.part").exists()
-    assert entry["has_camera"] is True and entry["camera_offset_ms"] == 40
+    assert entry["has_camera"] is True and entry["camera_offset_ms"] == 0.0
+    stored_video = json.loads((folder / "take.json").read_text())["video"]
+    assert "cameraOffsetMs" not in stored_video and "syncRef" not in stored_video
     assert entry["camera_url"] == f"/api/jobs/{JOB}/takes/{tid}/camera"
     assert json.loads((folder / "take.json").read_text())["video"]["file"] == "camera.webm"
     assert cam.status_code == 200 and cam.headers["content-type"] == "video/webm"
@@ -466,8 +473,9 @@ async def test_patch_renames_and_validates(jobs_dir, client):
         assert (await c.patch(f"/api/jobs/{JOB}/takes/{tid}", json={"bogus": 1})).status_code == 422
         r = await c.patch(f"/api/jobs/{JOB}/takes/{tid}", json={"user_nudge_ms": 2001})
         assert r.status_code == 422
+        # The picture's nudge is POST .../sync only: no second one here.
         r = await c.patch(f"/api/jobs/{JOB}/takes/{tid}", json={"camera_offset_ms": 10})
-        assert r.status_code == 422  # no camera
+        assert r.status_code == 422
         unfinished = await _create(c)
         r = await c.patch(f"/api/jobs/{JOB}/takes/{unfinished}", json={"label": "x"})
         assert r.status_code == 409

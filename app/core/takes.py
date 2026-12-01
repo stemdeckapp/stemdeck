@@ -78,9 +78,17 @@ def camera_file(folder: Path) -> Path | None:
 #
 # drawAgeMs (video.drawAgeMs, Performance only) is how old the camera frame
 # was when the canvas drew it: the recorded frames carry the draw time, the
-# picture in them was captured that much earlier. nudgeMs is the Performance
-# export's manual correction (positive: the picture later); cameraOffsetMs
-# the studio's older one (positive: earlier).
+# picture in them was captured that much earlier. nudgeMs is the one manual
+# correction, for the Studio and Performance alike (positive: the picture
+# later), set through POST .../sync.
+#
+# cameraOffsetMs is the Studio's older correction (positive: the picture
+# earlier), on takes saved before the Studio had the one nudge. It is never
+# written any more and still counts, so an old take is placed and exported
+# exactly as before. The sync view shows it folded into the one nudge
+# (nudgeMs - cameraOffsetMs), and the first nudge set through POST .../sync
+# replaces both (app/api/takes.py set_take_sync).
+#
 # camera_start_sec is song time as heard: a player drawing the picture
 # against AudioContext.currentTime shows it early by the output latency.
 
@@ -96,6 +104,7 @@ SYNC_REASONS = (
     "silent",
     "low-confidence",
     "measure-failed",
+    "no-take-sound",
     "legacy",
 )
 
@@ -150,11 +159,23 @@ def sync_block(
     }
 
 
+def stored_nudge_ms(video: dict[str, Any]) -> float:
+    """The nudge written in video.sync, without the older cameraOffsetMs."""
+    stored = video.get("sync")
+    nudge = _finite(stored.get("nudgeMs")) if isinstance(stored, dict) else 0.0
+    return max(-SYNC_NUDGE_MAX_MS, min(SYNC_NUDGE_MAX_MS, nudge))
+
+
 def video_sync(video: dict[str, Any]) -> dict[str, Any]:
     """The take's sync as it applies now, for any take with a camera: the
     stored block, checked, or for a take finished before sync was measured
     the browser's estimate (reason "legacy", never written back). Adds
-    pictureOffsetMs, the sum the picture is placed with."""
+    pictureOffsetMs, the sum the picture is placed with.
+
+    An older Studio take's cameraOffsetMs is shown as part of the one nudge
+    (nudgeMs is the stored nudge less it, and the source "manual" when the
+    sum is not 0), so a person sees one correction, and pictureOffsetMs is
+    the same sum as before."""
     estimate = _finite(video.get("firstFrameAtMs"))
     stored = video.get("sync")
     if isinstance(stored, dict):
@@ -178,26 +199,27 @@ def video_sync(video: dict[str, Any]) -> dict[str, Any]:
     else:
         block = sync_block(estimate_ms=estimate)
     draw_age = max(0.0, min(DRAW_AGE_MAX_MS, _finite(video.get("drawAgeMs"))))
+    legacy = _finite(video.get("cameraOffsetMs"))
     block["drawAgeMs"] = round(draw_age, 3)
-    block["pictureOffsetMs"] = round(
-        block["offsetMs"] - draw_age + block["nudgeMs"] - _finite(video.get("cameraOffsetMs")), 3
-    )
+    # The same sum, in the same order, as before the one nudge: an old
+    # take's picture does not move by a rounding step.
+    block["pictureOffsetMs"] = round(block["offsetMs"] - draw_age + block["nudgeMs"] - legacy, 3)
+    if legacy:
+        block["nudgeMs"] = round(block["nudgeMs"] - legacy, 3)
+        block["source"] = "manual" if block["nudgeMs"] else block["base"]
     return block
 
 
-def picture_offset_ms(video: dict[str, Any], camera_offset_ms: float | None = None) -> float:
-    """offsetMs - drawAgeMs + nudgeMs - cameraOffsetMs; `camera_offset_ms` replaces the
-    stored cameraOffsetMs (a render request's own value)."""
-    if camera_offset_ms is not None:
-        video = {**video, "cameraOffsetMs": camera_offset_ms}
+def picture_offset_ms(video: dict[str, Any]) -> float:
+    """offsetMs - drawAgeMs + nudgeMs - cameraOffsetMs."""
     return video_sync(video)["pictureOffsetMs"]
 
 
-def camera_start_sec(sidecar: dict[str, Any], camera_offset_ms: float | None = None) -> float:
+def camera_start_sec(sidecar: dict[str, Any]) -> float:
     """Song time of the camera file's first frame: the review and every
     export (any fit) place the picture here."""
     video = sidecar.get("video") or {}
-    return placement_sec(sidecar) + picture_offset_ms(video, camera_offset_ms) / 1000.0
+    return placement_sec(sidecar) + picture_offset_ms(video) / 1000.0
 
 
 def take_entry(job_id: str, sidecar: dict[str, Any], has_camera: bool) -> dict[str, Any]:

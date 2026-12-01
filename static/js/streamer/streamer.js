@@ -79,7 +79,7 @@ import {
   exportFormatOf, EXPORT_EXT,
 } from "./recordModel.js";
 import { renderStage } from "./stageRenderer.js";
-import { createSyncControl } from "./syncControl.js";
+import { createSyncControl } from "../video/syncControl.js";
 import { reviewTier, reviewView, reviewNote, showsTake, takeVideoTime, syncStep, compactShows, fitRatio } from "./reviewModel.js";
 import { takeLaneRows, showsTakeLanes, chooseAction, followTake, scrollTarget, takeLanesSig } from "./takeListModel.js";
 import {

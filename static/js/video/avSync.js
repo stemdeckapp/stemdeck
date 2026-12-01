@@ -31,6 +31,7 @@ const REASONS = {
   silent: "avsync.reason.silent",
   "low-confidence": "avsync.reason.lowConfidence",
   "measure-failed": "avsync.reason.measureFailed",
+  "no-take-sound": "avsync.reason.noTakeSound",
   legacy: "avsync.reason.legacy",
 };
 
@@ -131,6 +132,26 @@ export function syncView(sync, t) {
 /** The route for a take's sync. */
 export function syncUrl(jobId, takeId) {
   return `/api/jobs/${encodeURIComponent(jobId)}/takes/${encodeURIComponent(takeId)}/sync`;
+}
+
+/**
+ * GET the take's sync as take.json says it now: { video_sync,
+ * camera_start_sec }, or null when it cannot be read (no camera, gone, the
+ * server not reached). A song's stored take entry can predate the sync view
+ * (an older take); this is what the placement rule gives today.
+ */
+export async function getSync(jobId, takeId, fetchImpl = globalThis.fetch) {
+  try {
+    const res = await fetchImpl(syncUrl(jobId, takeId), { cache: "no-store" });
+    if (!res.ok) return null;
+    const data = await res.json();
+    if (!data || typeof data !== "object" || !data.video_sync || typeof data.video_sync !== "object") return null;
+    if (!Number.isFinite(data.camera_start_sec)) return null;
+    return { video_sync: data.video_sync, camera_start_sec: data.camera_start_sec };
+  } catch (err) {
+    console.warn("[avsync] reading the sync failed:", err);
+    return null;
+  }
 }
 
 /**

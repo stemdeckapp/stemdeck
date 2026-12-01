@@ -323,29 +323,82 @@ def _sidecar(video):
 
 def test_an_older_take_is_placed_by_its_estimate():
     """No sync block (a take finished before it existed): the estimate, as
-    the review always placed it, and the round trip is not added."""
+    the review always placed it, and the round trip is not added. Its old
+    camera offset shows as the one nudge (positive: later)."""
     side = _sidecar({"firstFrameAtMs": 456.0, "cameraOffsetMs": 30.0})
     sync = video_sync(side["video"])
-    assert sync["source"] == "estimated" and sync["reason"] == "legacy"
+    assert sync["base"] == "estimated" and sync["reason"] == "legacy"
+    assert sync["source"] == "manual" and sync["nudgeMs"] == -30.0
     assert sync["pictureOffsetMs"] == 426.0
     assert camera_start_sec(side) == pytest.approx(2.0 - 0.02 + 0.426)
     entry = take_entry(JOB, side, True)
     assert entry["camera_start_sec"] == pytest.approx(2.406)
     assert entry["video_sync"]["reason"] == "legacy"
     assert take_entry(JOB, side, False)["video_sync"] is None
+    plain = video_sync({"firstFrameAtMs": 456.0})
+    assert plain["source"] == "estimated" and plain["nudgeMs"] == 0.0
 
 
-def test_the_measured_offset_and_both_nudges_add_up():
+def test_an_older_camera_offset_and_the_nudge_show_as_one():
     block = sync_block(
         estimate_ms=456.0, measured_ms=-70.0, confidence=0.9, reason="ok", nudge_ms=15.0
     )
     side = _sidecar({"firstFrameAtMs": 456.0, "cameraOffsetMs": 10.0, "sync": block})
     sync = video_sync(side["video"])
     assert sync["source"] == "manual" and sync["base"] == "measured"
+    assert sync["nudgeMs"] == pytest.approx(5.0)
     assert sync["pictureOffsetMs"] == pytest.approx(-70.0 + 15.0 - 10.0)
     assert camera_start_sec(side) == pytest.approx(1.98 - 0.065)
-    # A render request's own camera_offset_ms replaces the stored one.
-    assert camera_start_sec(side, 0.0) == pytest.approx(1.98 - 0.055)
+    # Cancelling each other: shown as no hand adjustment at all.
+    side["video"]["cameraOffsetMs"] = 15.0
+    assert video_sync(side["video"])["source"] == "measured"
+
+
+# An old Studio take's export, pinned: (video block, camera_start_sec) as the
+# placement rule gave it before the one nudge, with first_sample_song_sec 2.0
+# and a sound nudge of 20 ms. Each value is 2.0 - 0.02 + (firstFrameAtMs -
+# cameraOffsetMs) / 1000, written out so a change to the rule cannot move it.
+_OLD_STUDIO_TAKES = [
+    # Before the sync was measured: no sync block.
+    ({"firstFrameAtMs": 456.0, "cameraOffsetMs": 30.0}, 2.406),
+    ({"firstFrameAtMs": 456.0, "cameraOffsetMs": -120.0}, 2.556),
+    # A camera offset beyond the nudge's own range still counts in full.
+    ({"firstFrameAtMs": 100.0, "cameraOffsetMs": 4000.0}, -1.92),
+    ({"firstFrameAtMs": 33.25, "cameraOffsetMs": 0.25}, 2.013),
+    # After it (#1104), the Studio's camera with no sound: the estimate.
+    (
+        {
+            "firstFrameAtMs": 456.0,
+            "cameraOffsetMs": 47.0,
+            "sync": {
+                "v": 1,
+                "source": "estimated",
+                "base": "estimated",
+                "offsetMs": 456.0,
+                "estimateMs": 456.0,
+                "nudgeMs": 0.0,
+                "confidence": None,
+                "reason": "no-camera-audio",
+                "measuredAt": 1.0,
+                "metrics": None,
+            },
+        },
+        2.389,
+    ),
+]
+
+
+@pytest.mark.parametrize(("video", "start"), _OLD_STUDIO_TAKES)
+def test_an_old_studio_take_is_placed_exactly_as_before(video, start):
+    side = _sidecar(video)
+    assert round(camera_start_sec(side), 6) == start
+    assert take_entry(JOB, side, True)["camera_start_sec"] == round(start, 4)
+    # The sync view shows the old offset as the one nudge, and adds up.
+    sync = video_sync(video)
+    assert sync["nudgeMs"] == pytest.approx(-video["cameraOffsetMs"])
+    assert sync["pictureOffsetMs"] == pytest.approx(
+        video["firstFrameAtMs"] - video["cameraOffsetMs"]
+    )
 
 
 def test_the_canvas_frame_age_moves_the_picture_earlier():
@@ -486,7 +539,7 @@ def _busy_sequence(monkeypatch, answers):
 
 @pytest.mark.parametrize(
     ("path", "body"),
-    [("/sync", {"nudgeMs": 40}), ("", {"camera_offset_ms": 40})],
+    [("/sync", {"nudgeMs": 40}), ("", {"user_nudge_ms": 40})],
 )
 async def test_a_render_queued_meanwhile_is_seen_under_the_lock(
     jobs_dir, client, tmp_path, monkeypatch, path, body
@@ -511,7 +564,7 @@ async def test_a_render_queued_meanwhile_is_seen_under_the_lock(
 
 @pytest.mark.parametrize(
     ("path", "body"),
-    [("/sync", {"nudgeMs": 40}), ("", {"camera_offset_ms": 40})],
+    [("/sync", {"nudgeMs": 40}), ("", {"user_nudge_ms": 40})],
 )
 async def test_a_moved_picture_never_drops_a_running_render(
     jobs_dir, client, tmp_path, monkeypatch, path, body
@@ -554,6 +607,141 @@ async def test_an_older_take_can_be_nudged_and_measured(jobs_dir, client, tmp_pa
     sync = r.json()["video_sync"]
     assert sync["base"] == "measured" and sync["nudgeMs"] == 10
     assert abs(sync["offsetMs"] - SHIFT_MS) < 10.0
+
+
+def _with_old_offset(jobs_dir, tid: str, offset_ms: float) -> None:
+    path = jobs_dir / JOB / "takes" / tid / "take.json"
+    side = json.loads(path.read_text("utf-8"))
+    side["video"]["cameraOffsetMs"] = offset_ms
+    path.write_text(json.dumps(side), "utf-8")
+
+
+async def test_a_nudge_replaces_an_older_camera_offset(jobs_dir, client, tmp_path, monkeypatch):
+    """An old Studio take with a camera offset: a measurement alone keeps it;
+    the first nudge set is the one nudge and the old offset is gone."""
+    skip_without_ffmpeg()
+    _make_job(jobs_dir)
+    async with client as c:
+        tid, entry = await _take(c, tmp_path)
+        _with_old_offset(jobs_dir, tid, 40.0)
+        path = jobs_dir / JOB / "takes" / tid / "take.json"
+        got = (await c.get(f"/api/jobs/{JOB}/takes/{tid}/sync")).json()
+        assert got["video_sync"]["nudgeMs"] == -40.0
+        assert got["video_sync"]["source"] == "manual"
+        measured = entry["video_sync"]["offsetMs"]
+        assert got["video_sync"]["pictureOffsetMs"] == pytest.approx(measured - 40.0)
+        monkeypatch.setattr(
+            takes_mod.av_sync,
+            "measure_take_offset",
+            lambda *_a, **_k: takes_mod.av_sync.SyncResult(True, "ok", -60.0, 0.9),
+        )
+        r = await c.post(f"/api/jobs/{JOB}/takes/{tid}/sync", json={"remeasure": True})
+        assert r.status_code == 200, r.text
+        assert json.loads(path.read_text("utf-8"))["video"]["cameraOffsetMs"] == 40.0
+        assert r.json()["video_sync"]["pictureOffsetMs"] == pytest.approx(-100.0)
+        r = await c.post(f"/api/jobs/{JOB}/takes/{tid}/sync", json={"nudgeMs": 10})
+        assert r.status_code == 200, r.text
+        stored = json.loads(path.read_text("utf-8"))["video"]
+    assert "cameraOffsetMs" not in stored
+    sync = r.json()["video_sync"]
+    assert sync["nudgeMs"] == 10 and stored["sync"]["nudgeMs"] == 10
+    assert sync["pictureOffsetMs"] == pytest.approx(-50.0)
+    assert r.json()["camera_offset_ms"] == 0.0
+
+
+# ─── A Studio video track: measured against the take beside it ───────────
+
+
+async def _finish(c, tid, body) -> dict:
+    r = await c.post(f"/api/jobs/{JOB}/takes/{tid}/finish", json=body)
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+async def _open_take(c) -> str:
+    track = (await c.post(f"/api/jobs/{JOB}/tracks", json={})).json()["id"]
+    return (await c.post(f"/api/jobs/{JOB}/takes", json={"track_id": track})).json()["take_id"]
+
+
+# The video track's silent capture stamps its frame 0 later in song time
+# than the audio take's (no input half in its round trip).
+VIDEO_FIRST = FIRST + 0.2
+
+
+async def _studio_pass(c, tmp_path, *, sync_ref=True, ref_finished=True):
+    """An audio take (the playing) and a video track's take (silence and the
+    camera, whose sound is the same playing) recorded in one pass. Returns
+    (video take entry, audio take id)."""
+    raw, cam = _media(tmp_path)
+    audio_tid = await _open_take(c)
+    await c.put(f"/api/jobs/{JOB}/takes/{audio_tid}/parts/audio?seq=0", content=raw)
+    if ref_finished:
+        await _finish(
+            c,
+            audio_tid,
+            {
+                "v": 1,
+                "timeline": {"first_sample_song_sec": FIRST, "tempo": 1.0},
+                "capture": {"rate": RATE, "channels": 1},
+            },
+        )
+    video_tid = await _open_take(c)
+    silence = np.zeros(len(raw) // 4, dtype="<f4").tobytes()
+    await c.put(f"/api/jobs/{JOB}/takes/{video_tid}/parts/audio?seq=0", content=silence)
+    await c.put(f"/api/jobs/{JOB}/takes/{video_tid}/parts/camera?seq=0", content=cam)
+    # The camera's first frame on the video take's own clock, and the
+    # browser's estimate of it, 400 ms off as on the StreamCam.
+    true_ms = SHIFT_MS + (FIRST - VIDEO_FIRST) * 1000
+    video = {"mime": "video/mp4", "firstFrameAtMs": true_ms + 400.0, "parts": 1}
+    video["cameraAudio"] = {"state": "recorded", "label": "Test Cam"}
+    if sync_ref:
+        video["syncRef"] = audio_tid
+    entry = await _finish(
+        c,
+        video_tid,
+        {
+            "v": 1,
+            "timeline": {"first_sample_song_sec": VIDEO_FIRST, "tempo": 1.0},
+            "capture": {"rate": RATE, "channels": 1, "silent": True},
+            "video": video,
+        },
+    )
+    return entry, audio_tid
+
+
+async def test_a_video_track_take_is_measured_against_the_take_beside_it(
+    jobs_dir, client, tmp_path
+):
+    skip_without_ffmpeg()
+    _make_job(jobs_dir)
+    async with client as c:
+        entry, audio_tid = await _studio_pass(c, tmp_path)
+    sync = entry["video_sync"]
+    assert sync["base"] == "measured" and sync["reason"] == "ok", sync
+    assert abs(sync["offsetMs"] - (SHIFT_MS - 200.0)) < 10.0, sync
+    assert sync["metrics"]["referenceTake"] == audio_tid
+    # In song time the picture starts where the audio take's sound says.
+    assert entry["camera_start_sec"] == pytest.approx(FIRST + SHIFT_MS / 1000, abs=0.01)
+
+
+@pytest.mark.parametrize(("sync_ref", "ref_finished"), [(False, True), (True, False)])
+async def test_a_video_track_take_with_nothing_beside_it_keeps_the_estimate(
+    jobs_dir, client, tmp_path, monkeypatch, sync_ref, ref_finished
+):
+    """Silence matches nothing: no measurement is run, the estimate stands
+    and the reason says the take has no sound of its own."""
+    skip_without_ffmpeg()
+    _make_job(jobs_dir)
+    calls = []
+    monkeypatch.setattr(takes_mod.av_sync, "measure_take_offset", lambda *a, **_k: calls.append(a))
+    async with client as c:
+        entry, _audio_tid = await _studio_pass(
+            c, tmp_path, sync_ref=sync_ref, ref_finished=ref_finished
+        )
+    sync = entry["video_sync"]
+    assert calls == []
+    assert sync["base"] == "estimated" and sync["reason"] == "no-take-sound"
+    assert sync["offsetMs"] == sync["estimateMs"]
 
 
 async def test_sync_refusals(jobs_dir, client, tmp_path, monkeypatch):

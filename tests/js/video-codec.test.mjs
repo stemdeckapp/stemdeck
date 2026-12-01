@@ -1,10 +1,10 @@
-// Pure helpers behind the camera take: the codec ladder, part cutting, the
-// nudge clamp and the take.json "video" block the server validates.
+// Pure helpers behind the camera take: the codec ladder, part cutting and
+// the take.json "video" block the server validates.
 //
 // Run:  node tests/js/video-codec.test.mjs
 
 import {
-  pickRecorderMime, extForMime, cutParts, PART_BYTES, clampOffsetMs, buildVideoBlock,
+  pickRecorderMime, extForMime, cutParts, PART_BYTES, buildVideoBlock,
   cameraConstraints, takeHasVideo, MIME_LADDER, firstRecordedCapture, AUDIO_STAMP_LAG_MS,
 } from '../../static/js/video/videoCodec.js';
 
@@ -70,12 +70,6 @@ r = cutParts(fake(80), true, 40);
 check('an exact multiple leaves no empty tail part', r.parts.length === 2);
 check('part size is the server body cap, 4 MiB', PART_BYTES === 4 * 1024 * 1024);
 
-// ── Nudge clamp ──
-check('rounds to whole ms', clampOffsetMs('33.6') === 34);
-check('clamps high', clampOffsetMs(99999) === 1000);
-check('clamps low', clampOffsetMs(-99999) === -1000);
-check('garbage is 0', clampOffsetMs('abc') === 0 && clampOffsetMs(NaN) === 0);
-
 // ── take.json video block ──
 const block = buildVideoBlock({
   mime: 'video/webm;codecs=vp9', width: 1280, height: 720, fps: 30, deviceLabel: 'Fake cam',
@@ -85,7 +79,8 @@ const block = buildVideoBlock({
 check('file name follows the type', block.file === 'camera.webm');
 check('firstFrameAtMs is camera start minus audio frame 0 (positive = later)', block.firstFrameAtMs === 120.25, String(block.firstFrameAtMs));
 check('dimensions and fps carried', block.w === 1280 && block.h === 720 && block.fps_nominal === 30);
-check('default offset is 0', block.cameraOffsetMs === 0);
+// The one nudge is the take's sync (POST .../sync): no second one in the block.
+check('no camera offset is sent', !('cameraOffsetMs' in block));
 check('parts counted', block.parts === 3);
 check('no null anywhere (the server rejects non-finite numbers)', !Object.values(block).some((v) => v === null || (typeof v === 'number' && !Number.isFinite(v))));
 

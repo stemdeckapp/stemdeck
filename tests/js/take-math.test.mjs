@@ -16,7 +16,7 @@ import {
   CAL_CLICKS, CAL_SPACING_SEC, PART_MAX_BYTES,
   keepUnplacedTake, estimatedMapping, KEEP_UNPLACED_MIN_SEC,
 } from "../../static/js/capture/takeMath.js";
-import { buildSidecar } from "../../static/js/capture/takeRecorder.js";
+import { buildSidecar, referenceTakeId } from "../../static/js/capture/takeRecorder.js";
 import { AudioPartQueue, uploadPart } from "../../static/js/capture/takeUpload.js";
 
 let pass = 0;
@@ -167,6 +167,33 @@ function synth({ rate = 48000, delaySec = 0.0234, noise = 0.01, gain = 0.5, miss
   check("video block passes through", withVideo.video?.mime === "video/webm");
   check("estimated source when not calibrated", withVideo.latency.source === "estimated");
   check("label passes through", withVideo.label === "Take 2");
+  check("an input capture is not marked silent", !("silent" in sc.capture));
+  // A video track's take: a capture with no input. The server does not
+  // measure a picture against its silence (app/api/takes.py _sync_source).
+  const silent = buildSidecar({ label: "", mapping, ctxTimeAtFrame0: 41.27, perfMsAtFrame0: 1, frames: 10, capture: { ...capture, silent: true }, dropped: 0, video: { mime: "video/webm" } });
+  check("a capture with no input is marked silent", silent.capture.silent === true);
+}
+
+// ─── The take a video track's picture is measured against ───
+{
+  const settledRef = (state, takeId = "t0000beef") => ({ state, takeId, settled: Promise.resolve() });
+  const self = { state: "stopping", takeId: "t0000cafe", settled: new Promise(() => {}) };
+  check("a saved take beside it is named", await referenceTakeId(settledRef("review"), self) === "t0000beef");
+  check("a kept one too", await referenceTakeId(settledRef("kept"), self) === "t0000beef");
+  check("a failed one is not", await referenceTakeId(settledRef("failed"), self) === null);
+  check("none is none", await referenceTakeId(null, self) === null);
+  check("never itself", await referenceTakeId(self, self) === null);
+  // Its finish waits for the other take to be saved, then names it.
+  let release;
+  const later = { state: "stopping", takeId: "t0000f00d", settled: new Promise((r) => { release = r; }) };
+  const pending = referenceTakeId(later, self, 5000);
+  later.state = "review";
+  release();
+  check("waits for the other take to be saved", await pending === "t0000f00d");
+  // One that never settles cannot hold the finish for ever.
+  const stuck = { state: "stopping", takeId: "t0000dead", settled: new Promise(() => {}) };
+  const t0 = Date.now();
+  check("a take that never settles is given up on", await referenceTakeId(stuck, self, 30) === null && Date.now() - t0 < 2000);
 }
 
 // ─── Upload queue against a fake server ───

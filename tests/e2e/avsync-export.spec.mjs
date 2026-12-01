@@ -1,5 +1,5 @@
 // Sound and picture sync in Performance's export step
-// (static/js/streamer/syncControl.js, the rules in static/js/video/avSync.js):
+// (static/js/video/syncControl.js, the rules in static/js/video/avSync.js):
 // after a take with a camera, the export step says how the picture was placed
 // against the sound (measured, estimated with its reason, or adjusted by
 // hand) and where it starts, and the nudge is saved on the take through

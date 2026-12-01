@@ -255,7 +255,12 @@ const HELP = [
   ["#recKeep", "help.recKeep"],
   ["#recDiscard", "help.recDiscard"],
   [".vid-toggle", "help.vidCamera"],
-  [".vid-nudge", "help.vidDelay"],
+  // Each camera take's sound and picture sync: the same control as
+  // Performance's (video/syncControl.js), its buttons and nudge first.
+  [".vid-sync-reset", "help.avSyncReset", null, "avsync.reset"],
+  [".vid-sync-measure", "help.avSyncMeasure", null, "avsync.measureAgain"],
+  [".vid-sync-step, .vid-sync-range, .vid-sync-label, .vid-sync-value", "help.avSyncNudge", null, "avsync.nudge"],
+  [".vid-sync", "help.vidSync", null, "avsync.title"],
   [".vid-span", "help.vidSpan"],
   [".vid-make", "help.vidMake"],
   [".vid-stop", "help.vidStop"],

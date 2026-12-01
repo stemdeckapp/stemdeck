@@ -3,7 +3,7 @@
 // offset sentence, and the POST .../sync client with a stubbed fetch.
 import {
   NUDGE_MIN_MS, NUDGE_MAX_MS, NUDGE_STEP_MS,
-  clampNudgeMs, readSync, reasonKey, signedMs, stateText, offsetText, syncView, syncUrl, postSync, refusalText,
+  clampNudgeMs, readSync, reasonKey, signedMs, stateText, offsetText, syncView, syncUrl, postSync, refusalText, getSync,
 } from "../../static/js/video/avSync.js";
 import { TRANSLATIONS } from "../../static/js/i18n.js";
 
@@ -40,7 +40,7 @@ s = readSync(entry({ source: "bogus", base: "bogus", offsetMs: "x", nudgeMs: nul
 check("unknown values fall back safely", s.source === "estimated" && s.base === "estimated" && s.offsetMs === 0 && s.nudgeMs === 0 && s.confidence === 1, JSON.stringify(s));
 
 // ── Reasons ──
-const codes = ["no-camera-audio", "no-camera-mic", "camera-mic-denied", "camera-mic-failed", "silent", "low-confidence", "measure-failed", "legacy"];
+const codes = ["no-camera-audio", "no-camera-mic", "camera-mic-denied", "camera-mic-failed", "silent", "low-confidence", "measure-failed", "no-take-sound", "legacy"];
 const keys = codes.map(reasonKey);
 check("each reason code has its own sentence", new Set(keys).size === codes.length && keys.every((k) => k.startsWith("avsync.reason.") && k !== "avsync.reason.other"));
 check("an unknown code gets the general sentence", reasonKey("new-code") === "avsync.reason.other" && reasonKey(undefined) === "avsync.reason.other");
@@ -131,6 +131,19 @@ err = await refusal(500, null, { notJson: true });
 check("500 without a JSON body: the general sentence", err?.status === 500 && refusalText(err, t) === "avsync.err.failed");
 err = await refusal(0, null, { throws: true });
 check("server not reached: status 0, offline sentence", err?.status === 0 && refusalText(err, t) === "avsync.err.offline");
+
+// ── Reading the sync as take.json says it now (the Studio's take rows) ──
+const now = { video_sync: { source: "manual", base: "estimated", nudgeMs: -40, offsetMs: 456, reason: "legacy", pictureOffsetMs: 416 }, camera_start_sec: 2.396 };
+got = await getSync("job1", "t1", stubFetch(200, now));
+check("GET the sync route", calls.at(-1).url === "/api/jobs/job1/takes/t1/sync" && !calls.at(-1).init?.method);
+check("the sync and the camera start come back", got?.video_sync === now.video_sync && got.camera_start_sec === 2.396);
+check("a take without a camera reads as null", await getSync("job1", "t1", stubFetch(422, { detail: "take has no camera" })) === null);
+check("server not reached reads as null", await getSync("job1", "t1", stubFetch(0, null, { throws: true })) === null);
+check("an answer without a number reads as null", await getSync("job1", "t1", stubFetch(200, { video_sync: {}, camera_start_sec: "x" })) === null);
+// An older Studio take's camera offset, shown by the server as the one nudge.
+s = readSync({ id: "t1", has_camera: true, camera_offset_ms: 40, video_sync: now.video_sync });
+check("an older camera offset reads as the one nudge", s.source === "manual" && s.nudgeMs === -40 && s.pictureOffsetMs === 416, JSON.stringify(s));
+check("its state says it was adjusted by hand", stateText(s, t) === "avsync.manualEstimated");
 
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed) process.exit(1);

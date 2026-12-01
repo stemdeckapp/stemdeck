@@ -548,6 +548,14 @@ estimate). Where they match is where the camera file starts on the take's
 audio timeline. Without a clear match the estimate stands, and the take says
 why.
 
+The Studio and Performance share all of it: the measurement, the rule below,
+the one nudge (`POST .../sync`) and the Sound and picture sync control. A
+Studio video track's take records silence (a capture with no input,
+`capture.silent: true`), so its camera's sound is compared with the audio take
+recorded beside it in the same pass, named in `video.syncRef`; that take's
+`/finish` comes first. With neither its own sound nor a saved take beside it,
+nothing is measured and the reason is `no-take-sound`.
+
 One rule places the picture, for the in-app review (`camera_start_sec` in the
 take entry) and every export (`POST .../render`, any `fit`):
 
@@ -561,6 +569,14 @@ have no stored block: they read as `source: "estimated"`, `reason: "legacy"`,
 placed by their estimate as the review always placed them. Their Performance
 export (`fit: "fill"`) no longer adds the take's round trip to the picture.
 
+`cameraOffsetMs` is the Studio's older hand correction (positive: the picture
+earlier), on takes saved before the one nudge. It is never written any more
+(a sent one is ignored at `/finish`; `PATCH` and `POST .../render` no longer
+take `camera_offset_ms`) and it still counts, so an old take is placed and
+exported exactly as before. `video_sync.nudgeMs` shows it folded in (the stored
+nudge less it), and the first `nudgeMs` set through `POST .../sync` replaces
+both; a `remeasure` alone keeps it.
+
 `video_sync`, in every take entry with a camera (null without one), and
 stored in `take.json` as `video.sync` (without `pictureOffsetMs`):
 
@@ -570,11 +586,11 @@ stored in `take.json` as `video.sync` (without `pictureOffsetMs`):
 | `base` | `measured` or `estimated`: where `offsetMs` came from |
 | `offsetMs` | The camera file's first frame on the take's audio timeline, ms after raw audio frame 0 (positive: the picture starts after the sound) |
 | `estimateMs` | The browser's estimate (`video.firstFrameAtMs`) |
-| `nudgeMs` | The manual correction, -2000 to 2000 ms, positive: the picture later |
+| `nudgeMs` | The one manual correction, -2000 to 2000 ms as stored, positive: the picture later; an older take's `cameraOffsetMs` is shown folded in |
 | `confidence` | 0 to 1, 0.5 or more for a measured base; null when nothing was compared |
-| `reason` | `ok`, `no-camera-audio`, `no-camera-mic`, `camera-mic-denied`, `camera-mic-not-asked` (microphone access not granted yet; a take never stops to ask), `camera-mic-failed`, `silent`, `low-confidence`, `measure-failed` or `legacy` |
+| `reason` | `ok`, `no-camera-audio`, `no-camera-mic`, `camera-mic-denied`, `camera-mic-not-asked` (microphone access not granted yet; a take never stops to ask), `camera-mic-failed`, `silent`, `low-confidence`, `measure-failed`, `no-take-sound` (a take that records no sound, with no take beside it to compare with) or `legacy` |
 | `measuredAt` | Epoch seconds of the measurement, or null |
-| `metrics` | Diagnostics of the best window (`pmr`, `peakRatio`, `widthMs`, `windowSec`, `windowStartSec`); not a stable shape |
+| `metrics` | Diagnostics of the best window (`pmr`, `peakRatio`, `widthMs`, `windowSec`, `windowStartSec`, and `referenceTake` with `referenceShiftMs` when measured against the take beside it); not a stable shape |
 | `drawAgeMs` | Performance only (entry only, from `video.drawAgeMs`): how old the camera frame was when the canvas drew it, median over the take, 0 to 1000; the recorded frames carry the draw time, so the picture is placed that much earlier. 0 when the engine did not report it |
 | `pictureOffsetMs` | The sum above (entry only) |
 

@@ -147,7 +147,8 @@ export function startCameraRecording(opts) {
       // the "start" event marks. The arrival time of this chunk says nothing
       // more precise (BlobEvent.timecode is relative to the recorder's own
       // first chunk), so the start time stands for it. What remains is the
-      // camera's own latency, invisible to the browser: cameraOffsetMs.
+      // camera's own latency, invisible to the browser: the server measures
+      // it from the camera's sound (app/pipeline/av_sync.py).
       firstChunkAtPerf = startedAtPerf ?? performance.now();
     }
     buffered = new Blob([buffered, e.data], { type: e.data.type });

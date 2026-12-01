@@ -5,8 +5,15 @@
 //     camera, its size and the preview mirror are chosen in Settings >
 //     Recording, static/js/capture/recordingSettings.js);
 //   - while a take records with the camera on, a REC badge on the preview;
-//   - a list of finished takes that have a camera file, each with a sync
-//     nudge in milliseconds, Make video, progress and Download MP4.
+//   - a list of finished takes that have a camera file, each with its sound
+//     and picture sync (./syncControl.js, the same control and nudge as
+//     Performance's export), Make video, progress and Download MP4.
+//
+// The camera's own microphone is recorded with the picture when it can be
+// opened without a prompt (./cameraAudio.js), so the server measures where
+// the picture sits against the take's sound, as it does for Performance
+// (app/pipeline/av_sync.py). Record opens it just before the take starts
+// (prepareCameraSound); the picture's recorder takes it at "armed".
 //
 // The take itself belongs to static/js/capture/takeRecorder.js: it creates
 // it, tells us when audio frame 0 is stamped ("armed"), and awaits our
@@ -22,19 +29,17 @@ import { exportFxParam } from "../eqEngine.js";
 import { exportMasterParam } from "../masterEngine.js";
 import {
   requestCamera, renderCameraPermission, getRememberedCamera,
-  onTakeEvent, registerTakeParticipant, uploadCameraPart,
+  onTakeEvent, registerTakeParticipant, uploadCameraPart, updateTakeEntry,
 } from "./captureAdapter.js";
 import { getCameraQuality, getMirrorPreview, SETTINGS_EVENT } from "../capture/captureSettings.js";
 import { startCameraRecording, recorderSupported } from "./cameraRecorder.js";
+import { openCameraAudio } from "./cameraAudio.js";
+import { cameraConstraints, QUALITY, DEFAULT_QUALITY, takeHasVideo } from "./videoCodec.js";
 import {
-  cameraConstraints, QUALITY, DEFAULT_QUALITY, clampOffsetMs, takeHasVideo,
-  OFFSET_MIN_MS, OFFSET_MAX_MS, FRAME_RATE,
-} from "./videoCodec.js";
-import {
-  saveCameraOffset, requestRender, renderStatus, waitForRender, renderDownloadUrl, cancelRender,
+  requestRender, renderStatus, waitForRender, renderDownloadUrl, cancelRender,
 } from "./videoRender.js";
-
-const FRAME_MS = Math.round(1000 / FRAME_RATE);
+import { getSync } from "./avSync.js";
+import { createSyncControl } from "./syncControl.js";
 
 // How long the video is: the take's own span (the default) or the whole song.
 // Remembered per browser, as a convenience only: the server's default is
@@ -62,7 +67,10 @@ function _storeSpan(value) {
 
 const ui = {};
 let stream = null;
-let active = null; // { jobId, takeId, rec } while a take films
+let active = null; // { jobId, takeId, rec, sound } while a take films
+// The camera's microphone opened for the next take ({ track, state, label },
+// ./cameraAudio.js), until "armed" hands it to the picture's recorder.
+let prepared = null;
 let takesJobId = null;
 let renderAbort = null;
 
@@ -147,7 +155,21 @@ function _setDeviceControlsEnabled(on) {
 
 // ── Camera on / off ─────────────────────────────────────────────────────
 
+function _stopSound(sound) {
+  try {
+    sound?.track?.stop();
+  } catch (err) {
+    console.warn("[video] stopping the camera microphone failed:", err);
+  }
+}
+
+function _dropPrepared() {
+  _stopSound(prepared);
+  prepared = null;
+}
+
 function _stopStream() {
+  _dropPrepared();
   if (stream) {
     for (const tr of stream.getTracks()) tr.stop();
   }
@@ -209,6 +231,32 @@ export async function ensureCameraOn() {
   return _startStream();
 }
 
+/**
+ * Record calls this just before the takes start, with the streams the
+ * take's own input opened: the camera's microphone opens now (at most
+ * cameraAudio.OPEN_TIMEOUT_MS, never with a permission prompt), so the
+ * picture's recorder can take it at once when frame 0 is stamped. Nothing
+ * when the camera is off. Never rejects.
+ */
+export async function prepareCameraSound(openStreams = []) {
+  _dropPrepared();
+  if (!cameraOn() || active) return;
+  const video = stream.getVideoTracks()[0];
+  let sound;
+  try {
+    sound = await openCameraAudio(video, openStreams.filter(Boolean));
+  } catch (err) {
+    console.warn("[video] the camera microphone did not open:", err);
+    sound = { track: null, state: "failed", label: "" };
+  }
+  // The camera went off while it opened: nothing to record it with.
+  if (!cameraOn() || active) {
+    _stopSound(sound);
+    return;
+  }
+  prepared = sound;
+}
+
 // ── Take lifecycle ──────────────────────────────────────────────────────
 
 function _onTake(ev) {
@@ -219,6 +267,12 @@ function _onTake(ev) {
     const jobId = ev.jobId;
     const takeId = ev.takeId;
     const track = stream.getVideoTracks()[0];
+    // The camera's microphone goes into the picture's file, the browser
+    // keeping the two together, so the server can measure the picture's
+    // place from it. None: the picture alone, and the sync keeps the
+    // estimate (saying why).
+    const sound = prepared;
+    prepared = null;
     try {
       const rec = startCameraRecording({
         stream,
@@ -230,14 +284,17 @@ function _onTake(ev) {
         deviceLabel: track?.label || "",
         mirrorPreview: getMirrorPreview(),
         previewVideo: ui.preview,
+        audioTrack: sound?.track || null,
+        cameraAudio: sound ? { state: sound.state, label: sound.label } : null,
         upload: (seq, blob) => uploadCameraPart(jobId, takeId, seq, blob),
       });
-      active = { jobId, takeId, rec };
+      active = { jobId, takeId, rec, sound };
       ui.rec.hidden = false;
       ui.previewWrap.classList.add("recording");
       _setDeviceControlsEnabled(false);
     } catch (err) {
       console.warn("[video] camera recorder failed to start:", err);
+      _stopSound(sound);
       _setStatus(t("video.recorderFailed"));
     }
     return;
@@ -245,6 +302,10 @@ function _onTake(ev) {
   if ((ev.type === "discarded" || ev.type === "failed") && active?.takeId === ev.takeId) {
     active.rec.abort();
     _endActive();
+  } else if (ev.type === "failed" && !active) {
+    // The take failed before its frame 0: the microphone opened for it is
+    // let go.
+    _dropPrepared();
   }
   if (ev.type === "finished" || ev.type === "discarded") {
     _refreshTakes(ev.jobId || currentJobId);
@@ -252,6 +313,7 @@ function _onTake(ev) {
 }
 
 function _endActive() {
+  _stopSound(active?.sound);
   active = null;
   if (document.getElementById("recPanel")?.hidden) _stopStream();
   ui.rec.hidden = true;
@@ -330,22 +392,6 @@ function _takeRow(jobId, take, signal, songTitle) {
   const name = _el("span", "vid-take-name");
   name.textContent = take.displayName || take.label || take.id; // user text
 
-  const nudge = _el("div", "vid-nudge", { role: "group", "data-i18n-title": "video.nudgeTitle" });
-  const nudgeLabel = _el("span", "vid-nudge-label", { "data-i18n": "video.nudge" });
-  nudgeLabel.textContent = t("video.nudge");
-  const minus = _el("button", "vid-step", { type: "button", "data-i18n-title": "video.stepDown", "data-i18n-aria-label": "video.stepDown" });
-  minus.textContent = "−";
-  const input = _el("input", "vid-offset num", {
-    type: "number", step: "1", min: String(OFFSET_MIN_MS), max: String(OFFSET_MAX_MS),
-    inputmode: "numeric", "data-i18n-aria-label": "video.nudgeAria",
-  });
-  input.value = String(clampOffsetMs(take.camera_offset_ms ?? 0));
-  const plus = _el("button", "vid-step", { type: "button", "data-i18n-title": "video.stepUp", "data-i18n-aria-label": "video.stepUp" });
-  plus.textContent = "+";
-  const unit = _el("span", "vid-unit", { "data-i18n": "video.ms" });
-  unit.textContent = t("video.ms");
-  nudge.append(nudgeLabel, minus, input, unit, plus);
-
   const spanWrap = _el("label", "vid-span", { "data-i18n-title": "video.spanTitle" });
   spanWrap.title = t("video.spanTitle");
   const spanLabel = _el("span", "vid-span-label", { "data-i18n": "video.span" });
@@ -372,22 +418,39 @@ function _takeRow(jobId, take, signal, songTitle) {
   const download = _el("button", "vid-download", { type: "button", hidden: true, "data-i18n": "video.download" });
   download.textContent = t("video.download");
 
-  const step = (d) => { input.value = String(clampOffsetMs(Number(input.value) + d)); };
-  minus.addEventListener("click", () => step(-FRAME_MS));
-  plus.addEventListener("click", () => step(FRAME_MS));
-  input.addEventListener("change", () => { input.value = String(clampOffsetMs(input.value)); });
-
   let doneStatus = null;
   let stoppedByUser = false;
+  let busyNow = false;
+
+  // Sound and picture sync: the same control, states and one nudge as
+  // Performance's export, saved on the take (POST .../sync). The review
+  // (the lane and the preview) and Make video both place the picture by it.
+  const sync = createSyncControl({
+    prefix: "vid",
+    buttonClass: "vid-step",
+    onSaved: (savedJobId, entry) => {
+      const moved = entry.camera_start_sec !== take.camera_start_sec;
+      Object.assign(take, entry);
+      paintSync();
+      updateTakeEntry(savedJobId, entry).catch((err) => console.warn("[video] updating the loaded take failed:", err));
+      // A video made before has the old sync, and the server dropped it.
+      if (moved && doneStatus) {
+        doneStatus = null;
+        download.hidden = true;
+        state.textContent = t("avsync.exportAgain");
+      }
+    },
+  });
+  const paintSync = () => sync.paint({ jobId, take, locked: busyNow });
+
   const setBusy = (busy) => {
+    busyNow = busy;
     stop.hidden = !busy;
     stop.disabled = false;
     make.disabled = busy;
     span.disabled = busy;
-    input.disabled = busy;
-    minus.disabled = busy;
-    plus.disabled = busy;
     progress.hidden = !busy;
+    paintSync();
   };
   const showDone = (st) => {
     doneStatus = st;
@@ -425,16 +488,10 @@ function _takeRow(jobId, take, signal, songTitle) {
   };
 
   make.addEventListener("click", async () => {
-    const offset = clampOffsetMs(input.value);
-    input.value = String(offset);
     setBusy(true);
     state.textContent = t("video.queued");
     download.hidden = true;
     try {
-      if (offset !== clampOffsetMs(take.camera_offset_ms ?? 0)) {
-        await saveCameraOffset(jobId, take.id, offset);
-        take.camera_offset_ms = offset;
-      }
       const lanes = currentMixLanes();
       // The lane that plays this take: its track, while this is the track's
       // active take. That lane is left out of the backing (the take rides on
@@ -465,7 +522,7 @@ function _takeRow(jobId, take, signal, songTitle) {
       // puts on the take.
       const fx = exportFxParam(take.track_id ? [...names, take.track_id] : names);
       await requestRender(jobId, take.id, {
-        cameraOffsetMs: offset, mix: { names, gains, pitches, lanes: lanes.lanes }, takeGain, span: span.value, fx,
+        mix: { names, gains, pitches, lanes: lanes.lanes }, takeGain, span: span.value, fx,
         master: exportMasterParam(),
       });
     } catch (err) {
@@ -495,7 +552,19 @@ function _takeRow(jobId, take, signal, songTitle) {
     triggerDownload(renderDownloadUrl(jobId, take.id, doneStatus), `${name}.mp4`);
   });
 
-  row.append(name, nudge, spanWrap, make, progress, stop, state, download);
+  row.append(name, spanWrap, make, progress, stop, state, download, sync.el);
+  paintSync();
+
+  // The sync as take.json says it now: a song's stored entry for an older
+  // take may not carry it, or carry it from before the one nudge. The
+  // loaded take gets the same, so the review agrees with Make video.
+  getSync(jobId, take.id).then((now) => {
+    if (signal.aborted || !now) return;
+    take.video_sync = now.video_sync;
+    take.camera_start_sec = now.camera_start_sec;
+    paintSync();
+    return updateTakeEntry(jobId, { id: take.id, ...now });
+  }).catch((err) => console.warn("[video] reading the take's sync failed:", err));
 
   // A render started earlier (or before a reload) is picked up where it is.
   renderStatus(jobId, take.id).then((st) => {

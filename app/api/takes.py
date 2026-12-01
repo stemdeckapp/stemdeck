@@ -6,7 +6,7 @@ Contract (agreed with the recording and video frontends):
     PUT    /api/jobs/{id}/takes/{take_id}/parts/{kind}?seq=n raw bytes, kind audio|camera
     GET    /api/jobs/{id}/takes/{take_id}/parts              upload state, to resync
     POST   /api/jobs/{id}/takes/{take_id}/finish             sidecar -> audio.wav, job.takes
-    PATCH  /api/jobs/{id}/takes/{take_id}                    label, user_nudge_ms, camera_offset_ms
+    PATCH  /api/jobs/{id}/takes/{take_id}                    label, user_nudge_ms
     GET    /api/jobs/{id}/takes/{take_id}/sync               picture sync (video.sync)
     POST   /api/jobs/{id}/takes/{take_id}/sync               nudgeMs, remeasure
     DELETE /api/jobs/{id}/takes/{take_id}
@@ -36,7 +36,10 @@ app/core/takes.py (camera_start_sec). The camera file's own sound is
 compared with audio.raw.wav at finish (app/pipeline/av_sync.py) to measure
 where the camera file starts on the take's audio timeline; without a clear
 match the browser's estimate (video.firstFrameAtMs) stands, and
-video.sync says which and why.
+video.sync says which and why. A Studio video track's take records silence,
+so its camera is measured against the audio take recorded beside it
+(video.syncRef, _sync_source). The Studio and Performance share that rule,
+the measurement and the one manual nudge (POST .../sync).
 
 Render length (RenderBody.span): "take" (the default) covers the take's own
 span, from its count-in to where it stopped, clamped to the song; "song"
@@ -129,6 +132,7 @@ from app.core.takes import (
     new_track_id,
     normalise_tracks,
     placement_sec,
+    stored_nudge_ms,
     sync_block,
     take_dir,
     take_entry,
@@ -172,7 +176,6 @@ _EXPORT_FILES = {"mp4": _RENDER_FILE, "resolve": _PACKAGE_FILE}
 _LABEL_MAX = 80
 _SESSION_MAX_BYTES = 8 * 1024
 _NUDGE_MAX_MS = 2000.0
-_CAMERA_OFFSET_MAX_MS = 5000.0
 _RENDER_MAX_LANES = 32
 # The 422 detail of a render asked of a take without a picture. The page
 # matches it exactly (recordModel.exportErrorCode).
@@ -347,17 +350,102 @@ _CAMERA_AUDIO_REASON = {
 }
 
 
+class _SyncSource(NamedTuple):
+    """The sound the camera's own sound is compared with: a take's
+    audio.raw.wav, and how much later in song time this take's raw frame 0
+    is than that take's (0 for the take's own sound)."""
+
+    raw: Path
+    shift_ms: float
+    ref_id: str | None = None
+
+
+def _first_sample_sec(sidecar: dict[str, Any]) -> float:
+    """Song time of raw frame 0 as recorded, without the user's sound nudge."""
+    value = float((sidecar.get("timeline") or {}).get("first_sample_song_sec"))
+    if not math.isfinite(value):
+        raise ValueError("first_sample_song_sec is not finite")
+    return value
+
+
+def _finished_take_sound(job_id: str, take_id: str) -> tuple[Path, dict[str, Any]] | None:
+    """Blocking. (audio.raw.wav, sidecar) of a finished take of this job, or
+    None when it is not there (deleted, never finished, unreadable)."""
+    folder = take_dir(job_id, take_id)
+    if folder is None or not folder.is_dir():
+        return None
+    raw = folder / "audio.raw.wav"
+    try:
+        if not _read_json(folder / _STATE_FILE).get("finished") or not raw.is_file():
+            return None
+        sidecar = _read_json(folder / _SIDECAR_FILE)
+        _first_sample_sec(sidecar)
+    except (OSError, TypeError, ValueError):
+        logger.warning("sync reference take %s could not be read", take_id, exc_info=True)
+        return None
+    return raw, sidecar
+
+
+def _sync_source(
+    job_id: str, take_id: str, folder: Path, sidecar: dict[str, Any]
+) -> _SyncSource | None:
+    """Blocking. What the camera's sound is measured against, or None when
+    there is nothing: the take recorded silence and no take beside it is
+    on disk.
+
+    A take records its own sound (an audio track, or Performance), and that
+    is the reference. A Studio video track's take records silence, so the
+    reference is the audio take recorded beside it in the same pass
+    (video.syncRef): its sound was placed in the song with its own round
+    trip, so the camera's start in song time is that take's frame 0 plus the
+    offset measured on it. Kept on this take's clock with the difference of
+    the two takes' frame 0 (first_sample_song_sec, as recorded: a later
+    sound nudge of either take does not move this picture's measurement)."""
+    video = sidecar.get("video") or {}
+    ref_id = video.get("syncRef")
+    if isinstance(ref_id, str) and ref_id != take_id:
+        found = _finished_take_sound(job_id, ref_id)
+        if found is not None:
+            raw, ref_sidecar = found
+            try:
+                shift = (_first_sample_sec(ref_sidecar) - _first_sample_sec(sidecar)) * 1000.0
+            except (TypeError, ValueError):
+                logger.warning("take %s: no frame 0 to measure against %s", take_id, ref_id)
+            else:
+                return _SyncSource(raw, shift, ref_id)
+    if (sidecar.get("capture") or {}).get("silent") is True:
+        return None
+    return _SyncSource(folder / "audio.raw.wav", 0.0)
+
+
 def _measure_sync(
-    folder: Path, camera: Path, video: dict[str, Any], nudge_ms: float = 0.0
+    folder: Path,
+    camera: Path,
+    video: dict[str, Any],
+    nudge_ms: float = 0.0,
+    source: _SyncSource | None = None,
 ) -> tuple[dict[str, Any], bool]:
     """Blocking. (block, failed): the video.sync block for a take whose
-    camera file and audio.raw.wav are on disk, measured or the estimate and
-    why, and whether the measurement itself could not run (ffmpeg, a file, a
-    timeout), as opposed to a genuine "no clear match". Never raises: the
-    sync is worth having, never worth the take."""
+    camera file and `source` sound (_sync_source; None: no sound to compare)
+    are on disk, measured or the estimate and why, and whether the
+    measurement itself could not run (ffmpeg, a file, a timeout), as opposed
+    to a genuine "no clear match". Never raises: the sync is worth having,
+    never worth the take."""
     estimate = float(video.get("firstFrameAtMs") or 0.0)
+    if source is None:
+        # Silence against the camera's sound matches nothing: the estimate,
+        # and the reason that says so.
+        block = sync_block(
+            estimate_ms=estimate,
+            reason="no-take-sound",
+            nudge_ms=nudge_ms,
+            measured_at=round(time.time(), 3),
+        )
+        return block, False
     try:
-        result = av_sync.measure_take_offset(camera, folder / "audio.raw.wav", estimate)
+        # The estimate on the reference's clock, and the result back on this
+        # take's: a point x ms into this take is x - shift_ms into the other.
+        result = av_sync.measure_take_offset(camera, source.raw, estimate - source.shift_ms)
     except Exception:
         logger.exception("av sync measurement failed for %s", folder.name)
         result = av_sync.SyncResult(False, "measure-failed")
@@ -368,14 +456,21 @@ def _measure_sync(
         # sound in the file, or sound that failed part way (cameraRecorder.js).
         state = (video.get("cameraAudio") or {}).get("state")
         reason = _CAMERA_AUDIO_REASON.get(state, reason)
+    metrics = dict(result.metrics or {})
+    if source.ref_id is not None:
+        metrics["referenceTake"] = source.ref_id
+        metrics["referenceShiftMs"] = round(source.shift_ms, 3)
+    measured = None
+    if result.ok and result.offset_ms is not None:
+        measured = result.offset_ms + source.shift_ms
     block = sync_block(
         estimate_ms=estimate,
-        measured_ms=result.offset_ms if result.ok else None,
+        measured_ms=measured,
         confidence=result.confidence,
         reason=reason,
         nudge_ms=nudge_ms,
         measured_at=round(time.time(), 3),
-        metrics=result.metrics or None,
+        metrics=metrics or None,
     )
     return block, failed
 
@@ -623,6 +718,9 @@ class CaptureModel(BaseModel):
     channels: Literal[1, 2]
     device_label: str | None = Field(default=None, max_length=200)
     dropped_quanta: int | None = Field(default=None, ge=0, le=10**12)
+    # True for a capture with no input (a video track's take): its sound is
+    # silence, nothing to measure the picture against.
+    silent: StrictBool | None = None
 
 
 class CameraAudioModel(BaseModel):
@@ -645,7 +743,8 @@ class VideoModel(BaseModel):
     h: int | None = Field(default=None, ge=1, le=4096)
     fps_nominal: float | None = _finite(1, 240)
     deviceLabel: str | None = Field(default=None, max_length=200)  # noqa: N815 -- agreed wire name
-    cameraOffsetMs: float = _finite(-_CAMERA_OFFSET_MAX_MS, _CAMERA_OFFSET_MAX_MS, 0.0)  # noqa: N815
+    # No cameraOffsetMs: a new take has the one nudge (video.sync.nudgeMs),
+    # and a sent cameraOffsetMs is ignored (app/core/takes.py).
     mirrorPreview: StrictBool | None = None  # noqa: N815
     startedAtAudioCtx: float | None = _finite(-1e12, 1e12)  # noqa: N815
     startedAtPerf: float | None = _finite(-1e15, 1e15)  # noqa: N815
@@ -659,7 +758,17 @@ class VideoModel(BaseModel):
     # show was captured (median, static/js/video/frameAge.js). The picture is
     # placed that much earlier than its recorded frames (app/core/takes.py).
     drawAgeMs: float | None = _finite(0, DRAW_AGE_MAX_MS)  # noqa: N815
+    # The Studio's video track records no sound of its own (silence): the
+    # take recorded beside it in the same pass, whose sound the camera's is
+    # measured against (_sync_source). A malformed id is dropped, never the
+    # take: the sync then falls back to the estimate.
+    syncRef: str | None = Field(default=None, max_length=32)  # noqa: N815
     # video.sync is the server's (measured at finish): a sent one is ignored.
+
+    @field_validator("syncRef")
+    @classmethod
+    def _sync_ref(cls, v: str | None) -> str | None:
+        return v if v is not None and TAKE_ID_RE.match(v) else None
 
 
 class FinishBody(BaseModel):
@@ -787,7 +896,10 @@ async def finish_take(job_id: str, take_id: str, request: Request) -> dict[str, 
                 os.replace(camera_part, camera)
                 # A failed measurement at finish still writes the estimate:
                 # there is no earlier block to keep.
-                sidecar["video"]["sync"], _failed = _measure_sync(folder, camera, sidecar["video"])
+                source = _sync_source(job_id, take_id, folder, sidecar)
+                sidecar["video"]["sync"], _failed = _measure_sync(
+                    folder, camera, sidecar["video"], source=source
+                )
             else:
                 camera_part.unlink(missing_ok=True)
             render_take_audio(raw_wav, folder / "audio.wav", placement, frames, rate, channels)
@@ -816,7 +928,7 @@ class PatchTakeBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     label: str | None = Field(default=None, max_length=_LABEL_MAX * 4)
     user_nudge_ms: float | None = _finite(-_NUDGE_MAX_MS, _NUDGE_MAX_MS)
-    camera_offset_ms: float | None = _finite(-_CAMERA_OFFSET_MAX_MS, _CAMERA_OFFSET_MAX_MS)
+    # No camera_offset_ms: the picture's one nudge is POST .../sync.
 
     @field_validator("label")
     @classmethod
@@ -826,12 +938,12 @@ class PatchTakeBody(BaseModel):
 
 @router.patch("/{job_id}/takes/{take_id}")
 async def patch_take(job_id: str, take_id: str, request: Request) -> dict[str, Any]:
-    """Rename, nudge (re-renders audio.wav from the raw capture), or set the
-    camera offset. A changed nudge or offset drops an earlier video render
-    and DaVinci Resolve package: they no longer match what the user hears."""
+    """Rename, or nudge the sound (re-renders audio.wav from the raw
+    capture). A changed nudge drops an earlier video render and DaVinci
+    Resolve package: they no longer match what the user hears."""
     job, folder = _take_or_404(job_id, take_id)
     body: PatchTakeBody = await _parse_body(request, PatchTakeBody)
-    if body.label is None and body.user_nudge_ms is None and body.camera_offset_ms is None:
+    if body.label is None and body.user_nudge_ms is None:
         raise HTTPException(status_code=422, detail="nothing to change")
     if _entry(job, take_id) is None:
         raise HTTPException(status_code=409, detail="take not finished")
@@ -844,21 +956,14 @@ async def patch_take(job_id: str, take_id: str, request: Request) -> dict[str, A
             raise HTTPException(status_code=409, detail="video render running")
         sidecar = await asyncio.to_thread(_read_json, folder / _SIDECAR_FILE)
         has_camera = await asyncio.to_thread(camera_file, folder)
-        if body.camera_offset_ms is not None and has_camera is None:
-            raise HTTPException(status_code=422, detail="take has no camera")
         latency = sidecar.setdefault("latency", {})
         old_nudge = float(latency.get("user_nudge_ms") or 0.0)
-        video = sidecar.get("video") or {}
-        old_offset = float(video.get("cameraOffsetMs") or 0.0)
 
         if body.label is not None:
             sidecar["label"] = body.label
         nudged = body.user_nudge_ms is not None and body.user_nudge_ms != old_nudge
         if body.user_nudge_ms is not None:
             latency["user_nudge_ms"] = body.user_nudge_ms
-        offset_moved = body.camera_offset_ms is not None and body.camera_offset_ms != old_offset
-        if body.camera_offset_ms is not None:
-            sidecar.setdefault("video", {})["cameraOffsetMs"] = body.camera_offset_ms
 
         def apply() -> None:
             if nudged:
@@ -873,7 +978,7 @@ async def patch_take(job_id: str, take_id: str, request: Request) -> dict[str, A
                     int(capture.get("channels") or 2),
                 )
                 _refresh_peaks(job_id, take_id, folder)
-            if nudged or offset_moved:
+            if nudged:
                 _drop_exports(folder)
             _write_json_atomic(folder / _SIDECAR_FILE, sidecar)
 
@@ -882,7 +987,7 @@ async def patch_take(job_id: str, take_id: str, request: Request) -> dict[str, A
         except TakeRenderError:
             logger.warning("[%s] take %s re-render failed", job_id, take_id, exc_info=True)
             raise HTTPException(status_code=500, detail="take render failed") from None
-        if (nudged or offset_moved) and not _render_busy(job_id, take_id):
+        if nudged and not _render_busy(job_id, take_id):
             # A finished run's view is dropped; a running one never is (its
             # Cancel must still reach it).
             _renders.pop((job_id, take_id), None)
@@ -941,9 +1046,21 @@ async def set_take_sync(job_id: str, take_id: str, request: Request) -> dict[str
         if camera is None or not isinstance(video, dict):
             raise HTTPException(status_code=422, detail="take has no camera")
         before = video_sync(video)
-        nudge = body.nudgeMs if body.nudgeMs is not None else before["nudgeMs"]
+        # A nudge set here is the one nudge: it replaces the stored one and an
+        # older Studio take's cameraOffsetMs together (the view showed them as
+        # one value). A measurement alone keeps both as they are.
+        if body.nudgeMs is not None:
+            nudge = body.nudgeMs
+            video.pop("cameraOffsetMs", None)
+        else:
+            nudge = stored_nudge_ms(video)
         if body.remeasure:
-            block, failed = await asyncio.to_thread(_measure_sync, folder, camera, video, nudge)
+
+            def remeasure() -> tuple[dict[str, Any], bool]:
+                source = _sync_source(job_id, take_id, folder, sidecar)
+                return _measure_sync(folder, camera, video, nudge, source)
+
+            block, failed = await asyncio.to_thread(remeasure)
             if failed:
                 # The measurement could not run: the stored sync, the nudge
                 # and the render stay exactly as they were.
@@ -1608,7 +1725,8 @@ class RenderBody(BaseModel):
     gains: list[float] = Field(default_factory=list, max_length=_RENDER_MAX_LANES)
     pitches: list[int] | None = Field(default=None, max_length=_RENDER_MAX_LANES)
     take_gain: float = Field(default=1.0, ge=0, le=4, allow_inf_nan=False)
-    camera_offset_ms: float | None = _finite(-_CAMERA_OFFSET_MAX_MS, _CAMERA_OFFSET_MAX_MS)
+    # No picture offset here: the picture is placed by the take's own sync
+    # (POST .../sync), the same for the review and every export.
     canvas: Literal["16:9", "9:16", "1:1"] = "16:9"
     # "fill": the picture is already the canvas's shape (Streamer's scene).
     fit: Literal["cover", "contain", "fill"] = "cover"
@@ -1981,7 +2099,7 @@ async def _prepare_render(
     sidecar = await asyncio.to_thread(_read_json, folder / _SIDECAR_FILE)
     # The one placement the review uses too (app/core/takes.py), for every
     # fit: Performance's scene is the camera alone, filmed with the take.
-    camera_start = camera_start_sec(sidecar, body.camera_offset_ms)
+    camera_start = camera_start_sec(sidecar)
     frames = await asyncio.to_thread(_song_frames, job_id)
     song_sec = frames / TAKE_RATE
     if body.span == "range" and _range_outside_take(
@@ -2366,7 +2484,7 @@ async def _prepare_package(
     """Every file's command, the timeline and the length, from the take's
     sidecar and the request; refuses (507) when the disk cannot hold it."""
     sidecar = await asyncio.to_thread(_read_json, folder / _SIDECAR_FILE)
-    camera_start = camera_start_sec(sidecar, body.camera_offset_ms)
+    camera_start = camera_start_sec(sidecar)
     song_sec = await asyncio.to_thread(_song_frames, job.id) / TAKE_RATE
     if body.span == "range" and _range_outside_take(
         sidecar, song_sec, body.range_in, body.range_out

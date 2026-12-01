@@ -340,7 +340,7 @@
     },
     {
       "why": "Sound and picture sync of a take with a camera: the export step's state in words and its nudge (syncControl.js, video/avSync.js), the sync route and the one picture placement on the server, and the loaded take it updates (takeLanes.js updateTakeEntry)",
-      "paths": ["static/js/streamer/syncControl.js", "static/js/video/avSync.js", "static/js/capture/takeLanes.js", "static/js/video/cameraAudio.js", "static/js/video/cameraRecorder.js", "static/js/streamer/streamerRecord.js", "app/api/takes.py", "app/core/takes.py", "app/pipeline/av_sync.py", "app/pipeline/take_render.py", "static/js/video/frameAge.js", "static/js/video/videoCodec.js"],
+      "paths": ["static/js/video/syncControl.js", "static/js/video/avSync.js", "static/js/capture/takeLanes.js", "static/js/video/cameraAudio.js", "static/js/video/cameraRecorder.js", "static/js/streamer/streamerRecord.js", "app/api/takes.py", "app/core/takes.py", "app/pipeline/av_sync.py", "app/pipeline/take_render.py", "static/js/video/frameAge.js", "static/js/video/videoCodec.js"],
       "specs": ["avsync-export", "streamer-media", "video-sync", "video-take", "help-mode", "avsync-record", "performance-export-panel"]
     },
     {
