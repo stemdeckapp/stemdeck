@@ -54,6 +54,9 @@ CODES = (
     "missing_files",  # no model.safetensors or no config.json in it
     "bad_config",  # config.json is not one of the three published sizes
     "bad_weights",  # model.safetensors is not a safetensors file
+    # config.json is a published size, but model.safetensors is another size
+    # or not a MuScriptor model at all
+    "weights_mismatch",
 )
 MAX_PATH_CHARS = 1024
 
@@ -211,7 +214,9 @@ def check(value: object, *, root: Path | None) -> Weights:
         raise WeightsError("bad_weights")
     if not _matches(header, size):
         # config.json names one size, the weights are another (or none).
-        raise WeightsError("bad_config")
+        # Not bad_config: config.json is a published model, and saying it is
+        # not would send the person to the wrong file.
+        raise WeightsError("weights_mismatch")
     try:
         config_bytes = real_config.stat().st_size
     except OSError:

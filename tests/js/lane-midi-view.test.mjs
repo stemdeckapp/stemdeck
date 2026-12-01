@@ -9,6 +9,7 @@
 // Run:  node tests/js/lane-midi-view.test.mjs
 
 import { TRANSLATIONS } from "../../static/js/i18n.js";
+import { listText } from "../../static/js/myModelsView.js";
 import {
   DETAILS,
   DETAIL_FIELD,
@@ -27,6 +28,8 @@ import {
   detailChoice,
   detailDescKey,
   detailNameKey,
+  detailNotForEngines,
+  detailNotForText,
   defaultEngine,
   engineAvailable,
   engineLine,
@@ -188,6 +191,16 @@ check("nothing is ready when transcription cannot run", !engineReady(status({ av
 check("an engine the status does not list is not ready", !engineReady(STATUS_OK, "ymt3"));
 check("YourMT3+ has no Detail", !usesDetail(ALL, "ymt3") && usesDetail(ALL, "basic_pitch"));
 check("an engine the status does not describe uses Detail", usesDetail(null, "basic_pitch"));
+// The sentence under Detail: one engine "has ... its notes", several "have ... their notes".
+const MU_OFF = { id: "muscriptor", label: "MuScriptor", available: false, reason: "not_configured", source: "user", uses_detail: false };
+const WITH_MU = status({ ...ALL, engines: [BP, HR, YM, MU_OFF], stem_engines: Object.fromEntries(Object.entries(STEM_ENGINES).map(([l, ids]) => [l, [...ids, "muscriptor"]])) });
+const enList = (names) => listText(names, "en");
+eq("the engines Detail does not change, each once", detailNotForEngines(ALL, {}), ["ymt3"]);
+eq("none when every lane in use takes Detail", detailNotForEngines(ALL, { transcribe_drums: "off", transcribe_bass_engine: "basic_pitch", transcribe_piano_engine: "basic_pitch", transcribe_other_engine: "basic_pitch" }), []);
+eq("a lane that is Off does not count", detailNotForEngines(WITH_MU, { transcribe_vocals_engine: "muscriptor", transcribe_vocals: "off" }), ["ymt3"]);
+eq("one engine: has, its", detailNotForText(ALL, {}, t, enList), "YourMT3+ has no Detail setting: its notes are the same at every choice.");
+eq("two engines: have, their", detailNotForText(WITH_MU, { transcribe_vocals_engine: "muscriptor" }, t, enList), "MuScriptor and YourMT3+ have no Detail setting: their notes are the same at every choice.");
+eq("no engine: nothing said", detailNotForText(ALL, { transcribe_drums: "off", transcribe_bass_engine: "basic_pitch", transcribe_piano_engine: "basic_pitch", transcribe_other_engine: "basic_pitch" }, t, enList), "");
 eq("every engine line, with the model's licence where it differs", engineLine(ALL, t),
   "Engine: Basic Pitch 0.4.0, licence Apache-2.0. Engine: ByteDance Piano Transcription 0.0.6, licence MIT, model licence CC BY 4.0. Engine: YourMT3+ 5e66c1e, licence Apache-2.0.");
 
@@ -374,6 +387,13 @@ eq("an unknown refusal is the general one", refusalKey("weird"), "laneMidi.refus
 eq("a refusal note names the lane", refusalNote(409, { code: "no_stem" }, { name: "Piano" }, t), { kind: "error", text: "This song has no Piano stem to transcribe.", code: "no_stem" });
 eq("a too-long refusal names the limit", refusalNote(413, { code: "too_long" }, { name: "Bass", maxMin: 25 }, t).text, "This song is too long to transcribe. The most is 25 minutes.");
 eq("disabled points at Settings", t(refusalKey("disabled")), "Transcription of this lane is off in Settings, Transcription.");
+// A refused run whose engine is MuScriptor, not set up: the row says where, as the chip does.
+eq("a run refused for MuScriptor not set up says where to set it up", refusalNote(503, { code: "engine_unavailable", engine: "muscriptor", reason: "not_configured" }, { name: "Bass" }, t),
+  { kind: "error", text: "MuScriptor is not set up yet, so Bass cannot be transcribed with it. Choose the folder of its weights in Settings, Models.", code: "engine_unavailable" });
+eq("its weights gone from their folder: choose it again", refusalNote(503, { code: "engine_unavailable", engine: "muscriptor", reason: "weights" }, { name: "Bass" }, t).text,
+  "MuScriptor cannot find its weights, so Bass cannot be transcribed with it. Choose their folder again in Settings, Models.");
+eq("another engine that cannot run keeps its own sentence", refusalNote(503, { code: "engine_unavailable", engine: "ymt3", reason: "no_runtime" }, { name: "Bass" }, t).text, t("laneMidi.error.engine_unavailable"));
+eq("an older server without the engine keeps it too", refusalNote(503, { code: "engine_unavailable" }, { name: "Bass" }, t).text, t("laneMidi.error.engine_unavailable"));
 
 // ─── The file ───
 

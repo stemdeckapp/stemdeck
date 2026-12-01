@@ -219,7 +219,9 @@ A POST without `"accept_terms": true` is refused (`400 terms`) and keeps
 nothing. The folder must hold `model.safetensors` and `config.json` as
 published at huggingface.co/MuScriptor; the size is read from `config.json`,
 which must be one of the three published architectures (`422 bad_config`),
-and the weights' header is checked (`422 bad_weights`); a missing folder or
+and the weights' header is checked (`422 bad_weights`) against that size
+(`422 weights_mismatch`: `config.json` names one published size and
+`model.safetensors` is another, or not a MuScriptor model); a missing folder or
 file is `422 not_a_folder` or `missing_files`, a network path `422 network`.
 From another device (not the computer StemDeck runs on: `anywhere` false) only
 a folder inside the models folder is accepted (`403 outside`); the desktop
@@ -280,7 +282,7 @@ order:
 | 404 | `job_not_found` | Not a job id, or no such job |
 | 400 | `stem_not_supported` | `stem` is not one of the six |
 | 400 | `bad_detail` | `detail` is not `balanced`, `detailed` or `clean` |
-| 503 | `engine_unavailable` | The stem's engine cannot run here: the status above says `available: false`, or that engine's own `available` is false |
+| 503 | `engine_unavailable` | The stem's engine cannot run here: the status above says `available: false`, or that engine's own `available` is false. The body adds `"engine"` (the engine's id) and `"reason"` (as the status says it, for example `not_configured` or `weights` for MuScriptor's weights) |
 | 403 | `disabled` | `transcribe_<stem>` is `off` |
 | 409 | `busy` | The song is queued or separating, or a fill, a Lead + Backing split, a re-extract or a MIDI run is working on it; or a MIDI run is going on any song; or the server is stopping or the stems folder is moving |
 | 409 | `no_stem` | The song is not `done`, or has no such stem file |

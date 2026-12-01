@@ -18,7 +18,8 @@
 // phase (running only): download | prepare | transcribe, notes, engine,
 // detail, tempo_source: song | default | null, at, error_code, has_file }.
 // The song's event stream closes at once for a finished song, so it carries
-// no progress here. A refusal is { detail, code }.
+// no progress here. A refusal is { detail, code }; engine_unavailable adds
+// { engine, reason }, the reason as the status's engines say it.
 //
 // Settings (GET/POST /api/settings), for each of the six stems:
 // transcribe_<stem> is "auto" | "off" (default "auto") and
@@ -238,7 +239,11 @@ export function engineLine(status, t) {
  * other reason, which is "cannot run on this computer".
  */
 export function setupKey(status, id, where = "settings.midi") {
-  const reason = engineOf(status, id)?.reason;
+  return setupReasonKey(engineOf(status, id)?.reason, where);
+}
+
+/** setupKey for an engine's reason itself (the status's, or a refused run's). */
+function setupReasonKey(reason, where) {
   if (reason === "not_configured") return `${where}.engineNotSetUp`;
   if (reason === "weights") return `${where}.engineWeightsMissing`;
   return "";
@@ -261,6 +266,29 @@ export function engineName(status, id, t) {
 export function usesDetail(status, id) {
   const e = engineOf(status, id);
   return !e || e.uses_detail !== false;
+}
+
+/**
+ * The engines in use (on a lane that is not Off) whose notes Detail does not
+ * change, each once, in the lanes' order.
+ */
+export function detailNotForEngines(status, settings) {
+  const ids = MIDI_LANES.filter((l) => laneChoice(settings, l) !== "off").map((l) => laneEngine(settings, l, status));
+  return [...new Set(ids)].filter((id) => !usesDetail(status, id));
+}
+
+/**
+ * The sentence under Detail that names those engines, or "" when there are
+ * none. One engine and several each have their own sentence: the verb and
+ * the pronoun follow the count ("YourMT3+ has ... its notes", "YourMT3+ and
+ * MuScriptor have ... their notes"). `list` joins the names in the page's
+ * language (myModelsView.js listText).
+ */
+export function detailNotForText(status, settings, t, list) {
+  const ids = detailNotForEngines(status, settings);
+  if (!ids.length) return "";
+  const key = ids.length === 1 ? "settings.midi.detail.notFor" : "settings.midi.detail.notForMany";
+  return t(key, { engines: list(ids.map((id) => engineName(status, id, t))) });
 }
 
 /** Seconds of work per minute of song on `device`, a whole number, or null. */
@@ -547,9 +575,18 @@ export function refusalKey(code) {
   return REFUSAL_CODES.includes(code) ? `laneMidi.refusal.${code}` : "laneMidi.refusal.unknown";
 }
 
-/** A refused request as the row says it: { kind: "error", text, code }. */
+/**
+ * A refused request as the row says it: { kind: "error", text, code }. An
+ * engine_unavailable refusal carries the engine and its reason: when the
+ * reason is weights the person brings and has not set up (or that left their
+ * folder), the row says where to set them up, in the words of the lane's chip.
+ */
 export function refusalNote(status, body, { name, maxMin = 20 }, t) {
   const code = refusalCode(status, body);
+  const setup = code === "engine_unavailable" && typeof body?.engine === "string" && body.engine
+    ? setupReasonKey(body.reason, "laneMidi")
+    : "";
+  if (setup) return { kind: "error", text: t(setup, { name, engine: engineName(null, body.engine, t) }), code };
   return { kind: "error", text: t(refusalKey(code), { name, minutes: maxMin }), code };
 }
 

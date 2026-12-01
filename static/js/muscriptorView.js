@@ -19,7 +19,10 @@ export const SIZES = Object.freeze(["small", "medium", "large"]);
 /** The refusals a save can answer with, each with its sentence
  *  (settings.models.muscriptor.error.<code>); anything else is "failed". */
 export const ERRORS = Object.freeze([
-  "terms", "outside", "network", "not_a_folder", "missing_files", "bad_config", "bad_weights", "failed",
+  "terms", "outside", "network", "not_a_folder", "missing_files", "bad_config", "bad_weights",
+  // config.json is a published size, model.safetensors another (or not MuScriptor's).
+  "weights_mismatch",
+  "failed",
 ]);
 /** The terms, in the order the row says them (settings.models.muscriptor.*). */
 export const TERMS_KEYS = Object.freeze([

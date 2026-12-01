@@ -68,6 +68,12 @@ eq("ready names the size", stateLine(answer({ state: "ready", size: "medium", fo
 eq("invalid says why", stateLine(answer({ state: "invalid", error: "missing_files", folder: "/m" }), t).kind, "invalid");
 check("invalid's sentence is the refusal's", stateLine(answer({ state: "invalid", error: "missing_files" }), t).text.includes("model.safetensors and config.json"));
 eq("not set says nothing more", stateLine(answer(), t).text, "");
+// Weights of another size than config.json names: the two files disagree, and
+// config.json itself is a published model, so the sentence must not blame it.
+eq("a mismatch is its own refusal", refusalCode({ code: "weights_mismatch" }), "weights_mismatch");
+check("a mismatch names both files", /config\.json/.test(errorText("weights_mismatch", t)) && /model\.safetensors/.test(errorText("weights_mismatch", t)));
+check("a mismatch is not the bad config sentence", errorText("weights_mismatch", t) !== errorText("bad_config", t));
+eq("a kept folder with mismatched weights says so", stateLine(answer({ state: "invalid", error: "weights_mismatch" }), t).text, errorText("weights_mismatch", t));
 eq("on the computer itself, no limit is said", whereLine(answer(), t), "");
 eq("from another device, where the folder must be", whereLine(answer({ anywhere: false }), t), "From another device, only a folder inside /data/models/muscriptor can be chosen.");
 eq("the placeholder suggests the models folder", placeholder(answer(), t), "For example /data/models/muscriptor");

@@ -189,8 +189,10 @@ test("MuScriptor is offered for every lane and says where to set it up", async (
     "MuScriptor is not set up yet. Choose the folder of its weights in Settings, Models. "
       + "MuScriptor's weights are for non-commercial use only (CC BY-NC 4.0), and you need the rights to the music you transcribe.",
   );
-  // Detail does not change its notes.
-  await expect(pane.locator(".transcription-detail-not-for")).toContainText("MuScriptor");
+  // Detail changes neither its notes nor YourMT3+'s: two engines, so "have" and "their".
+  await expect(pane.locator(".transcription-detail-not-for")).toHaveText(
+    "MuScriptor and YourMT3+ have no Detail setting: their notes are the same at every choice.",
+  );
 });
 
 test("MuScriptor set up says its terms and the size of the weights on disk", async ({ page }) => {

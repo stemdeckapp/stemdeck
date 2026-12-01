@@ -16,7 +16,8 @@ refusal table and the run task are one feature. Every refusal is
 {"detail": <fixed sentence>, "code": <code>}, checked in this order: the job
 (404 job_not_found), the body (400 stem_not_supported, bad_detail), whether
 the stem's engine can run here at all (503 engine_unavailable: the one
-Settings picks for the stem, transcribe_<stem>_engine), the setting (403
+Settings picks for the stem, transcribe_<stem>_engine; this refusal also
+carries "engine" and "reason"), the setting (403
 disabled), whether Settings > Models is downloading that engine's weights
 (409 model_downloading: app/core/model_get.py), whether anything holds the
 song or the server's one MIDI slot (409 busy), the stem (409 no_stem), its
@@ -82,6 +83,32 @@ _REFUSALS: dict[str, tuple[int, str]] = {
 def _refusal(code: str) -> JSONResponse:
     status, detail = _REFUSALS[code]
     return JSONResponse({"detail": detail, "code": code}, status_code=status)
+
+
+# An engine whose weights the person brings (engine_availability's reasons
+# "not_configured" and "weights"): the refusal says where to fix it.
+_ENGINE_SETUP_DETAILS: dict[str, str] = {
+    "not_configured": (
+        "The engine this stem uses is not set up yet. "
+        "Choose the folder of its weights in Settings, Models."
+    ),
+    "weights": (
+        "The engine this stem uses cannot find its weights. "
+        "Choose their folder again in Settings, Models."
+    ),
+}
+
+
+def _engine_refusal(engine: str, reason: str | None) -> JSONResponse:
+    """503 engine_unavailable with the engine and its reason, the same
+    words GET /api/transcribe/status uses, so the page can name the cause
+    (set up MuScriptor) instead of only "cannot run here"."""
+    status, detail = _REFUSALS["engine_unavailable"]
+    detail = _ENGINE_SETUP_DETAILS.get(reason or "", detail)
+    return JSONResponse(
+        {"detail": detail, "code": "engine_unavailable", "engine": engine, "reason": reason},
+        status_code=status,
+    )
 
 
 class MidiBody(BaseModel):
@@ -193,8 +220,9 @@ async def start_midi(job_id: str, body: MidiBody) -> JSONResponse:
     # (config.json, the weights' header), and a disk that has spun down
     # would hold the event loop, every SSE stream with it. Everything that
     # can change during the await is checked again just before the claim.
-    if not (await asyncio.to_thread(midi_run.engine_availability, engine))[0]:
-        return _refusal("engine_unavailable")
+    available, why = await asyncio.to_thread(midi_run.engine_availability, engine)
+    if not available:
+        return _engine_refusal(engine, why)
     if not midi_stem_enabled(stem):
         return _refusal("disabled")
     # Its weights are being fetched by the Download button: a run now would
@@ -379,6 +407,11 @@ _MUSCRIPTOR_REFUSALS: dict[str, tuple[int, str]] = {
     "missing_files": (422, "The folder must hold model.safetensors and config.json."),
     "bad_config": (422, "config.json is not one of the published MuScriptor models."),
     "bad_weights": (422, "model.safetensors is not a weights file StemDeck can read."),
+    "weights_mismatch": (
+        422,
+        "config.json names one MuScriptor size, and model.safetensors is another size "
+        "or not a MuScriptor model.",
+    ),
 }
 
 

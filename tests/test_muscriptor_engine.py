@@ -267,11 +267,13 @@ def test_a_config_that_is_not_a_published_size_is_refused(tmp_path, config):
 )
 def test_weights_of_another_size_than_config_json_are_refused(tmp_path, config_size, weights_size):
     """Before, a medium config.json beside the large weights read as ready,
-    and every run then failed after loading 5 GB (twice: GPU, then CPU)."""
+    and every run then failed after loading 5 GB (twice: GPU, then CPU).
+    Its own code, not bad_config: config.json is a published model, and
+    saying it is not sent the person to the wrong file."""
     folder = _folder(tmp_path / "m", config_size, weights=weights_size)
     with pytest.raises(muscriptor_weights.WeightsError) as err:
         muscriptor_weights.check(str(folder), root=None)
-    assert err.value.code == "bad_config"
+    assert err.value.code == "weights_mismatch"
 
 
 def test_weights_with_a_layer_missing_are_refused(tmp_path):
@@ -281,7 +283,7 @@ def test_weights_with_a_layer_missing_are_refused(tmp_path):
     tensor_file.write(folder / "model.safetensors", tensors)
     with pytest.raises(muscriptor_weights.WeightsError) as err:
         muscriptor_weights.check(str(folder), root=None)
-    assert err.value.code == "bad_config"
+    assert err.value.code == "weights_mismatch"
 
 
 def test_the_older_embedding_name_is_read_too(tmp_path):
@@ -674,6 +676,38 @@ async def test_a_bad_folder_is_refused_with_its_reason(client, monkeypatch, fold
     assert settings.get_muscriptor_dir() is None
 
 
+def test_every_refusal_code_has_its_sentence_in_the_api():
+    """A code the check raises with no entry in the route's table would be a
+    KeyError, a 500, instead of the refusal."""
+    assert set(muscriptor_weights.CODES) <= set(midi_api._MUSCRIPTOR_REFUSALS)
+
+
+async def test_weights_of_another_size_are_refused_as_a_mismatch(client, tmp_path, monkeypatch):
+    """config.json is a published size and the weights are another: the
+    refusal says the two files disagree, never that config.json is wrong."""
+    _host(monkeypatch, True)
+    folder = _folder(tmp_path / "m", "medium", weights="large")
+    async with client as c:
+        r = await c.post(
+            "/api/transcribe/muscriptor", json={"folder": str(folder), "accept_terms": True}
+        )
+    assert (r.status_code, r.json()["code"]) == (422, "weights_mismatch")
+    assert "model.safetensors" in r.json()["detail"]
+    assert settings.get_muscriptor_dir() is None
+
+
+async def test_a_kept_folder_whose_weights_changed_size_reads_as_a_mismatch(
+    client, tmp_path, monkeypatch
+):
+    _host(monkeypatch, True)
+    folder = _folder(tmp_path / "m", "small")
+    settings.set_muscriptor_dir(str(folder), root=None)
+    tensor_file.write(folder / "model.safetensors", _weights("medium"))
+    async with client as c:
+        state = (await c.get("/api/transcribe/muscriptor")).json()
+    assert (state["state"], state["error"]) == ("invalid", "weights_mismatch")
+
+
 async def test_forgetting_the_folder_leaves_its_files(client, tmp_path, monkeypatch):
     _host(monkeypatch, True)
     folder = _folder(tmp_path / "m")
@@ -687,11 +721,32 @@ async def test_forgetting_the_folder_leaves_its_files(client, tmp_path, monkeypa
 
 
 async def test_a_run_is_refused_until_it_is_set_up(client, tmp_path):
+    """The refusal names the engine and why, so the page can say MuScriptor
+    needs setting up in Settings, Models, not that MIDI cannot be made here."""
     _song()
     settings.set_midi_setting("transcribe_bass_engine", "muscriptor")
     async with client as c:
         r = await c.post(f"/api/jobs/{JOB}/midi", json={"stem": "bass"})
-    assert (r.status_code, r.json()["code"]) == (503, "engine_unavailable")
+    body = r.json()
+    assert (r.status_code, body["code"]) == (503, "engine_unavailable")
+    assert (body["engine"], body["reason"]) == ("muscriptor", "not_configured")
+    assert "Settings, Models" in body["detail"]
+
+
+async def test_a_run_whose_weights_left_their_folder_is_refused_with_that_reason(client, tmp_path):
+    _song()
+    folder = _folder(tmp_path / "m", "small")
+    settings.set_muscriptor_dir(str(folder), root=None)
+    settings.set_muscriptor_terms(True)
+    settings.set_midi_setting("transcribe_bass_engine", "muscriptor")
+    (folder / "model.safetensors").unlink()
+    async with client as c:
+        r = await c.post(f"/api/jobs/{JOB}/midi", json={"stem": "bass"})
+    body = r.json()
+    assert (r.status_code, body["code"]) == (503, "engine_unavailable")
+    assert (body["engine"], body["reason"]) == ("muscriptor", "weights")
+    # A fixed sentence: never the folder.
+    assert str(folder) not in r.text
 
 
 async def test_a_run_reads_the_weights_folder_off_the_event_loop(client, monkeypatch):

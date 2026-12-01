@@ -6748,7 +6748,7 @@ function openLibraryEditor() {
       <div class="settings-pane hidden" data-pane="transcription" id="settings-pane-transcription" role="tabpanel" aria-labelledby="settings-tab-transcription">
         <div class="settings-group">
           <h4 class="settings-group-title" data-i18n="settings.group.midi">MIDI from the lanes</h4>
-          <p class="settings-group-desc" data-i18n="settings.midi.enginesDesc">Each lane has its own engine. Basic Pitch comes with StemDeck and is quick. YourMT3+ hears which instrument plays each note and keeps only the lane's own: it was the most accurate on the drums, bass, piano and other lanes, and downloads its model the first time. ByteDance Piano Transcription is best for solo piano.</p>
+          <p class="settings-group-desc" data-i18n="settings.midi.enginesDesc">Each lane has its own engine. Basic Pitch comes with StemDeck and is quick. YourMT3+ hears which instrument plays each note and keeps only the lane's own: it was the most accurate on the drums, bass, piano and other lanes, and downloads its model the first time. ByteDance Piano Transcription is best for solo piano. MuScriptor can take every lane, with weights you download yourself and set up in Settings, Models.</p>
           <p class="settings-group-desc models-open-line"><button class="models-open" type="button" data-open-tab="models" data-i18n="settings.models.openTranscription">See the transcription models in Models</button></p>
           <div class="settings-section">
             <div class="settings-row settings-row-stack transcription-notice">

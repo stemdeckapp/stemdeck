@@ -477,9 +477,12 @@ async def test_refusals(jobs_dir, client, worker, monkeypatch):
         _refused(await c.post(f"/api/jobs/{JOB}/midi", json={"stem": "bass"}), 409, "no_stem")
 
         monkeypatch.setattr(midi_run, "availability", lambda: (False, "no_runtime"))
-        _refused(
-            await c.post(f"/api/jobs/{JOB}/midi", json={"stem": "bass"}), 503, "engine_unavailable"
-        )
+        r = await c.post(f"/api/jobs/{JOB}/midi", json={"stem": "bass"})
+        _refused(r, 503, "engine_unavailable")
+        # The engine and its reason, as the status says them; the sentence
+        # stays the general one for a reason the person cannot fix in Settings.
+        assert r.json()["reason"] == "no_runtime" and r.json()["engine"]
+        assert r.json()["detail"] == "MIDI cannot be made on this install"
     assert worker.calls == []
 
 

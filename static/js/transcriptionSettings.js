@@ -21,9 +21,9 @@ import { SETTINGS_APPLIED_EVENT } from "./separationSettings.js";
 import { formatSize, listText } from "./myModelsView.js";
 import { latestOnly, untilGone } from "./domKeep.js";
 import {
-  DETAIL_FIELD, ENGINE_FIELDS, MIDI_LANES, SETTING_FIELDS, TRANSCRIBE_STATUS_CHANGED_EVENT, detailChoice, engineAvailable, engineLine, engineName,
-  engineNoteText, hasTranscriptionFields, isStatus, laneChoice, laneEngine, laneEngines, laneNameKey, settingsPatch,
-  transcriptionFields, unavailableKey, usesDetail,
+  DETAIL_FIELD, ENGINE_FIELDS, MIDI_LANES, SETTING_FIELDS, TRANSCRIBE_STATUS_CHANGED_EVENT, detailChoice, detailNotForText, engineAvailable,
+  engineLine, engineName, engineNoteText, hasTranscriptionFields, isStatus, laneChoice, laneEngine, laneEngines, laneNameKey,
+  settingsPatch, transcriptionFields, unavailableKey,
 } from "./laneMidiView.js";
 
 export async function wireTranscriptionSettings(overlay) {
@@ -106,11 +106,7 @@ export async function wireTranscriptionSettings(overlay) {
     }
     if (detailNotFor) {
       // The engines in use whose notes Detail does not change.
-      const ids = [...new Set(MIDI_LANES.filter((l) => laneChoice(data, l) !== "off")
-        .map((l) => laneEngine(data, l, status)))].filter((id) => !usesDetail(status, id));
-      const text = statusRead && ids.length
-        ? t("settings.midi.detail.notFor", { engines: listText(ids.map((id) => engineName(status, id, t)), locale) })
-        : "";
+      const text = statusRead ? detailNotForText(status, data, t, (names) => listText(names, locale)) : "";
       detailNotFor.textContent = text;
       detailNotFor.hidden = !text;
     }
