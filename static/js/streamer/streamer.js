@@ -2277,6 +2277,13 @@ async function runExport(format = "mp4") {
   const job = currentJobId;
   const takeId = job ? lastTake(job) : null;
   if (!takeId || exporting || takeOpen()) return;
+  // A sync nudge still waiting to be saved (step presses pause before they
+  // save) is saved first: the export is meant to use it, and a save sent
+  // while the export runs is refused. Not saved: the control says why, and
+  // no export starts.
+  if (!(await ui.side.expSync.flush())) return;
+  // The wait let things change: another export, a take, another song.
+  if (exporting || takeOpen() || currentJobId !== job || lastTake(job) !== takeId) return;
   const kind = format === "resolve" ? "resolve" : "mp4";
   const progressKey = kind === "resolve" ? "streamer.export.packaging" : "streamer.export.rendering";
   const meta = trackMeta();

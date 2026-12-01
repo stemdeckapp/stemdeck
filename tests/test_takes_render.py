@@ -333,9 +333,12 @@ async def test_render_places_the_camera_and_writes_a_faststart_mp4(
         tid = await _take_with_camera(c, tmp_path, first_frame_ms=1000.0, container=container)
         assert (jobs_dir / JOB / "takes" / tid / f"camera.{container}").is_file()
         await _nudge(c, tid, -500)
+        # A page open from before the one nudge still sends its camera
+        # delay: accepted and ignored (counted, the clip would show from
+        # 0.0 s), the take's own sync places the picture.
         r = await c.post(
             f"/api/jobs/{JOB}/takes/{tid}/render",
-            json={"stems": ["drums"], "gains": [1.0]},
+            json={"stems": ["drums"], "gains": [1.0], "camera_offset_ms": 500},
         )
         assert r.status_code == 202, r.text
         assert r.json()["status"] in ("queued", "running")
@@ -437,7 +440,6 @@ async def test_render_refusals(jobs_dir, client, tmp_path, monkeypatch):
             {"canvas": "4:3"},
             {"fit": "stretch"},
             {"mirror": "yes"},
-            {"camera_offset_ms": 6000},
             {"unknown": 1},
             {"fx": "!!!"},
             {"fx": "A" * 9000},

@@ -212,6 +212,16 @@ export function cameraAudioState(state) {
   return CAMERA_AUDIO_STATES.includes(state) ? state : null;
 }
 
+/**
+ * The video lanes to draw again when a loaded take's picture moved
+ * (./videoLane.js): each video track whose active take is `takeId`.
+ */
+export function lanesShowingTake(tracks, takeId) {
+  return (Array.isArray(tracks) ? tracks : [])
+    .filter((tr) => tr?.kind === "video" && takeId != null && tr.active?.id === takeId)
+    .map((tr) => tr.id);
+}
+
 /** Does a registry take entry carry a camera recording? */
 export function takeHasVideo(take) {
   if (!take || typeof take !== "object") return false;

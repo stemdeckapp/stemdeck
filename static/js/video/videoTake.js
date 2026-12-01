@@ -231,6 +231,20 @@ export async function ensureCameraOn() {
   return _startStream();
 }
 
+/** Whether the camera is on: Record says so while its microphone opens. */
+export function cameraLive() {
+  return cameraOn();
+}
+
+/**
+ * Record calls this on any way out between prepareCameraSound and the
+ * takes starting (the song changed, a start that failed): the microphone
+ * opened for a take that never came is let go. Nothing once a take films.
+ */
+export function dropCameraSound() {
+  _dropPrepared();
+}
+
 /**
  * Record calls this just before the takes start, with the streams the
  * take's own input opened: the camera's microphone opens now (at most
@@ -488,6 +502,15 @@ function _takeRow(jobId, take, signal, songTitle) {
   };
 
   make.addEventListener("click", async () => {
+    if (busyNow) return;
+    // A sync nudge still waiting to be saved (step presses pause before
+    // they save) is saved first: the video is meant to use it, and a save
+    // sent while the render runs is refused. Not saved: the sync control
+    // says why, and no video is made.
+    make.disabled = true;
+    const saved = await sync.flush();
+    make.disabled = false;
+    if (!saved || busyNow) return;
     setBusy(true);
     state.textContent = t("video.queued");
     download.hidden = true;

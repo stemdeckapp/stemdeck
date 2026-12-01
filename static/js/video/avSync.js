@@ -21,6 +21,10 @@ export const NUDGE_STEP_MS = 5;
 
 const SOURCES = new Set(["measured", "estimated", "manual"]);
 
+// The server's 503 detail when a re-measure has no take beside it to compare
+// with (app/api/takes.py REFERENCE_GONE_DETAIL).
+export const REFERENCE_GONE_DETAIL = "the take beside this one is gone: nothing changed";
+
 // The server's reason codes, each to the sentence that says it.
 const REASONS = {
   "no-camera-audio": "avsync.reason.noCameraAudio",
@@ -32,6 +36,7 @@ const REASONS = {
   "low-confidence": "avsync.reason.lowConfidence",
   "measure-failed": "avsync.reason.measureFailed",
   "no-take-sound": "avsync.reason.noTakeSound",
+  "reference-gone": "avsync.reason.referenceGone",
   legacy: "avsync.reason.legacy",
 };
 
@@ -68,7 +73,10 @@ export function readSync(take) {
     nudgeMs,
     confidence,
     reason: typeof s.reason === "string" ? s.reason : "",
-    pictureOffsetMs: num(s.pictureOffsetMs, offsetMs + nudgeMs - num(take.camera_offset_ms)),
+    // The server's sum; without it, the same sum from the block's own
+    // parts. nudgeMs already holds an older camera offset (the server folds
+    // it in), so take.camera_offset_ms is never taken off again here.
+    pictureOffsetMs: num(s.pictureOffsetMs, offsetMs - num(s.drawAgeMs) + nudgeMs - num(s.referenceNudgeMs)),
   };
 }
 
@@ -191,6 +199,7 @@ export function refusalText(err, t) {
   if (detail === "video render running") return t("avsync.err.running");
   if (detail === "take not finished") return t("avsync.err.notFinished");
   if (detail === "take has no camera") return t("avsync.err.noCamera");
+  if (detail === REFERENCE_GONE_DETAIL) return t("avsync.err.referenceGone");
   if (status === 404) return t("avsync.err.gone");
   const reason = detail.replace(/\s+/g, " ").trim().slice(0, 160);
   return reason ? t("avsync.err.failedWhy", { reason }) : t("avsync.err.failed");

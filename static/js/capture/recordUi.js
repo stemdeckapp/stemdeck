@@ -683,15 +683,39 @@ async function startRecording() {
   // from. The take's own input stream is passed so a shared microphone is
   // reused, never opened a second time. A video track recording alone has
   // no sound to compare it with (its take is silence): not opened then.
+  let video = null;
   if (audioTracks.length) {
     try {
-      await (await import("../video/videoTake.js")).prepareCameraSound([c?.stream]);
+      video = await import("../video/videoTake.js");
+      // It can take up to 3 s (cameraAudio.OPEN_TIMEOUT_MS): Record says
+      // what it waits for.
+      if (video.cameraLive()) setStatus("rec.status.cameraMic");
+      await video.prepareCameraSound([c?.stream]);
     } catch (e) {
       console.warn("[rec] opening the camera microphone failed:", e);
     }
   }
-  if (audioEngine !== eng) { silent?.close(); return; }
-  beginTakes(eng, { audio: c, silent }, tracks, inputs);
+  // Every way out from here that does not start the takes lets the camera
+  // microphone go: nothing else would.
+  const dropSound = () => {
+    try {
+      video?.dropCameraSound();
+    } catch (e) {
+      console.warn("[rec] letting the camera microphone go failed:", e);
+    }
+  };
+  if (audioEngine !== eng) {
+    silent?.close();
+    dropSound();
+    if ($("recStatus")?.textContent === t("rec.status.cameraMic")) setStatus("");
+    return;
+  }
+  try {
+    beginTakes(eng, { audio: c, silent }, tracks, inputs);
+  } catch (e) {
+    dropSound();
+    throw e;
+  }
 }
 
 function beginTakes(eng, caps, tracks, inputs) {

@@ -473,9 +473,12 @@ async def test_patch_renames_and_validates(jobs_dir, client):
         assert (await c.patch(f"/api/jobs/{JOB}/takes/{tid}", json={"bogus": 1})).status_code == 422
         r = await c.patch(f"/api/jobs/{JOB}/takes/{tid}", json={"user_nudge_ms": 2001})
         assert r.status_code == 422
-        # The picture's nudge is POST .../sync only: no second one here.
+        # A page open from before the one nudge sends its camera delay here
+        # (tests/test_takes_sync.py): taken only on a take with a picture.
         r = await c.patch(f"/api/jobs/{JOB}/takes/{tid}", json={"camera_offset_ms": 10})
-        assert r.status_code == 422
+        assert r.status_code == 422 and r.json()["detail"] == "take has no camera"
+        r = await c.patch(f"/api/jobs/{JOB}/takes/{tid}", json={"camera_offset_ms": 5001})
+        assert r.status_code == 422 and r.json()["detail"] != "take has no camera"
         unfinished = await _create(c)
         r = await c.patch(f"/api/jobs/{JOB}/takes/{unfinished}", json={"label": "x"})
         assert r.status_code == 409

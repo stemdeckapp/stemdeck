@@ -38,7 +38,7 @@ const panel = (page) => page.locator("#videoPanel");
 
 /** Watch what the page sends to the takes API, from the real requests. */
 function watchTakes(page) {
-  const log = { camera: [], audio: 0, finish: null, finishStatus: null, patches: [], syncs: [], renders: [] };
+  const log = { camera: [], audio: 0, finish: null, finishStatus: null, patches: [], syncs: [], renders: [], order: [] };
   page.on("request", (req) => {
     const url = new URL(req.url());
     const m = url.pathname.match(/\/takes\/(t[0-9a-f]{8})(\/.*)?$/);
@@ -58,8 +58,10 @@ function watchTakes(page) {
       log.patches.push(req.postDataJSON());
     } else if (rest === "/sync" && req.method() === "POST") {
       log.syncs.push(req.postDataJSON());
+      log.order.push("sync");
     } else if (rest === "/render" && req.method() === "POST") {
       log.renders.push(req.postDataJSON());
+      log.order.push("render");
     }
   });
   page.on("response", (res) => {
@@ -199,6 +201,10 @@ test("camera on, record, keep, nudge, make the video and download it", async ({ 
   await expect(span.locator("option")).toHaveText(["Take only", "Whole song"]);
 
   // ── Make video: real render, progress, then Download MP4 ──
+  // Two more steps, and Make video at once, before their save would go: the
+  // nudge is saved first, then the render runs with it (a save sent while it
+  // runs would be refused and the nudge lost).
+  for (let i = 0; i < 2; i++) await sync.locator(".vid-sync-later").click();
   await row.locator(".vid-make").click();
   await expect(row.locator(".vid-make")).toBeDisabled();
   await expect(row.locator(".vid-download")).toBeVisible({ timeout: 90000 });
@@ -208,6 +214,9 @@ test("camera on, record, keep, nudge, make the video and download it", async ({ 
   // The render sends no offset: the server places the picture by the take's
   // sync, as the review does.
   expect(log.patches).toEqual([]);
+  expect(log.syncs).toEqual([{ nudgeMs: 20 }, { nudgeMs: 30 }]);
+  expect(log.order.slice(0, 3)).toEqual(["sync", "sync", "render"]);
+  await expect(sync.locator(".vid-sync-value")).toHaveText("+30 ms");
   expect(log.renders.length).toBe(1);
   const req = log.renders[0];
   expect(req.camera_offset_ms).toBeUndefined();
@@ -223,7 +232,7 @@ test("camera on, record, keep, nudge, make the video and download it", async ({ 
   expect(req.gains.length).toBe(req.stems.length);
   expect(req.take_gain).toBeGreaterThan(0);
   const saved = await (await page.request.get(`/api/jobs/${JOB_ID}`)).json();
-  expect(saved.takes.find((tk) => tk.id === takeId).video_sync.nudgeMs).toBe(20);
+  expect(saved.takes.find((tk) => tk.id === takeId).video_sync.nudgeMs).toBe(30);
 
   const [download] = await Promise.all([
     page.waitForEvent("download"),

@@ -11,6 +11,7 @@
 
 import { totalDuration } from "../state.js";
 import { getTracks } from "../capture/takeLanes.js";
+import { lanesShowingTake } from "./videoCodec.js";
 
 // camera url -> { meta, image } once loaded, or the promise of it.
 const cache = new Map();
@@ -91,6 +92,20 @@ function draw(canvas, { meta, image }, from, length) {
     ctx.fillStyle = "rgba(0, 0, 0, 0.45)";
     ctx.fillRect(Math.round(x + tileW) - 1, 0, 1, h);
   }
+}
+
+// A take's picture moved (its sync saved, or read again from the server:
+// capture/takeLanes.js updateTakeEntry): its frames move with it at once,
+// not at the lane's next redraw.
+if (typeof document !== "undefined") {
+  document.addEventListener("stemdeck:take-entry-changed", (e) => {
+    for (const lane of lanesShowingTake(getTracks(), e.detail?.takeId)) {
+      const row = document.querySelector(`.stem-waveform-layer .stem-waveform-row[data-stem="${CSS.escape(lane)}"]`);
+      if (!row) continue;
+      row.querySelector(".lane-filmstrip")?.remove();
+      addFilmstrip(row, lane);
+    }
+  });
 }
 
 /** Draw the frames into a freshly drawn lane row, when it is a video track's. */

@@ -137,14 +137,23 @@ export function getTracks() {
 export function updateTakeEntry(jobId, entry) {
   if (!jobId || jobId !== _jobId || !entry?.id) return false;
   let found = false;
+  let moved = false;
   for (const tr of _tracks) {
     // `active` is one of `takes` (takeStemsFromJob), so one assign covers both.
     for (const tk of [...(tr.takes || []), tr.active]) {
       if (tk && tk.id === entry.id) {
+        if ("camera_start_sec" in entry && tk.camera_start_sec !== entry.camera_start_sec) moved = true;
         Object.assign(tk, entry);
         found = true;
       }
     }
+  }
+  // The picture moved: what draws it from the loaded take (the video lane's
+  // frames, video/videoLane.js) draws it again.
+  if (moved && typeof document !== "undefined") {
+    document.dispatchEvent(new CustomEvent("stemdeck:take-entry-changed", {
+      detail: { jobId, takeId: entry.id },
+    }));
   }
   return found;
 }

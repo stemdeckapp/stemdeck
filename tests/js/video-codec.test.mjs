@@ -5,7 +5,7 @@
 
 import {
   pickRecorderMime, extForMime, cutParts, PART_BYTES, buildVideoBlock,
-  cameraConstraints, takeHasVideo, MIME_LADDER, firstRecordedCapture, AUDIO_STAMP_LAG_MS,
+  cameraConstraints, takeHasVideo, MIME_LADDER, firstRecordedCapture, AUDIO_STAMP_LAG_MS, lanesShowingTake,
 } from '../../static/js/video/videoCodec.js';
 
 let passed = 0;
@@ -81,6 +81,20 @@ check('firstFrameAtMs is camera start minus audio frame 0 (positive = later)', b
 check('dimensions and fps carried', block.w === 1280 && block.h === 720 && block.fps_nominal === 30);
 // The one nudge is the take's sync (POST .../sync): no second one in the block.
 check('no camera offset is sent', !('cameraOffsetMs' in block));
+
+// ── The video lanes drawn again when a take's picture moved ──
+{
+  const tracks = [
+    { id: 'kv1', kind: 'video', active: { id: 't1' } },
+    { id: 'ka1', kind: 'audio', active: { id: 't1' } },
+    { id: 'kv2', kind: 'video', active: { id: 't2' } },
+    { id: 'kv3', kind: 'video', active: null },
+  ];
+  check('the video lane playing that take', JSON.stringify(lanesShowingTake(tracks, 't1')) === '["kv1"]');
+  check('none for a take no video lane plays', lanesShowingTake(tracks, 't9').length === 0);
+  check('none without an id', lanesShowingTake(tracks, undefined).length === 0);
+  check('none without tracks', lanesShowingTake(null, 't1').length === 0);
+}
 check('parts counted', block.parts === 3);
 check('no null anywhere (the server rejects non-finite numbers)', !Object.values(block).some((v) => v === null || (typeof v === 'number' && !Number.isFinite(v))));
 

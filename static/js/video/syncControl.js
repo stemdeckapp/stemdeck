@@ -40,7 +40,7 @@ function button(cls) {
 /**
  * Build the control. `onSaved(jobId, entry)` is called with the take entry
  * the server answered after a change (the caller puts it where the take is
- * read from). Returns { el, paint({ jobId, take, locked }) }: `take` is the
+ * read from). Returns { el, paint({ jobId, take, locked }), flush() }: `take` is the
  * server's take entry (or null), `locked` disables changes (an export runs,
  * a take records). paint does nothing when nothing it shows changed.
  */
@@ -96,6 +96,11 @@ export function createSyncControl({ onSaved = () => {}, prefix = "sm", buttonCla
   let queued = null;
   let note = "";
   let stepTimer = 0;
+  // A step press waiting STEP_SAVE_MS to be saved, the save on its way (a
+  // promise), and whether the last save went through (flush).
+  let stepPending = false;
+  let inflight = null;
+  let lastOk = true;
   let sig = "";
 
   const sync = () => readSync(cur.take);
@@ -145,7 +150,14 @@ export function createSyncControl({ onSaved = () => {}, prefix = "sm", buttonCla
     status.hidden = !note;
   }
 
-  async function send(body, busyKey) {
+  function send(body, busyKey) {
+    const p = doSend(body, busyKey);
+    inflight = p;
+    p.finally(() => { if (inflight === p) inflight = null; });
+    return p;
+  }
+
+  async function doSend(body, busyKey) {
     const { jobId, take } = cur;
     if (!jobId || !take) return;
     saving = true;
@@ -155,7 +167,9 @@ export function createSyncControl({ onSaved = () => {}, prefix = "sm", buttonCla
       const entry = await postSync(jobId, take.id, body);
       if (entry && typeof entry === "object" && entry.id === take.id) onSaved(jobId, entry);
       note = t("avsync.saved");
+      lastOk = true;
     } catch (err) {
+      lastOk = false;
       console.warn("[avsync] saving the sync failed:", err);
       note = refusalText(err, t);
       // The take's own value again: nothing was saved.
@@ -196,7 +210,29 @@ export function createSyncControl({ onSaved = () => {}, prefix = "sm", buttonCla
     note = "";
     render();
     clearTimeout(stepTimer);
-    stepTimer = setTimeout(() => saveNudge(draft), STEP_SAVE_MS);
+    stepPending = true;
+    stepTimer = setTimeout(() => { stepPending = false; saveNudge(draft); }, STEP_SAVE_MS);
+  }
+
+  function cancelStep() {
+    clearTimeout(stepTimer);
+    stepPending = false;
+  }
+
+  /**
+   * Save now what is waiting (step presses not yet saved), and wait for
+   * every save on its way. Resolves true when nothing failed: an export
+   * awaits it first, so it never starts before the nudge it is meant to
+   * use is saved (a save sent while an export runs is refused).
+   */
+  async function flush() {
+    lastOk = true;
+    if (stepPending) {
+      cancelStep();
+      if (draft !== null) saveNudge(draft);
+    }
+    while (inflight) await inflight;
+    return lastOk;
   }
 
   minus.addEventListener("click", () => step(-NUDGE_STEP_MS));
@@ -209,11 +245,11 @@ export function createSyncControl({ onSaved = () => {}, prefix = "sm", buttonCla
     render();
   });
   range.addEventListener("change", () => {
-    clearTimeout(stepTimer);
+    cancelStep();
     saveNudge(range.value);
   });
   reset.addEventListener("click", () => {
-    clearTimeout(stepTimer);
+    cancelStep();
     saveNudge(0);
   });
   measure.addEventListener("click", () => {
@@ -224,7 +260,7 @@ export function createSyncControl({ onSaved = () => {}, prefix = "sm", buttonCla
   function paint({ jobId = null, take = null, locked = false } = {}) {
     if (take?.id !== cur.take?.id || jobId !== cur.jobId) {
       // Another take: what was being moved and said was about the last one.
-      clearTimeout(stepTimer);
+      cancelStep();
       draft = null;
       queued = null;
       note = "";
@@ -233,5 +269,5 @@ export function createSyncControl({ onSaved = () => {}, prefix = "sm", buttonCla
     render();
   }
 
-  return { el: root, paint };
+  return { el: root, paint, flush };
 }
