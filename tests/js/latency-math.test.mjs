@@ -24,7 +24,7 @@ import {
   makeSweep, fft, measureRoundTrips, heardDuringTest, summariseCalibration, analyseCalibration,
   parseManualLatencyMs, latencySourceOf, sidecarLatencySource,
   CAL_SWEEPS, CAL_SPACING_SEC, CAL_SWEEP_SEC, CAL_MIN_SCORE, CAL_MIN_MATCH, CAL_MAX_RT_SEC, MANUAL_MAX_MS,
-  CAL_LISTEN_AFTER_SEC,
+  CAL_LISTEN_AFTER_SEC, monitorDelayView,
 } from "../../static/js/capture/latencyMath.js";
 import { monitorLatency } from "../../static/js/fx/inputChainModel.js";
 import { buildSidecar, startTake, onTakeAudio } from "../../static/js/capture/takeRecorder.js";
@@ -567,6 +567,11 @@ async function takeSnapshot() {
   // Settings sets 300 ms by hand while the take runs: it reaches the shared
   // capture (recordUi applies the stored figure to it).
   Object.assign(capture, { roundTripSeconds: 0.3, latencySource: "manual", calibration: { roundTripMs: 300, source: "manual" } });
+  // The recording panel's line, while the take runs: the take's figure and
+  // source, not the input's new one.
+  const during = monitorDelayView(capture, session.latency);
+  check("while recording, the panel shows the take's latency, not the input's new one",
+    during && during.ms === 20 && during.source === "measured" && during.key === "rec.monitorDelay.measured", JSON.stringify(during));
   onBatch({ channels: [new Float32Array(4800)], frame: 52800 });
   await session.stop();
   off();
@@ -575,6 +580,16 @@ async function takeSnapshot() {
   check("the sidecar records the latency the take started with",
     sc && sc.latency.round_trip_ms === 20 && sc.latency.source === "calibrated", JSON.stringify(sc?.latency));
   check("and places the take with it", sc && Math.abs(sc.timeline.first_sample_song_sec - (1 - 0.02 - 1.1)) < 1e-6, JSON.stringify(sc?.timeline));
+  check("the take's latency copy cannot be changed",
+    !!session.latency && Object.isFrozen(session.latency) && session.latency.roundTripSeconds === 0.02, JSON.stringify(session.latency));
+  // After the take, no take is running: the line shows the input's current
+  // figure, the one the next take will use.
+  const after = monitorDelayView(capture, null);
+  check("after the take, the panel shows the input's current latency",
+    after && after.ms === 300 && after.source === "manual" && after.key === "rec.monitorDelay.manual", JSON.stringify(after));
+  check("no input open: no line", monitorDelayView(null, null) === null);
+  check("an unknown source reads as estimated",
+    monitorDelayView({ roundTripSeconds: 0.05, latencySource: "?" }).key === "rec.monitorDelay.estimated");
 }
 
 await cancellation();

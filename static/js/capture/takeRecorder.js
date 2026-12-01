@@ -212,10 +212,13 @@ export function startTake({
     error: null,
     placement: null,
     engineLost: false,
+    // The latency this take is placed with (below), for the panel's line.
+    latency: null,
     stop,
     keep,
     discard,
   };
+  session.latency = Object.freeze({ ...latency });
   // Resolves once the take is saved (review) or has failed: another take's
   // finish can wait for it (syncReference).
   let settle;

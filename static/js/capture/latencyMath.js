@@ -449,6 +449,27 @@ export function latencySourceOf(cal) {
   return cal.source === "manual" ? "manual" : "measured";
 }
 
+const MONITOR_DELAY_KEY = {
+  measured: "rec.monitorDelay.measured",
+  manual: "rec.monitorDelay.manual",
+  estimated: "rec.monitorDelay.estimated",
+};
+
+/**
+ * The recording panel's latency line: { key, ms, source }, or null with no
+ * input open. During a take it shows the take's own latency (`take`, the
+ * copy startTake made as the take began), since that is the figure the take
+ * is placed with even if Settings changed the input's figure since; with no
+ * take running it shows the input's current figure (`capture`).
+ */
+export function monitorDelayView(capture, take = null) {
+  const src = take || capture;
+  if (!src) return null;
+  const source = src.latencySource === "measured" || src.latencySource === "manual" ? src.latencySource : "estimated";
+  const rt = Number.isFinite(src.roundTripSeconds) ? src.roundTripSeconds : 0;
+  return { key: MONITOR_DELAY_KEY[source], ms: Math.round(rt * 1000), source };
+}
+
 /** The take sidecar's latency.source for a capture's latency source. */
 export function sidecarLatencySource(source) {
   if (source === "measured") return "calibrated";
