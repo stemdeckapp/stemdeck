@@ -313,6 +313,10 @@ const HELP = [
   ['.daw-meta-card[data-meta="dr"]', "help.meta.dr"],
   ['.daw-meta-card[data-meta="stability"]', "help.meta.stability"],
   [".stem-presence-panel .stem-card[data-stem]", "help.presence", presenceName],
+  // The timeline's zoom control, floating over the ruler's right end (#1164).
+  ["#waveZoomOut", "help.timelineZoomOut", null, "timeline.zoomOut"],
+  ["#waveZoomIn", "help.timelineZoomIn", null, "timeline.zoomIn"],
+  ["#waveZoomFit", "help.timelineFit", null, "timeline.fit"],
   ["#ruler-time", "help.waves", null, "help.wavesTitle"],
   // The Master drawer (masterPanel.js). Its power button and its EQ reuse
   // the EQ panels' classes, so these come before the EQ entries.

@@ -706,6 +706,19 @@
                   </div>
                 </div>
               </div>
+              <!-- Timeline zoom (#1164): for anyone without a trackpad pinch or
+                   who does not know Ctrl/Cmd + wheel. Floats over the ruler's
+                   right end, so the ruler keeps the lanes' exact width.
+                   transport.js wireZoomControl. -->
+              <div class="wave-zoom" id="waveZoom" role="group" aria-label="Timeline zoom" data-i18n-aria-label="timeline.zoomAria">
+                <button class="wave-zoom-btn" id="waveZoomOut" type="button" disabled title="Zoom out" aria-label="Zoom out" data-i18n-title="timeline.zoomOut" data-i18n-aria-label="timeline.zoomOut">
+                  <svg viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" aria-hidden="true"><path d="M5 12h14"/></svg>
+                </button>
+                <button class="wave-zoom-btn" id="waveZoomIn" type="button" title="Zoom in" aria-label="Zoom in" data-i18n-title="timeline.zoomIn" data-i18n-aria-label="timeline.zoomIn">
+                  <svg viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+                </button>
+                <button class="wave-zoom-btn wave-zoom-fit" id="waveZoomFit" type="button" disabled title="Show the whole song" data-i18n-title="timeline.fitTitle" data-i18n="timeline.fit">Fit</button>
+              </div>
             </div>
           </div>
 

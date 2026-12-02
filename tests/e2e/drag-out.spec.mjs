@@ -232,10 +232,17 @@ test.describe("dragging audio out", () => {
 
     // A redraw rewrites each row's innerHTML. Anything living in there is gone
     // unless it is put back, and the second wheel notch is where that shows.
+    // Ctrl + wheel is the zoom gesture (#1164); a plain wheel scrolls.
+    await page.mouse.move(900, 400);
+    await page.keyboard.down("Control");
     for (let i = 0; i < 6; i++) {
-      await page.mouse.move(900, 400);
       await page.mouse.wheel(0, -240);
+      await page.waitForTimeout(50);
     }
+    await page.keyboard.up("Control");
+    expect(await page.evaluate(() =>
+      parseFloat(getComputedStyle(document.getElementById("lanes")).getPropertyValue("--zoom")) || 1,
+    )).toBeGreaterThan(1);
 
     await expect(page.locator("[data-lane-drag-out]")).toHaveCount(before);
     await expect(page.locator("[data-lane-drag-out]").first()).toBeVisible();
