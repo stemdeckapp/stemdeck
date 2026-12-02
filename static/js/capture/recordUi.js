@@ -32,7 +32,7 @@ import { applyMix, refreshMixerVisuals } from "../mixer.js";
 import { togglePlayPause, toggleLoop } from "../transport.js";
 import { checkCaptureSupport, renderPermissionState } from "./capturePermission.js";
 import { openCapture, openSilentCapture, meterFraction } from "./captureGraph.js";
-import { loadCalibration } from "./latencyCalibration.js";
+import { monitorDelayView } from "./latencyMath.js";
 import { SETTINGS_EVENT } from "./captureSettings.js";
 import { openRecordingSettings } from "./recordingSettings.js";
 import { recordBlockReason } from "./takeMath.js";
@@ -389,12 +389,27 @@ function stopMeter() {
   meterRaf = 0;
 }
 
+/**
+ * The latency the running take is placed with: the first audio track's
+ * copy from when it began (takeRecorder.startTake), or null with no take
+ * running. A video track's take records no sound and has no latency of its
+ * own worth showing.
+ */
+function runningTakeLatency() {
+  if (!group) return null;
+  const i = group.tracks.findIndex((tr) => tr.kind !== "video");
+  return i >= 0 ? group.sessions[i]?.latency || null : null;
+}
+
+// The round trip takes are placed with, and where it came from, so it is
+// plain while recording when it is only the browser's estimate (#1102).
+// During a take, the take's own figure; otherwise the input's current one.
 function renderLatency() {
   const { monitorDelay } = els();
-  const c = liveCapture();
-  if (monitorDelay) {
-    monitorDelay.textContent = c ? t("rec.monitorDelay", { ms: Math.round(c.roundTripSeconds * 1000) }) : "";
-  }
+  if (!monitorDelay) return;
+  const view = monitorDelayView(liveCapture(), runningTakeLatency());
+  monitorDelay.textContent = view ? t(view.key, { ms: view.ms }) : "";
+  monitorDelay.dataset.source = view ? view.source : "";
 }
 
 function loadMuteChoice(jobId) {
@@ -769,6 +784,8 @@ function beginTakes(eng, caps, tracks, inputs) {
   // A live waveform of a video track would draw its silence.
   for (const track of tracks) if (track.kind !== "video") mountLive(track.id);
   renderRecButton();
+  // The panel's line now shows the take's own latency.
+  renderLatency();
   watchGroup(group, eng);
 }
 
@@ -816,6 +833,8 @@ async function stopRecording() {
 function onGroupDone(g, eng) {
   if (group !== g) return;
   group = null;
+  // Back to the input's current figure, which the next take will use.
+  renderLatency();
   // A track whose take was not saved gets no reload: show its previous take
   // again.
   g.sessions.forEach((sess, i) => {
@@ -904,8 +923,8 @@ function onSettingsChanged(ev) {
     if (panelOpen() && panelWantsInput()) ensureCapture().then(placePanel);
     refreshTrackInputs();
   } else if (kind === "calibration") {
-    const c = liveCapture();
-    if (c) c.applyCalibration(loadCalibration(c.deviceId, c.sampleRate));
+    // The open input already uses the new figure: latencyCalibration.js
+    // applies it to every open input of that device and rate.
     renderLatency();
   }
 }

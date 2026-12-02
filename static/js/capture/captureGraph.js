@@ -31,7 +31,8 @@
 import { requestMedia } from "./capturePermission.js";
 import { createChainHost, laterIn } from "../fx/chainHost.js";
 import { estimateRoundTripSec } from "./takeMath.js";
-import { loadCalibration } from "./latencyCalibration.js";
+import { loadCalibration, followStoredLatency } from "./latencyCalibration.js";
+import { latencySourceOf } from "./latencyMath.js";
 
 const WORKLET_URL = "/js/capture/recorder-worklet.js";
 const _loaded = new WeakMap(); // AudioContext -> Promise of addModule
@@ -127,6 +128,7 @@ export async function openSilentCapture(engine) {
     },
     estimatedSec: roundTrip,
     roundTripSeconds: roundTrip,
+    latencySource: "estimated",
     calibrated: false,
     calibration: null,
     createRecorder() {
@@ -495,6 +497,7 @@ export async function openCapture(engine, { deviceId = "", channelCount = 2 } = 
   track.addEventListener("ended", onEnded);
 
   let closed = false;
+  let unfollow = null;
   const capture = {
     ctx,
     engine,
@@ -514,19 +517,24 @@ export async function openCapture(engine, { deviceId = "", channelCount = 2 } = 
     estimate,
     estimatedSec,
     roundTripSeconds: estimatedSec,
+    // Where roundTripSeconds came from: "measured" (the latency test),
+    // "manual" (set by hand in Settings) or "estimated" (the browser's own
+    // figures). `calibrated` is true for "measured" only.
+    latencySource: "estimated",
     calibrated: false,
     calibration: null,
     createRecorder,
 
-    /** Use a stored or fresh calibration for this device and rate. */
+    /** Use a stored figure (measured or set by hand) for this device and rate, or the estimate. */
     applyCalibration(cal) {
-      if (cal && Number.isFinite(cal.roundTripMs)) {
+      const source = latencySourceOf(cal);
+      capture.latencySource = source;
+      capture.calibrated = source === "measured";
+      if (source !== "estimated") {
         capture.calibration = cal;
-        capture.calibrated = true;
         capture.roundTripSeconds = cal.roundTripMs / 1000;
       } else {
         capture.calibration = null;
-        capture.calibrated = false;
         capture.roundTripSeconds = estimatedSec;
       }
     },
@@ -587,6 +595,7 @@ export async function openCapture(engine, { deviceId = "", channelCount = 2 } = 
     close() {
       if (closed) return;
       closed = true;
+      unfollow?.();
       track.removeEventListener("ended", onEnded);
       lostCbs.clear();
       for (const r of [...recorders]) r.dispose();
@@ -602,5 +611,8 @@ export async function openCapture(engine, { deviceId = "", channelCount = 2 } = 
   // test uses it.
   capture.recorder = createRecorder(capture.channels === 2 ? [0, 1] : [0]);
   capture.applyCalibration(loadCalibration(deviceIdUsed, ctx.sampleRate));
+  // A figure measured or set in Settings later reaches this input too
+  // (latencyCalibration.followStoredLatency), until it closes.
+  unfollow = followStoredLatency(capture);
   return { capture, reason: null };
 }

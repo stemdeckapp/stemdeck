@@ -719,6 +719,7 @@ const SETTINGS = [
     ["settings.rec.mic.title", "help.set.recMic"],
     ["settings.rec.iface.title", "help.set.recIface"],
     ["settings.rec.latency.title", "help.set.recLatency"],
+    ["settings.rec.latency.manual.title", "help.set.recLatencyManual"],
     ["settings.rec.camera.title", "help.set.recCamera"],
   ]],
   // MIDI controllers (controller/controllersSettings.js, #1153), in the

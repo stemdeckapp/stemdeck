@@ -287,13 +287,14 @@ test.describe("Settings, Recording tab", () => {
     expect(await page.evaluate(() => localStorage.getItem("stemdeck:capture:device:audioinput:instrument"))).toBe(id);
     await expect(page.locator("#setRecLatency")).toHaveText(/estimated/, { timeout: 10000 });
 
-    // The latency test plays its clicks and finishes. The fake device hears
-    // no loopback, so the outcome here is one of the three answers, not a
-    // number: the measurement itself is pinned by tests/js/take-math.test.mjs.
+    // The latency test plays its sweeps and finishes. The fake device hears
+    // no loopback (it plays its own beep), so the outcome here is one of the
+    // answers, not a number: the measurement itself is pinned by
+    // tests/js/latency-math.test.mjs.
     await page.locator("#setRecCalibrate").click();
     await expect(page.locator("#setRecCalStatus")).toHaveText(/Listening/);
     await expect(page.locator("#setRecCalStatus")).toHaveText(
-      /Round trip|No clicks were heard|did not line up/, { timeout: 15000 },
+      /Round trip|Nothing was heard|Sound was heard, but only \d of 5|did not line up/, { timeout: 15000 },
     );
     await expect(page.locator("#setRecCalibrate")).toBeEnabled();
 
@@ -313,7 +314,9 @@ test.describe("Settings, Recording tab", () => {
     }, id);
     await page.locator('.settings-tab[data-tab="general"]').click();
     await page.locator('.settings-tab[data-tab="recording"]').click();
-    await expect(page.locator("#setRecLatency")).toHaveText(/12\.3 ms, calibrated/, { timeout: 10000 });
+    await expect(page.locator("#setRecLatency")).toHaveText(/12\.3 ms, measured/, { timeout: 10000 });
+    // The hand-set field shows the figure in use.
+    await expect(page.locator("#setRecLatencyManual")).toHaveValue("12.3");
     await page.locator(".settings-done").click();
 
     // A new track starts on that input.
@@ -323,6 +326,100 @@ test.describe("Settings, Recording tab", () => {
     expect(sc.latency.source).toBe("calibrated");
     expect(sc.latency.round_trip_ms).toBeCloseTo(12.3, 1);
     expect((await jobState(page)).tracks[0].input.device_id).toBe(id);
+  });
+
+  // Two clicks on Run while the input is still opening (a permission prompt,
+  // a slow device) started two tests on one recorder: the second took the
+  // recorder's only "started" answer and the first waited for one forever.
+  test("a second click while the input opens does not start a second latency test", async ({ page }) => {
+    await page.addInitScript(() => {
+      window.__recStarts = 0;
+      const post = MessagePort.prototype.postMessage;
+      MessagePort.prototype.postMessage = function (msg, ...rest) {
+        if (msg && msg.type === "start") window.__recStarts++;
+        return post.call(this, msg, ...rest);
+      };
+      const gum = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+      navigator.mediaDevices.getUserMedia = (c) => (window.__slowMic && c?.audio
+        ? new Promise((r) => setTimeout(r, 1500)).then(() => gum(c))
+        : gum(c));
+    });
+    await openStudio(page);
+    await openTab(page);
+    const sel = page.locator("#setRecInterface");
+    await expect.poll(() => sel.locator("option").count(), { timeout: 10000 }).toBeGreaterThan(1);
+    const id = await sel.locator("option").nth(1).getAttribute("value");
+    await page.evaluate(() => { window.__slowMic = true; });
+    // Picking the device opens it again, slowly; Run is clicked twice before
+    // it has opened (by script: a disabled button takes no click).
+    await sel.selectOption(id);
+    await page.evaluate(() => {
+      window.__recStarts = 0;
+      const b = document.getElementById("setRecCalibrate");
+      b.click();
+      b.click();
+    });
+    await expect(page.locator("#setRecCalStatus")).toHaveText(
+      /Round trip|Nothing was heard|Sound was heard, but only \d of 5|did not line up/, { timeout: 20000 },
+    );
+    await expect(page.locator("#setRecCalibrate")).toBeEnabled();
+    expect(await page.evaluate(() => window.__recStarts)).toBe(1);
+  });
+
+  // #1102: an input the test cannot measure gets its latency by hand, the
+  // recording panel says which kind of figure takes are placed with, and the
+  // take's sidecar records it.
+  test("a latency set by hand is stored, shown while recording, and reaches the take", async ({ page }) => {
+    const log = watchTakes(page);
+    await openStudio(page);
+    await openTab(page);
+    const sel = page.locator("#setRecInterface");
+    await expect.poll(() => sel.locator("option").count(), { timeout: 10000 }).toBeGreaterThan(1);
+    const id = await sel.locator("option").nth(1).getAttribute("value");
+    await sel.selectOption(id);
+    await expect(page.locator("#setRecLatency")).toHaveText(/estimated/, { timeout: 10000 });
+
+    const manual = page.locator("#setRecLatencyManual");
+    await expect(manual).toBeEnabled();
+    await manual.fill("45");
+    await manual.press("Enter");
+    await expect(page.locator("#setRecCalStatus")).toHaveText(/set by hand to 45\.0 ms/);
+    await expect(page.locator("#setRecLatency")).toHaveText(/45\.0 ms, set by hand/);
+    const stored = await page.evaluate(() => Object.keys(localStorage)
+      .filter((k) => k.startsWith("stemdeck:capture:latency:"))
+      .map((k) => JSON.parse(localStorage.getItem(k))));
+    expect(stored.some((c) => c.source === "manual" && c.roundTripMs === 45)).toBe(true);
+    // Out of range is refused, not clamped and stored.
+    await manual.fill("5000");
+    await manual.press("Enter");
+    await expect(page.locator("#setRecCalStatus")).toHaveText(/from 0 to 1000/);
+    await expect(page.locator("#setRecLatency")).toHaveText(/45\.0 ms, set by hand/);
+    await expect(manual).toHaveValue("45.0");
+    await page.locator(".settings-done").click();
+
+    // While recording, the panel says the latency was set by hand. The new
+    // track starts on that input, the one the figure was set for.
+    await pressRecord(page);
+    await page.waitForFunction(async () => (await import("/js/state.js")).audioEngine?.isPlaying(), null, { timeout: 10000 });
+    await page.locator("#t-rec-opts").click();
+    await expect(page.locator("#recMonitorDelay")).toContainText("45 ms late (latency set by hand", { timeout: 10000 });
+    await expect(page.locator("#recMonitorDelay")).toHaveAttribute("data-source", "manual");
+    await page.locator("#t-rec-opts").click();
+    await page.waitForTimeout(1000);
+    await recBtn(page).click();
+    await expect(recBtn(page)).not.toHaveClass(/recording/);
+    await expect.poll(() => log.finishStatus.at(-1), { timeout: 20000 }).toBe(200);
+    const sc = lastFinish(log);
+    expect(sc.latency.source).toBe("manual");
+    expect(sc.latency.round_trip_ms).toBeCloseTo(45, 1);
+
+    // An empty field goes back to the browser's estimate.
+    await openTab(page);
+    await expect(manual).toHaveValue("45.0", { timeout: 10000 });
+    await manual.fill("");
+    await manual.press("Enter");
+    await expect(page.locator("#setRecCalStatus")).toHaveText(/saved latency for this input was removed/);
+    await expect(page.locator("#setRecLatency")).toHaveText(/estimated/);
   });
 
   test("leaving the tab or closing Settings releases the microphone", async ({ page }) => {

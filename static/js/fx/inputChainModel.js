@@ -106,13 +106,15 @@ export function planInputRoutes({ allowed, monitorOn, tracks }) {
  * How late a player hears themselves through the monitor: the round trip
  * (the loopback calibration when there is one, else the browser's
  * outputLatency plus baseLatency plus the input's reported latency) plus
- * what the chain adds. All in milliseconds; `measured` says which round
- * trip it is.
+ * what the chain adds. All in milliseconds; `source` says which round trip
+ * it is: "measured" (the latency test), "manual" (set by hand) or
+ * "estimated", and `measured` is true for the first only.
  */
-export function monitorLatency({ roundTripSec, calibrated = false, chainFrames = 0, rate = 48000 }) {
+export function monitorLatency({ roundTripSec, source = "estimated", chainFrames = 0, rate = 48000 }) {
   const rt = Number.isFinite(roundTripSec) && roundTripSec >= 0 ? roundTripSec * 1000 : null;
   const fxMs = rate > 0 && chainFrames > 0 ? (chainFrames / rate) * 1000 : 0;
-  return { roundTripMs: rt, fxMs, totalMs: rt === null ? null : rt + fxMs, measured: !!calibrated };
+  const src = source === "measured" || source === "manual" ? source : "estimated";
+  return { roundTripMs: rt, fxMs, totalMs: rt === null ? null : rt + fxMs, source: src, measured: src === "measured" };
 }
 
 /** The chain's added latency on a live input, in frames (Low latency counted). */

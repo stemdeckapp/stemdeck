@@ -163,7 +163,7 @@ export function createInputFx({ surface, routes, read, write, defaultInst, tag =
     const facts = inputHostWanted(rec.chain) ? await fx.chainFacts(c.sampleRate) : null;
     return monitorLatency({
       roundTripSec: c.roundTripSeconds,
-      calibrated: c.calibrated,
+      source: c.latencySource,
       chainFrames: inputChainFrames(rec, facts),
       rate: c.sampleRate,
     });

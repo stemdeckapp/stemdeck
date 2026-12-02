@@ -378,6 +378,14 @@ async def test_finish_refuses_a_bad_sidecar(jobs_dir, client, mutate):
     assert r.status_code == 422, r.text
 
 
+@pytest.mark.parametrize("source", ["calibrated", "estimated", "manual"])
+def test_the_sidecar_accepts_every_latency_source(source):
+    # "manual": a round trip set by hand in Settings, for an input the
+    # latency test cannot measure (#1102).
+    latency = takes_mod.LatencyModel(round_trip_ms=62.0, source=source)
+    assert latency.source == source
+
+
 async def test_finish_refuses_non_finite_numbers(jobs_dir, client):
     _make_job(jobs_dir)
     async with client as c:

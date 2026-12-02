@@ -24,6 +24,7 @@ import {
 import {
   firstSampleSongSec, endSongSec, interleave, perfMsAtCtx, keepUnplacedTake, estimatedMapping,
 } from "./takeMath.js";
+import { sidecarLatencySource } from "./latencyMath.js";
 
 const listeners = new Set();
 const audioListeners = new Set();
@@ -141,7 +142,8 @@ export function buildSidecar({
     },
     latency: {
       round_trip_ms: round(rt * 1000, 2),
-      source: capture.calibrated ? "calibrated" : "estimated",
+      // "calibrated" (the latency test), "manual" (set by hand) or "estimated".
+      source: sidecarLatencySource(capture.latencySource),
       output_latency_ms: round(finiteOrUndef(capture.estimate?.outputLatencyMs), 2),
       base_latency_ms: round(finiteOrUndef(capture.estimate?.baseLatencyMs), 2),
       input_latency_ms_reported: round(finiteOrUndef(capture.estimate?.inputLatencyMs), 2),
@@ -187,6 +189,16 @@ export function startTake({
   const rec = recorder || capture.recorder;
   const channels = rec.channels || capture.channels;
   const queue = new AudioPartQueue({ channels });
+  // The latency this take is placed with, read once as it starts. Settings
+  // can change the input's figure at any time (the hand-set field, or a test
+  // run once playback stopped while this take still finishes), and that
+  // reaches the shared capture; it applies to the next take, never to part
+  // of this one (the live waveform and the sidecar use this copy).
+  const latency = {
+    roundTripSeconds: capture.roundTripSeconds,
+    latencySource: capture.latencySource,
+    calibration: capture.calibration,
+  };
   const session = {
     state: "starting",
     jobId,
@@ -200,10 +212,13 @@ export function startTake({
     error: null,
     placement: null,
     engineLost: false,
+    // The latency this take is placed with (below), for the panel's line.
+    latency: null,
     stop,
     keep,
     discard,
   };
+  session.latency = Object.freeze({ ...latency });
   // Resolves once the take is saved (review) or has failed: another take's
   // finish can wait for it (syncReference).
   let settle;
@@ -281,7 +296,7 @@ export function startTake({
       channels: m.channels,
       sampleRate: capture.sampleRate,
       mapping: session.mapping,
-      roundTripSec: capture.roundTripSeconds || 0,
+      roundTripSec: latency.roundTripSeconds || 0,
     };
     for (const cb of audioListeners) {
       try { cb(ev); } catch (e) { console.warn("[takes] take audio listener failed:", e); }
@@ -361,7 +376,7 @@ export function startTake({
         return session;
       }
       console.warn(`[takes] take ${session.takeId} has no song clock; keeping ${(session.frames / capture.sampleRate).toFixed(1)} s at an estimated place`);
-      session.mapping = estimatedMapping(session.ctxTimeAtFrame0, startSongSec, capture.roundTripSeconds);
+      session.mapping = estimatedMapping(session.ctxTimeAtFrame0, startSongSec, latency.roundTripSeconds);
     }
     session.placement = session.mapping.estimated ? "estimated" : "clock";
     const video = await collectParticipants(session.takeId);
@@ -378,7 +393,7 @@ export function startTake({
       ctxTimeAtFrame0: session.ctxTimeAtFrame0,
       perfMsAtFrame0: session.perfMsAtFrame0,
       frames: session.frames,
-      capture: { ...capture, channels },
+      capture: { ...capture, ...latency, channels },
       dropped: session.dropped,
       video,
     });
