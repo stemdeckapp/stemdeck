@@ -334,14 +334,20 @@ export function buildRecordingPane(pane) {
       calStatus.textContent = t("settings.rec.stopFirst");
       return;
     }
+    // Claimed before the input is waited for: a second click while it opens
+    // (a permission prompt, a slow device) would start a second test on the
+    // same recorder, and the first would never hear "started".
+    calibrating = true;
+    calBtn.disabled = true;
     const tested = inputs[testRole()];
     const c = await openInput(tested);
     if (!c) {
+      calibrating = false;
+      calBtn.disabled = false;
       calStatus.textContent = t("rec.cal.needInputSettings");
+      renderLatency();
       return;
     }
-    calibrating = true;
-    calBtn.disabled = true;
     manual.disabled = true;
     for (const inp of Object.values(inputs)) inp.sel.disabled = true;
     calBar.style.transform = "scaleX(0)";

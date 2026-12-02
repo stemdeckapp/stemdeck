@@ -328,6 +328,44 @@ test.describe("Settings, Recording tab", () => {
     expect((await jobState(page)).tracks[0].input.device_id).toBe(id);
   });
 
+  // Two clicks on Run while the input is still opening (a permission prompt,
+  // a slow device) started two tests on one recorder: the second took the
+  // recorder's only "started" answer and the first waited for one forever.
+  test("a second click while the input opens does not start a second latency test", async ({ page }) => {
+    await page.addInitScript(() => {
+      window.__recStarts = 0;
+      const post = MessagePort.prototype.postMessage;
+      MessagePort.prototype.postMessage = function (msg, ...rest) {
+        if (msg && msg.type === "start") window.__recStarts++;
+        return post.call(this, msg, ...rest);
+      };
+      const gum = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+      navigator.mediaDevices.getUserMedia = (c) => (window.__slowMic && c?.audio
+        ? new Promise((r) => setTimeout(r, 1500)).then(() => gum(c))
+        : gum(c));
+    });
+    await openStudio(page);
+    await openTab(page);
+    const sel = page.locator("#setRecInterface");
+    await expect.poll(() => sel.locator("option").count(), { timeout: 10000 }).toBeGreaterThan(1);
+    const id = await sel.locator("option").nth(1).getAttribute("value");
+    await page.evaluate(() => { window.__slowMic = true; });
+    // Picking the device opens it again, slowly; Run is clicked twice before
+    // it has opened (by script: a disabled button takes no click).
+    await sel.selectOption(id);
+    await page.evaluate(() => {
+      window.__recStarts = 0;
+      const b = document.getElementById("setRecCalibrate");
+      b.click();
+      b.click();
+    });
+    await expect(page.locator("#setRecCalStatus")).toHaveText(
+      /Round trip|Nothing was heard|Sound was heard, but only \d of 5|did not line up/, { timeout: 20000 },
+    );
+    await expect(page.locator("#setRecCalibrate")).toBeEnabled();
+    expect(await page.evaluate(() => window.__recStarts)).toBe(1);
+  });
+
   // #1102: an input the test cannot measure gets its latency by hand, the
   // recording panel says which kind of figure takes are placed with, and the
   // take's sidecar records it.
