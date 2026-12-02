@@ -30,7 +30,7 @@ at startup), so the Settings UI can change them without a restart:
 - `muscriptor_dir`    - the folder holding the MuScriptor weights the person brings.
 - `muscriptor_terms`  - whether the person accepted those weights' terms.
 - `video_encoder`     - H.264 encoder of the take render: auto | cpu | an encoder.
-- `stem_format`       - how new songs' stems are stored: wav | mp3 (#783).
+- `stem_format`       - how new songs' stems are stored: wav | mp3 | opus (#783, #1178).
 - `stem_mp3_kbps`     - the MP3 bitrate when stem_format is mp3: 128 | 192 | 256.
 
 Defaults fall back to the config.py constants (which honor their env vars), so
@@ -920,10 +920,12 @@ def set_idle_unload_minutes(value: int) -> int:
 
 
 # ── stem_format / stem_mp3_kbps ──
-# How a song's stems are stored once it finishes (#783): "wav" or "mp3" at a
-# CBR bitrate. Read when a job finishes (app/pipeline/stem_storage.py), so a
-# change applies to the next song without a restart; songs already in the
-# library keep whatever they were stored as. STEMDECK_STEM_FORMAT and
+# How a song's stems are stored once it finishes (#783, #1178): "wav", "mp3"
+# at a CBR bitrate (the default, at 128 kbps), or "opus" at STEM_OPUS_KBPS.
+# Read when a job finishes (app/pipeline/stem_storage.py), so a change applies
+# to the next song without a restart; songs already in the library keep
+# whatever they were stored as. An install with no saved choice stores MP3;
+# one that saved "opus" keeps Opus. STEMDECK_STEM_FORMAT and
 # STEMDECK_STEM_MP3_KBPS seed the defaults for Docker and Unraid; a choice
 # saved in Settings wins over them, as for separation_quality.
 def _default_stem_format() -> str:

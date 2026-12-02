@@ -22,6 +22,7 @@ from app.core.config import (
     EXTRA_STEM_NAMES,
     JOB_ID_RE,
     LYRICS_FILE,
+    STEM_FORMAT_CHOICES,
     STEM_NAMES,
     TAKE_ID_RE,
     TAKES_DIRNAME,
@@ -1099,7 +1100,9 @@ def _rebuild_from_folder(job_dir: Path) -> tuple[Job, bool] | None:
         # The file is the record: metadata.json predates it for most jobs.
         has_lyrics=(job_dir / LYRICS_FILE).is_file(),
         vocal_split=vocal_split,
-        stem_format=meta.get("stem_format") if meta.get("stem_format") in ("wav", "mp3") else None,
+        stem_format=meta.get("stem_format")
+        if meta.get("stem_format") in STEM_FORMAT_CHOICES
+        else None,
         stem_mp3_kbps=meta.get("stem_mp3_kbps")
         if isinstance(meta.get("stem_mp3_kbps"), int)
         else None,

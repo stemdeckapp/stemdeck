@@ -114,7 +114,7 @@ def worker(tmp_path, monkeypatch):
         pid_file = tmp_path / "child.pid"
         calls: list = []
 
-    def cmd(audio, out, stem, params, plan, engine="basic_pitch", device="cpu"):
+    def cmd(audio, out, stem, params, plan, engine="basic_pitch", device="cpu", stems_dir=None):
         Stub.calls.append((stem, params, plan))
         return [sys.executable, str(script), Stub.mode, str(out), str(Stub.pid_file)]
 
@@ -1140,7 +1140,7 @@ def hr_worker(tmp_path, monkeypatch):
         modes = {"cpu": "ok", "cuda": "ok"}
         calls: list = []
 
-    def cmd(audio, out, stem, params, plan, engine="basic_pitch", device="cpu"):
+    def cmd(audio, out, stem, params, plan, engine="basic_pitch", device="cpu", stems_dir=None):
         Stub.calls.append((stem, engine, device, params))
         return [sys.executable, str(script), Stub.modes[device], str(out), device]
 

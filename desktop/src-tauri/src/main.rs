@@ -8088,7 +8088,7 @@ fn ensure_ffmpeg(data_dir: &Path) -> Result<(PathBuf, FfmpegSource), String> {
     // already have a working system FFmpeg, we no longer force a potentially
     // incompatible download on top of it.
     //
-    // Only a system FFmpeg with the optional encoders too (libvorbis) wins
+    // Only a system FFmpeg with the optional encoders too (libvorbis, libopus) wins
     // over the download here: the Windows and Linux downloads have them, so
     // taking a plainer system build would cost OGG export for nothing (#824).
     #[cfg(not(target_os = "macos"))]
@@ -8938,14 +8938,15 @@ fn macos_ffmpeg_setup_error(attempts: &[String], fallback_skipped: bool) -> Stri
 //   2. The pair in the data folder, if it verifies and is native.
 //   3. Unless STEMDECK_FFMPEG_URL is set: a native pair already installed
 //      (macos_system_ffmpeg_candidates) that passes the same verification,
-//      one with libvorbis first.
+//      one with the optional encoders (libvorbis, libopus) first.
 //   4. The data-folder pair from step 2 that runs only through Rosetta.
 //      Kept rather than downloaded over.
 //   5. A download (macos_download_sources): STEMDECK_FFMPEG_URL if set, else
 //      the per-architecture primary, else, on an Intel Mac only, the
 //      Intel-only fallback.
 // "Verifies" means the required encoders (REQUIRED_FFMPEG_ENCODERS). A pair
-// without libvorbis passes; the backend then reports OGG export unavailable.
+// without libvorbis or libopus passes; the backend then reports OGG or Opus
+// export unavailable, and stores Opus songs as MP3.
 // "Native" is judged against the machine's CPU (macos_host), not the shell's.
 #[cfg(target_os = "macos")]
 fn ensure_macos_ffmpeg(data_dir: &Path) -> Result<(PathBuf, FfmpegSource), String> {
@@ -9521,12 +9522,18 @@ fn extract_ffmpeg_binaries(archive_path: &Path, ffmpeg_dir: &Path) -> Result<(),
 const REQUIRED_FFMPEG_ENCODERS: &[&str] = &["pcm_s16le", "flac", "libmp3lame", "aac"];
 
 // Encoders StemDeck uses when they are there and does without when they are
-// not: libvorbis, for OGG export only. The per-architecture macOS download and
-// Homebrew's plain `ffmpeg` have no libvorbis, and requiring it failed first
-// launch on every fresh Mac (#824). Without it the backend reports OGG export
-// as unavailable (app/pipeline/audio_encoders.py). A pair that has these is
-// still preferred where there is a choice (pick_macos_system_ffmpeg).
-const OPTIONAL_FFMPEG_ENCODERS: &[&str] = &["libvorbis"];
+// not: libvorbis, for OGG export only, and libopus, for Opus export and Opus
+// stem storage (#1178). The per-architecture macOS download and Homebrew's
+// plain `ffmpeg` have no libvorbis, and requiring it failed first launch on
+// every fresh Mac (#824). Every FFmpeg this shell downloads has libopus
+// (BtbN, shaka-project, evermeet, johnvansickle), and so does Homebrew's
+// plain `ffmpeg`, but an FFmpeg a person points StemDeck at may not. Without
+// libvorbis the backend reports OGG export as unavailable; without libopus,
+// Opus export, and it stores new songs as MP3 instead of Opus
+// (app/pipeline/audio_encoders.py, app/pipeline/stem_storage.py). A pair that
+// has these is still preferred where there is a choice
+// (pick_macos_system_ffmpeg).
+const OPTIONAL_FFMPEG_ENCODERS: &[&str] = &["libvorbis", "libopus"];
 
 fn missing_encoders(listing: &str, wanted: &[&'static str]) -> Vec<&'static str> {
     wanted
@@ -9718,7 +9725,8 @@ fn check_pair_with(
     verify_ffprobe(ffprobe)?;
     if !full && first_report(&NO_OGG_REPORTED, ffmpeg) {
         shell_log(&format!(
-            "FFmpeg at {} has no {}: OGG export will be unavailable",
+            "FFmpeg at {} lacks one or more of {}: without libvorbis OGG export is \
+             unavailable, without libopus Opus export is, and songs are stored as MP3",
             ffmpeg.display(),
             OPTIONAL_FFMPEG_ENCODERS.join(", ")
         ));
@@ -14543,7 +14551,7 @@ configuration: --cc=clang\n";
     }
 
     #[test]
-    fn libvorbis_is_optional_and_reported_separately() {
+    fn libvorbis_and_libopus_are_optional_and_reported_separately() {
         let path = Path::new("/x/ffmpeg");
         let with_vorbis = "\
  A....D pcm_s16le            PCM signed 16-bit little-endian
@@ -14552,7 +14560,10 @@ configuration: --cc=clang\n";
  A....D libvorbis            libvorbis
  A....D aac                  AAC (Advanced Audio Coding)
 ";
-        assert_eq!(super::check_encoder_listing(path, with_vorbis), Ok(true));
+        // libvorbis without libopus (#1178): it passes, not as full.
+        assert_eq!(super::check_encoder_listing(path, with_vorbis), Ok(false));
+        let full = format!("{with_vorbis} A....D libopus              libopus Opus (codec opus)\n");
+        assert_eq!(super::check_encoder_listing(path, &full), Ok(true));
         // Homebrew's plain ffmpeg 9.0.2: no libvorbis, only the experimental
         // native "vorbis" encoder, which StemDeck does not use.
         let homebrew = "\
@@ -14564,10 +14575,12 @@ configuration: --cc=clang\n";
 ";
         assert_eq!(super::check_encoder_listing(path, homebrew), Ok(false));
         assert!(!super::REQUIRED_FFMPEG_ENCODERS.contains(&"libvorbis"));
-        assert_eq!(super::OPTIONAL_FFMPEG_ENCODERS, ["libvorbis"]);
+        assert!(!super::REQUIRED_FFMPEG_ENCODERS.contains(&"libopus"));
+        assert_eq!(super::OPTIONAL_FFMPEG_ENCODERS, ["libvorbis", "libopus"]);
         let err = super::check_encoder_listing(path, " A....D flac  FLAC\n").unwrap_err();
         assert!(err.contains("libmp3lame"), "{err}");
         assert!(!err.contains("libvorbis"), "{err}");
+        assert!(!err.contains("libopus"), "{err}");
     }
 
     #[cfg(not(target_os = "macos"))]

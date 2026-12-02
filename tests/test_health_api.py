@@ -106,7 +106,7 @@ def test_health_export_formats_carry_no_path():
     with TestClient(app) as client:
         formats = client.get("/api/health").json()["export_formats"]
     if formats is not None:
-        assert set(formats) == {"wav", "mp3", "flac", "ogg"}
+        assert set(formats) == {"wav", "mp3", "flac", "ogg", "opus"}
         assert all(isinstance(v, bool) for v in formats.values())
 
 

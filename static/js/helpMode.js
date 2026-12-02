@@ -448,7 +448,11 @@ const HELP = [
   ["#t-master-btn", "help.masterChip", null, "master.title"],
   ["#t-export-btn", "help.export"],
   // The Export menu's parts.
+  // Opus (#1178): before the toggle, so the button explains itself.
+  ["#t-fmt-opus", "help.exportOpus"],
   [".export-format-toggle", "help.exportFormat", null, "export.formatAria"],
+  // Shown when StemDeck's FFmpeg has no libopus (#1178).
+  [".export-opus-unavailable", "help.exportOpusUnavailable"],
   ["#t-export-click-wrap", "help.exportClick"],
   ["#t-export-count-in-wrap", "help.exportCountIn"],
   ["#t-export-midi-wrap", "help.exportMidi"],

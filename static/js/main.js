@@ -689,6 +689,7 @@ function wireFooterControls() {
   const fmtMp3   = document.getElementById("t-fmt-mp3");
   const fmtFlac  = document.getElementById("t-fmt-flac");
   const fmtOgg   = document.getElementById("t-fmt-ogg");
+  const fmtOpus  = document.getElementById("t-fmt-opus");
   const fmtMp4   = document.getElementById("t-fmt-mp4");
   const exportWrap = document.getElementById("footer-export-wrap");
   const itemMix    = document.getElementById("t-export-mix");
@@ -724,12 +725,14 @@ function wireFooterControls() {
   // It applies to the mix only — stems/region are audio-only.
   const videoAvailable = () => !!exportWrap?.classList.contains("has-video");
 
-  // OGG needs an FFmpeg with libvorbis, which is optional (#824). The
-  // backend's /api/health says which formats its FFmpeg can encode. Without
-  // libvorbis the OGG button stays visible but disabled, with the reason
-  // under it. An unknown answer (an older backend, a failed probe) leaves OGG
-  // offered as before, and the backend still refuses it with a clear message.
+  // OGG needs an FFmpeg with libvorbis, and Opus one with libopus, both
+  // optional (#824, #1178). The backend's /api/health says which formats its
+  // FFmpeg can encode. Without the encoder the button stays visible but
+  // disabled, with the reason under it. An unknown answer (an older backend,
+  // a failed probe) leaves the format offered as before, and the backend
+  // still refuses it with a clear message.
   let oggUnavailable = false;
+  let opusUnavailable = false;
   let busy = false;
   // True from the click until the transfer starts or the dialog is cancelled.
   let picking = false;
@@ -738,11 +741,11 @@ function wireFooterControls() {
     button: exportBtn,
     panel: exportPanel,
     hiddenClass: "hidden",
-    formats: [["wav", fmtWav], ["mp3", fmtMp3], ["flac", fmtFlac], ["ogg", fmtOgg], ["mp4", fmtMp4]]
+    formats: [["wav", fmtWav], ["mp3", fmtMp3], ["flac", fmtFlac], ["ogg", fmtOgg], ["opus", fmtOpus], ["mp4", fmtMp4]]
       .map(([value, el]) => ({ value, el })),
     initialFormat: "wav",
     activeClass: "active",
-    formatDisabled: (f) => f === "ogg" && oggUnavailable,
+    formatDisabled: (f) => (f === "ogg" && oggUnavailable) || (f === "opus" && opusUnavailable),
     onFormat: () => {
       applyFormatState();
       // applyFormatState gives the region row back its loop state; a held-back
@@ -778,15 +781,24 @@ function wireFooterControls() {
   // wording even while MP4 is selected).
   onLanguageChange(applyFormatState);
 
+  // One optional format's button and note: disabled with its reason (a
+  // title, and the note under the buttons), and left if it was selected.
+  function applyAvailability(format, button, unavailable, reasonKey) {
+    if (!button) return;
+    button.setAttribute("aria-disabled", String(unavailable));
+    if (unavailable) button.title = t(reasonKey);
+    else button.removeAttribute("title");
+    exportPanel?.classList.toggle(`${format}-unavailable`, unavailable);
+    if (unavailable && menu.format === format) menu.setFormat("wav");
+  }
   function applyOggAvailability() {
-    if (!fmtOgg) return;
-    fmtOgg.setAttribute("aria-disabled", String(oggUnavailable));
-    if (oggUnavailable) fmtOgg.title = t("export.oggUnavailable");
-    else fmtOgg.removeAttribute("title");
-    exportPanel?.classList.toggle("ogg-unavailable", oggUnavailable);
-    if (oggUnavailable && menu.format === "ogg") menu.setFormat("wav");
+    applyAvailability("ogg", fmtOgg, oggUnavailable, "export.oggUnavailable");
+  }
+  function applyOpusAvailability() {
+    applyAvailability("opus", fmtOpus, opusUnavailable, "export.opusUnavailable");
   }
   onLanguageChange(applyOggAvailability);
+  onLanguageChange(applyOpusAvailability);
 
   // A transposed mix needs FFmpeg's rubberband filter to export, which the
   // macOS download and Homebrew's plain FFmpeg do not have (#858). Then Mix,
@@ -819,6 +831,8 @@ function wireFooterControls() {
     .then((health) => {
       oggUnavailable = health?.export_formats?.ogg === false;
       applyOggAvailability();
+      opusUnavailable = health?.export_formats?.opus === false;
+      applyOpusAvailability();
       setTransposeExportAvailable(transposeExportFromHealth(health));
       if (menu.isOpen()) applyTransposeGate();
       // The same answer says whether Lead + Backing can be made (#832).

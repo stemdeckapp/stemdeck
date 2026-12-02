@@ -234,11 +234,12 @@ export function downloadChoices({ hasMidi }) {
   ];
 }
 
-/** The audio format of a stem URL ("wav", "mp3", ...), as the zip asks for it. */
+/** The audio format of a stem URL ("wav", "mp3", "opus", ...), as the zip
+ *  asks for it, so an MP3 or Opus stem goes in as it is stored. */
 export function audioFormat(url) {
   const m = /\.([a-z0-9]+)(?:[?#]|$)/i.exec(String(url || ""));
   const ext = m ? m[1].toLowerCase() : "";
-  return ["wav", "mp3", "flac", "ogg"].includes(ext) ? ext : "wav";
+  return ["wav", "mp3", "flac", "ogg", "opus"].includes(ext) ? ext : "wav";
 }
 
 /** The "Audio and MIDI" zip: the one stem in its own format, and its .mid. */

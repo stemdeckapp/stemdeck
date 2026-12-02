@@ -103,27 +103,30 @@ export function addVisualOnlyStems(playbackStems, visibleStems) {
 }
 
 /**
- * Whether any of these stems is stored compressed (MP3, #783), by the
- * extension its URL ends in. The chunked engine streams PCM straight out of
- * a WAV by Range request and cannot read an MP3, so a song stored as MP3
- * opens on the full-decode engine instead, whose decodeAudioData honours the
- * MP3's encoder delay and padding and lines the stems up to the sample (the
- * server checks the same before it keeps an MP3).
+ * Whether any of these stems is stored compressed (MP3, #783, or Opus,
+ * #1178), by the extension its URL ends in. The chunked engine streams PCM
+ * straight out of a WAV by Range request and cannot read either, so such a
+ * song opens on the full-decode engine instead, whose decodeAudioData
+ * honours the MP3's encoder delay and padding, and the Opus pre-skip and end
+ * trimming, and lines the stems up to the sample (the server checks the same
+ * before it keeps either; stemDecode.js checks this browser's Opus decoder).
  *
  * @param {{url?:string}[]} stems
  */
 export function hasCompressedStems(stems) {
-  return (stems || []).some((stem) => stemFileExt(stem?.url) === "mp3");
+  return (stems || []).some((stem) => stemFileExt(stem?.url) !== "wav");
 }
 
 /**
  * The file extension a stem downloads with: "mp3" for a stem stored as MP3,
- * else "wav". The desktop app saves a lane download under the name the page
- * gives it, so the name has to say what the bytes are.
+ * "opus" for one stored as Opus, else "wav". The desktop app saves a lane
+ * download under the name the page gives it, so the name has to say what
+ * the bytes are.
  *
  * @param {string|undefined} url
  */
 export function stemFileExt(url) {
   const path = String(url || "").split(/[?#]/)[0];
-  return /\.mp3$/i.test(path) ? "mp3" : "wav";
+  const m = /\.(mp3|opus)$/i.exec(path);
+  return m ? m[1].toLowerCase() : "wav";
 }

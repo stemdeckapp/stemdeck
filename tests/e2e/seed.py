@@ -70,6 +70,14 @@ MP3_TITLE = "E2E MP3 Track"
 MP3_SOURCE_URL = "local:e2e-mp3-fixture"
 MP3_KBPS = 128
 MP3_CREATED_AT = 1690000000.0
+# The same for Opus (#1178), a storage choice in Settings: <name>.opus only, in Ogg,
+# tagged with the WAV's rate, channels and length as the storage stage tags
+# it (app/pipeline/stem_storage.py), the job recording "opus".
+OPUS_JOB_ID = "e2e0f00dc0de"
+OPUS_TITLE = "E2E Opus Track"
+OPUS_SOURCE_URL = "local:e2e-opus-fixture"
+OPUS_KBPS = 96
+OPUS_CREATED_AT = 1689000000.0
 STEMS = ["vocals", "drums", "bass", "other"]
 SAMPLE_RATE = 44100
 CHANNELS = 2
@@ -231,11 +239,63 @@ def _build_mp3_job(jobs_dir: Path) -> dict:
     return record
 
 
+def _build_opus_job(jobs_dir: Path) -> dict:
+    """The fixture track's shape, stored as Opus with the encoder settings and
+    tags the storage stage uses (app/pipeline/stem_storage.py)."""
+    record = _build_job(jobs_dir, OPUS_JOB_ID, OPUS_TITLE, DURATION_SEC)
+    stems_dir = jobs_dir / OPUS_JOB_ID / "stems"
+    for name in STEMS:
+        wav = stems_dir / f"{name}.wav"
+        opus = stems_dir / f"{name}.opus"
+        frames = SAMPLE_RATE * DURATION_SEC
+        subprocess.run(
+            [
+                _ffmpeg(),
+                "-nostdin",
+                "-loglevel",
+                "error",
+                "-y",
+                "-i",
+                str(wav),
+                "-map",
+                "0:a:0",
+                "-map_metadata",
+                "-1",
+                "-c:a",
+                "libopus",
+                "-b:a",
+                f"{OPUS_KBPS}k",
+                "-application",
+                "audio",
+                "-metadata",
+                f"STEMDECK_SOURCE_RATE={SAMPLE_RATE}",
+                "-metadata",
+                f"STEMDECK_SOURCE_CHANNELS={CHANNELS}",
+                "-metadata",
+                f"STEMDECK_SOURCE_FRAMES={frames}",
+                "-f",
+                "opus",
+                str(opus),
+            ],
+            check=True,
+        )
+        wav.unlink()
+    record.update(
+        source_url=OPUS_SOURCE_URL,
+        created_at=OPUS_CREATED_AT,
+        stem_format="opus",
+        stem_mp3_kbps=None,
+        stems=[{"name": n, "url": f"/api/jobs/{OPUS_JOB_ID}/stems/{n}.opus"} for n in STEMS],
+    )
+    return record
+
+
 def seed(jobs_dir: Path) -> list[str]:
     records = [
         _build_job(jobs_dir, JOB_ID, TITLE, DURATION_SEC),
         _build_job(jobs_dir, SIBLING_JOB_ID, SIBLING_TITLE, SIBLING_DURATION_SEC),
         _build_mp3_job(jobs_dir),
+        _build_opus_job(jobs_dir),
     ]
     (jobs_dir / "registry.json").write_text(
         json.dumps({"version": 1, "jobs": records}, indent=2) + "\n", encoding="utf-8"

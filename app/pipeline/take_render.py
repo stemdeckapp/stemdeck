@@ -24,8 +24,6 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import NamedTuple
 
-import soundfile as sf
-
 from app.core.config import (
     CANVAS_SHORT_SIDES,
     EXPORT_LIMIT_DBFS,
@@ -36,6 +34,7 @@ from app.core.config import (
     ffmpeg_executable,
 )
 from app.core.registry import job_dirs
+from app.core.stem_files import stem_info
 from app.pipeline import video_encoder
 
 logger = logging.getLogger("stemdeck.takes")
@@ -137,7 +136,9 @@ def assemble_raw_wav(pcm: Path, dest: Path, rate: int, channels: int) -> None:
 
 
 def wav_frames(path: Path) -> int:
-    return int(sf.info(str(path)).frames)
+    """Frames of a WAV, or of a stem in its own samples whatever it is
+    stored as (app/core/stem_files.py)."""
+    return int(stem_info(path).frames)
 
 
 def sniff_container(path: Path) -> str | None:

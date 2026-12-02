@@ -16,7 +16,8 @@ from app.pipeline import audio_encoders as ae
 from tests.ffmpeg_probe import ffmpeg_available, vorbis_available
 
 # `ffmpeg -hide_banner -encoders` from Homebrew's plain ffmpeg 9.0.2 (trimmed):
-# the experimental native "vorbis" encoder, no libvorbis.
+# the experimental native "vorbis" encoder, no libvorbis; libopus, which the
+# formula depends on (formulae.brew.sh/formula/ffmpeg lists opus).
 HOMEBREW_LISTING = """\
 Encoders:
  V..... = Video
@@ -33,7 +34,8 @@ Encoders:
  A..... aac_at               aac (AudioToolbox) (codec aac)
  A....D flac                 FLAC (Free Lossless Audio Codec)
  A....D libmp3lame           libmp3lame MP3 (MPEG audio layer 3) (codec mp3)
- A....D pcm_s16le            PCM signed 16-bit little-endian
+ A....D libopus              libopus Opus (codec opus)
+ A....D pcm_s16le           PCM signed 16-bit little-endian
  A..X.D vorbis               Vorbis
  S..... srt                  SubRip subtitle
 """
@@ -41,6 +43,12 @@ Encoders:
 FULL_LISTING = HOMEBREW_LISTING.replace(
     " A..X.D vorbis               Vorbis\n",
     " A..X.D vorbis               Vorbis\n A....D libvorbis            libvorbis (codec vorbis)\n",
+)
+
+# A build without libopus (#1178): only the experimental native "opus".
+NO_OPUS_LISTING = FULL_LISTING.replace(
+    " A....D libopus              libopus Opus (codec opus)\n",
+    " A..X.D opus                 Opus\n",
 )
 
 
@@ -74,15 +82,36 @@ def _fake_probe(monkeypatch, listing: str, ident: str = "ident-a", returncode: i
 
 def test_export_formats_without_libvorbis(monkeypatch):
     _fake_probe(monkeypatch, HOMEBREW_LISTING)
-    assert ae.export_formats() == {"wav": True, "mp3": True, "flac": True, "ogg": False}
+    assert ae.export_formats() == {
+        "wav": True,
+        "mp3": True,
+        "flac": True,
+        "ogg": False,
+        "opus": True,
+    }
     assert ae.unavailable_detail("ogg") == ae.OGG_UNAVAILABLE_DETAIL
-    for fmt in ("wav", "mp3", "flac"):
+    for fmt in ("wav", "mp3", "flac", "opus"):
         assert ae.unavailable_detail(fmt) is None
 
 
 def test_export_formats_with_libvorbis(monkeypatch):
     _fake_probe(monkeypatch, FULL_LISTING)
-    assert ae.export_formats() == {"wav": True, "mp3": True, "flac": True, "ogg": True}
+    assert ae.export_formats() == {
+        "wav": True,
+        "mp3": True,
+        "flac": True,
+        "ogg": True,
+        "opus": True,
+    }
+    assert ae.unavailable_detail("ogg") is None
+
+
+def test_export_formats_without_libopus(monkeypatch):
+    """The native "opus" encoder is experimental and not what the export
+    uses: without libopus, Opus is unavailable with its reason (#1178)."""
+    _fake_probe(monkeypatch, NO_OPUS_LISTING)
+    assert ae.export_formats()["opus"] is False
+    assert ae.unavailable_detail("opus") == ae.OPUS_UNAVAILABLE_DETAIL
     assert ae.unavailable_detail("ogg") is None
 
 
@@ -126,6 +155,9 @@ def test_the_detail_names_no_path():
     assert "/" not in ae.OGG_UNAVAILABLE_DETAIL
     assert "libvorbis" in ae.OGG_UNAVAILABLE_DETAIL
     assert ae.OGG_UNAVAILABLE_DETAIL.isascii()
+    assert "/" not in ae.OPUS_UNAVAILABLE_DETAIL
+    assert "libopus" in ae.OPUS_UNAVAILABLE_DETAIL
+    assert ae.OPUS_UNAVAILABLE_DETAIL.isascii()
 
 
 # --- transpose_export: the rubberband filter (#858) -------------------------------
