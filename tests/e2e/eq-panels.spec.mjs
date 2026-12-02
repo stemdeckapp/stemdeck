@@ -169,8 +169,11 @@ test("every lane has an EQ tab that opens its own panel, and the columns stay al
 
   // Zoomed and scrolled: the rows stay aligned, the panel and the tabs stay
   // on the visible part of the lanes.
+  // Ctrl + wheel is the zoom gesture (#1164); a plain wheel scrolls.
   await page.mouse.move(1100, 300);
+  await page.keyboard.down("Control");
   for (let i = 0; i < 3; i++) await page.mouse.wheel(0, -300);
+  await page.keyboard.up("Control");
   await page.waitForTimeout(500);
   const zoom = await page.evaluate(() => parseFloat(getComputedStyle(document.getElementById("lanes")).getPropertyValue("--zoom")));
   expect(zoom).toBeGreaterThan(1);

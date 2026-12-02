@@ -37,6 +37,7 @@ import { pitchBlockedKey } from "./pitchBus.js";
 import { refitFooter } from "./footerFit.js";
 import { SPEED_MIN, SPEED_MAX, FADER_MAX, SPEED_NOTCH, clampSpeed, parseSpeed, nextNotch } from "./speedParse.js";
 import { initRecordUi } from "./capture/recordUi.js";
+import { wheelIntent, gestureFactor, NOTCH_FACTOR } from "./wheelIntent.js";
 
 // Zoom range. 1 is the whole track fitted to the panel; there is nothing below
 // it to show, so it is the floor rather than a soft default.
@@ -57,7 +58,9 @@ const WAVE_ZOOM_MIN = 1;
 export const WAVE_ZOOM_MAX = 10;
 // One wheel notch. Multiplicative, so a notch covers the same proportion of the
 // range at 1x as at 4x; linear steps feel fast at the bottom and stuck at the top.
-const WAVE_ZOOM_STEP = 1.18;
+// wheelIntent.js owns the number, because its proportional zoom is scaled so
+// that one notch of a mouse wheel is exactly this step.
+const WAVE_ZOOM_STEP = NOTCH_FACTOR;
 
 // The handles that drag audio out to the OS. Both run an HTML5 drag, and any
 // pointer handler that calls preventDefault on their pointerdown stops that
@@ -544,8 +547,8 @@ function wireLoopInputs() {
       "wheel",
       (e) => {
         if (input.disabled || totalDuration <= 0) return;
-        // The lanes zoom on wheel (#493) and the page scrolls; neither is what
-        // a wheel over a numeric field is asking for.
+        // The lanes scroll or zoom on wheel (#493, #1164) and the page
+        // scrolls; none of that is what a wheel over a numeric field asks for.
         e.preventDefault();
         e.stopPropagation();
         nudgeLoopInput(which, e.deltaY < 0 ? 1 : -1, loopWheelUnit(input, e.clientX));
@@ -1029,6 +1032,7 @@ export function setWaveZoomLevel(next, anchorClientX = null) {
   const beforeWidth = waveCanvas?.getBoundingClientRect().width || 0;
 
   setWaveZoom(clamped);
+  syncZoomControl();
   applyWaveZoom();
   const afterWidth = waveCanvas?.getBoundingClientRect().width || beforeWidth;
   const growth = beforeWidth > 0 ? afterWidth / beforeWidth : 1;
@@ -1082,34 +1086,130 @@ function wireZoomButtons() {
     ro.observe(waveScroll);
   }
   if (waveScroll) {
+    // Which gesture asks for what is decided in wheelIntent.js (#1164): a plain
+    // wheel or a swipe scrolls natively, a vertical wheel pans only when the
+    // lanes fit, and only a pinch or Ctrl/Cmd zooms. This only applies it.
     waveScroll.addEventListener("wheel", (e) => {
-      if (totalDuration <= 0) return;
-      // Shift is the pan gesture, and a trackpad's horizontal axis reports as
-      // deltaX with no modifier. Both mean "move along the track", so neither
-      // should change the zoom.
-      if (e.shiftKey || Math.abs(e.deltaX) > Math.abs(e.deltaY)) {
-        if (waveScroll.scrollWidth <= waveScroll.clientWidth) return;
+      // During a WebKit pinch the gesture events below do the zooming. WebKit
+      // may send ctrl-wheel for the same pinch as well (not verified on a real
+      // Mac), and taking both would zoom twice as far. Timed rather than
+      // trusted to gestureend, which a pinch interrupted by a window switch
+      // may never send.
+      if ((e.ctrlKey || e.metaKey) && performance.now() - _pinchAt < PINCH_WHEEL_QUIET_MS) {
         e.preventDefault();
-        // Whichever axis the gesture actually carried. Shift-wheel puts it on
-        // deltaY, a trackpad swipe on deltaX, and shift plus a swipe on deltaX
-        // with deltaY at zero.
-        waveScroll.scrollLeft += Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
+        return;
+      }
+      // The lanes overflow when they are taller than the box the lane layout
+      // sized them for (player.js _applyLaneHeight, the whole panel). Zooming
+      // adds a horizontal scrollbar that takes a strip off clientHeight, and
+      // against clientHeight that strip alone would read as overflow and turn
+      // the vertical wheel from a pan into a few pixels of vertical scroll.
+      const laneBoxH = waveScroll.offsetHeight - 2 * waveScroll.clientTop;
+      const intent = wheelIntent(e, {
+        canScrollX: waveScroll.scrollWidth > waveScroll.clientWidth,
+        canScrollY: waveScroll.scrollHeight > laneBoxH,
+        pageHeight: window.innerHeight,
+      });
+      if (intent.kind === "native") return;
+      // A zoom gesture is always taken, even at either end of the range or
+      // before a track is open: left alone, Ctrl + wheel zooms the whole page.
+      e.preventDefault();
+      if (totalDuration <= 0) return;
+      if (intent.kind === "pan") {
+        waveScroll.scrollLeft += intent.dx;
+        // Now, not on the scroll event a frame later, so the ruler and the
+        // lanes never show a frame apart.
         syncRulerScroll();
         return;
       }
-      if (!e.deltaY) return;
-      // deltaMode 1 is lines and 2 is pages; both deliver far smaller numbers
-      // than pixels, so normalise to notches rather than scaling by deltaY.
-      const notches = Math.max(1, Math.min(3, Math.round(Math.abs(e.deltaY) / 100) || 1));
-      const factor = WAVE_ZOOM_STEP ** (e.deltaY < 0 ? notches : -notches);
-      const changed = setWaveZoomLevel(waveZoom * factor, e.clientX);
-      // Only swallow the event when it did something. At either end of the
-      // range the page should still get its scroll rather than feel dead.
-      if (changed) e.preventDefault();
+      queueZoom(intent.factor, intent.clientX);
     }, { passive: false });
+    // Safari and the macOS app's WKWebView report a trackpad pinch as their own
+    // gesture events, with a scale that is cumulative from gesturestart.
+    // Cancelling them is also what stops the page itself zooming there.
+    waveScroll.addEventListener("gesturestart", (e) => {
+      e.preventDefault();
+      _pinchScale = 1;
+      _pinchAt = performance.now();
+    });
+    waveScroll.addEventListener("gesturechange", (e) => {
+      e.preventDefault();
+      _pinchAt = performance.now();
+      if (_pinchScale === null || totalDuration <= 0) return;
+      const factor = gestureFactor(_pinchScale, e.scale);
+      if (e.scale > 0) _pinchScale = e.scale;
+      queueZoom(factor, typeof e.clientX === "number" ? e.clientX : null);
+    });
+    waveScroll.addEventListener("gestureend", (e) => {
+      e.preventDefault();
+      _pinchScale = null;
+    });
     waveScroll.addEventListener("scroll", syncRulerScroll, { passive: true });
   }
+  wireZoomControl();
   applyWaveZoom();
+}
+
+// A WebKit pinch in progress: the last GestureEvent.scale seen, or null.
+let _pinchScale = null;
+// When the last gesture event arrived. Ctrl-wheel this soon after one belongs
+// to the same pinch and is not zoomed a second time. 150 ms is about nine
+// frames at 60 Hz; how far apart WebKit spaces the two is not measured.
+let _pinchAt = -Infinity;
+const PINCH_WHEEL_QUIET_MS = 150;
+// Zoom asked for since the last frame. A trackpad sends more wheel events than
+// the screen draws frames, and each setWaveZoomLevel lays out the lanes and
+// rebuilds the ruler, so the steps are multiplied together and applied once a
+// frame, around the most recent pointer position.
+let _zoomPending = 1;
+let _zoomAnchorX = null;
+let _zoomRaf = 0;
+
+function queueZoom(factor, anchorClientX) {
+  if (!(factor > 0) || factor === 1) return;
+  _zoomPending *= factor;
+  _zoomAnchorX = anchorClientX;
+  if (_zoomRaf) return;
+  _zoomRaf = requestAnimationFrame(() => {
+    _zoomRaf = 0;
+    const f = _zoomPending;
+    const x = _zoomAnchorX;
+    _zoomPending = 1;
+    _zoomAnchorX = null;
+    setWaveZoomLevel(waveZoom * f, x);
+  });
+}
+
+// The zoom control beside the ruler: minus, plus and Fit, for anyone who does
+// not know the gesture or has no trackpad. A button step is two wheel notches,
+// so 1x to 10x is seven presses.
+const WAVE_ZOOM_BUTTON_STEP = WAVE_ZOOM_STEP ** 2;
+
+function wireZoomControl() {
+  // Centred on the visible part of the lanes (no anchor), since a button press
+  // has no pointer over the lanes to keep still.
+  document.getElementById("waveZoomOut")?.addEventListener("click", () => {
+    if (totalDuration > 0) setWaveZoomLevel(waveZoom / WAVE_ZOOM_BUTTON_STEP);
+  });
+  document.getElementById("waveZoomIn")?.addEventListener("click", () => {
+    if (totalDuration > 0) setWaveZoomLevel(waveZoom * WAVE_ZOOM_BUTTON_STEP);
+  });
+  document.getElementById("waveZoomFit")?.addEventListener("click", () => {
+    if (totalDuration > 0) resetWaveZoom();
+  });
+  syncZoomControl();
+}
+
+/** Grey out the buttons that would do nothing at the current zoom. */
+function syncZoomControl() {
+  const atMin = waveZoom <= WAVE_ZOOM_MIN + 1e-4;
+  const atMax = waveZoom >= WAVE_ZOOM_MAX - 1e-4;
+  const out = document.getElementById("waveZoomOut");
+  const inn = document.getElementById("waveZoomIn");
+  const fit = document.getElementById("waveZoomFit");
+  if (out) out.disabled = atMin;
+  if (inn) inn.disabled = atMax;
+  if (fit) fit.disabled = atMin;
 }
 
 // Keep the mixer column and the waveform area scrolled in lockstep so stem

@@ -1,4 +1,5 @@
-// Scroll-wheel zoom on the mixer waveforms.
+// Zoom on the mixer waveforms: Ctrl/Cmd + wheel, a trackpad pinch, and the
+// minus, plus and Fit control over the ruler (#1164).
 //
 // The thing worth guarding here is not that a number changes: it is that the
 // bars keep their width. The overview is an SVG whose viewBox width is the bar
@@ -6,12 +7,28 @@
 // factor. That looks like a zoom at a glance and is really just a fatter
 // version of the same picture, which is exactly the failure this feature exists
 // to avoid. Every assertion about "art" below is measuring that.
+//
+// A plain wheel no longer zooms: it scrolls the lanes, or pans when they fit
+// (static/js/wheelIntent.js, and tests/js/wheel-intent.test.mjs for every row
+// of the rule). The last describe block checks that in the real page.
 
 import { test, expect } from "@playwright/test";
 import { openStudio, JOB_ID } from "./helpers.mjs";
 
-const wheel = (page, dy, x = 900, y = 400) =>
-  page.mouse.move(x, y).then(() => page.mouse.wheel(0, dy));
+// The zoom is applied once per animation frame (transport.js queueZoom), so
+// wait two frames before reading anything it changes.
+const frames = (page) =>
+  page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+
+// Ctrl + wheel, the zoom gesture. Playwright sends the held modifier with the
+// wheel event, as a real keyboard does.
+const wheel = async (page, dy, x = 900, y = 400) => {
+  await page.mouse.move(x, y);
+  await page.keyboard.down("Control");
+  await page.mouse.wheel(0, dy);
+  await page.keyboard.up("Control");
+  await frames(page);
+};
 
 async function zoomState(page) {
   return page.evaluate(() => {
@@ -100,7 +117,7 @@ test.describe("waveform zoom", () => {
     expect(s.loopStartDisabled).toBe(false);
   });
 
-  test("scrolling up zooms in and scrolling down comes back", async ({ page }) => {
+  test("Ctrl + scrolling up zooms in and Ctrl + scrolling down comes back", async ({ page }) => {
     await openStudio(page, { tauri: true });
     const start = await zoomState(page);
 
@@ -273,18 +290,26 @@ test.describe("waveform zoom", () => {
     expect(zoomed.tickLabels[1]).not.toBe(base.tickLabels[1]);
   });
 
-  test("shift-scroll pans instead of zooming", async ({ page }) => {
+  // Shift + wheel is left to the browser, which turns it sideways. Where that
+  // happens differs: Windows and macOS turn it into deltaX before the page sees
+  // it, which is the event sent here. What must hold everywhere is that Shift
+  // and a sideways wheel move along the song and never zoom.
+  test("shift-scroll and a sideways wheel pan instead of zooming", async ({ page }) => {
     await openStudio(page, { tauri: true });
     for (let i = 0; i < 10; i++) await wheel(page, -240);
     const zoomed = await zoomState(page);
 
+    await page.mouse.move(900, 400);
     await page.keyboard.down("Shift");
-    await wheel(page, 200);
+    await page.mouse.wheel(200, 0);
     await page.keyboard.up("Shift");
+    await expect.poll(async () => (await zoomState(page)).scrollLeft).not.toBe(zoomed.scrollLeft);
     const panned = await zoomState(page);
-
     expect(panned.content).toBe(zoomed.content);
-    expect(panned.scrollLeft).not.toBe(zoomed.scrollLeft);
+
+    await page.mouse.wheel(-150, 0);
+    await expect.poll(async () => (await zoomState(page)).scrollLeft).not.toBe(panned.scrollLeft);
+    expect((await zoomState(page)).content).toBe(zoomed.content);
   });
 
   // The SVG overview is only the visible waveform when the Web Audio engine owns
@@ -345,5 +370,155 @@ test.describe("waveform zoom", () => {
     const reopened = await zoomState(page);
     expect(reopened.zoomVar).toBeCloseTo(1, 2);
     expect(reopened.loopDisabled).toBe(false);
+  });
+});
+
+// What a wheel over the lanes does (#1164). A trackpad swipe used to zoom, and
+// a slow pinch slammed from 1x to 10x; now only a pinch or Ctrl/Cmd zooms.
+test.describe("the wheel over the lanes", () => {
+  // The page's own zoom. A Ctrl + wheel the page does not cancel zooms the
+  // whole page in a browser, which would read here as a changed ratio.
+  const pageZoom = (page) =>
+    page.evaluate(() => ({
+      dpr: window.devicePixelRatio,
+      scale: window.visualViewport ? window.visualViewport.scale : 1,
+      inner: window.innerWidth,
+    }));
+
+  // A wheel event as a trackpad pinch delivers it in Chromium and Firefox:
+  // ctrlKey with a small pixel delta. Returns whether the page cancelled it.
+  const pinch = (page, deltaY, frac = 0.5) =>
+    page.evaluate(
+      ([dy, f]) => {
+        const s = document.getElementById("wave-scroll");
+        const r = s.getBoundingClientRect();
+        const ev = new WheelEvent("wheel", {
+          deltaY: dy, deltaMode: 0, ctrlKey: true,
+          clientX: r.left + r.width * f, clientY: r.top + r.height / 2,
+          bubbles: true, cancelable: true,
+        });
+        return !s.dispatchEvent(ev);
+      },
+      [deltaY, frac],
+    );
+
+  test("a plain vertical wheel scrolls the lanes when they overflow, and never zooms", async ({ page }) => {
+    // Short enough that the lanes cannot all fit at their minimum height.
+    await page.setViewportSize({ width: 1600, height: 600 });
+    await openStudio(page, { tauri: true });
+    const box = await page.locator("#wave-scroll").boundingBox();
+    const overflow = await page.evaluate(() => {
+      const s = document.getElementById("wave-scroll");
+      return s.scrollHeight - s.clientHeight;
+    });
+    expect(overflow, "the lanes must overflow, or nothing is being tested").toBeGreaterThan(10);
+    const before = await zoomState(page);
+
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.wheel(0, 200);
+    await expect.poll(() => page.evaluate(() => document.getElementById("wave-scroll").scrollTop)).toBeGreaterThan(0);
+    await frames(page);
+
+    const after = await zoomState(page);
+    expect(after.zoomVar).toBeCloseTo(before.zoomVar, 5);
+    expect(after.content).toBe(before.content);
+    // The mixer column follows, so each name stays beside its lane.
+    await expect.poll(() => page.evaluate(() =>
+      document.getElementById("mixer").scrollTop === document.getElementById("wave-scroll").scrollTop,
+    )).toBe(true);
+  });
+
+  test("a plain vertical wheel pans along the song when the lanes fit", async ({ page }) => {
+    await openStudio(page, { tauri: true });
+    for (let i = 0; i < 6; i++) await wheel(page, -240);
+    const zoomed = await zoomState(page);
+    expect(zoomed.content).toBeGreaterThan(zoomed.viewport);
+    // Measured as transport.js does: against the whole box, since the
+    // horizontal scrollbar the zoom adds is not a lane that overflows.
+    const fits = await page.evaluate(() => {
+      const s = document.getElementById("wave-scroll");
+      return s.scrollHeight <= s.offsetHeight - 2 * s.clientTop;
+    });
+    expect(fits, "the lanes must fit, or this is the overflow case").toBe(true);
+
+    await page.mouse.move(900, 400);
+    await page.mouse.wheel(0, 300);
+    await expect.poll(async () => (await zoomState(page)).scrollLeft).toBeGreaterThan(zoomed.scrollLeft);
+    const panned = await zoomState(page);
+    expect(panned.content).toBe(zoomed.content);
+  });
+
+  test("Ctrl + wheel zooms the timeline, never the page", async ({ page }) => {
+    await openStudio(page, { tauri: true });
+    const before = await pageZoom(page);
+    const start = await zoomState(page);
+
+    await wheel(page, -240);
+    const zoomed = await zoomState(page);
+    expect(zoomed.zoomVar).toBeGreaterThan(start.zoomVar);
+
+    // At either end of the range too: a Ctrl + wheel there still belongs to
+    // the timeline, so the page does not zoom instead.
+    for (let i = 0; i < 30; i++) await wheel(page, 240);
+    expect((await zoomState(page)).zoomVar).toBeCloseTo(1, 5);
+    await wheel(page, 240);
+    expect(await pageZoom(page)).toEqual(before);
+  });
+
+  test("a pinch zooms in proportion, cancelled so the page never zooms", async ({ page }) => {
+    await openStudio(page, { tauri: true });
+    const before = await pageZoom(page);
+    const start = await zoomState(page);
+
+    // About a second of a slow pinch: 60 small steps. The old handler made
+    // each one a whole 1.18x notch and hit the 10x cap within 14.
+    let cancelled = 0;
+    for (let i = 0; i < 60; i++) if (await pinch(page, -2)) cancelled++;
+    await frames(page);
+    expect(cancelled).toBe(60);
+    const after = await zoomState(page);
+    expect(after.zoomVar).toBeGreaterThan(start.zoomVar);
+    // exp(120 * ln(1.18) / 100) is about 1.22x.
+    expect(after.zoomVar).toBeLessThan(1.5);
+    expect(await pageZoom(page)).toEqual(before);
+  });
+
+  test("minus, plus and Fit zoom the timeline, and Fit returns to the whole song", async ({ page }) => {
+    await openStudio(page, { tauri: true });
+    const out = page.locator("#waveZoomOut");
+    const inn = page.locator("#waveZoomIn");
+    const fit = page.locator("#waveZoomFit");
+    // At the fitted view there is nothing to zoom out to.
+    await expect(out).toBeDisabled();
+    await expect(fit).toBeDisabled();
+    await expect(inn).toBeEnabled();
+    const start = await zoomState(page);
+
+    await inn.click();
+    await frames(page);
+    const one = await zoomState(page);
+    expect(one.zoomVar).toBeGreaterThan(start.zoomVar);
+    await expect(out).toBeEnabled();
+    await expect(fit).toBeEnabled();
+
+    await inn.click();
+    await out.click();
+    await frames(page);
+    expect((await zoomState(page)).zoomVar).toBeCloseTo(one.zoomVar, 3);
+
+    // Seven presses reach the 10x cap, where plus has nothing left to do.
+    for (let i = 0; i < 8; i++) if (await inn.isEnabled()) await inn.click();
+    await frames(page);
+    await expect(inn).toBeDisabled();
+    const maxed = await zoomState(page);
+    expect(maxed.content / start.content).toBeCloseTo(10, 1);
+
+    await fit.click();
+    await frames(page);
+    const back = await zoomState(page);
+    expect(back.zoomVar).toBeCloseTo(1, 5);
+    expect(back.content).toBe(start.content);
+    expect(back.scrollLeft).toBe(0);
+    await expect(fit).toBeDisabled();
   });
 });

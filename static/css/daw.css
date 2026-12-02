@@ -2179,6 +2179,8 @@ input, textarea { font-family: inherit; }
 }
 .daw-ruler-area {
   flex: 1;
+  /* The positioning box of the zoom control (.wave-zoom) that floats over it. */
+  position: relative;
   background: var(--bg-2);
   min-height: 32px;
   /* Clip the horizontally-scrolled ruler spill. overflow-x: clip (not hidden)
@@ -2201,6 +2203,47 @@ input, textarea { font-family: inherit; }
   right: auto;
   width: calc(100% * var(--zoom, 1));
 }
+/* Timeline zoom: minus, plus and Fit (#1164), the Performance timeline's
+   .sm-zoom pattern at the studio's size. It floats over the ruler's right end
+   rather than taking a column of its own, because the ruler has to stay
+   exactly as wide as the lanes under it. Positioned against .daw-ruler-area,
+   which does not scroll, so the control stays put while the ruler slides. */
+.wave-zoom {
+  position: absolute;
+  right: 8px;
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 2px 2px 8px;
+  /* A fade into the ruler, so a tick label running under it reads as going
+     behind the control rather than being cut. */
+  background: linear-gradient(to right, transparent, var(--bg-2) 8px);
+}
+.wave-zoom-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 20px;
+  padding: 0;
+  box-sizing: border-box;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-xs);
+  background: var(--panel);
+  color: var(--muted);
+  font: inherit;
+  font-size: 10px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: color var(--t-fast), border-color var(--t-fast), background var(--t-fast);
+}
+.wave-zoom-btn.wave-zoom-fit { width: auto; padding: 0 7px; }
+.wave-zoom-btn:hover:not(:disabled) { background: var(--panel-2); color: var(--fg); border-color: var(--muted-2); }
+.wave-zoom-btn:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
+.wave-zoom-btn:disabled { opacity: 0.4; cursor: default; }
 .playhead-marker {
   position: absolute;
   top: -1px;

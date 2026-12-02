@@ -272,8 +272,8 @@ function buildRows(lane, kind) {
   // waves column would start a seek or a loop drag on pointerdown.
   body.addEventListener("pointerdown", (e) => e.stopPropagation());
   body.addEventListener("click", (e) => e.stopPropagation());
-  // A wheel turn over the lanes zooms them; over a panel it belongs to the
-  // panel (a band's Q), or scrolls the stack as usual.
+  // A wheel turn over the lanes scrolls or zooms them (wheelIntent.js); over a
+  // panel it belongs to the panel (a band's Q), or scrolls the stack as usual.
   body.addEventListener("wheel", (e) => e.stopPropagation(), { passive: true });
   waveRow.append(body);
 

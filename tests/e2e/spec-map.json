@@ -244,6 +244,11 @@
       "specs": ["sections-lock", "sections-loop", "sections-rename", "sections-zoom", "song-structure-toggle", "zoom", "footer-time", "karaoke", "loop-transport"]
     },
     {
+      "why": "The timeline wheel and zoom (#1164): what a wheel, a pinch or Ctrl/Cmd + wheel over the lanes asks for (wheelIntent.js), applied in transport.js, and the minus, plus and Fit control over the ruler",
+      "paths": ["static/js/wheelIntent.js"],
+      "specs": ["zoom", "sections-zoom", "drag-out", "eq-panels", "help-mode"]
+    },
+    {
       "why": "Tags: the bar under Sections, seeking, the digit keys, and their saving",
       "paths": ["static/js/timelineTags.js"],
       "specs": ["timeline-tags", "sections-loop", "panel-toggles", "help-mode"]
