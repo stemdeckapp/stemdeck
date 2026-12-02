@@ -32,7 +32,6 @@ import { applyMix, refreshMixerVisuals } from "../mixer.js";
 import { togglePlayPause, toggleLoop } from "../transport.js";
 import { checkCaptureSupport, renderPermissionState } from "./capturePermission.js";
 import { openCapture, openSilentCapture, meterFraction } from "./captureGraph.js";
-import { loadCalibration } from "./latencyCalibration.js";
 import { monitorDelayView } from "./latencyMath.js";
 import { SETTINGS_EVENT } from "./captureSettings.js";
 import { openRecordingSettings } from "./recordingSettings.js";
@@ -924,8 +923,8 @@ function onSettingsChanged(ev) {
     if (panelOpen() && panelWantsInput()) ensureCapture().then(placePanel);
     refreshTrackInputs();
   } else if (kind === "calibration") {
-    const c = liveCapture();
-    if (c) c.applyCalibration(loadCalibration(c.deviceId, c.sampleRate));
+    // The open input already uses the new figure: latencyCalibration.js
+    // applies it to every open input of that device and rate.
     renderLatency();
   }
 }

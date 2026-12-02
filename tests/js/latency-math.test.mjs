@@ -713,8 +713,62 @@ async function takeSnapshot() {
     monitorDelayView({ roundTripSeconds: 0.05, latencySource: "?" }).key === "rec.monitorDelay.estimated");
 }
 
+// ─── Every open input follows a new figure ───
+// Settings writes the figure through its own input; the recording panel's
+// and Streamer's inputs on the same device are other captures. Streamer
+// never read the stored figure again, so its takes kept the old latency.
+async function openInputsFollow() {
+  const node = () => ({
+    gain: { value: 1, setTargetAtTime() {}, cancelScheduledValues() {}, setValueAtTime() {}, linearRampToValueAtTime() {} },
+    connect() {}, disconnect() {},
+  });
+  const ctxAt = (rate) => ({
+    sampleRate: rate, currentTime: 0, state: "running", destination: {}, outputLatency: 0.01, baseLatency: 0.005,
+    audioWorklet: { addModule: async () => {} },
+    createGain: node, createChannelSplitter: node, createChannelMerger: node, createMediaStreamSource: node,
+    createAnalyser: () => ({ ...node(), fftSize: 1024, getFloatTimeDomainData() {} }),
+  });
+  globalThis.AudioWorkletNode = class { constructor() { this.port = { postMessage() {}, onmessage: null }; } connect() {} disconnect() {} };
+  const media = {
+    async getUserMedia() {
+      const track = {
+        label: "Headset", stop() {}, addEventListener() {}, removeEventListener() {},
+        getSettings: () => ({ deviceId: "headset1", channelCount: 1 }),
+      };
+      return { getAudioTracks: () => [track], getTracks: () => [track] };
+    },
+  };
+  Object.defineProperty(globalThis, "navigator", { value: { mediaDevices: media }, configurable: true });
+  const { openCapture } = await import("../../static/js/capture/captureGraph.js");
+  const { setManualLatency, clearManualLatency } = await import("../../static/js/capture/latencyCalibration.js");
+
+  const streamer = (await openCapture({ audioContext: ctxAt(48000) }, { deviceId: "headset1" })).capture;
+  const settings = (await openCapture({ audioContext: ctxAt(48000) }, { deviceId: "headset1" })).capture;
+  const otherRate = (await openCapture({ audioContext: ctxAt(44100) }, { deviceId: "headset1" })).capture;
+  check("three inputs open on fakes", !!streamer && !!settings && !!otherRate);
+  const estimate = streamer.roundTripSeconds;
+
+  setManualLatency(settings, 45);
+  check("a figure set in Settings reaches another open input of the same device and rate",
+    streamer.latencySource === "manual" && Math.abs(streamer.roundTripSeconds - 0.045) < 1e-9,
+    JSON.stringify({ source: streamer.latencySource, rt: streamer.roundTripSeconds }));
+  check("and not an input at another rate (stored per rate)",
+    otherRate.latencySource === "estimated", otherRate.latencySource);
+
+  clearManualLatency(settings);
+  check("clearing it puts the other input back on the estimate",
+    streamer.latencySource === "estimated" && streamer.roundTripSeconds === estimate, streamer.latencySource);
+
+  streamer.close();
+  setManualLatency(settings, 60);
+  check("a closed input no longer follows", streamer.latencySource === "estimated", streamer.latencySource);
+  settings.close();
+  otherRate.close();
+}
+
 await cancellation();
 await takeSnapshot();
+await openInputsFollow();
 
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

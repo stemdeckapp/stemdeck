@@ -61,6 +61,30 @@ export function clearCalibration(deviceId, rate) {
   }
 }
 
+// Every open input (captureGraph.openCapture) reads the stored figure once,
+// as it opens, and keeps it. Several can be open on one device at once: the
+// recording panel's, Streamer's, and Settings' own two (a microphone and an
+// interface can be the same device). This module is the only writer, so a
+// new figure is applied here to every open input of that device and rate,
+// before Settings announces it. Without this, Streamer kept recording takes
+// placed with the figure from before the change.
+const followers = new Set();
+
+/** Keep `capture` on the stored figure for its device and rate until the returned function runs. */
+export function followStoredLatency(capture) {
+  followers.add(capture);
+  return () => { followers.delete(capture); };
+}
+
+/** Use `cal` (or the estimate, for null) on `capture` and every open input of its device and rate. */
+function applyEverywhere(capture, deviceId, rate, cal) {
+  capture.applyCalibration(cal);
+  const key = calibrationKey(deviceId, rate);
+  for (const c of followers) {
+    if (c !== capture && !c.closed && calibrationKey(c.deviceId, c.sampleRate) === key) c.applyCalibration(cal);
+  }
+}
+
 /**
  * Store a round trip set by hand for an open capture's device and rate, and
  * use it now. `ms` is already checked (latencyMath.parseManualLatencyMs).
@@ -68,14 +92,14 @@ export function clearCalibration(deviceId, rate) {
 export function setManualLatency(capture, ms) {
   const cal = { roundTripMs: ms, source: "manual", rate: capture.sampleRate, measuredAt: Date.now() };
   const saved = saveCalibration(capture.deviceId, capture.sampleRate, cal);
-  capture.applyCalibration(cal);
+  applyEverywhere(capture, capture.deviceId, capture.sampleRate, cal);
   return saved;
 }
 
 /** Drop a hand-set or measured figure for an open capture's device and rate. */
 export function clearManualLatency(capture) {
   const cleared = clearCalibration(capture.deviceId, capture.sampleRate);
-  capture.applyCalibration(null);
+  applyEverywhere(capture, capture.deviceId, capture.sampleRate, null);
   return cleared;
 }
 
@@ -209,6 +233,6 @@ export async function runCalibration(capture, { onProgress, signal } = {}) {
     measuredAt: Date.now(),
   };
   saveCalibration(capture.deviceId, rate, cal);
-  capture.applyCalibration(cal);
+  applyEverywhere(capture, capture.deviceId, rate, cal);
   return { ...summary, ...cal };
 }

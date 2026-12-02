@@ -31,7 +31,7 @@
 import { requestMedia } from "./capturePermission.js";
 import { createChainHost, laterIn } from "../fx/chainHost.js";
 import { estimateRoundTripSec } from "./takeMath.js";
-import { loadCalibration } from "./latencyCalibration.js";
+import { loadCalibration, followStoredLatency } from "./latencyCalibration.js";
 import { latencySourceOf } from "./latencyMath.js";
 
 const WORKLET_URL = "/js/capture/recorder-worklet.js";
@@ -497,6 +497,7 @@ export async function openCapture(engine, { deviceId = "", channelCount = 2 } = 
   track.addEventListener("ended", onEnded);
 
   let closed = false;
+  let unfollow = null;
   const capture = {
     ctx,
     engine,
@@ -594,6 +595,7 @@ export async function openCapture(engine, { deviceId = "", channelCount = 2 } = 
     close() {
       if (closed) return;
       closed = true;
+      unfollow?.();
       track.removeEventListener("ended", onEnded);
       lostCbs.clear();
       for (const r of [...recorders]) r.dispose();
@@ -609,5 +611,8 @@ export async function openCapture(engine, { deviceId = "", channelCount = 2 } = 
   // test uses it.
   capture.recorder = createRecorder(capture.channels === 2 ? [0, 1] : [0]);
   capture.applyCalibration(loadCalibration(deviceIdUsed, ctx.sampleRate));
+  // A figure measured or set in Settings later reaches this input too
+  // (latencyCalibration.followStoredLatency), until it closes.
+  unfollow = followStoredLatency(capture);
   return { capture, reason: null };
 }
