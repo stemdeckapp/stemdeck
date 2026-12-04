@@ -4,7 +4,7 @@
 #
 # This drives the real UI against the real backend, including the Tauri code
 # path, which is where #335 hid because it was invisible in a browser.
-# Split three ways, each shard on its own runner (#686). The suite runs
+# Split four ways, each shard on its own runner (#686, #1204). The suite runs
 # serially inside a shard -- workers: 1 in playwright.config -- because it
 # shares one backend and one jobs directory, and several specs change server
 # state. A shard is a separate machine with its own backend, so splitting
@@ -51,7 +51,10 @@ jobs:
     # has passed on 26.04; the cache keys below name the image, so moving it
     # starts from clean caches.
     runs-on: ubuntu-24.04
-    # A full shard takes about 10 minutes, setup included. This bounds a hung
+    # A full shard takes about 18 minutes, setup included: on three shards the
+    # suite had grown to 17 to 28 minutes of tests each, plus 2 to 3 of setup,
+    # and the slowest shard reached this limit with no hung test (run
+    # 47314417629, #1204). Four keep each well under it. This bounds a hung
     # run; it does not start a runner that GitHub never assigns, since queue
     # time does not count toward it. The install steps below have their own,
     # shorter limits, so a stalled install fails in minutes and names itself.
@@ -61,7 +64,7 @@ jobs:
       # useful whole.
       fail-fast: false
       matrix:
-        shard: [1, 2, 3]
+        shard: [1, 2, 3, 4]
     env:
       SHARD: ${{ matrix.shard }}
       # ffmpeg for the backend under test: a static build from BtbN's GitHub
@@ -134,7 +137,7 @@ jobs:
           bash scripts/ci/setup-timing.sh begin "Playwright browsers"
           bash scripts/ci/retry.sh --timeout 150 -- npx playwright install chromium
           bash scripts/ci/setup-timing.sh end "Playwright browsers" "$CACHE"
-      # One shard saves, so the other two do not race it for the same key.
+      # One shard saves, so the others do not race it for the same key.
       # Saved here rather than at the end of the job, so a failing spec does
       # not cost the next run its cache.
       - if: matrix.shard == 1 && steps.browsers-cache.outputs.cache-hit != 'true'
@@ -259,7 +262,7 @@ jobs:
         run: bash scripts/ci/setup-timing.sh summary
       # A reduced set can leave a shard with nothing to run, which must pass.
       # The spec list is unquoted on purpose: one argument per path.
-      - run: npx playwright test --shard=${{ matrix.shard }}/3 --pass-with-no-tests $(cat "$RUNNER_TEMP/e2e-specs.txt")
+      - run: npx playwright test --shard=${{ matrix.shard }}/4 --pass-with-no-tests $(cat "$RUNNER_TEMP/e2e-specs.txt")
       - if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
