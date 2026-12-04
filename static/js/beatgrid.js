@@ -15,11 +15,19 @@
 //   Single -- moves exactly one beat. For the last few milliseconds of
 //   cleanup, where rippling would disturb neighbours that are already right.
 //
+// And one for a song at one steady tempo (#1095): a typed BPM respaces every
+// beat evenly, and with the tempo locked a drag or an arrow key moves the
+// whole grid at once, so the spacing the user typed is never disturbed. It is
+// also how a song with no detected grid gets one: the editor opens empty and
+// locked, and the typed tempo builds the grid from 0 s. The maths is in
+// beatgridMath.js.
+//
 // Rendering is canvas, not DOM. A 6-minute track carries 800+ beats plus
 // ~2000 onset ticks; that many absolutely-positioned elements janks every
 // scroll and resize.
 
 import { storeGet, storeSet } from "./utils.js";
+import { fitTempo, respaceAtTempo, shiftGrid } from "./beatgridMath.js";
 
 const MIN_GAP = 0.01;          // seconds; keeps the grid strictly increasing
 const HIT_PX = 6;              // pointer distance that counts as grabbing a beat
@@ -35,6 +43,9 @@ const SNAP_MAX_SEC = 0.06;
 const DENSE_MIN_PX = 4;
 const UNDO_DEPTH = 100;
 const SAVE_DEBOUNCE_MS = 700;
+// Arrow-key nudges this close together are one move: one undo step for a
+// held key or a quick run of presses, a new one after a pause.
+const NUDGE_COALESCE_MS = 400;
 
 const COLORS = {
   beat: "rgba(148,163,184,0.30)",
@@ -61,14 +72,35 @@ let _editing = false;
 let _tool = "move";        // move | insert | delete | bar
 let _ripple = true;
 let _snap = true;
+let _lock = false;         // tempo locked: moves shift the whole grid
 
 let _hoverIdx = -1;
 let _dragIdx = -1;
 let _dragSingle = false;
+let _dragBase = null;      // tempo-locked drag: the grid as it was at pointerdown
+let _nudge = null;         // a run of arrow-key nudges: { base, ms, timer }
 let _undo = [];
 let _redo = [];
 let _saveTimer = null;
 let _dirty = false;
+// The save on its way. Saves and the reset wait for it, so two never cross
+// on the wire and land in the wrong order.
+let _inflight = Promise.resolve();
+let _saveFailed = false;
+
+// Told when something the toolbar should say happens here, away from it: a
+// save that failed, or the next one that worked. (key|null, kind)
+let _statusFn = null;
+export function onBeatGridStatus(fn) {
+  _statusFn = typeof fn === "function" ? fn : null;
+}
+function _status(key, kind = "") {
+  try {
+    _statusFn?.(key, kind);
+  } catch (e) {
+    console.warn("[beatgrid] status listener failed:", e);
+  }
+}
 
 // ─── geometry ───────────────────────────────────────────────
 
@@ -98,7 +130,22 @@ function _restore(s) {
   _anchors = new Set(s.anchors);
 }
 
+/** Apply a grid from beatgridMath (beats, bars, anchors as an array). */
+function _apply(g) {
+  _beats = g.beats;
+  _bars = g.bars;
+  _anchors = new Set(g.anchors);
+}
+
+/** End a run of nudges: the next one starts a new undo step. */
+function _endNudge() {
+  if (!_nudge) return;
+  clearTimeout(_nudge.timer);
+  _nudge = null;
+}
+
 function _pushUndo() {
+  _endNudge();
   _undo.push(_snapshot());
   if (_undo.length > UNDO_DEPTH) _undo.shift();
   _redo.length = 0;
@@ -122,7 +169,7 @@ function _shiftAnchors(at, delta) {
   _anchors = next;
 }
 
-/** Nearest onset to `t`, or null when none is within the snap window. */
+/** Nearest onset to `t`, or `t` itself when none is within the snap window. */
 function _snapTime(t) {
   if (!_snap || !_onsets.length) return t;
   const tol = Math.min(SNAP_PX * _secondsPerPixel(), SNAP_MAX_SEC);
@@ -251,6 +298,71 @@ export function setBarLengthAt(idx, n) {
   _commit();
 }
 
+// ─── tempo (#1095) ──────────────────────────────────────────
+
+/** The tempo the grid keeps (beatgridMath.fitTempo), or null with under two beats. */
+export const beatGridTempo = () => fitTempo(_beats);
+
+export const hasBeatGrid = () => _beats.length > 0;
+
+/**
+ * Whether respacing at a typed tempo would throw away work the user did by
+ * hand: beats they placed, or bar lines beyond one.
+ */
+export const tempoReplacesHandWork = () => _anchors.size > 0 || _bars.length > 1;
+
+/**
+ * Respace every beat at `bpm`, from the first beat (from 0 s on an empty
+ * grid). One undo step. Returns null, or why it was refused: "invalid",
+ * "tooFew" or "tooMany" (beatgridMath.respaceAtTempo).
+ */
+export function applyBeatGridTempo(bpm) {
+  if (_dragIdx >= 0) return "busy";
+  const next = respaceAtTempo({ beats: _beats, bars: _bars }, bpm, _duration);
+  if (next.error) return next.error;
+  // A grid made from nothing starts in 4/4 from its first beat, which is what
+  // the toolbar's Bar box already says, so the click accents bars at once.
+  if (!_beats.length && !next.bars.length) next.bars = [{ beat: 0, beats_per_bar: 4 }];
+  _pushUndo();
+  _apply(next);
+  _commit();
+  return null;
+}
+
+/**
+ * Move the whole grid by `ms` milliseconds (beatgridMath.shiftGrid), while
+ * the tempo is locked. Nudges within NUDGE_COALESCE_MS of each other are one
+ * undo step, and each is worked out from where the run started rather than
+ * from the nudge before, so a held key adds no rounding.
+ */
+export function nudgeBeatGrid(ms) {
+  if (!_lock || _beats.length < 2 || _dragIdx >= 0) return false;
+  const base = _nudge ? _nudge.base : _snapshot();
+  const total = (_nudge ? _nudge.ms : 0) + ms;
+  const moved = shiftGrid(base, total / 1000, _duration);
+  // Refused (the grid would leave the song): no move, and no empty undo step.
+  if (!moved) return false;
+  if (!_nudge) {
+    _pushUndo();
+    _nudge = { base, ms: 0, timer: null };
+  }
+  _nudge.ms = total;
+  _apply(moved);
+  clearTimeout(_nudge.timer);
+  _nudge.timer = setTimeout(() => { _nudge = null; }, NUDGE_COALESCE_MS);
+  _commit();
+  return true;
+}
+
+export function setBeatGridLock(on) {
+  _lock = !!on;
+  _endNudge();
+  // Adding or deleting a beat breaks the even spacing the lock keeps.
+  if (_lock && (_tool === "insert" || _tool === "delete")) setBeatGridTool("move");
+  _render();
+}
+export const getBeatGridLock = () => _lock;
+
 // ─── persistence ────────────────────────────────────────────
 
 function _commit() {
@@ -261,62 +373,112 @@ function _commit() {
   _saveTimer = setTimeout(_save, SAVE_DEBOUNCE_MS);
 }
 
-async function _save() {
+function _save() {
   _saveTimer = null;
-  if (!_jobId || !_dirty) return;
-  const payload = { beats: _beats.map((t) => +t.toFixed(6)), bars: _bars };
-  try {
-    const r = await fetch(`/api/jobs/${_jobId}/beats`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
-    });
-    if (!r.ok) throw new Error(`PATCH ${r.status}`);
-    _dirty = false;
-  } catch (e) {
-    console.warn("[beatgrid] failed to save edits:", e);
-  }
+  if (!_jobId || !_dirty) return _inflight;
+  const jobId = _jobId;
+  // An empty grid is a song back to having none (Reset or Undo on a grid made
+  // from nothing): the user's file goes, rather than holding an empty list.
+  const request = _beats.length
+    ? {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ beats: _beats.map((t) => +t.toFixed(6)), bars: _bars }),
+      }
+    : { method: "DELETE" };
+  _dirty = false;
+  _inflight = _inflight.then(async () => {
+    try {
+      const r = await fetch(`/api/jobs/${jobId}/beats`, request);
+      if (!r.ok) throw new Error(`${request.method} ${r.status}`);
+      if (jobId === _jobId && _saveFailed) {
+        _saveFailed = false;
+        _status(null);
+      }
+    } catch (e) {
+      console.warn("[beatgrid] failed to save edits:", e);
+      if (jobId !== _jobId) return;
+      // Still unsaved: the next edit, closing the editor or leaving the song
+      // tries again with the grid as it is then.
+      _dirty = true;
+      _saveFailed = true;
+      _status("beatgrid.saveFailed", "error");
+    }
+  });
+  return _inflight;
 }
 
 /** Flush a pending save. Called before teardown so edits are never dropped. */
 export function flushBeatGrid() {
-  if (_saveTimer !== null) {
-    clearTimeout(_saveTimer);
-    _saveTimer = null;
-    _save();
-  }
+  if (_saveTimer !== null) clearTimeout(_saveTimer);
+  _saveTimer = null;
+  if (_dirty) _save();
 }
 
+/**
+ * Discard the user's grid: back to the detected one, or to no grid on a song
+ * where none was detected. One undo step. Returns whether it happened.
+ */
 export async function resetBeatGrid() {
-  if (!_jobId) return null;
+  if (!_jobId) return false;
+  const jobId = _jobId;
+  _endNudge();
+  // An edit waiting to be saved would land after the reset and undo it.
+  if (_saveTimer !== null) clearTimeout(_saveTimer);
+  _saveTimer = null;
+  const wasDirty = _dirty;
+  _dirty = false;
+  // In the same queue as the saves: after the one on its way, and before any
+  // made while this runs.
+  const run = _inflight.then(async () => {
+    const del = await fetch(`/api/jobs/${jobId}/beats`, { method: "DELETE" });
+    if (!del.ok) throw new Error(`DELETE ${del.status}`);
+    const r = await fetch(`/api/jobs/${jobId}/beats`);
+    // 404 once the user's grid is gone: detection never found one.
+    if (r.status === 404) return { beats: [], bars: [] };
+    if (!r.ok) throw new Error(`GET ${r.status}`);
+    return r.json();
+  });
+  _inflight = run.then(() => {}, () => {});
   try {
-    await fetch(`/api/jobs/${_jobId}/beats`, { method: "DELETE" });
-    const r = await fetch(`/api/jobs/${_jobId}/beats`);
-    if (!r.ok) return null;
-    const grid = await r.json();
+    const grid = await run;
+    if (jobId !== _jobId) return false;
     _pushUndo();
-    _beats = (grid.beats || []).slice();
-    _bars = (grid.bars || []).slice();
+    _beats = Array.isArray(grid.beats) ? grid.beats.slice() : [];
+    _bars = Array.isArray(grid.bars) ? grid.bars.map((b) => ({ ...b })) : [];
     _anchors = new Set();
+    // An edit made while the reset ran is behind it now, and kept in Undo.
+    if (_saveTimer !== null) clearTimeout(_saveTimer);
+    _saveTimer = null;
     _dirty = false;
-    _onChange?.(_beats.slice(), _bars.slice());
+    _saveFailed = false;
+    _onChange?.(_beats.slice(), _bars.map((b) => ({ ...b })));
     _render();
-    return grid;
+    return true;
   } catch (e) {
     console.warn("[beatgrid] reset failed:", e);
-    return null;
+    if (jobId === _jobId) {
+      // Unsaved before the reset, or edited while it ran: either way the
+      // grid on screen still has to reach the server.
+      _dirty = _dirty || wasDirty;
+      if (_dirty && _saveTimer === null) _saveTimer = setTimeout(_save, SAVE_DEBOUNCE_MS);
+      _status("beatgrid.resetFailed", "error");
+    }
+    return false;
   }
 }
 
 export function undoBeatGrid() {
-  if (!_undo.length) return;
+  if (!_undo.length || _dragIdx >= 0) return;
+  _endNudge();
   _redo.push(_snapshot());
   _restore(_undo.pop());
   _commit();
 }
 
 export function redoBeatGrid() {
-  if (!_redo.length) return;
+  if (!_redo.length || _dragIdx >= 0) return;
+  _endNudge();
   _undo.push(_snapshot());
   _restore(_redo.pop());
   _commit();
@@ -457,7 +619,20 @@ function _onPointerMove(e) {
   if (!_editing) return;
   if (_dragIdx >= 0) {
     e.stopPropagation();
-    _moveBeat(_dragIdx, _snapTime(_xToTime(e.clientX)), _dragSingle);
+    if (_dragBase) {
+      // Tempo locked: the grabbed beat goes where the pointer is (onto an
+      // onset when one is near), and every other beat by the same amount.
+      // Worked out from the grid at pointerdown, so the drag is exact
+      // however long it runs.
+      const start = _dragBase.beats[_dragIdx];
+      const moved = shiftGrid(_dragBase, _snapTime(_xToTime(e.clientX)) - start, _duration);
+      if (moved) {
+        _apply(moved);
+        _hoverIdx = _dragIdx + moved.shift;
+      }
+    } else {
+      _moveBeat(_dragIdx, _snapTime(_xToTime(e.clientX)), _dragSingle);
+    }
     _onChange?.(_beats.slice(), _bars.map((b) => ({ ...b })));
     _render();
     return;
@@ -486,6 +661,8 @@ function _onPointerDown(e) {
   e.preventDefault();
   _pushUndo();
   _dragIdx = idx;
+  // Tempo locked, a drag moves the whole grid: Ripple and Alt do not apply.
+  _dragBase = _lock && _beats.length >= 2 ? _snapshot() : null;
   // Alt inverts the ripple setting for a single drag, so the occasional
   // one-beat nudge does not need a trip to the toolbar.
   _dragSingle = e.altKey ? _ripple : !_ripple;
@@ -497,12 +674,15 @@ function _onPointerUp(e) {
   e.stopPropagation();
   try { _canvas.releasePointerCapture?.(e.pointerId); } catch { /* never captured */ }
   _dragIdx = -1;
+  _dragBase = null;
   _commit();
 }
 
 function _onContextMenu(e) {
   if (!_editing) return;
   e.preventDefault();
+  // Deleting one beat would break the spacing the lock keeps.
+  if (_lock) return;
   const idx = _nearestBeat(e.clientX);
   if (idx >= 0) _deleteBeat(idx);
 }
@@ -516,12 +696,16 @@ export function initBeatGrid({ jobId, grid, duration, onChange }) {
   _jobId = jobId;
   _duration = Math.max(0, duration || 0);
   _beats = Array.isArray(grid?.beats) ? grid.beats.slice() : [];
-  _bars = Array.isArray(grid?.bars) ? grid.bars.slice() : [];
+  _bars = Array.isArray(grid?.bars) ? grid.bars.map((b) => ({ ...b })) : [];
   _onsets = Array.isArray(grid?.onsets) ? grid.onsets.slice() : [];
   _anchors = new Set();
   _undo = [];
   _redo = [];
   _dirty = false;
+  _saveFailed = false;
+  // A song with no grid can only get one from a tempo, and that grid's
+  // spacing is the point of it: the editor starts locked.
+  _lock = !_beats.length;
   _onChange = onChange || null;
 
   _host = document.querySelector(".waves-column");
@@ -550,6 +734,7 @@ export function initBeatGrid({ jobId, grid, duration, onChange }) {
 
 export function destroyBeatGrid() {
   flushBeatGrid();
+  _endNudge();
   if (_canvas) {
     _canvas.removeEventListener("pointermove", _onPointerMove);
     _canvas.removeEventListener("pointerdown", _onPointerDown);
@@ -570,8 +755,11 @@ export function destroyBeatGrid() {
   _undo = [];
   _redo = [];
   _editing = false;
+  _lock = false;
   _hoverIdx = -1;
   _dragIdx = -1;
+  _dragBase = null;
+  _saveFailed = false;
   _canvas = null;
   _host = null;
   _onChange = null;
@@ -582,7 +770,13 @@ export function setBeatGridEditing(on) {
   if (!_canvas) return;
   _canvas.classList.toggle("hidden", !_editing);
   _canvas.style.pointerEvents = _editing ? "auto" : "none";
-  if (!_editing) { _hoverIdx = -1; _dragIdx = -1; flushBeatGrid(); }
+  if (!_editing) {
+    _hoverIdx = -1;
+    _dragIdx = -1;
+    _dragBase = null;
+    _endNudge();
+    flushBeatGrid();
+  }
   _render();
 }
 
@@ -590,6 +784,7 @@ export const isBeatGridEditing = () => _editing;
 
 export function setBeatGridTool(tool) {
   _tool = ["move", "insert", "delete", "bar"].includes(tool) ? tool : "move";
+  if (_lock && (_tool === "insert" || _tool === "delete")) _tool = "move";
   if (_canvas) _canvas.style.cursor = _tool === "insert" ? "copy" : "default";
 }
 export const getBeatGridTool = () => _tool;
