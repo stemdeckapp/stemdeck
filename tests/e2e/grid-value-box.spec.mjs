@@ -17,8 +17,8 @@ const SPIN = 15;
 // already wraps in the narrow wave column, so the fix must not add a row.
 const HEIGHT = { 1440: 63, 1280: 95, 1024: 127 };
 
-async function measure(page, value) {
-  const input = page.locator("#bg-barlen");
+async function measure(page, value, selector = "#bg-barlen") {
+  const input = page.locator(selector);
   await input.fill(String(value));
   await input.hover();
   return input.evaluate((el) => {
@@ -45,6 +45,17 @@ test.describe("grid value boxes", () => {
     for (const v of [4, 12, 32]) {
       const m = await measure(page, v);
       console.log("MEASURE", JSON.stringify(m));
+      expect.soft(m.text, `digits of ${v} fit beside the spinner`).toBeLessThanOrEqual(m.room - SPIN);
+      expect.soft(m.scrollWidth, `${v} does not scroll inside the box`).toBeLessThanOrEqual(m.clientWidth);
+    }
+  });
+
+  // The BPM box (#1095) takes up to three digits and two decimals.
+  test("the BPM box shows a tempo with two decimals in full", async ({ page }) => {
+    await openGrid(page);
+    for (const v of ["30", "123.45", "299.99"]) {
+      const m = await measure(page, v, "#bg-bpm");
+      console.log("MEASURE BPM", JSON.stringify(m));
       expect.soft(m.text, `digits of ${v} fit beside the spinner`).toBeLessThanOrEqual(m.room - SPIN);
       expect.soft(m.scrollWidth, `${v} does not scroll inside the box`).toBeLessThanOrEqual(m.clientWidth);
     }
