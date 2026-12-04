@@ -21,6 +21,7 @@ from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field, StrictBool, field_validator
 
 from app.api.takes import cancel_job_renders, forget_job_locks
+from app.core.beat_grid import read_grid as read_beat_grid
 from app.core.config import (
     DISCOGS_LOOKUP_BUDGET_SEC,
     JOB_ID_RE,
@@ -65,6 +66,7 @@ from app.core.registry import requeue_if_capacity as registry_requeue_if_capacit
 from app.core.registry import set_favorite as registry_set_favorite
 from app.core.registry import set_trashed as registry_set_trashed
 from app.core.settings import (
+    fsync_dir,
     get_acoustid_api_key,
     get_auto_lyrics,
     get_auto_sections,
@@ -1583,7 +1585,11 @@ _COLOR_RE = re.compile(r"^#[0-9a-fA-F]{3,8}$")
 
 
 def _write_json_atomic(path: Path, data: dict) -> None:
-    """Durably replace a JSON file without exposing a partial write."""
+    """Durably replace a JSON file without exposing a partial write: the bytes
+    are flushed and fsynced before the rename, and the rename itself is made
+    durable, so a power cut leaves the old file or the new one, never a torn
+    one that looks valid. The temp name is unique per call, so two writers
+    cannot interleave on it."""
     temp = path.parent / f".{path.name}.{uuid.uuid4().hex}.tmp"
     try:
         with temp.open("w", encoding="utf-8", newline="\n") as handle:
@@ -1593,6 +1599,7 @@ def _write_json_atomic(path: Path, data: dict) -> None:
         os.replace(temp, path)
     finally:
         temp.unlink(missing_ok=True)
+    fsync_dir(path.parent)
 
 
 class SectionItem(BaseModel):
@@ -2718,7 +2725,13 @@ def get_failure(job_id: str) -> dict:
 
 @router.get("/{job_id}/beats")
 def get_beats(job_id: str) -> Response:
-    """Return the beat grid, preferring the user's edits over the detected one.
+    """Return the song's beat grid: the user's when there is one, the detected
+    one otherwise (app/core/beat_grid.read_grid), with `edited` saying which.
+
+    The user's grid keeps the detected onsets, which the editor snaps to and
+    which editing never changes. On a song where detection found no grid, a
+    grid the user made is served on its own, with no onsets: that is how such
+    a song gets a click (#1095). 404 when the song has neither.
 
     Deliberately separate from the immutable `stems/beats.json`: that file is
     a computed artifact and is cached forever, while this response changes
@@ -2730,29 +2743,13 @@ def get_beats(job_id: str) -> Response:
     if job is None or job.status != "done":
         raise HTTPException(status_code=404, detail="job not ready")
 
-    computed_path, user_path = _beats_paths(job_id)
-    if not computed_path.is_file():
+    computed_path, _user_path = _beats_paths(job_id)
+    grid, edited = read_beat_grid(computed_path.parent)
+    if grid is None:
         raise HTTPException(status_code=404, detail="beat grid not found")
-    try:
-        grid = json.loads(computed_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
-        logger.exception("unreadable beat grid for %s", job_id)
-        raise HTTPException(status_code=404, detail="beat grid not found") from exc
-
-    # User edits override the detected beats but keep the computed onsets,
-    # which the editor still needs for snapping and which editing never changes.
-    if user_path.is_file():
-        try:
-            edits = json.loads(user_path.read_text(encoding="utf-8"))
-            if isinstance(edits.get("beats"), list) and edits["beats"]:
-                grid["beats"] = edits["beats"]
-                grid["bars"] = edits.get("bars") or []
-                grid["edited"] = True
-        except (OSError, json.JSONDecodeError):
-            logger.warning("ignoring unreadable beat edits for %s", job_id)
-
+    grid["edited"] = edited
     grid.setdefault("bars", [])
-    grid.setdefault("edited", False)
+    grid.setdefault("onsets", [])
     return JSONResponse(grid, headers={"Cache-Control": "no-store"})
 
 
@@ -2787,10 +2784,12 @@ async def _parse_beats_body(request: Request) -> BeatsBody:
 
 @router.patch("/{job_id}/beats")
 async def update_beats(job_id: str, request: Request) -> dict:
-    """Persist an edited beat grid.
+    """Persist the user's beat grid.
 
     Written to a separate file from the detected grid so re-running analysis
-    can never silently discard a user's corrections.
+    can never silently discard a user's corrections. A song where detection
+    found no grid takes one too: the user made it from nothing, at a tempo
+    they typed in the grid editor (#1095).
     """
     if not JOB_ID_RE.match(job_id):
         raise HTTPException(status_code=404, detail="job not found")
@@ -2799,9 +2798,9 @@ async def update_beats(job_id: str, request: Request) -> dict:
     if job is None or job.status != "done":
         raise HTTPException(status_code=404, detail="job not ready")
 
-    computed_path, user_path = _beats_paths(job_id)
-    if not computed_path.is_file():
-        raise HTTPException(status_code=404, detail="beat grid not found")
+    _computed_path, user_path = _beats_paths(job_id)
+    if not user_path.parent.is_dir():
+        raise HTTPException(status_code=404, detail="job not found")
 
     payload = {
         "version": 1,
@@ -2809,9 +2808,7 @@ async def update_beats(job_id: str, request: Request) -> dict:
         "bars": [b.model_dump() for b in body.bars],
     }
     try:
-        tmp = user_path.with_suffix(".json.tmp")
-        tmp.write_text(json.dumps(payload), encoding="utf-8")
-        tmp.replace(user_path)
+        await asyncio.to_thread(_write_json_atomic, user_path, payload)
     except OSError as exc:
         logger.exception("failed to write beat edits for %s", job_id)
         raise HTTPException(status_code=500, detail="failed to save beat grid") from exc
@@ -2821,7 +2818,8 @@ async def update_beats(job_id: str, request: Request) -> dict:
 
 @router.delete("/{job_id}/beats")
 def reset_beats(job_id: str) -> dict:
-    """Discard user edits and fall back to the detected grid."""
+    """Discard the user's grid: the detected one is used again, or none on a
+    song where detection found none. Idempotent."""
     if not JOB_ID_RE.match(job_id):
         raise HTTPException(status_code=404, detail="job not found")
     job = registry_get(job_id)

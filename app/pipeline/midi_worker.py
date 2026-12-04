@@ -406,6 +406,7 @@ def _notes(args: argparse.Namespace, params: dict) -> tuple[list, str, int | Non
         emit("progress", pct=pct)
 
     if args.engine == "muscriptor":
+        from app.core.beat_grid import read_grid
         from app.pipeline import midi_file, muscriptor
 
         device = pick_device(args.device, args.gpu_min_free_mb)
@@ -415,7 +416,7 @@ def _notes(args: argparse.Namespace, params: dict) -> tuple[list, str, int | Non
         notes = muscriptor.transcribe(model, args.audio, on_pct)
         beats = None
         if args.grid is not None:
-            grid, edited = midi_file.read_grid(args.grid)
+            grid, edited = read_grid(args.grid)
             beats = midi_file.onset_beats(grid, edited=edited)
         delay = muscriptor.onset_delay(notes, beats)
         events, program = muscriptor.stem_notes(notes, args.stem, delay)

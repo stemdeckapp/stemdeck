@@ -73,6 +73,7 @@ from pathlib import Path
 from typing import Any
 
 from app.core import midi_engines
+from app.core.beat_grid import read_grid
 from app.core.config import (
     MIDI_DETAIL_PRESETS,
     MIDI_DETAILS,
@@ -116,7 +117,6 @@ from app.pipeline.midi_file import (
     MODEL_PATH,
     VENDOR_DIR,
     engine_version,
-    read_grid,
     tempo_plan,
     vendor_id,
 )

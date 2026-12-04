@@ -24,6 +24,7 @@ from pydantic import BaseModel, Field
 from starlette.background import BackgroundTask
 
 from app.core import fx_prints
+from app.core.beat_grid import read_grid as read_beat_grid
 from app.core.config import (
     CACHE_DIR,
     CLICK_STEM_NAME,
@@ -631,31 +632,26 @@ def _validate_trim_range(job_id: str, start: float | None, end: float | None) ->
 
 
 def _read_beat_grid(job_id: str) -> dict | None:
-    """The grid an export should click to: the user's edits when present, the
-    detected grid otherwise. Mirrors GET /api/jobs/{id}/beats."""
+    """The grid an export should click to, by the rule GET /api/jobs/{id}/beats
+    serves (app/core/beat_grid.read_grid): the user's grid when there is one,
+    the detected grid otherwise, None when the song has neither.
+
+    A grid the user made on a song with no detected one carries no
+    `duration`, which the click render sizes its WAV by. The song's own
+    duration stands in, or one beat past the last when that was never
+    recorded, so the click is never a zero-length file."""
     stems = (JOBS_DIR / job_id / "stems").resolve()
     if not stems.is_relative_to(JOBS_DIR.resolve()):
         return None
-    computed = stems / "beats.json"
-    if not computed.is_file():
-        return None
-    try:
-        grid = json.loads(computed.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return None
-    user = stems / "beats.user.json"
-    if user.is_file():
-        try:
-            edits = json.loads(user.read_text(encoding="utf-8"))
-            if isinstance(edits.get("beats"), list) and edits["beats"]:
-                grid["beats"] = edits["beats"]
-                grid["bars"] = edits.get("bars") or []
-        except (OSError, json.JSONDecodeError):
-            # Fall back to the detected grid rather than failing the export,
-            # but say so: silently ignoring this is how a user ends up asking
-            # why their grid edits disappeared.
-            logger.warning("ignoring unreadable beat edits for %s", job_id)
-    return grid
+    grid, _edited = read_beat_grid(stems)
+    if grid is None or grid.get("duration"):
+        return grid
+    job = registry_get(job_id)
+    duration = getattr(job, "duration_sec", None) if job is not None else None
+    if not duration:
+        beats = grid.get("beats") or []
+        duration = beats[-1] + (beats[-1] - beats[-2]) if len(beats) >= 2 else 0.0
+    return {**grid, "duration": float(duration)}
 
 
 # Transpose on export (#592). The studio shifts pitch in the browser with a

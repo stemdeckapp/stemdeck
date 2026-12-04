@@ -887,12 +887,22 @@
                 <label class="bg-check bg-meter"><span data-i18n="beatgrid.bar">Bar</span>
                   <input type="number" id="bg-barlen" min="1" max="32" step="1" value="4" aria-label="Beats per bar in this region" data-i18n-aria-label="beatgrid.barAria">
                 </label>
+                <!-- The tempo the grid keeps, and a typed one to respace it at (#1095). -->
+                <label class="bg-check bg-tempo"><span data-i18n="beatgrid.tempo">BPM</span>
+                  <input type="number" id="bg-bpm" min="30" max="300" step="0.01" inputmode="decimal" autocomplete="off" title="Type a tempo and press Enter to space the beats evenly at it" data-i18n-title="beatgrid.tempoTitle" aria-label="Tempo in beats per minute" data-i18n-aria-label="beatgrid.tempoAria">
+                </label>
+                <label class="bg-check" title="Keep the beats evenly spaced: a drag or the arrow keys move the whole grid" data-i18n-title="beatgrid.lockTitle"><input type="checkbox" id="bg-lock" role="switch"> <span data-i18n="beatgrid.lock">Lock tempo</span></label>
                 <div class="bg-spacer"></div>
                 <button class="bg-btn" id="bg-undo" type="button" title="Undo (Cmd/Ctrl+Z)" disabled data-i18n-title="beatgrid.undoTitle" data-i18n="beatgrid.undo">Undo</button>
                 <button class="bg-btn" id="bg-redo" type="button" title="Redo (Cmd/Ctrl+Shift+Z)" disabled data-i18n-title="beatgrid.redoTitle" data-i18n="beatgrid.redo">Redo</button>
                 <button class="bg-btn bg-danger" id="bg-reset" type="button" title="Discard all edits and restore the detected grid" data-i18n-title="beatgrid.resetTitle" data-i18n="beatgrid.reset">Reset</button>
                 <button class="bg-btn bg-primary" id="bg-done" type="button" data-i18n="beatgrid.done">Done</button>
-                <span class="bg-hint" id="bg-hint" data-i18n="beatgrid.hint">Drag a beat to retime the region. Alt-drag moves one beat.</span>
+                <!-- What to do now (beatgridUi.js sets it per tool and state, in
+                     the page's language), and what the editor has to say back. -->
+                <div class="bg-foot">
+                  <span class="bg-hint" id="bg-hint">Drag a beat to retime the region. Alt-drag moves one beat.</span>
+                  <span class="bg-status" id="bg-status" role="status" aria-live="polite"></span>
+                </div>
               </div>
               <div class="wave-scroll" id="wave-scroll">
                 <div class="wave-canvas" id="wave-canvas">
@@ -1113,7 +1123,9 @@
                 </span>
                 <input type="number" id="t-metro-bar-custom" class="metro-custom-beats hidden" min="1" max="32" step="1" value="4" title="Beats per bar" data-i18n-title="click.barCustomTitle" aria-label="Beats per bar" data-i18n-aria-label="click.barCustomTitle">
                 <input type="text" id="t-metro-group" class="metro-group hidden" inputmode="numeric" size="7" placeholder="3+2+2" title="How the bar divides, e.g. 3+2+2. Blank uses the usual grouping for the meter." data-i18n-title="click.groupTitle" aria-label="Beat grouping" data-i18n-aria-label="click.groupAria">
-                <button class="click-toggle-btn" id="t-metro-edit" type="button" title="Edit the beat grid" data-i18n-title="click.editTitle" aria-pressed="false">
+                <!-- Disabled until a song's player can click (setBeatGridAvailable):
+                     the only control here that works on a song with no grid. -->
+                <button class="click-toggle-btn" id="t-metro-edit" type="button" title="Edit the beat grid" data-i18n-title="click.editTitle" aria-pressed="false" disabled>
                   <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
                     <path d="M4 4v16" stroke-width="2.6"/><path d="M10 6v12"/><path d="M15 6v12"/><path d="M20 6v12"/>
                   </svg>
