@@ -518,7 +518,8 @@ test("in a browser the port is read-only and the panel says why", async ({ page 
   const port = page.locator(".set-port");
   await expect(port).toBeDisabled();
   await expect(port).toHaveValue(String(original.port));
-  await expect(page.locator(".settings-server-note")).toContainText("read-only in server mode");
+  // The Network pane's own note: Privacy has server notes of its own (#1112).
+  await expect(page.locator('.settings-pane[data-pane="network"] > .settings-server-note')).toContainText("read-only in server mode");
 });
 
 test("on the desktop a port below 1024 is raised to 1024 before it is saved", async ({ page }) => {
