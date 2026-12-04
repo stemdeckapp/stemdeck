@@ -207,9 +207,116 @@ def test_patch_rejects_implausible_bar_length(client, tmp_path, done_job, bpb):
     assert r.status_code == 422
 
 
-def test_patch_404s_without_a_computed_grid(client, tmp_path, done_job):
+def test_patch_writes_durably(client, tmp_path, done_job, monkeypatch):
+    """The bytes reach the disk before the rename: a power cut right after it
+    must never leave a beats.user.json that exists and holds nothing."""
+    from app.api import jobs as jobs_mod
+
+    synced: list[int] = []
+    real_fsync = jobs_mod.os.fsync
+    monkeypatch.setattr(jobs_mod.os, "fsync", lambda fd: (synced.append(fd), real_fsync(fd)))
+    _write_computed(tmp_path)
+    r = client.patch(f"/api/jobs/{JOB}/beats", json={"beats": [0.2, 0.9]})
+    assert r.status_code == 200
+    assert synced, "the edit file was renamed into place without an fsync"
+
+
+# --- a grid the user makes where detection found none (#1095) ---------------
+
+
+def _even(bpm: float, first: float, count: int) -> list[float]:
+    """An even grid as the editor saves it: times from the index, rounded to
+    the microsecond."""
+    return [round(first + k * 60 / bpm, 6) for k in range(count)]
+
+
+def test_patch_creates_a_grid_where_none_was_detected(client, tmp_path, done_job):
+    beats = _even(123.5, 0.25, 40)
+    r = client.patch(
+        f"/api/jobs/{JOB}/beats",
+        json={"beats": beats, "bars": [{"beat": 0, "beats_per_bar": 4}]},
+    )
+    assert r.status_code == 200
+    assert r.json() == {"job_id": JOB, "beats": 40, "edited": True}
+    stems = tmp_path / JOB / "stems"
+    assert not (stems / "beats.json").exists(), "the detected grid must not be invented"
+    saved = json.loads((stems / "beats.user.json").read_text(encoding="utf-8"))
+    assert saved == {"version": 1, "beats": beats, "bars": [{"beat": 0, "beats_per_bar": 4}]}
+
+
+def test_get_serves_a_user_grid_alone(client, tmp_path, done_job):
+    beats = _even(123.5, 0.25, 40)
+    client.patch(f"/api/jobs/{JOB}/beats", json={"beats": beats})
+    r = client.get(f"/api/jobs/{JOB}/beats")
+    assert r.status_code == 200
+    assert r.headers.get("cache-control") == "no-store"
+    body = r.json()
+    assert body["beats"] == beats
+    assert body["bars"] == []
+    assert body["onsets"] == [], "no detection ran, so there is nothing to snap to"
+    assert body["edited"] is True
+    # The tempo it was made at, not a median of microsecond-rounded intervals.
+    assert body["bpm"] == 123.5
+
+
+def test_edited_grid_reports_its_own_tempo(client, tmp_path, done_job):
+    """Respacing a detected 120 BPM grid at 123.5 must not keep saying 120:
+    the REAPER export writes this number as the project tempo."""
+    _write_computed(tmp_path)
+    client.patch(f"/api/jobs/{JOB}/beats", json={"beats": _even(123.5, 0.0, 30)})
+    body = client.get(f"/api/jobs/{JOB}/beats").json()
+    assert body["bpm"] == 123.5
+    assert body["onsets"] == [0.0, 0.5, 1.0]
+
+
+def test_get_404s_for_an_empty_user_grid_alone(client, tmp_path, done_job):
+    (tmp_path / JOB / "stems" / "beats.user.json").write_text(
+        json.dumps({"version": 1, "beats": [], "bars": []}), encoding="utf-8"
+    )
+    assert client.get(f"/api/jobs/{JOB}/beats").status_code == 404
+
+
+def test_get_404s_for_a_corrupt_user_grid_alone(client, tmp_path, done_job):
+    (tmp_path / JOB / "stems" / "beats.user.json").write_text("{not json", encoding="utf-8")
+    assert client.get(f"/api/jobs/{JOB}/beats").status_code == 404
+
+
+def test_patch_validates_a_grid_made_from_nothing(client, tmp_path, done_job):
+    """Every rule a detected grid's edits follow holds without one too."""
+    r = client.patch(f"/api/jobs/{JOB}/beats", json={"beats": [1.0, 0.5, 2.0]})
+    assert r.status_code == 422
+    assert not (tmp_path / JOB / "stems" / "beats.user.json").exists()
+
+
+def test_patch_requires_a_finished_job(client, tmp_path):
+    job = Job(id=JOB)
+    job.status = "separating"
+    _jobs[job.id] = job
+    (tmp_path / JOB / "stems").mkdir(parents=True)
     r = client.patch(f"/api/jobs/{JOB}/beats", json={"beats": [0.2, 0.9]})
     assert r.status_code == 404
+    assert not (tmp_path / JOB / "stems" / "beats.user.json").exists()
+
+
+def test_patch_404s_without_a_stems_folder(client, tmp_path):
+    job = Job(id=JOB)
+    job.status = "done"
+    _jobs[job.id] = job
+    r = client.patch(f"/api/jobs/{JOB}/beats", json={"beats": [0.2, 0.9]})
+    assert r.status_code == 404
+    assert not (tmp_path / JOB).exists()
+
+
+def test_delete_returns_a_song_without_a_detected_grid_to_none(client, tmp_path, done_job):
+    client.patch(f"/api/jobs/{JOB}/beats", json={"beats": [0.2, 0.9]})
+    assert client.get(f"/api/jobs/{JOB}/beats").status_code == 200
+
+    r = client.delete(f"/api/jobs/{JOB}/beats")
+    assert r.status_code == 200
+    assert r.json() == {"job_id": JOB, "edited": False}
+    assert client.get(f"/api/jobs/{JOB}/beats").status_code == 404
+    again = client.delete(f"/api/jobs/{JOB}/beats")
+    assert again.status_code == 200
 
 
 @pytest.mark.parametrize("bad", ["ABC", "abcdefabcdef0", "abcd-efabcdef"])
