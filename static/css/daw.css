@@ -1695,8 +1695,15 @@ input, textarea { font-family: inherit; }
   flex-shrink: 0;
   border-bottom: 1px solid var(--border);
 }
+/* The label cell of the section ribbon, the markers ribbon and the lyrics
+   lane. As wide as the studio's left column (--daw-col-w, variables.css), like
+   .daw-wave-label over the ruler, so the strip beside it starts at the
+   waveform's x and has its width. A fixed 300 px left these strips 34 px left
+   of the waveform in Advanced mode, where the column is wider, and every
+   boundary, marker and lyric line drifted from its audio as the timeline
+   zoomed. */
 .daw-mixer-label {
-  width: 300px;
+  width: var(--daw-col-w);
   flex-shrink: 0;
   background: var(--bg-2);
   border-right: 1px solid var(--border);
@@ -1712,7 +1719,8 @@ input, textarea { font-family: inherit; }
 /* Clear, Add and Hide belong together. The header is space-between, so without
    this group each control drifts to its own corner and Clear ends up marooned.
    It may shrink, and only the save indicator inside it gives way: the column
-   is a fixed 300px, and in German the buttons alone nearly fill it. */
+   is 300px outside Advanced mode, and in German the buttons alone nearly fill
+   it. */
 .sections-header-actions { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
 .daw-sections-area {
   flex: 1;
