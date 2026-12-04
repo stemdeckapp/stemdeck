@@ -108,6 +108,14 @@ async function setUp(page, { server = null, answer = null, hold = null } = {}) {
   return { posted, lookups, kept };
 }
 
+/** Open a track from the library tab, then go back to the Lyrics tab. */
+async function openFromLibrary(page, id) {
+  await page.locator(".rail-library").click();
+  await page.locator(`.cat-item[data-id="${id}"]`).first().click();
+  await page.locator(".rail-lyrics").click();
+  await expect(page.locator("#lyricsPanel")).toBeVisible();
+}
+
 const importLink = (page) => page.locator("#lyricsPanel .lyrics-import");
 const status = (page) => page.locator("#lyricsStatus");
 
@@ -269,7 +277,9 @@ test.describe("importing lyrics from a file", () => {
     const { posted, kept } = await setUp(page, { hold });
     await pick(page, { name: "song.lrc", buffer: Buffer.from("[00:01.00]For the first track", "utf8") });
     await expect.poll(() => posted.length).toBe(1);
-    await page.locator(`.cat-item[data-id="${SIBLING_JOB_ID}"]`).first().click();
+    // The Lyrics tab and the library share the side panel: the other track is
+    // opened from the library, then its Lyrics tab is the one in view.
+    await openFromLibrary(page, SIBLING_JOB_ID);
     await expect(page.locator(".lyrics-match-title")).toHaveCount(0);
     release();
     await expect.poll(() => kept.lyrics?.synced).toBe("[00:01.00]For the first track");
@@ -277,7 +287,7 @@ test.describe("importing lyrics from a file", () => {
     await expect(page.locator(".lyrics-line")).toHaveCount(0);
     await expect(status(page)).not.toContainText("Importing");
     // Back on the first track, it is there.
-    await page.locator(`.cat-item[data-id="${JOB_ID}"]`).first().click();
+    await openFromLibrary(page, JOB_ID);
     await expect(page.locator(".lyrics-line")).toHaveText(["For the first track"]);
   });
 
