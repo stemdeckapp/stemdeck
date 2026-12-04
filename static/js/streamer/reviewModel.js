@@ -131,7 +131,10 @@ function placeTier({ width, height, pairGap = 12, colGap = 12, stripH = 40, gap 
  * --sidebar-w), `padX` the centre column's padding across.
  */
 export function foldsLibrary({ layerW, sidebarW, sidebarOpenW, padX = 18, pairGap = 12, minW = MIN_WINDOW_W }) {
-  if (!(layerW > 0) || !(sidebarOpenW > 0)) return false;
+  // A layer of 0 px is real: the open library fills the window (a phone's
+  // width), the case that most needs the room. A layer with no box yet
+  // (hidden) comes as NaN and gives no answer.
+  if (!(layerW >= 0) || !(sidebarOpenW > 0)) return false;
   const openLayer = layerW + Math.max(0, sidebarW || 0) - sidebarOpenW;
   const centre = openLayer - (openLayer >= SIDE_PANEL_AT ? SIDE_PANEL_W : 0) - padX;
   return centre < 2 * minW + pairGap;

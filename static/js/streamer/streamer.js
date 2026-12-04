@@ -1267,7 +1267,8 @@ function placeLayer() {
   root.style.width = `${Math.round(a.width)}px`;
   root.style.height = `${Math.max(0, Math.round(bottom - a.top))}px`;
   const ccs = ui?.center ? getComputedStyle(ui.center) : null;
-  fitLibrary(a.width, ccs ? (parseFloat(ccs.paddingLeft) || 0) + (parseFloat(ccs.paddingRight) || 0) : 18);
+  // No box at all (hidden) is no size yet; 0 px wide beside the library is a size.
+  fitLibrary(lanes.getClientRects().length ? a.width : NaN, ccs ? (parseFloat(ccs.paddingLeft) || 0) + (parseFloat(ccs.paddingRight) || 0) : 18);
 }
 
 // ── The frame ──

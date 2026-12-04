@@ -164,6 +164,9 @@ const lib = { sidebarOpenW: 390, padX: 18 };
 // the report: 634 px of layer, two of 360 do not fit).
 check("1024 wide, library open: folds", foldsLibrary({ ...lib, layerW: 1024 - 390, sidebarW: 390 }));
 check("800 wide, library open: folds", foldsLibrary({ ...lib, layerW: 800 - 390, sidebarW: 390 }));
+// A phone's width: the open library fills the window and leaves the layer
+// nothing at all, which must fold it, not read as "no size yet".
+check("375 wide, library filling it: folds", foldsLibrary({ ...lib, layerW: 0, sidebarW: 375 }));
 check("1240 wide, library open: stays open", !foldsLibrary({ ...lib, layerW: 1240 - 390, sidebarW: 390 }));
 check("1280 wide, library open: stays open", !foldsLibrary({ ...lib, layerW: 1280 - 390, sidebarW: 390 }));
 check("1366 wide, library open: stays open", !foldsLibrary({ ...lib, layerW: 1366 - 390, sidebarW: 390 }));
@@ -180,7 +183,8 @@ const edgeLayer = 2 * MIN_WINDOW_W + 12 + 18;
 check("exactly two of 360 beside the open library: stays open", !foldsLibrary({ ...lib, layerW: edgeLayer, sidebarW: 390 }));
 check("one pixel less: folds", foldsLibrary({ ...lib, layerW: edgeLayer - 1, sidebarW: 390 }));
 check("from SIDE_PANEL_AT the output panel's 300 px count", SIDE_PANEL_AT === 1200 && !foldsLibrary({ ...lib, layerW: 1200, sidebarW: 390 }));
-check("no size yet: no fold", !foldsLibrary({ ...lib, layerW: 0, sidebarW: 390 }) && !foldsLibrary({ layerW: 500, sidebarW: 390, sidebarOpenW: NaN }));
+// A layer with no box yet (hidden) comes as NaN: no answer, whatever the sidebar.
+check("no size yet: no fold", !foldsLibrary({ ...lib, layerW: NaN, sidebarW: 390 }) && !foldsLibrary({ layerW: 500, sidebarW: 390, sidebarOpenW: NaN }));
 
 // ── What the review shows ──
 const v = (o) => reviewView({ hasTake: true, hasVideo: true, recording: false, playing: false, engaged: false, ...o });
