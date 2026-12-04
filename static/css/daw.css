@@ -2991,7 +2991,11 @@ input, textarea { font-family: inherit; }
   height: auto !important;
   border-radius: 0 !important;
   border: none !important;
-  overflow-y: auto;
+  /* No overflow-y here: waves.css's `.app:not(.is-import) .wave-scroll`
+     clips the lanes vertically, and it has to: a vertical
+     scrollbar would narrow the lanes against the ruler and the ribbons above,
+     which share this box's width. The mixer column scrolls, the lanes mirror
+     it, and a wheel over the lanes is moved by transport.js (#1201). */
   /* waves.css sets scroll-behavior: smooth. In the studio the mixer column and
      the wave lanes mirror each other's scrollTop (wireLaneScrollSync), and a
      smooth programmatic scroll turns that mirror into a feedback loop: each
