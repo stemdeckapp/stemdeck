@@ -391,7 +391,9 @@ test("a failed Apply says the device and models are unchanged", async ({ page })
   await expect(msg(page)).toHaveText("Could not apply the recommendation. The compute device and the models are as they were.");
 });
 
-test("at phone width the result table scrolls inside its box, not the page", async ({ page }) => {
+// The table's cells and header wrap to the pane's width (settings.css): no
+// scroll box of its own, and nothing wider than the phone.
+test("at phone width the result table wraps to the pane: nothing scrolls sideways", async ({ page }) => {
   await page.setViewportSize({ width: 375, height: 812 });
   await stubSpeedTest(page, { stored: RESULT });
   await openSeparation(page);
