@@ -1475,8 +1475,8 @@ html.streamer-open .daw-footer { display: none !important; }
    line has no room for the title, undo and redo, the clock and the speed's
    card: measured, the clock's time is cut below 640 px. The clock and the
    speed then take a line of their own under the other two, and the strip
-   grows by one row. streamer.js reads its real height when it places the
-   windows. */
+   grows by one row. reviewModel.STRIP_ONE_LINE_W is this width: the
+   windows are placed for the line count their column gives the strip. */
 @container (max-width: 659px) {
   .sm-strip-row { flex-wrap: wrap; }
   .sm-strip-title { flex: 1; }
