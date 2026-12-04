@@ -351,6 +351,9 @@ test("Include MIDI shows only with a MIDI file, is off by default, and adds midi
   expect(url.pathname).toBe(`/api/jobs/${JOB_ID}/stems/all.zip`);
   expect(url.searchParams.get("midi")).toBeNull();
 
+  // An export holds the menu shut while the button shows it is busy
+  // (main.js EXPORT_FLASH_MS in a browser): the menu opens again after.
+  await expect(ui.button).not.toHaveClass(/is-busy/);
   await ui.open();
   await box.check();
   dl = page.waitForEvent("download");
