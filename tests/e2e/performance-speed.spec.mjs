@@ -116,11 +116,14 @@ test.describe("Performance speed", () => {
     await expect(sm(page, ".sm-speed")).not.toHaveAttribute("title", /.+/);
   });
 
-  // One line where there is room; two at a phone's width and in a narrow
-  // window. The speed is in its own titled card beside the clock, the clock
-  // is not cut, and nothing scrolls sideways.
-  for (const [w, h, rows] of [[1920, 1080, 1], [1366, 768, 1], [600, 700, 2], [375, 812, 2]]) {
-    test(`${w} x ${h}: the speed fits beside the clock (${rows} ${rows === 1 ? "line" : "lines"})`, async ({ page }) => {
+  // One line where there is room, two in a narrow window: the speed is in
+  // its own titled card beside the clock. At a phone's width the strip is
+  // 291 px (375 less the library's rail and the column's padding), under the
+  // 319 px the clock and the card need side by side, so the card takes a third
+  // line as wide as the strip (streamer.css, @container max-width 659px). The
+  // clock is never cut, and nothing scrolls sideways.
+  for (const [w, h, rows] of [[1920, 1080, 1], [1366, 768, 1], [600, 700, 2], [375, 812, 3]]) {
+    test(`${w} x ${h}: the speed has its card and nothing is cut (${rows} ${rows === 1 ? "line" : "lines"})`, async ({ page }) => {
       await page.setViewportSize({ width: w, height: h });
       await openStudio(page);
       await openPerformance(page);
@@ -139,6 +142,7 @@ test.describe("Performance speed", () => {
           speedInCard: speed.left >= card.left - 0.5 && speed.right <= card.right + 0.5 && speed.top >= card.top - 0.5 && speed.bottom <= card.bottom + 0.5,
           cardTitle: q(".sm-speed-title").textContent,
           cardBesideClock: card.left >= clock.right - 0.5 && Math.abs(card.top - clock.top) < 1,
+          cardUnderClock: card.top >= clock.bottom - 0.5 && Math.abs(card.width - b(".sm-strip").width) < 1,
           timeCut: time.scrollWidth > time.clientWidth + 1,
           timeUnderSpeed: time.getBoundingClientRect().right > clock.right + 0.5,
           clockBelowTitle: clock.top >= b(".sm-strip-title").bottom - 0.5,
@@ -151,13 +155,14 @@ test.describe("Performance speed", () => {
       });
       expect(L.speedInCard).toBe(true);
       expect(L.cardTitle).toBe("Speed");
-      expect(L.cardBesideClock).toBe(true);
+      expect(L.cardBesideClock).toBe(rows < 3);
+      expect(L.cardUnderClock).toBe(rows === 3);
       expect(L.timeCut).toBe(false);
       expect(L.timeUnderSpeed).toBe(false);
       expect(L.rowOverflow).toBe(false);
       expect(L.centerX).toBe(false);
       expect(L.pageX).toBe(false);
-      expect(L.clockBelowTitle).toBe(rows === 2);
+      expect(L.clockBelowTitle).toBe(rows >= 2);
       expect(L.stripH).toBeGreaterThan(rows * L.cardH - 0.5);
       expect(L.stripH).toBeLessThan((rows + 1) * L.cardH);
     });
