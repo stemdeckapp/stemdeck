@@ -56,11 +56,23 @@ const evenlySpaced = (beats, period) =>
   beats.length > 1 && beats.every((t, i) => i === 0 || Math.abs(t - beats[i - 1] - period) < 1e-3);
 const same = (a, b) => a.length === b.length && a.every((t, i) => Math.abs(t - b[i]) < 1e-6);
 
-/** Page x of a time on the waveform, the way the editor maps it back. */
+/**
+ * A point on the grid canvas at a time, the way the editor maps x back to a
+ * time. The canvas is as tall as every lane together and scrolls inside
+ * #wave-scroll, so its own middle can be below the window, where a pointer
+ * reaches nothing: the point is the middle of the part that is on screen,
+ * and the canvas must be what is there.
+ */
 async function xAt(page, seconds) {
   const box = await page.locator(".waves-column").boundingBox();
   const canvas = await page.locator("#beatgrid-canvas").boundingBox();
-  return { x: box.x + (seconds / DURATION) * box.width, y: canvas.y + canvas.height / 2, width: box.width };
+  const scroll = await page.locator("#wave-scroll").boundingBox();
+  const top = Math.max(canvas.y, scroll.y);
+  const bottom = Math.min(canvas.y + canvas.height, scroll.y + scroll.height, page.viewportSize().height);
+  const at = { x: box.x + (seconds / DURATION) * box.width, y: (top + bottom) / 2, width: box.width };
+  const hit = await page.evaluate(({ x, y }) => document.elementFromPoint(x, y)?.id || "", at);
+  expect(hit, "the grid canvas is under the pointer").toBe("beatgrid-canvas");
+  return at;
 }
 
 test.describe("grid editor tempo", () => {

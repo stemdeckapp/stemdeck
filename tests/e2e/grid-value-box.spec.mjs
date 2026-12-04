@@ -13,9 +13,12 @@ import { test, expect } from "@playwright/test";
 import { openStudio, waitForClickTrack } from "./helpers.mjs";
 
 const SPIN = 15;
-// Toolbar height per window width on unfixed big-release: the controls row
-// already wraps in the narrow wave column, so the fix must not add a row.
-const HEIGHT = { 1440: 63, 1280: 95, 1024: 127 };
+// Toolbar height per window width, so a change that adds a row is a choice
+// made here rather than a surprise. Measured in CI: the controls row already
+// wraps in the narrow wave column. The BPM box and Lock tempo (#1095) take
+// one more row at 1024; at 1440 and 1280 they fit in the rows already there,
+// which next-release measured at 95 before them.
+const HEIGHT = { 1440: 95, 1280: 95, 1024: 171 };
 
 async function measure(page, value, selector = "#bg-barlen") {
   const input = page.locator(selector);
