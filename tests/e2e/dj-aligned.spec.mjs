@@ -116,13 +116,19 @@ test.describe("DJ Mode's golden ring", () => {
     });
     expect(style).toEqual({ property: "opacity", duration: "0.3s", willChange: "opacity" });
     await expect.poll(() => ev(page, () => getComputedStyle(document.querySelector("#djMode .dj-deck.dj-side-b .dj-platter-ring")).opacity)).toBe("1");
-    // A at +4%: the tempos apart, off; Match beat on B: in tempo and in step again.
+    // Match beat leaves B following A (djDecks.js setSpeed: "a deck following
+    // it keeps following"): A at +4% takes B with it, still in step.
     await setSpeed(page, "A", 4);
+    await expect.poll(() => shown(page)).toEqual(["124.8", "124.8"]);
+    await expect.poll(() => rings(page)).toEqual([true, true]);
+    // B's own fader takes B back from A: the tempos apart, off; Match beat on
+    // B: in tempo and in step again.
+    await setSpeed(page, "B", -4);
     await expect.poll(() => rings(page)).toEqual([false, false]);
-    expect(await shown(page)).toEqual(["124.8", "120.0"]);
+    expect(await shown(page)).toEqual(["124.8", "115.2"]);
     await dj(page, ".dj-deck.dj-side-b .dj-pad-sync").click();
     await expect.poll(() => rings(page)).toEqual([true, true]);
-    expect(await shown(page)).toEqual(["124.8", "124.8"]);
+    await expect.poll(() => shown(page)).toEqual(["124.8", "124.8"]);
   });
 
   test("the tempo keeps its 0.1 on and 0.2 off while in step, and the speed fader dragged through never makes it blink", async ({ page }) => {

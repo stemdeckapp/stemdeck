@@ -77,9 +77,16 @@ test("Chromium decodes an Opus stem to the WAV's samples: same length, lag 0", a
       }
       return s / (to - from);
     };
+    // The vocals are a 220 Hz sine (seed.py), so the difference is as small
+    // one period away (44100 / 220 = 200.45 samples) as at the true lag, and
+    // the codec's noise decided which of 0, 200, -200 and so on came out
+    // lowest. Within half a period the lowest is the true lag: a whole
+    // pre-skip (312) or a decoder delay (22) left in would still show, as
+    // 312 - 2 periods = -89 and as 22.
+    const half = Math.floor(44100 / 220 / 2);
     let best = 0;
     let bestV = Infinity;
-    for (let lag = -1500; lag <= 1500; lag++) {
+    for (let lag = -half; lag <= half; lag++) {
       const v = msd(lag);
       if (v < bestV) { bestV = v; best = lag; }
     }

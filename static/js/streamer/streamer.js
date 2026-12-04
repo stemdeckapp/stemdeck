@@ -80,7 +80,7 @@ import {
 } from "./recordModel.js";
 import { renderStage } from "./stageRenderer.js";
 import { createSyncControl } from "../video/syncControl.js";
-import { reviewTier, reviewView, reviewNote, showsTake, takeVideoTime, syncStep, compactShows, fitRatio } from "./reviewModel.js";
+import { reviewTier, reviewView, reviewNote, showsTake, takeVideoTime, syncStep, compactShows, fitRatio, STRIP_ONE_LINE_W } from "./reviewModel.js";
 import { takeLaneRows, showsTakeLanes, chooseAction, followTake, scrollTarget, takeLanesSig } from "./takeListModel.js";
 import {
   buildStreamerFx, initStreamerFx, paintStreamerFx, streamerFxOpened, streamerFxClosed, streamerFxSettingsChanged,
@@ -1267,7 +1267,8 @@ function placeLayer() {
   root.style.width = `${Math.round(a.width)}px`;
   root.style.height = `${Math.max(0, Math.round(bottom - a.top))}px`;
   const ccs = ui?.center ? getComputedStyle(ui.center) : null;
-  fitLibrary(a.width, ccs ? (parseFloat(ccs.paddingLeft) || 0) + (parseFloat(ccs.paddingRight) || 0) : 18);
+  // No box at all (hidden) is no size yet; 0 px wide beside the library is a size.
+  fitLibrary(lanes.getClientRects().length ? a.width : NaN, ccs ? (parseFloat(ccs.paddingLeft) || 0) + (parseFloat(ccs.paddingRight) || 0) : 18);
 }
 
 // ── The frame ──
@@ -1519,27 +1520,32 @@ function placeWindows() {
     const v = parseFloat(cs.getPropertyValue(name));
     return Number.isFinite(v) ? v : fallback;
   };
-  // The narrow workspace (streamer.css, under 680 px): the column scrolls and
-  // the builder is as tall as its content, so the height that counts is what
-  // the column has under the mode header, and the timeline card's least is
-  // its own (the tabs take a row of their own there).
+  // The height that counts is what the column has under the mode header,
+  // never the builder's own: the builder's min-height (streamer.css) is the
+  // floor of the tier placed, so in a window too short for that floor the
+  // builder's height is the last tier's, read back. A short window then went
+  // from one window (a taller floor) to two (a shorter one) and back on
+  // every placement, a ResizeObserver loop (#1196). In the narrow workspace
+  // (streamer.css, under 680 px) the builder is as tall as its content, and
+  // the timeline card's least is its own (the tabs take a row of their own).
   const stacked = getComputedStyle(row).flexDirection === "column";
-  let height = panel.clientHeight;
+  const center = ui.center;
+  const ccs = getComputedStyle(center);
+  const height = center.clientHeight - (parseFloat(ccs.paddingTop) || 0) - (parseFloat(ccs.paddingBottom) || 0)
+    - ui.head.card.offsetHeight - (parseFloat(ccs.rowGap) || 0);
   let tlMin = px("--sm-tl-min", 217);
-  if (stacked) {
-    const center = ui.center;
-    const ccs = getComputedStyle(center);
-    height = center.clientHeight - (parseFloat(ccs.paddingTop) || 0) - (parseFloat(ccs.paddingBottom) || 0)
-      - ui.head.card.offsetHeight - (parseFloat(ccs.rowGap) || 0);
-    tlMin = parseFloat(getComputedStyle(timeline.card).minHeight) || timeline.card.offsetHeight || tlMin;
-  }
+  if (stacked) tlMin = parseFloat(getComputedStyle(timeline.card).minHeight) || timeline.card.offsetHeight || tlMin;
   const { tier, win, scroll } = reviewTier({
     width: panel.clientWidth,
     height,
     pairGap: parseFloat(getComputedStyle(screens).columnGap) || 12,
     colGap: px("--sm-col-gap", 12),
-    // The strip as it stands: one row of --sm-strip-h, or two where it wraps.
+    // The strip as it stands, for the narrow workspace. Elsewhere its height
+    // follows the column each tier gives it (reviewModel.STRIP_ONE_LINE_W).
     stripH: ui.builder.strip.offsetHeight || px("--sm-strip-h", 40),
+    stripWrapW: STRIP_ONE_LINE_W,
+    stripRowH: px("--sm-strip-h", 40),
+    stripRowGap: parseFloat(getComputedStyle(ui.builder.strip.querySelector(".sm-strip-row") || ui.builder.strip).rowGap) || 8,
     gap: px("--sm-gap", 8),
     tlMin,
     stacked,

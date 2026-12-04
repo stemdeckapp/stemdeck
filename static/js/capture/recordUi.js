@@ -326,6 +326,10 @@ function placePanel() {
   const { optsBtn, panel } = els();
   if (!optsBtn || !panel) return;
   const r = optsBtn.getBoundingClientRect();
+  // Above its arrow, and never over it: the arrow is how the panel closes.
+  // A panel taller than the room above (the live effects, the delay line
+  // while recording) scrolls inside that room (#1199).
+  panel.style.maxHeight = `${Math.max(0, Math.floor(r.top - 16))}px`;
   const w = panel.offsetWidth;
   panel.style.left = `${Math.max(8, Math.min(Math.round(r.left), window.innerWidth - w - 8))}px`;
   panel.style.top = `${Math.max(8, Math.round(r.top - panel.offsetHeight - 8))}px`;

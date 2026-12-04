@@ -13,9 +13,11 @@ import { test, expect } from "@playwright/test";
 import { openStudio, waitForClickTrack } from "./helpers.mjs";
 
 const SPIN = 15;
-// Toolbar height per window width on unfixed big-release: the controls row
-// already wraps in the narrow wave column, so the fix must not add a row.
-const HEIGHT = { 1440: 63, 1280: 95, 1024: 127 };
+// Toolbar height per window width: the controls row already wraps in the
+// narrow wave column, so the fix must not add a row. Measured on next-release
+// after #1104 widened the Advanced mode column by 34 px (the wave column the
+// toolbar sits in is that much narrower).
+const HEIGHT = { 1440: 95, 1280: 95, 1024: 141 };
 
 async function measure(page, value) {
   const input = page.locator("#bg-barlen");

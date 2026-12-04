@@ -3497,6 +3497,9 @@ function wireCatalogToggle() {
       toggle.querySelector("input")?.focus();
     });
     toggle.addEventListener("keydown", (e) => {
+      // Only a key pressed on the toggle itself: keys typed in the search box
+      // inside it bubble up here too, and a space there is a space (#1203).
+      if (e.target !== toggle) return;
       if (e.code === "Enter" || e.code === "Space") { e.preventDefault(); toggle.click(); }
     });
   }

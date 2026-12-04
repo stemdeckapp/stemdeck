@@ -15,6 +15,8 @@ import { test, expect } from "@playwright/test";
 import { JOB_ID, SIBLING_JOB_ID, seedLibrary, stubUpdateCheck, chooseMode, leaveModeView } from "./helpers.mjs";
 
 const MP3_JOB_ID = "e2e0f00dface";
+// seed.py's song stored as Opus (#1178): finished, so a deck takes it too.
+const OPUS_JOB_ID = "e2e0f00dc0de";
 const ev = (page, fn, arg) => page.evaluate(fn, arg);
 const dj = (page, sel) => page.locator(`#djMode ${sel}`);
 
@@ -127,7 +129,7 @@ test.describe("DJ Mode decks", () => {
     // The songs come from the side library, every finished one with A and
     // B; DJ Mode has no library, search or list of its own any more.
     const ids = await page.locator('#catalogList .folder[data-id="f-unsorted"] .cat-item.deck-row').evaluateAll((rs) => rs.map((r) => r.dataset.id).sort());
-    expect(ids).toEqual([JOB_ID, SIBLING_JOB_ID, MP3_JOB_ID].sort());
+    expect(ids).toEqual([JOB_ID, SIBLING_JOB_ID, MP3_JOB_ID, OPUS_JOB_ID].sort());
     for (const id of ids) await expect(libraryRow(page, id).locator(".cat-deck-load")).toHaveCount(2);
     await expect(dj(page, ".dj-search-input, .dj-crates, .dj-crate-btn, .dj-show-fits, .dj-show-all, .dj-add-btn")).toHaveCount(0);
     // DJ Mode sits right of the library, which stays usable.

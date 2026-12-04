@@ -99,7 +99,11 @@ check("a missing page height still gives a finite page", Number.isFinite(deltaPx
 }
 {
   const r = wheelIntent(ev({ deltaY: 100 }), OVERFLOW);
-  check("a vertical wheel when the lanes overflow is native (scrolls the lanes)", r.kind === "native");
+  // The lanes' box clips vertically, so the browser would not scroll it:
+  // the handler does.
+  check("a vertical wheel when the lanes overflow scrolls the lanes", r.kind === "scroll" && r.dy === 100, JSON.stringify(r));
+  const lines = wheelIntent(ev({ deltaY: -3, deltaMode: 1 }), OVERFLOW);
+  check("the lane scroll is in pixels for a line-mode wheel", lines.kind === "scroll" && lines.dy === -48, JSON.stringify(lines));
 }
 {
   const r = wheelIntent(ev({ deltaY: 100 }), FIT);

@@ -29,6 +29,10 @@ export const SIDE_PANEL_W = 300;
 // share of the builder's height: the strip and the Timeline / Effects card
 // keep the rest (and never less than the timeline's least).
 export const STACK_MAX_SHARE = 0.65;
+// The strip under the windows (Take Timeline, undo and redo, the clock and
+// the Speed card) holds one line from this width across; narrower, the clock
+// and the speed take a second line (streamer.css, @container max-width 659px).
+export const STRIP_ONE_LINE_W = 660;
 
 // Stopped or scrubbing: the frame shown is the playhead's within this much
 // (videoPreview.js STILL_SEC).
@@ -71,9 +75,36 @@ export const SEEK_LEAD = 0.03;
  * the builder), but below the hard minimum the two windows stack at the
  * builder's width and the column scrolls down ({ tier: "s", scroll: true }),
  * never one window and never sideways.
+ * `stripH` is the strip's height. Outside the narrow workspace, give
+ * `stripWrapW` (STRIP_ONE_LINE_W), `stripRowH` (one line) and `stripRowGap`
+ * instead, and the strip's height is the one the chosen tier's column gives
+ * it: one line from stripWrapW across, two under it.
  * Returns { tier, win, scroll } with `win` the width of one window.
  */
-export function reviewTier({ width, height, pairGap = 12, colGap = 12, stripH = 40, gap = 8, tlMin = 217, minW = MIN_WINDOW_W, minSmall = MIN_SMALL_W, stacked = false }) {
+export function reviewTier(view) {
+  const { pairGap = 12, stripWrapW = 0, stripRowH = 0, stripRowGap = 0, stacked = false } = view;
+  // The narrow workspace's strip is the builder's width whatever the tier,
+  // and can take a third line at a phone's width: its measured height holds.
+  if (stacked || !(stripWrapW > 0) || !(stripRowH > 0)) return placeTier(view);
+  // Elsewhere the strip is as wide as the windows' column, and wraps to two
+  // lines under stripWrapW: a tier's own column says how tall the strip is
+  // under it. Measuring the strip instead read the line count of the tier
+  // before, so a window near the edge went from two windows (a column under
+  // stripWrapW, two lines) to one (one 360 px column, still two lines) and,
+  // on the next placement, back: a ResizeObserver loop, and one window where
+  // two fit. One line where the column it gives has room for it; otherwise
+  // two, which only ever makes the column narrower.
+  const oneLine = placeTier({ ...view, stripH: stripRowH });
+  if (columnWidth(oneLine, pairGap) >= stripWrapW) return oneLine;
+  return placeTier({ ...view, stripH: 2 * stripRowH + stripRowGap });
+}
+
+/** The width of the windows' column (the strip's width) for a placement. */
+function columnWidth({ tier, win }, pairGap) {
+  return tier === "a" || tier === "b" ? 2 * win + pairGap : win;
+}
+
+function placeTier({ width, height, pairGap = 12, colGap = 12, stripH = 40, gap = 8, tlMin = 217, minW = MIN_WINDOW_W, minSmall = MIN_SMALL_W, stacked = false }) {
   const room = height - colGap - stripH - gap - tlMin;
   const byHeight = Math.max(0, room * 16 / 9);
   const avail = Math.max(0, width);
@@ -100,7 +131,10 @@ export function reviewTier({ width, height, pairGap = 12, colGap = 12, stripH = 
  * --sidebar-w), `padX` the centre column's padding across.
  */
 export function foldsLibrary({ layerW, sidebarW, sidebarOpenW, padX = 18, pairGap = 12, minW = MIN_WINDOW_W }) {
-  if (!(layerW > 0) || !(sidebarOpenW > 0)) return false;
+  // A layer of 0 px is real: the open library fills the window (a phone's
+  // width), the case that most needs the room. A layer with no box yet
+  // (hidden) comes as NaN and gives no answer.
+  if (!(layerW >= 0) || !(sidebarOpenW > 0)) return false;
   const openLayer = layerW + Math.max(0, sidebarW || 0) - sidebarOpenW;
   const centre = openLayer - (openLayer >= SIDE_PANEL_AT ? SIDE_PANEL_W : 0) - padX;
   return centre < 2 * minW + pairGap;

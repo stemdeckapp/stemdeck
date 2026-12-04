@@ -142,11 +142,27 @@
     }
   }
 
+  // The browser reports a ResizeObserver whose callback changed the layout it
+  // observes, so that some notifications wait for the next frame, as an error
+  // event on window with a message and no error object. Nothing threw and
+  // nothing was left unwired: the notifications are delivered a frame later.
+  // It is a layout to fix, not a broken install, so it is logged as a warning
+  // and never raises the banner (a Performance layout that settled in two
+  // passes raised it, #1197).
+  function isResizeObserverNotice(event) {
+    return event.type === "error" && !event.error
+      && /^ResizeObserver loop\b/.test(String(event.message || ""));
+  }
+
   function handle(event) {
     // A script error and an unhandled rejection target window. Anything else
     // arriving here is an element's own load failure, caught on its way down.
     if (event.type === "error" && event.target && event.target !== window
       && !isStartupResource(event.target)) return;
+    if (isResizeObserverNotice(event)) {
+      console.warn("[boot] layout:", event.message);
+      return;
+    }
     const detail = detailFrom(event);
     // Still log it. In a browser the console is the faster route, and this runs
     // before main.js installs its own logging.

@@ -27,6 +27,8 @@
     ".github/workflows/e2e.yml",
     ".github/workflows/e2e-full.yml",
     "scripts/ci/select-e2e.mjs",
+    "scripts/ci/shard-e2e.mjs",
+    "tests/e2e/durations.json",
     "tests/e2e/spec-map.json",
     "tests/e2e/helpers*",
     "tests/e2e/serve.sh",
