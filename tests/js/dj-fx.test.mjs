@@ -141,12 +141,12 @@ check('the defaults: echo 42.5% and 45%, reverb 40% and 4x, flanger 45% and 50%'
 }
 
 // ── Which parts go through the effect ──
-check('every part through the effect by default', fxRoute({}).fx.join() === PARTS.join() && fxRoute({}).dry.length === 0);
+check('no part through the effect by default', fxRoute({}).fx.length === 0 && fxRoute({}).dry.join() === PARTS.join());
 check('vocals only: drums, bass and other stay dry', (() => {
   const r = fxRoute({ vocals: true, drums: false, bass: false, other: false });
   return r.fx.join() === 'vocals' && r.dry.join() === 'drums,bass,other';
 })());
-check('drums off: the rest through the effect', fxRoute({ drums: false }).dry.join() === 'drums' && fxRoute({ drums: false }).fx.join() === 'vocals,bass,other');
+check('drums on alone: only the drums through the effect', fxRoute({ drums: true }).fx.join() === 'drums' && fxRoute({ drums: true }).dry.join() === 'vocals,bass,other');
 check('none chosen: every part dry', fxRoute({ vocals: false, drums: false, bass: false, other: false }).fx.length === 0);
 
 // ── The filter knob ──

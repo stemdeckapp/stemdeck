@@ -94,7 +94,7 @@ function newDeck(letter) {
     filter: DECK_DEFAULTS.filter,
     fx: {
       effect: FX_DEFAULTS.effect, beats: FX_DEFAULTS.beats, on: FX_DEFAULTS.on,
-      parts: Object.fromEntries(FX_PARTS.map((p) => [p, true])), settings: fxSettings(),
+      parts: Object.fromEntries(FX_PARTS.map((p) => [p, false])), settings: fxSettings(),
     },
     fxBpm: 0,
     phones: false,
@@ -723,7 +723,7 @@ export function createDecksView() {
   // FX switches on the stem cards say ("Echo on Vocals and Drums").
   function fxSummary(d) {
     const effect = t(`dj.dk.fx.${d.fx.effect}`);
-    const on = FX_PARTS.filter((p) => d.fx.parts[p] !== false);
+    const on = FX_PARTS.filter((p) => d.fx.parts[p] === true);
     if (on.length === FX_PARTS.length) return t("dj.dk.fxSummaryAll", { effect });
     if (!on.length) return t("dj.dk.fxSummaryNone", { effect });
     const parts = new Intl.ListFormat(getLanguage(), { type: "conjunction" }).format(on.map((p) => t(`stem.${p}`)));
@@ -732,7 +732,7 @@ export function createDecksView() {
 
   // FX on a stem card: whether that part goes through the deck's effect.
   function toggleFxPart(d, p) {
-    d.fx.parts[p] = d.fx.parts[p] === false;
+    d.fx.parts[p] = d.fx.parts[p] !== true;
     d.engine?.setFxParts(d.fx.parts);
     paintDeck(d);
   }
@@ -1586,7 +1586,7 @@ export function createDecksView() {
     for (const p of PARTS) u.partBtns[p].setAttribute("aria-pressed", String(d.parts[p]));
     for (const p of PARTS) {
       const s = u.stemCards[p];
-      const fxOn = d.fx.parts[p] !== false;
+      const fxOn = d.fx.parts[p] === true;
       s.card.classList.toggle("is-silent", !d.heard[p]);
       s.mute.setAttribute("aria-pressed", String(!d.parts[p]));
       s.solo.setAttribute("aria-pressed", String(d.solo[p]));

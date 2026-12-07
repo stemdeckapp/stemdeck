@@ -173,13 +173,13 @@ export function fxSettings(from) {
 /**
  * Which parts go through the effect and which go round it: `on` is the
  * strip's stem choice ({vocals: true, ...}); a part missing from it counts
- * as chosen, as a new deck has every part chosen.
+ * as not chosen, as a new deck has no part chosen.
  * @returns {{fx: string[], dry: string[]}}
  */
 export function fxRoute(on) {
   const fx = [];
   const dry = [];
-  for (const p of FX_PARTS) (on?.[p] === false ? dry : fx).push(p);
+  for (const p of FX_PARTS) (on?.[p] === true ? fx : dry).push(p);
   return { fx, dry };
 }
 

@@ -111,8 +111,8 @@ test("Pro's stem cards and effect panel fit inside the deck at every width", asy
   // The longest state: a muted card, a solo, and an effect on two stems.
   await dj(page, '.dj-deck.dj-side-a .dj-stem-mute[data-part="other"]').click();
   await dj(page, '.dj-deck.dj-side-a .dj-stem-solo[data-part="bass"]').click();
-  await dj(page, '.dj-deck.dj-side-a .dj-stem-fx[data-part="bass"]').click();
-  await dj(page, '.dj-deck.dj-side-a .dj-stem-fx[data-part="other"]').click();
+  await dj(page, '.dj-deck.dj-side-a .dj-stem-fx[data-part="vocals"]').click();
+  await dj(page, '.dj-deck.dj-side-a .dj-stem-fx[data-part="drums"]').click();
   await expect(dj(page, ".dj-deck.dj-side-a .dj-fx-summary")).toHaveText("Echo on Vocals and Drums");
   for (const size of [{ width: 1024, height: 768 }, { width: 1300, height: 800 }, { width: 1920, height: 1080 }]) {
     await page.setViewportSize(size);

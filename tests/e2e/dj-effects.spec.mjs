@@ -70,6 +70,16 @@ async function open(page) {
   }, PROBE);
 }
 
+/** Every stem's FX switch on: a new deck starts with every stem dry. */
+async function fxOnEveryStem(page) {
+  for (const p of ["vocals", "drums", "bass", "other"]) {
+    const fx = dj(page, `${A} .dj-stem-fx[data-part="${p}"]`);
+    await expect(fx).toHaveAttribute("aria-pressed", "false");
+    await fx.click();
+    await expect(fx).toHaveAttribute("aria-pressed", "true");
+  }
+}
+
 const startRec = (page) => page.evaluate(() => window.__rec.port.postMessage("on"));
 /** The recording since startRec: {t0 (context s), sr, x: number[]}. */
 const stopRec = (page) => page.evaluate(() => new Promise((res) => {
@@ -182,6 +192,8 @@ test("the echo repeats on the beat, and follows the tempo when the speed fader m
   await open(page);
   await dj(page, `${A} .dj-fx-pick[data-fx="echo"]`).click();
   await dj(page, `${A} .dj-fx-beat[data-fx-beats="1"]`).click();
+  await fxOnEveryStem(page);
+  await expect(dj(page, `${A} .dj-fx-summary`)).toHaveText("Echo on every stem");
   await dj(page, `${A} .dj-fx-on`).click();
   await expect(dj(page, `${A} .dj-fx-on`)).toHaveAttribute("aria-pressed", "true");
   let steps = await echoSteps(page);
@@ -209,13 +221,13 @@ test("the effect on Vocals only: the echo's tail is the vocals, the drums stay d
   await open(page);
   await dj(page, `${A} .dj-fx-beat[data-fx-beats="1"]`).click();
   await dj(page, `${A} .dj-fx-on`).click();
-  // Every stem sends to the effect at first; FX off on drums, bass and other.
-  await expect(dj(page, `${A} .dj-fx-summary`)).toHaveText("Echo on every stem");
-  for (const p of ["drums", "bass", "other"]) {
-    await expect(dj(page, `${A} .dj-stem-fx[data-part="${p}"]`)).toHaveAttribute("aria-pressed", "true");
-    await dj(page, `${A} .dj-stem-fx[data-part="${p}"]`).click();
+  // Every stem starts dry; FX on for the vocals only.
+  await expect(dj(page, `${A} .dj-fx-summary`)).toHaveText("Echo on no stem");
+  expect(await page.evaluate(() => window.__dj.decksDebug().decks.A.engine.fxParts())).toEqual({ vocals: "dry", drums: "dry", bass: "dry", other: "dry" });
+  for (const p of ["vocals", "drums", "bass", "other"]) {
     await expect(dj(page, `${A} .dj-stem-fx[data-part="${p}"]`)).toHaveAttribute("aria-pressed", "false");
   }
+  await dj(page, `${A} .dj-stem-fx[data-part="vocals"]`).click();
   await expect(dj(page, `${A} .dj-stem-fx[data-part="vocals"]`)).toHaveAttribute("aria-pressed", "true");
   await expect(dj(page, `${A} .dj-fx-summary`)).toHaveText("Echo on Vocals");
   expect(await page.evaluate(() => window.__dj.decksDebug().decks.A.engine.fxParts())).toEqual({ vocals: "fx", drums: "dry", bass: "dry", other: "dry" });
@@ -315,6 +327,7 @@ test("Feedback: the echo's repeats fall by the feedback, so more Feedback rings 
   await expect(second).toHaveAttribute("max", "0.8");
   await setSecond(page, 0.2);
   await expect(second).toHaveAttribute("aria-valuetext", "20%");
+  await fxOnEveryStem(page);
   await dj(page, `${A} .dj-fx-on`).click();
   const low = await echoFall(page);
   await setSecond(page, 0.7);
@@ -335,6 +348,7 @@ test("Decay: the reverb rings longer at a higher Decay, and the second control s
   await dj(page, `${A} .dj-fx-beat[data-fx-beats="1"]`).click();
   await expect(second).toHaveAttribute("data-second", "decay");
   await expect(dj(page, `${A} .dj-fx-second-cap`)).toHaveText("Decay");
+  await fxOnEveryStem(page);
   // The tail 600 ms after the stop, against the tail 100 ms after it.
   const tail = async () => {
     await on.click();
