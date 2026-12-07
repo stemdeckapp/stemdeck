@@ -8,7 +8,7 @@
 //   Ctrl + wheel, Cmd + wheel                 zoom
 //   Shift + wheel                             native  (the browser pans)
 //   sideways or diagonal swipe                native  (the browser scrolls both axes)
-//   vertical wheel, lanes overflow            native  (scrolls the lanes with the mixer)
+//   vertical wheel, lanes overflow            scroll  (the lanes down, the mixer with them)
 //   vertical wheel, lanes fit                 pan     (nothing to scroll down to)
 //
 // The old handler zoomed on every event where deltaY won, and a trackpad swipe
@@ -51,10 +51,11 @@ export function zoomFactor(dyPx) {
  * @param {{canScrollX?:boolean, canScrollY?:boolean, pageHeight?:number}} view
  *   canScrollX/Y: the scroller has room to scroll on that axis.
  *   pageHeight: the viewport height, for deltaMode 2 (pages).
- * @returns {{kind:"native"} | {kind:"pan", dx:number} | {kind:"zoom", factor:number, clientX:number}}
+ * @returns {{kind:"native"} | {kind:"pan", dx:number} | {kind:"scroll", dy:number} | {kind:"zoom", factor:number, clientX:number}}
  *   native: leave the event to the browser. pan: scroll left by dx px and
- *   cancel the event. zoom: multiply the zoom by factor around clientX and
- *   cancel the event (always, so the page itself never zooms).
+ *   cancel the event. scroll: scroll the lanes down by dy px and cancel the
+ *   event. zoom: multiply the zoom by factor around clientX and cancel the
+ *   event (always, so the page itself never zooms).
  */
 export function wheelIntent(e, { canScrollX = false, canScrollY = false, pageHeight = 0 } = {}) {
   const mode = e.deltaMode || 0;
@@ -72,7 +73,11 @@ export function wheelIntent(e, { canScrollX = false, canScrollY = false, pageHei
   // axis lock, which no handler here would match.
   if (Math.abs(dx) >= Math.abs(dy)) return { kind: "native" };
   // Vertical. With more lanes than fit, that is a scroll through the lanes.
-  if (canScrollY) return { kind: "native" };
+  // Not native: the lanes' box clips on that axis (overflow-y: hidden, so a
+  // scrollbar never narrows it against the ruler and the ribbons above it,
+  // which share its width), and the browser does not scroll a clipped box
+  // under the wheel. Left native, the wheel over the lanes did nothing (#1201).
+  if (canScrollY) return { kind: "scroll", dy };
   // The lanes fit, so a vertical wheel has nothing to scroll: move along the
   // song instead, as the Performance timeline does, so a mouse without a
   // sideways wheel can still get around a zoomed song.

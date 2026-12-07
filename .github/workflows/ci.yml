@@ -75,7 +75,7 @@ jobs:
   # a push to main or a release. A pull request into any other base (such as
   # next-release) skips it (#1024): the full run on every push to next-release
   # and the nightly run (e2e-full.yml) catch a broken spec on the merge commit.
-  # Checks show as "frontend-e2e / frontend-e2e (1)" to "(3)" on those events.
+  # Checks show as "frontend-e2e / frontend-e2e (1)" to "(4)" on those events.
   frontend-e2e:
     if: github.event_name != 'pull_request' || github.base_ref == 'main'
     # A new push to a pull request cancels that pull request's older e2e run.

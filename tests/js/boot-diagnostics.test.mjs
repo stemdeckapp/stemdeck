@@ -141,5 +141,31 @@ for (const [what, target] of [
   );
 }
 
+// ── a ResizeObserver loop is a layout notice, not a start-up failure ──
+for (const message of [
+  "ResizeObserver loop completed with undelivered notifications.",
+  "ResizeObserver loop limit exceeded",
+]) {
+  const p = freshPage();
+  p.fire("error", { target: p.window, message, error: null });
+  check(`"${message}" does not raise the banner`, p.banner() === null);
+  check(`"${message}" is not logged as a boot failure`, p.logged.length === 0);
+}
+{
+  const p = freshPage();
+  p.fire("error", { target: p.window, message: "ResizeObserver loop completed with undelivered notifications.", error: null });
+  p.fire("error", { target: p.window, message: "Uncaught TypeError: x is undefined", error: new TypeError("x is undefined") });
+  check("a ResizeObserver notice first still lets a real error be reported", p.bannerText().includes("x is undefined"));
+}
+{
+  const p = freshPage();
+  p.fire("error", {
+    target: p.window,
+    message: "Uncaught Error: ResizeObserver loop in my code",
+    error: new Error("ResizeObserver loop in my code"),
+  });
+  check("a thrown error that only mentions ResizeObserver still raises it", p.banner() !== null);
+}
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

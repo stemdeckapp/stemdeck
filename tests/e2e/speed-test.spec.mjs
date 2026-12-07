@@ -150,7 +150,8 @@ test("a run shows its progress, then the result table, the reason and Apply", as
   await expect(gpuKim.locator(".speed-test-time")).toHaveAttribute("title", "9.5 times faster than the song's length");
   await expect(gpuKim.locator(".speed-test-sr")).toHaveText("9.5 times faster than the song's length");
   await expect(page.locator(".set-speedtest-table")).not.toContainText("real time");
-  await expect(page.locator(".set-speedtest-table")).not.toContainText(" min");
+  // Times are written out ("about 2 minutes"), never shortened to "min".
+  await expect(page.locator(".set-speedtest-table")).not.toContainText(/\bmin\b/);
   // The plan rests on an estimated row, so the headline says "an estimated".
   await expect(page.locator(".speed-test-reason")).toHaveText(
     "Your computer separates a 4-minute song in an estimated 40 seconds. Recommended: your graphics card (NVIDIA), with the best vocal model plus the standard model.",
@@ -390,7 +391,9 @@ test("a failed Apply says the device and models are unchanged", async ({ page })
   await expect(msg(page)).toHaveText("Could not apply the recommendation. The compute device and the models are as they were.");
 });
 
-test("at phone width the result table scrolls inside its box, not the page", async ({ page }) => {
+// The table's cells and header wrap to the pane's width (settings.css): no
+// scroll box of its own, and nothing wider than the phone.
+test("at phone width the result table wraps to the pane: nothing scrolls sideways", async ({ page }) => {
   await page.setViewportSize({ width: 375, height: 812 });
   await stubSpeedTest(page, { stored: RESULT });
   await openSeparation(page);

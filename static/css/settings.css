@@ -418,7 +418,11 @@
   margin: 12px 0 0;
   border: 1px solid var(--border); border-radius: 8px; background: var(--bg-2);
 }
-.set-speedtest-table thead th { position: static; white-space: normal; }
+/* Both classes: the library tables' own header rule (.library-editor-table
+   thead th, sticky and on one line) comes later in this file with the same
+   weight, and won over a one-class override, so the header did not wrap and
+   held the table wider than a phone (#1200). */
+.library-editor-table.set-speedtest-table thead th { position: static; white-space: normal; }
 .set-speedtest-table td { overflow-wrap: anywhere; }
 .set-speedtest-table tr.is-recommended td { color: var(--fg); font-weight: 600; }
 .set-speedtest-table tr[data-measured="false"] td { color: var(--muted); }

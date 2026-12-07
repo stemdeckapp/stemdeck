@@ -493,15 +493,13 @@ test.describe("loop and transport by hand", () => {
     expect(await page.evaluate(() => window.__ended)).toBe(0);
   });
 
-  // Known bug, found by this spec: the search box sits inside #catalogToggle,
-  // a role="button" whose keydown handler (static/js/catalog.js,
-  // wireCatalogToggle) calls preventDefault on Space for every key that
-  // bubbles up from the box, so "daft punk" is typed as "daftpunk". The other
+  // Found by this spec: the search box sits inside #catalogToggle, a
+  // role="button" whose keydown handler (static/js/catalog.js,
+  // wireCatalogToggle) called preventDefault on Space for every key that
+  // bubbled up from the box, so "daft punk" was typed as "daftpunk". The other
   // specs fill() the box, which sends no keys, so none of them could see it.
-  // Marked as failing so the suite stays green while it is open; once the
-  // handler ignores keys from the input, this reports an unexpected pass and
-  // the test.fail comes off.
-  test.fail("KEY-01 a space typed in the library search box reaches it", async ({ page }) => {
+  // The handler now takes only keys pressed on the toggle itself (#1203).
+  test("KEY-01 a space typed in the library search box reaches it", async ({ page }) => {
     await setUp(page);
     const search = page.locator("#catalogSearch");
     await search.click();

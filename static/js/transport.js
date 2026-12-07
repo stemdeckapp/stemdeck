@@ -1086,9 +1086,10 @@ function wireZoomButtons() {
     ro.observe(waveScroll);
   }
   if (waveScroll) {
-    // Which gesture asks for what is decided in wheelIntent.js (#1164): a plain
-    // wheel or a swipe scrolls natively, a vertical wheel pans only when the
-    // lanes fit, and only a pinch or Ctrl/Cmd zooms. This only applies it.
+    // Which gesture asks for what is decided in wheelIntent.js (#1164): a swipe
+    // scrolls natively, a vertical wheel scrolls the lanes down when they
+    // overflow and pans when they fit, and only a pinch or Ctrl/Cmd zooms.
+    // This only applies it.
     waveScroll.addEventListener("wheel", (e) => {
       // During a WebKit pinch the gesture events below do the zooming. WebKit
       // may send ctrl-wheel for the same pinch as well (not verified on a real
@@ -1114,6 +1115,12 @@ function wireZoomButtons() {
       // A zoom gesture is always taken, even at either end of the range or
       // before a track is open: left alone, Ctrl + wheel zooms the whole page.
       e.preventDefault();
+      if (intent.kind === "scroll") {
+        // The lanes' box clips vertically, so the browser would not move it:
+        // move it here, and the mixer column follows (wireLaneScrollSync).
+        waveScroll.scrollTop += intent.dy;
+        return;
+      }
       if (totalDuration <= 0) return;
       if (intent.kind === "pan") {
         waveScroll.scrollLeft += intent.dx;

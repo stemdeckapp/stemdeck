@@ -253,9 +253,12 @@ test("search finds a stem's row and opens the Separation tab on it", async ({ pa
   // The rows are drawn from the settings answer: wait for them before searching.
   await expect(page.locator('.stem-model-row[data-stem="piano"]')).toHaveCount(1);
   await page.locator(".settings-search-input").fill("Vocals");
-  const result = page.locator(".settings-result").filter({ has: page.locator(".settings-result-title", { hasText: /^Vocals$/ }) });
+  // Transcription has a Vocals row too (#1133), so the result is picked by
+  // its path as well: the Separation tab's row, once.
+  const result = page.locator(".settings-result")
+    .filter({ has: page.locator(".settings-result-title", { hasText: /^Vocals$/ }) })
+    .filter({ has: page.locator(".settings-result-path", { hasText: /^Separation \/ Model for each stem$/ }) });
   await expect(result).toHaveCount(1);
-  await expect(result.locator(".settings-result-path")).toHaveText("Separation / Model for each stem");
   await result.click();
   await expect(page.locator(".settings-tab.active")).toHaveAttribute("data-tab", "separation");
   await expect(select(page, "vocals")).toBeFocused();

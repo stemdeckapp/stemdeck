@@ -5,10 +5,12 @@
 // tests/js/error-reason.test.mjs: a Playwright stub always carries a status
 // text, so an answer without one cannot be reproduced here.
 //
-// POST /api/jobs never leaves the page, so nothing reaches YouTube.
+// POST /api/jobs never leaves the page, so nothing reaches YouTube. A link
+// import is refused on the page while online sources are off (#1089), so the
+// page is told they are on: the failure under test is the request's own.
 
 import { test, expect } from "@playwright/test";
-import { openStudio } from "./helpers.mjs";
+import { allowOnlineSources, openStudio } from "./helpers.mjs";
 
 const URL = "https://www.youtube.com/watch?v=dQw4w9WgXcQ";
 
@@ -31,6 +33,7 @@ test.describe("a failed restore import", () => {
     page.on("console", (msg) => {
       if (msg.type() === "error") logged.push(msg.text());
     });
+    await allowOnlineSources(page);
     await openStudio(page);
 
     expect(await restore(page)).toBeNull();

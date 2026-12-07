@@ -317,7 +317,10 @@ test("an engine that cannot run here: the chip is dimmed, says why, and opens no
   await expect(chip(page, "bass")).toHaveClass(/off/);
   await expect(chip(page, "bass")).toHaveAttribute("title", "Transcription is not available on this computer (Intel Mac).");
   await expect(chip(page, "bass")).toHaveAttribute("aria-disabled", "true");
-  await chip(page, "bass").click();
+  // Playwright waits for an aria-disabled control to become enabled before it
+  // clicks, which this one never does. A person can still press it, so the
+  // press is made anyway, and it must open nothing.
+  await chip(page, "bass").click({ force: true });
   await expect(waveRow(page, "bass")).toHaveCount(0);
 });
 
@@ -340,15 +343,24 @@ test("Include MIDI shows only with a MIDI file, is off by default, and adds midi
   await expect(wrap).toBeVisible();
   await expect(wrap).toContainText("Include MIDI");
   await expect(box).not.toBeChecked();
-  let req = page.waitForRequest(/\/stems\/all\.zip/);
+  // The zip is an <a download>: Chromium hands it to its download manager,
+  // which Playwright reports as a download, not as a request of the page.
+  let dl = page.waitForEvent("download");
   await ui.stems.click();
-  expect(new URL((await req).url()).searchParams.get("midi")).toBeNull();
+  let url = new URL((await dl).url());
+  expect(url.pathname).toBe(`/api/jobs/${JOB_ID}/stems/all.zip`);
+  expect(url.searchParams.get("midi")).toBeNull();
 
+  // An export holds the menu shut while the button shows it is busy
+  // (main.js EXPORT_FLASH_MS in a browser): the menu opens again after.
+  await expect(ui.button).not.toHaveClass(/is-busy/);
   await ui.open();
   await box.check();
-  req = page.waitForRequest(/\/stems\/all\.zip/);
+  dl = page.waitForEvent("download");
   await ui.stems.click();
-  expect(new URL((await req).url()).searchParams.get("midi")).toBe("1");
+  url = new URL((await dl).url());
+  expect(url.pathname).toBe(`/api/jobs/${JOB_ID}/stems/all.zip`);
+  expect(url.searchParams.get("midi")).toBe("1");
   // Kept for the next visit.
   expect(await page.evaluate(() => localStorage.getItem("stemdeck.exportMidi"))).toBe("1");
   // The fixture song has no video, so the MP4 case (the switch hides with
@@ -655,10 +667,14 @@ test("without a MIDI file the download button is the plain download", async ({ p
   await openStudio(page);
   const dl = header(page, "bass").locator("a.lane-dl");
   await expect(dl).not.toHaveAttribute("aria-haspopup", /.+/);
-  const downloads = await recordDownloads(page);
+  // The button's own <a download>, followed by the browser: a download of
+  // the stem the link names, and no menu. recordDownloads sees only a link
+  // the page clicks from script, so it cannot see this one.
+  const download = page.waitForEvent("download");
   await dl.click();
+  const got = await download;
   await expect(page.locator(".lane-dl-menu")).toHaveCount(0);
-  expect((await downloads()).length).toBe(1);
+  expect(new URL(got.url()).pathname).toBe(new URL(await dl.getAttribute("href"), page.url()).pathname);
 });
 
 test("the Guide explains the icon, the source switch, the roll and the download choice", async ({ page }) => {
