@@ -13,7 +13,8 @@
 //    build none in Performance, Practice or Karaoke; Practice and Karaoke
 //    build no input chain. The strip's meter moves.
 // 2. A delay echoes at its set time (within 0.5 ms) on both sides.
-// 3. Bypass (chain off, every pedal off) is bit-identical to no chain.
+// 3. Bypass (chain off, every pedal off) is bit-identical to no chain, also
+//    right after a chain goes out and in again on a busy page (#1211).
 // 4. Reordering while monitoring makes no click (stated step bound).
 // 5. Latency readout: the distortion's measured frames, gone with Low latency.
 // 6. A take is the dry input; it keeps the chain, its lane plays it, the take
@@ -143,10 +144,13 @@ async function openSection(page) {
 /**
  * Record `ms` of the dry input (the channel a take records) and of the
  * monitor output (both sides) on the context's clock, aligned frame for
- * frame. `actions`: "reorder" swaps the first two pedals every 250 ms.
+ * frame. `actions`: "reorder" swaps the first two pedals every 250 ms;
+ * "out-and-in" takes the chain out and puts `chain` back in once, in the
+ * sine, with the page busy after it (the test "a chain taken out and put in
+ * while the page is busy"), and then records `ms` more.
  */
-async function capture(page, { ms = 4500, actions = null } = {}) {
-  await page.evaluate(async ({ ms, actions }) => {
+async function capture(page, { ms = 4500, actions = null, chain = null } = {}) {
+  await page.evaluate(async ({ ms, actions, chain }) => {
     const { perfFx } = await import("/js/streamer/streamerFx.js");
     const c = perfFx.inputCapture();
     const ctx = c.ctx;
@@ -171,6 +175,37 @@ async function capture(page, { ms = 4500, actions = null } = {}) {
     await dryRec.start((m) => dryB.push(m));
     mon.port.postMessage({ type: "start" });
     const swaps = [];
+    let marks = null;
+    if (actions === "out-and-in") {
+      // Into the sine: past the bursts' silence, the level steady at the
+      // sine's 0.3 for 50 ms (one 10 ms burst cannot hold it that long).
+      let quiet = false;
+      let since = -1;
+      let found = false;
+      const w0 = performance.now();
+      while (performance.now() - w0 < 6000) {
+        const lv = c.channelLevel([0]);
+        if (lv < 0.05) { quiet = true; since = -1; }
+        else if (quiet && lv > 0.25 && lv < 0.35) {
+          if (since < 0) since = performance.now();
+          else if (performance.now() - since >= 50) { found = true; break; }
+        } else since = -1;
+        await new Promise((r) => setTimeout(r, 10));
+      }
+      await new Promise((r) => setTimeout(r, 100));
+      // Out, then a long task queued behind the change's own timers, then in
+      // again as soon as the pedals' measurement (cached) answers.
+      perfFx.setInputChain("performance", { pedals: [] });
+      setTimeout(() => { const e = performance.now() + 120; while (performance.now() < e) { /* a long task */ } }, 16);
+      perfFx.setInputChain("performance", chain);
+      for (let i = 0; i < 100 && perfFx.hostCount() !== 1; i++) await Promise.resolve();
+      // Both dips are over 32 ms after this; two quanta of margin.
+      const settled = Math.round((ctx.currentTime + 0.032) * ctx.sampleRate) + 256;
+      // Busy past the dips: every timer the change set runs late.
+      const e = performance.now() + 80;
+      while (performance.now() < e) { /* busy */ }
+      marks = { found, settled };
+    }
     const t0 = performance.now();
     while (performance.now() - t0 < ms) {
       await new Promise((r) => setTimeout(r, 250));
@@ -203,8 +238,11 @@ async function capture(page, { ms = 4500, actions = null } = {}) {
       }
       return out;
     };
-    window.__cap = { rate: ctx.sampleRate, dry: lay(dryB, 0), L: lay(monB, 0), R: lay(monB, 1), swaps: swaps.map((f) => f - base) };
-  }, { ms, actions });
+    window.__cap = {
+      rate: ctx.sampleRate, dry: lay(dryB, 0), L: lay(monB, 0), R: lay(monB, 1), swaps: swaps.map((f) => f - base),
+      marks: marks && { found: marks.found, settled: marks.settled - base },
+    };
+  }, { ms, actions, chain });
 }
 
 const HELPERS = `
@@ -395,6 +433,41 @@ test.describe("Performance input effects", () => {
     expect(none.d).toBe(0);
     expect(chainOff.d).toBe(0);
     expect(pedalsOff.d).toBe(0);
+  });
+
+  test("a chain taken out and put in while the page is busy: no dropout after the dip", async ({ page }) => {
+    // #1211: the bypass test above once differed in 4224 samples (33 render
+    // quanta of 128) on every pedal off, the one step that takes a chain out
+    // and puts one in. The route was rewired from two timers, and between
+    // them it was connected to nothing; a long task between the timers made
+    // that a dropout after the dip. The switch is on the context's clock now
+    // (captureGraph.js setRouteSpec), so a busy page cannot move it.
+    const chain = { inst: "guitar", pedals: ["delay", "chorus", "phaser", "reverb"].map((t, i) => pedal(`p00${i}`, t, t === "delay" ? ECHO : {}, false)) };
+    await openPerformance(page);
+    await setChain(page, chain);
+    await hear(page, true);
+    await expect.poll(() => hosts(page)).toBe(1);
+    await page.waitForTimeout(500);
+    await capture(page, { ms: 600, actions: "out-and-in", chain });
+    const r = await page.evaluate(() => {
+      const { rate, dry, L, R, marks } = window.__cap;
+      let d = 0;
+      let nz = 0;
+      let first = -1;
+      let last = -1;
+      for (let i = Math.max(0, marks.settled); i < dry.length; i++) {
+        if (L[i] !== dry[i] || R[i] !== dry[i]) { d++; if (first < 0) first = i; last = i; }
+        if (dry[i] !== 0) nz++;
+      }
+      const ms = (i) => (i < 0 ? null : Math.round(((i - marks.settled) / rate) * 10000) / 10);
+      return { rate, found: marks.found, n: dry.length - marks.settled, d, nz, firstMs: ms(first), lastMs: ms(last) };
+    });
+    console.log(`[perf-fx] out and in on a busy page, after the dips: ${r.d} of ${r.n} samples differ from the dry input (${r.nz} non-zero; first ${r.firstMs} ms, last ${r.lastMs} ms after the dips) at ${r.rate} Hz`);
+    expect(r.found).toBe(true);
+    // The comparison ran over the sine, where a dropout cannot hide.
+    expect(r.nz).toBeGreaterThan(0.4 * r.rate);
+    expect(r.d).toBe(0);
+    expect(await hosts(page)).toBe(1);
   });
 
   test("reordering while monitoring makes no click", async ({ page }) => {
