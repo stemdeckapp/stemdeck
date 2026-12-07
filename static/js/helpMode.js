@@ -576,7 +576,8 @@ const HELP = [
   ['#djMode .dj-jump-cue', "help.djJumpCue"],
   ['#djMode .dj-jump.is-add', "help.djAddCue"],
   ['#djMode .dj-fader-tall', "help.djSpeed"],
-  // Before .dj-part: the effect's part chips are part chips too.
+  // The effect's "Applies to" chips (which parts get the effect), apart
+  // from the Parts chips (which parts play).
   ['#djMode .dj-fx-part', "help.djFxParts", chipName],
   ['#djMode .dj-part', "help.djPart", chipName],
   ['#djMode .dj-fx-pick[data-fx="echo"]', "help.djFxEcho"],

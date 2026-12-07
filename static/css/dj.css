@@ -254,8 +254,8 @@
 .dj-stem-bass { --stem: var(--bass); }
 .dj-stem-vocals { --stem: var(--vocals); }
 .dj-stem-other { --stem: var(--other); }
-/* The effect's part chips: the same colours, by their own attribute, so a
-   .dj-stem-* locator still finds the deck's one Parts chip of each. */
+/* The effect's "Applies to" chips: the same colours, by their own attribute,
+   so a .dj-stem-* locator still finds the deck's one Parts chip of each. */
 .dj-fx-part[data-fx-part="drums"] { --stem: var(--drums); }
 .dj-fx-part[data-fx-part="bass"] { --stem: var(--bass); }
 .dj-fx-part[data-fx-part="vocals"] { --stem: var(--vocals); }
@@ -883,7 +883,15 @@
 .dj-platter-tick.is-mid { stroke: rgba(255, 255, 255, 0.1); }
 /* The disc that turns (djDecks.js spinDisc): a layer of its own that the
    frame loop only rotates, so the compositor moves it and nothing is
-   painted per frame. Under the static tick ring, needle and times. */
+   painted per frame. Under the static tick ring, needle and times.
+   The well round it does not turn and clips it to the platter's circle. A
+   turned box still counts in its parent's scrollable overflow by its
+   bounding box, up to 1.41 times its width at 45 degrees, so without the
+   clip the decks grew a horizontal scrollbar four times a turn. The clip
+   keeps the turning corners out of the layout; it lays nothing out per
+   frame, and the golden ring stays outside it so its glow is not cut.
+   overflow: hidden first, for an engine without overflow: clip. */
+.dj-platter-well { position: absolute; inset: 0; border-radius: 50%; overflow: hidden; overflow: clip; pointer-events: none; }
 .dj-platter-disc { position: absolute; inset: 0; border-radius: 50%; pointer-events: none; will-change: transform; transform: rotate(0deg); }
 .dj-platter-disc-svg { position: absolute; inset: 0; width: 100%; height: 100%; }
 .dj-platter-art { position: absolute; inset: 18.27%; border-radius: 50%; overflow: hidden; }
@@ -998,7 +1006,7 @@
 .dj-deck-foot { display: flex; gap: 16px; }
 .dj-deck-parts { flex: 3; }
 /* The effect strip, under the parts: which effect, its amount, its beats,
-   On, and the parts it is on. Wraps on a narrow deck. */
+   On, and the parts it applies to. Wraps on a narrow deck. */
 .dj-fx-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
 .dj-fx-picks { flex: 3 1 190px; }
 .dj-fx-beats { flex: 2 1 150px; }
@@ -1006,6 +1014,27 @@
 .dj-fx-on { flex: 0 0 64px; }
 .dj-fx-amount .dj-eq-name { font-size: 10px; }
 .dj-fx-cap { flex: none; align-self: center; color: var(--muted); font: 600 10px/1 var(--font-sans); letter-spacing: 0.06em; text-transform: uppercase; }
+/* The effect's "Applies to" chips: the parts the effect is applied to, not
+   the parts that play. So they are drawn unlike the Parts chips above them:
+   smaller, round-ended, outlined and never filled, with a round stem mark.
+   Text on the deck's --panel: --muted 5.6:1, the stems' colours from 4.67:1
+   (vocals). A chosen chip keeps the panel under it on hover too, since
+   vocals on --panel-2 is 4.38:1. */
+.dj-fx-part {
+  height: 26px;
+  gap: 5px;
+  padding: 0 8px;
+  border-radius: 13px;
+  background: transparent;
+  box-shadow: inset 0 0 0 1px var(--border-strong);
+  color: var(--muted);
+  font-size: 11px;
+}
+.dj-fx-part > span:last-child { overflow: hidden; text-overflow: ellipsis; }
+.dj-fx-part .dj-part-mark { border-radius: 50%; }
+.dj-fx-part:hover { background: var(--panel-2); }
+.dj-fx-part[aria-pressed="true"] { background: transparent; box-shadow: inset 0 0 0 1px var(--stem); color: var(--stem); }
+.dj-fx-part[aria-pressed="true"] .dj-part-mark { background: var(--stem); }
 
 /* Speed and volume faders: a 4 px groove filled in the deck's colour from
    the bottom, a light cap. Native range inputs, styled. */
