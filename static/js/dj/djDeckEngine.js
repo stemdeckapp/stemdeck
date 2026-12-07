@@ -680,9 +680,37 @@ export function createDeckEngine(ctx, { output, fxOutput = null, onEnded, onErro
   const prefed = () => !!stNode && stage?.stage === "signalsmith";
   let restartAt = null; // context time of the last pre-fed start
   let pendingStart = null; // a start waiting for its audio: {from}
+  // The last start that was planned, {from, at, t0, c}: startHeard's own
+  // arguments and `c`, the render quantum its restart is posted for, the
+  // first thing it schedules. While a change can still take effect before
+  // `c`, everything the start scheduled can still be planned again, and a
+  // change is part of the start (startsLater).
+  let start = null;
 
   /** Seconds between a play() at `at` and `from` being heard. */
   const playDelay = () => (prefed() ? 0 : latency());
+
+  // Whether a change taking effect at context time `c` comes before the
+  // planned start. A start is planned ahead: Auto-mix waits for the playing
+  // deck's next downbeat (up to a bar), Match beat and the beat-matched
+  // starts by a lead. Before it, the deck's only anchor is the start's own,
+  // in the future. A speed change or a loop then put a new anchor at `c`,
+  // from the start's song second (sourceAt reads nothing before an anchor),
+  // so the deck started at `c` instead: early, by the time left to its
+  // start, and off the beat it was started on. On the Signalsmith stage the
+  // start's restart, still waiting for its quantum, then put the old speed
+  // back on the worklet under the new sources. In CI (#1210) a speed change
+  // about 40 ms after a start planned 100 ms ahead left the deck 17 ms ahead
+  // of the other deck started with it, and the golden ring stayed off.
+  const startsLater = (c) => !!start && c < start.c;
+
+  // A change's context time, `c` or the newest anchor's if that is later:
+  // anchors stay in time order, as anchorAt reads them (it takes the last
+  // one in the list at or before a time, so one put before a later one hid
+  // it). Past startsLater the newest can still be ahead: a jump asked for a
+  // later time, or WSOLA's start, by under a quantum (its restart is on the
+  // quantum at or before its anchor).
+  const notBefore = (last, c) => (last && last.c > c ? last.c : c);
 
   // The song the sources would read from context time c0 for `frames`
   // frames on anchor `a` (carried back before it, as if it had started
@@ -732,14 +760,17 @@ export function createDeckEngine(ctx, { output, fxOutput = null, onEnded, onErro
   }
 
   // Heard from song second `from` at context time `at` (or as soon as can
-  // be), the deck playing: Play, and a hand letting go of the disc.
-  function startHeard(from, at) {
+  // be), the deck playing: Play, and a hand letting go of the disc. `t0` is
+  // given only to plan a start again at the time it was planned for: its
+  // quantum is still ahead (startsLater), though `t0` itself may be a
+  // fraction of one behind the lead by then.
+  function startHeard(from, at, t0 = startAt(at)) {
     pendingStart = null;
+    start = null;
     anchors = [];
     sched = null;
     endsAt = Infinity;
     paused = from;
-    const t0 = startAt(at);
     if (!prefed()) {
       // WSOLA, or no worklet: heard one latency after the sources start at
       // t0. The worklet forgets the old audio on the render quantum at or
@@ -772,6 +803,7 @@ export function createDeckEngine(ctx, { output, fxOutput = null, onEnded, onErro
         }
       }
       anchor(t0, from);
+      start = { from, at, t0, c: flushAt };
       plan();
       return;
     }
@@ -826,14 +858,27 @@ export function createDeckEngine(ctx, { output, fxOutput = null, onEnded, onErro
     endsAt = Infinity;
     waiting = null;
     restartAt = c;
+    start = { from, at, t0, c };
     plan();
   }
 
   // Re-anchor at `at` (or now + LEAD) at song second `p` (or where the
-  // sources are then).
+  // sources are then). Before the planned start (startsLater) there is no
+  // "where the sources are", and the start's restart is still to come: a
+  // loop is the same start with the loop on it, and a jump is a new start
+  // whose anchor is the one the jump asks for, `p` read from `asked` (a
+  // start pre-fed puts its anchor one pre-feed before the time it is asked
+  // for). Past it, a change is never put before the newest anchor
+  // (notBefore).
   function reanchor(p, at) {
-    const c = startAt(at);
+    const asked = startAt(at);
+    if (startsLater(asked)) {
+      if (p === undefined) startHeard(start.from, start.at, start.t0);
+      else startHeard(p, asked + (prefed() ? deckPrefeedFrames({ stage, rate }) / ctx.sampleRate : 0));
+      return;
+    }
     const last = anchors.at(-1);
+    const c = notBefore(last, asked);
     const from = p ?? (last ? sourceAt(last, c) : paused);
     stopNodes(c);
     anchor(c, from);
@@ -960,7 +1005,11 @@ export function createDeckEngine(ctx, { output, fxOutput = null, onEnded, onErro
     startHeard(from);
   }
 
-  /** The deck's speed, as a rate (0.92 to 1.08 on the fader). A glide. */
+  /**
+   * The deck's speed, as a rate (0.92 to 1.08 on the fader). A glide. Before
+   * the planned start (startsLater) the start is planned again at the new
+   * speed, from the same song second at the same time.
+   */
   function setRate(r) {
     const next = Math.max(0.5, Math.min(1.5, Number(r) || 1));
     if (next === rate) return;
@@ -969,8 +1018,14 @@ export function createDeckEngine(ctx, { output, fxOutput = null, onEnded, onErro
       setRateParams(rate, ctx.currentTime);
       return;
     }
-    const c = ctx.currentTime + LEAD;
+    const soonest = ctx.currentTime + LEAD;
+    if (startsLater(soonest)) {
+      rate = next;
+      startHeard(start.from, start.at, start.t0);
+      return;
+    }
     const last = anchors.at(-1);
+    const c = notBefore(last, soonest);
     const p = last ? sourceAt(last, c) : paused;
     rate = next;
     setRateParams(rate, c);
