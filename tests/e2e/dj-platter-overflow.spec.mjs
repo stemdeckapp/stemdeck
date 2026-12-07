@@ -95,3 +95,47 @@ test("the turning disc never widens the decks, at any angle", async ({ page }) =
   // The golden ring stays outside the clip, so its glow is not cut.
   expect(await page.evaluate(() => !!document.querySelector("#djMode .dj-deck.dj-side-b .dj-platter > .dj-platter-ring"))).toBe(true);
 });
+
+// Pro's stem cards and effect panel (#1218, #1219, #1220) at the narrowest
+// window the desktop app allows (1024, one deck a row, about 590 px wide),
+// at 1300 (two decks a row, the narrowest a deck gets: about 426 px, where
+// the cards go two a row and the panel wraps), and at 1920.
+test("Pro's stem cards and effect panel fit inside the deck at every width", async ({ page }) => {
+  await openWithB(page);
+  await row(page, JOB_ID).locator('.cat-deck-load[data-deck="A"]').click();
+  await page.waitForFunction((job) => {
+    const d = window.__dj.decksDebug()?.decks.A;
+    return !!d && d.track?.id === job && !d.loading && !d.error && d.engine.getDuration() > 0;
+  }, JOB_ID, { timeout: 20000 });
+  await dj(page, ".dj-level-pro").click();
+  // The longest state: a muted card, a solo, and an effect on two stems.
+  await dj(page, '.dj-deck.dj-side-a .dj-stem-mute[data-part="other"]').click();
+  await dj(page, '.dj-deck.dj-side-a .dj-stem-solo[data-part="bass"]').click();
+  await dj(page, '.dj-deck.dj-side-a .dj-stem-fx[data-part="bass"]').click();
+  await dj(page, '.dj-deck.dj-side-a .dj-stem-fx[data-part="other"]').click();
+  await expect(dj(page, ".dj-deck.dj-side-a .dj-fx-summary")).toHaveText("Echo on Vocals and Drums");
+  for (const size of [{ width: 1024, height: 768 }, { width: 1300, height: 800 }, { width: 1920, height: 1080 }]) {
+    await page.setViewportSize(size);
+    await page.waitForTimeout(200);
+    const fit = await page.evaluate(() => {
+      const out = { outside: [], clipped: [], widths: [] };
+      for (const deck of document.querySelectorAll("#djMode .dj-deck")) {
+        const r = deck.getBoundingClientRect();
+        out.widths.push(Math.round(r.width));
+        for (const c of deck.querySelectorAll(".dj-deck-stems *, .dj-deck-fx *")) {
+          const q = c.getBoundingClientRect();
+          if (q.width && (q.left < r.left - 0.5 || q.right > r.right + 0.5)) out.outside.push(c.className);
+        }
+        // No label cut short inside its own box either.
+        for (const b of deck.querySelectorAll(".dj-stem-btn, .dj-stem-fx, .dj-stem-card-name, .dj-fx-pick, .dj-fx-beat, .dj-fx-on, .dj-fx-summary, .dj-sec-hint")) {
+          if (b.scrollWidth > b.clientWidth + 0.5) out.clipped.push(b.className);
+        }
+      }
+      return out;
+    });
+    test.info().annotations.push({ type: "measured", description: `${size.width} x ${size.height}: decks ${fit.widths.join(" and ")} px wide` });
+    expect(await overflow(page)).toEqual({ decks: 0, a: 0, b: 0 });
+    expect(fit.outside).toEqual([]);
+    expect(fit.clipped).toEqual([]);
+  }
+});

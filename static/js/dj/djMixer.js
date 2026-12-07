@@ -27,7 +27,7 @@ import { BUTTERWORTH_Q_DB } from "../fx/dspBlocks.js";
 import { listNamedDevices, isDesktopApp } from "../capture/captureDevices.js";
 import { requestMedia } from "../capture/capturePermission.js";
 import { crossfadeGains, eqGain } from "./djModel.js";
-import { FX_DEFAULTS, fxParams, filterSetting } from "./djFx.js";
+import { FX_DEFAULTS, fxParams, fxSettings, filterSetting } from "./djFx.js";
 
 const LOW_HZ = 250;
 const HIGH_HZ = 4000;
@@ -232,9 +232,13 @@ function createSlot(ctx, name) {
     set(next, nextOn) {
       const cur = live.at(-1);
       on = !!nextOn;
+      // The chorus builds its feedback loop only when its feedback is above
+      // zero (chorusPedal.js), so a move from zero to above it, or back,
+      // is a new pedal: on the old one the gain would have nothing to feed.
       const structural = !cur
         || (spec.type === "reverb" && Math.abs((next.decay ?? 0) - (p?.decay ?? 0)) > 1e-6)
-        || (spec.type === "chorus" && Math.abs((next.rate ?? 0) - (p?.rate ?? 0)) > 1e-6);
+        || (spec.type === "chorus" && Math.abs((next.rate ?? 0) - (p?.rate ?? 0)) > 1e-6)
+        || (spec.type === "chorus" && (next.fb > 0) !== (p?.fb > 0));
       p = { ...next };
       if (structural) {
         if (cur) {
@@ -271,7 +275,7 @@ function createDeckEffect(ctx) {
   slots.echo.output.connect(slots.reverb.input);
   slots.reverb.output.connect(slots.flanger.input);
   slots.flanger.output.connect(output);
-  const state = { ...FX_DEFAULTS, bpm: 120 };
+  const state = { ...FX_DEFAULTS, settings: fxSettings(), bpm: 120 };
   // What each slot was last given, so a change goes only where it is needed.
   const sent = {};
   function apply() {
@@ -281,15 +285,18 @@ function createDeckEffect(ctx) {
       // Off and staying off: nothing to change; a slot never switched on has
       // no pedal yet (createSlot), so nothing is built until it is needed.
       if (!on && !prev?.on) continue;
-      const params = fxParams({ effect: name, amount: state.amount, beats: state.beats, bpm: state.bpm });
+      const own = state.settings[name];
+      const params = fxParams({ effect: name, ...own, beats: state.beats, bpm: state.bpm });
       // The echo follows the tempo as it moves. The reverb's length and the
-      // flanger's sweep are set from it when the effect is switched on or its
-      // beats change while on: each new value is a new pedal (createSlot).
+      // flanger's sweep are set from it when the effect is switched on, or
+      // its beats (or the reverb's Decay) change while on: each new value is
+      // a new pedal (createSlot), so not every tempo tick.
       const fixed = name === "reverb" ? "decay" : name === "flanger" ? "rate" : null;
-      if (fixed && prev && !(on && (!prev.on || prev.beats !== state.beats))) params[fixed] = prev.params[fixed];
+      const ctl = name === "reverb" ? own.decay : null;
+      if (fixed && prev && !(on && (!prev.on || prev.beats !== state.beats || prev.ctl !== ctl))) params[fixed] = prev.params[fixed];
       const key = JSON.stringify([on, params]);
       if (prev?.key === key) continue;
-      sent[name] = { key, on, beats: state.beats, params };
+      sent[name] = { key, on, beats: state.beats, ctl, params };
       slots[name].set(params, on);
     }
   }
@@ -297,9 +304,15 @@ function createDeckEffect(ctx) {
   return {
     input,
     output,
-    /** Any of {effect, amount, beats, on, bpm}: the strip and the deck's playing tempo. */
+    /**
+     * Any of {effect, settings, beats, on, bpm}: the strip and the deck's
+     * playing tempo. `settings` is each effect's Dry/wet and second control
+     * ({echo: {wet, fb}, ...}, djFx.fxSettings).
+     */
     set(next) {
-      Object.assign(state, next);
+      const { settings, ...rest } = next;
+      Object.assign(state, rest);
+      if (settings) state.settings = fxSettings(settings);
       apply();
     },
     state: () => ({ ...state, pedals: Object.fromEntries(Object.entries(slots).map(([k, s]) => [k, s.count()])) }),
@@ -451,7 +464,7 @@ export function createMixer() {
     setEq(L, band, v) { ch[L].eq.set(band, v); },
     setCrossfader(x) { xf = Math.max(-1, Math.min(1, Number(x) || 0)); paintCross(); },
     getCrossfader: () => xf,
-    /** Deck `L`'s effect: any of {effect, amount, beats, on, bpm} (bpm: its playing tempo). */
+    /** Deck `L`'s effect: any of {effect, settings, beats, on, bpm} (bpm: its playing tempo). */
     setFx(L, next) { ch[L].fx.set(next); },
     fxState: (L) => ch[L].fx.state(),
     /** Deck `L`'s filter knob, -1 to 1 (djFx.filterSetting). */

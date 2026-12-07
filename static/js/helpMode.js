@@ -25,6 +25,8 @@ function pedalHelpEntries() {
 /** Lane controls name their instrument in the text ("Silences the Drums"). */
 const laneName = (el) => el.closest(".mx-row, .lane-header")?.querySelector(".mx-name")?.textContent.trim() || "";
 const chipName = (el) => el.textContent.trim();
+/** DJ Mode's stem card buttons (M, S, FX) name the stem they are on. */
+const stemPartName = (el) => t(`stem.${el.dataset.part}`);
 /** The instrument a presence card measures, by its own name ("Drums"), not
  *  the card's heading ("Drum intensity"), so the sentence reads naturally. */
 const presenceName = (el) => t(`stem.${el.dataset.stem}`);
@@ -576,14 +578,20 @@ const HELP = [
   ['#djMode .dj-jump-cue', "help.djJumpCue"],
   ['#djMode .dj-jump.is-add', "help.djAddCue"],
   ['#djMode .dj-fader-tall', "help.djSpeed"],
-  // The effect's "Applies to" chips (which parts get the effect), apart
-  // from the Parts chips (which parts play).
-  ['#djMode .dj-fx-part', "help.djFxParts", chipName],
+  // Pro's stem cards: each stem's M, S and FX, named by their stem; then
+  // Simple's Parts chips (the same switch as M).
+  ['#djMode .dj-stem-mute', "help.djStemMute", stemPartName],
+  ['#djMode .dj-stem-solo', "help.djStemSolo", stemPartName],
+  ['#djMode .dj-stem-fx', "help.djStemFx", stemPartName],
   ['#djMode .dj-part', "help.djPart", chipName],
   ['#djMode .dj-fx-pick[data-fx="echo"]', "help.djFxEcho"],
   ['#djMode .dj-fx-pick[data-fx="reverb"]', "help.djFxReverb"],
   ['#djMode .dj-fx-pick[data-fx="flanger"]', "help.djFxFlanger"],
-  ['#djMode .dj-eq-ctl[data-fx-amount]', "help.djFxAmount"],
+  // Titled by its caption: the knob's first visible line is its value ("43%").
+  ['#djMode .dj-eq-ctl[data-fx-wet]', "help.djFxWet", null, "dj.dk.fxWet"],
+  // The effect's second control: Feedback (echo, flanger) or Decay (reverb).
+  ['#djMode .dj-fx-second[data-second="fb"]', "help.djFxFeedback"],
+  ['#djMode .dj-fx-second[data-second="decay"]', "help.djFxDecay"],
   ['#djMode .dj-fx-beat', "help.djFxBeats"],
   ['#djMode .dj-fx-on', "help.djFxOn"],
   ['#djMode .dj-eq-ctl[data-filter]', "help.djFxFilter"],

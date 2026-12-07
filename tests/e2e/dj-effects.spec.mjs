@@ -11,8 +11,12 @@
 //     against the 220 Hz one; turned right, the high-pass the other way
 //   - the echo: after the deck stops, its repeats step down once a beat, and
 //     after the speed fader's +4% once a beat at the new tempo
-//   - the effect on Vocals only: the echo's tail is all 220 Hz, the drums'
-//     440 Hz stays dry and stops with the deck
+//   - the effect on Vocals only (FX on the Vocals card, off on the others):
+//     the echo's tail is all 220 Hz, the drums' 440 Hz stays dry and stops
+//     with the deck
+//   - Feedback: each echo repeat is the one before times the feedback, so a
+//     higher Feedback makes the tail fall more slowly, by its ratio in dB
+//   - Decay: the reverb's tail rings longer at a higher Decay
 //
 // The probe is an AudioWorklet loaded from a blob, which the app's content
 // policy refuses: this spec turns the policy off for its own page.
@@ -205,12 +209,15 @@ test("the effect on Vocals only: the echo's tail is the vocals, the drums stay d
   await open(page);
   await dj(page, `${A} .dj-fx-beat[data-fx-beats="1"]`).click();
   await dj(page, `${A} .dj-fx-on`).click();
-  // Every part chosen at first; take drums, bass and other off.
+  // Every stem sends to the effect at first; FX off on drums, bass and other.
+  await expect(dj(page, `${A} .dj-fx-summary`)).toHaveText("Echo on every stem");
   for (const p of ["drums", "bass", "other"]) {
-    await expect(dj(page, `${A} .dj-fx-part[data-fx-part="${p}"]`)).toHaveAttribute("aria-pressed", "true");
-    await dj(page, `${A} .dj-fx-part[data-fx-part="${p}"]`).click();
+    await expect(dj(page, `${A} .dj-stem-fx[data-part="${p}"]`)).toHaveAttribute("aria-pressed", "true");
+    await dj(page, `${A} .dj-stem-fx[data-part="${p}"]`).click();
+    await expect(dj(page, `${A} .dj-stem-fx[data-part="${p}"]`)).toHaveAttribute("aria-pressed", "false");
   }
-  await expect(dj(page, `${A} .dj-fx-part[data-fx-part="vocals"]`)).toHaveAttribute("aria-pressed", "true");
+  await expect(dj(page, `${A} .dj-stem-fx[data-part="vocals"]`)).toHaveAttribute("aria-pressed", "true");
+  await expect(dj(page, `${A} .dj-fx-summary`)).toHaveText("Echo on Vocals");
   expect(await page.evaluate(() => window.__dj.decksDebug().decks.A.engine.fxParts())).toEqual({ vocals: "fx", drums: "dry", bass: "dry", other: "dry" });
   await playA(page);
   await page.waitForTimeout(1200);
@@ -255,11 +262,106 @@ test("On: a click leaves the effect on, a hold uses it only while held", async (
   await page.mouse.up();
   await expect(on).toHaveAttribute("aria-pressed", "false");
   expect(await state()).toBe(false);
-  // The amount knob and the filter knob go back on a double-click.
-  const amount = dj(page, `${A} .dj-eq-ctl[data-fx-amount]`);
-  await amount.focus();
-  await amount.press("End");
-  expect(await amount.getAttribute("aria-valuetext")).toBe("100%");
-  await amount.dblclick();
-  expect(await amount.getAttribute("aria-valuetext")).toBe("50%");
+  // Dry/wet goes back to the echo's own default (0.425) on a double-click.
+  const fxWet = () => page.evaluate(() => window.__dj.decksDebug().mixer.fxState("A").settings.echo.wet);
+  const wet = dj(page, `${A} .dj-eq-ctl[data-fx-wet]`);
+  await wet.focus();
+  await wet.press("End");
+  expect(await wet.getAttribute("aria-valuetext")).toBe("100%");
+  expect(await fxWet()).toBe(1);
+  await wet.dblclick();
+  expect(await wet.getAttribute("aria-valuetext")).toBe("43%");
+  expect(await fxWet()).toBe(0.425);
+});
+
+/** Set the effect's second control (Feedback or Decay) as a drag does, and let it go. */
+const setSecond = (page, v) => page.evaluate((x) => {
+  const s = document.querySelector("#djMode .dj-deck.dj-side-a .dj-fx-second");
+  s.value = String(x);
+  s.dispatchEvent(new Event("input", { bubbles: true }));
+  s.dispatchEvent(new Event("change", { bubbles: true }));
+}, v);
+
+/** RMS of x[from, from + n) as dB. */
+function rmsDb(x, from, n) {
+  let s = 0;
+  for (let i = from; i < from + n; i++) s += x[i] * x[i];
+  return 10 * Math.log10(s / n + 1e-20);
+}
+
+// After the deck stops, the echo's line holds the last beat and each pass
+// round it is the one before times the feedback: the second beat after the
+// stop is the first times the feedback. Echo on 1 beat, 500 ms at 120 BPM.
+async function echoFall(page) {
+  await playA(page);
+  await page.waitForTimeout(1500);
+  await startRec(page);
+  await page.waitForTimeout(200);
+  const stoppedAt = await pauseA(page);
+  await page.waitForTimeout(1300);
+  const r = await stopRec(page);
+  const at = (sec) => Math.round((sec - r.t0) * r.sr);
+  const n = Math.round(r.sr * 0.3);
+  return rmsDb(r.x, at(stoppedAt + 0.6), n) - rmsDb(r.x, at(stoppedAt + 0.1), n);
+}
+
+test("Feedback: the echo's repeats fall by the feedback, so more Feedback rings longer", async ({ page }) => {
+  await open(page);
+  const second = dj(page, `${A} .dj-fx-second`);
+  await dj(page, `${A} .dj-fx-beat[data-fx-beats="1"]`).click();
+  await expect(second).toHaveAttribute("data-second", "fb");
+  await expect(dj(page, `${A} .dj-fx-second-cap`)).toHaveText("Feedback");
+  // The slider stops at 0.8, short of a runaway (djFx.FX_FEEDBACK_MAX).
+  await expect(second).toHaveAttribute("max", "0.8");
+  await setSecond(page, 0.2);
+  await expect(second).toHaveAttribute("aria-valuetext", "20%");
+  await dj(page, `${A} .dj-fx-on`).click();
+  const low = await echoFall(page);
+  await setSecond(page, 0.7);
+  await expect(second).toHaveAttribute("aria-valuetext", "70%");
+  expect(await page.evaluate(() => window.__dj.decksDebug().mixer.fxState("A").settings.echo.fb)).toBe(0.7);
+  const high = await echoFall(page);
+  test.info().annotations.push({ type: "measured", description: `one repeat to the next: ${low.toFixed(1)} dB at 20%, ${high.toFixed(1)} dB at 70% (the ratios are -14.0 and -3.1 dB)` });
+  // 0.7 against 0.2 is 10.9 dB a repeat.
+  expect(high - low).toBeGreaterThan(7);
+  expect(high).toBeLessThan(0);
+});
+
+test("Decay: the reverb rings longer at a higher Decay, and the second control says so", async ({ page }) => {
+  await open(page);
+  const second = dj(page, `${A} .dj-fx-second`);
+  const on = dj(page, `${A} .dj-fx-on`);
+  await dj(page, `${A} .dj-fx-pick[data-fx="reverb"]`).click();
+  await dj(page, `${A} .dj-fx-beat[data-fx-beats="1"]`).click();
+  await expect(second).toHaveAttribute("data-second", "decay");
+  await expect(dj(page, `${A} .dj-fx-second-cap`)).toHaveText("Decay");
+  // The tail 600 ms after the stop, against the tail 100 ms after it.
+  const tail = async () => {
+    await on.click();
+    await expect(on).toHaveAttribute("aria-pressed", "true");
+    await playA(page);
+    await page.waitForTimeout(1500);
+    await startRec(page);
+    await page.waitForTimeout(200);
+    const stoppedAt = await pauseA(page);
+    await page.waitForTimeout(1000);
+    const r = await stopRec(page);
+    await on.click();
+    await expect(on).toHaveAttribute("aria-pressed", "false");
+    // The old tail goes before the next one is measured.
+    await page.waitForTimeout(1500);
+    const at = (sec) => Math.round((sec - r.t0) * r.sr);
+    const n = Math.round(r.sr * 0.1);
+    return rmsDb(r.x, at(stoppedAt + 0.6), n) - rmsDb(r.x, at(stoppedAt + 0.1), n);
+  };
+  // Decay 0: one beat of ring (0.5 s at 1 beat); 0.75: eight beats (4 s).
+  await setSecond(page, 0);
+  await expect(second).toHaveAttribute("aria-valuetext", /0[.,]5/);
+  const short = await tail();
+  await setSecond(page, 0.75);
+  await expect(second).toHaveAttribute("aria-valuetext", /4[.,]0/);
+  const long = await tail();
+  test.info().annotations.push({ type: "measured", description: `tail from 100 to 600 ms after the stop: ${short.toFixed(1)} dB at Decay 0, ${long.toFixed(1)} dB at 0.75` });
+  // An RT60 of 0.5 s falls 60 dB in 500 ms; one of 4 s about 7.5 dB.
+  expect(long - short).toBeGreaterThan(20);
 });
