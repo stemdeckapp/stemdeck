@@ -545,8 +545,9 @@ const HELP = [
   ["#karaoke .kk-voice", "help.kkVoice", null, "karaoke.voiceForm"],
   ["#karaoke .kk-transport", "help.kkTransport", null, "karaoke.transport"],
   // DJ Mode (dj/dj.js): its header, the decks, the mixer, the library and
-  // Auto-mix, then the Playlist, Timeline and Export previews. The layer
-  // covers the studio, so every selector starts at #djMode.
+  // Auto-mix, then the Playlist and Timeline (the Queue's set), the join
+  // editor they share, and the Export preview. The layer covers the studio,
+  // so every selector starts at #djMode.
   ['#djMode .dj-rec', "help.djRecord"],
   ['#djMode .dj-rec-toggle', "help.djRecordToggle"],
   ['#djMode .dj-rec-save', "help.djRecordSave"],
@@ -611,6 +612,15 @@ const HELP = [
   ['#djMode .dj-load-btn[data-deck]', "help.djLoad"],
   ['#djMode .dj-qbox-table tbody tr', "help.djQueueRow"],
   ['#djMode .dj-qbox', "help.djQueue", null, "karaoke.tabQueue"],
+  // The join editor (dj/djJoin.js), opened from a Playlist row or a Timeline transition.
+  ['#djMode .dj-join-bars', "help.djJoinBars"],
+  ['#djMode .dj-join-style[data-style="blend"]', "help.djJoinBlend"],
+  ['#djMode .dj-join-style[data-style="bassSwap"]', "help.djJoinBassSwap"],
+  ['#djMode .dj-join-style[data-style="vocalsOut"]', "help.djJoinVocalsOut"],
+  ['#djMode .dj-join-style[data-style="drumsOut"]', "help.djJoinDrumsOut"],
+  ['#djMode .dj-join-style[data-style="cut"]', "help.djJoinCut"],
+  ['#djMode .dj-join-close', "help.djJoinClose"],
+  ['#djMode .dj-pl-join-edit', "help.djPlJoin"],
   ['#djMode .dj-pl-grip', "help.djPlGrip"],
   ['#djMode .dj-pl-up', "help.djPlUp"],
   ['#djMode .dj-pl-down', "help.djPlDown"],
@@ -622,9 +632,9 @@ const HELP = [
   ['#djMode .dj-tl-zoom', "help.djTlZoom"],
   ['#djMode .dj-tl-fit', "help.djTlFit"],
   ['#djMode .dj-tl-snap', "help.djTlSnap"],
-  ['#djMode .dj-tl-block-head', "help.djTlBlock"],
+  ['#djMode .dj-tl-ruler', "help.djTlRuler"],
+  ['#djMode .dj-tl-block', "help.djTlBlock"],
   ['#djMode .dj-tl-region', "help.djTlRegion"],
-  ['#djMode .dj-env', "help.djTlEnvelope"],
   ['#djMode .dj-ex-name', "help.djExName"],
   ['#djMode .dj-ex-format', "help.djExFormat"],
   ['#djMode .dj-ex-rate', "help.djExRate"],

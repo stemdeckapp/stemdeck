@@ -1,17 +1,30 @@
-// DJ Mode (preview mockup), Playlist: the set in play order.
+// DJ Mode, Playlist: the set in play order.
 //
-// Each row is a song with its BPM, key and Camelot code; between two rows,
-// how well they join (key and tempo) and the transition planned there. The
-// order changes by dragging a row's grip, or from the keyboard: Alt+Up and
-// Alt+Down on a row (or its Up and Down buttons). Beside it, the Camelot
-// wheel with the set's path round it, the set's numbers, and the library's
-// other songs sorted by how well each would follow the selected one.
+// The set is the Queue under the decks (djSet.js, kept on the server): the
+// same songs in the same order, and every change here is saved and shows
+// there and on the Timeline at once.
+//
+// Each row is a song with its BPM, key and Camelot code, and A and B to put
+// it on a deck. Between two rows, how well they join (key and tempo) and the
+// transition there: its button opens the join editor (djJoin.js), its
+// length in bars and its style, which Auto-mix plays. The order changes by
+// dragging a row's grip, or from the keyboard: Alt+Up and Alt+Down on a row
+// (or its Up and Down buttons); Delete takes a row out. A song dragged in
+// from the side library lands where it is dropped. While a song of the set
+// plays on a deck, its row says so and how far it is.
+//
+// Beside it, the set's numbers, the Camelot wheel with the set's path round
+// it, and the library's other songs sorted by how well each would follow
+// the selected one, each with + to add it after the selected song.
 
 import { t } from "../i18n.js";
 import { formatKey } from "../keyLabel.js";
 import { el, button, tx, icon, svg, camelotBadge, camelotColor } from "./djUi.js";
-import { dj, layout, notInSet, moveTrack, addTrack, removeTrack, select } from "./djStore.js";
+import { dj, layout, suggestable, moveTrack, addTrack, removeTrack, select, joinAt, loadOnDeck } from "./djStore.js";
 import { camelot, compatibleCodes, transitionHint, suggestNext, fmtClock, fmtPct as signed } from "./djModel.js";
+import { ensureJoinEditor, toggleJoinEditor } from "./djJoin.js";
+import { TRACK_DRAG_TYPE } from "../catalog.js";
+import { dropIndex } from "../karaoke/karaokeModel.js";
 
 const MATCH_KEY = {
   same: "dj.match.same",
@@ -39,10 +52,11 @@ export function createPlaylistView() {
   }
   const list = el("ol", "dj-pl-list");
   tx(list, "dj.pl.listAria", "aria-label");
+  const empty = tx(el("p", "dj-pl-empty"), "dj.pl.empty");
   const drop = el("div", "dj-pl-drop");
   drop.hidden = true;
   const scroller = el("div", "dj-pl-scroll");
-  scroller.append(list, drop);
+  scroller.append(list, empty, drop);
   main.append(mainHead, cols, scroller);
 
   // ── Side column ──
@@ -63,14 +77,16 @@ export function createPlaylistView() {
   side.append(stats, wheelCard, suggest);
 
   root.append(main, side);
+  // The join editor exists before it is first opened, so the Guide finds it.
+  ensureJoinEditor();
 
   // ── Rows ──
 
   function row(tr, i) {
-    const lay = layout().items[i];
     const li = el("li", "dj-pl-row");
     li.tabIndex = 0;
     li.dataset.i = String(i);
+    li.dataset.id = tr.id;
     if (i === dj.selected) li.classList.add("is-selected");
     li.setAttribute("aria-current", i === dj.selected ? "true" : "false");
     const cam = camelot(tr.key);
@@ -100,21 +116,14 @@ export function createPlaylistView() {
     const names = el("span", "dj-pl-names");
     const title = el("span", "dj-pl-title", tr.title);
     const artist = el("span", "dj-pl-artist", tr.artist || "");
-    if (!tr.real) {
-      const tag = el("span", "dj-tag dj-tag-fake", t("dj.fakeTag"));
-      tag.title = t("dj.fakeTagTitle");
-      artist.append(tag);
-    }
-    names.append(title, artist);
+    // While it plays on a deck: which, and how far (paintNow).
+    const now = el("span", "dj-pl-now");
+    now.hidden = true;
+    names.append(title, artist, now);
     song.append(cover, names);
 
     const bpm = el("span", "dj-pl-bpm");
     bpm.append(el("b", "", tr.bpm ? String(Math.round(tr.bpm)) : "-"));
-    if (lay && tr.bpm) {
-      const pct = (lay.rate - 1) * 100;
-      const sub = el("small", Math.abs(pct) > 8 ? "is-far" : "", t("dj.pl.playsAt", { bpm: Math.round(lay.mixBpm), pct: signed(pct) }));
-      bpm.append(sub);
-    }
     const key = el("span", "dj-pl-key", formatKey(tr.key, null, t) || "-");
     const camCell = el("span", "dj-pl-cam");
     camCell.append(camelotBadge(cam));
@@ -138,12 +147,24 @@ export function createPlaylistView() {
     down.disabled = i === dj.set.length - 1;
     const rm = button("dj-icon-btn dj-icon-sm dj-pl-remove", (e) => {
       e.stopPropagation();
-      removeTrack(i);
+      remove(i);
     });
     rm.append(icon("trash", 14));
     tx(rm, "dj.pl.remove", "label");
-    rm.disabled = dj.set.length <= 2;
-    acts.append(up, down, rm);
+    // A and B: the song on that deck, as the Queue's and the library's A and B.
+    const loads = el("span", "dj-load dj-pl-loads");
+    for (const L of ["A", "B"]) {
+      const b = button(`dj-load-btn dj-pl-load dj-side-${L.toLowerCase()}`, (e) => {
+        e.stopPropagation();
+        loadOnDeck(L, tr.id);
+      });
+      b.textContent = L;
+      b.dataset.deck = L;
+      b.setAttribute("aria-label", t("dj.lib.loadTo", { title: tr.title, letter: L }));
+      b.title = t("dj.lib.loadTo", { title: tr.title, letter: L });
+      loads.append(b);
+    }
+    acts.append(loads, up, down, rm);
 
     li.append(num, grip, song, bpm, key, camCell, len, stems, acts);
     li.setAttribute("aria-label", t("dj.pl.rowAria", { n: i + 1, title: tr.title, artist: tr.artist || "", bpm: tr.bpm ? Math.round(tr.bpm) : "-", key: formatKey(tr.key, null, t) || "-", camelot: cam?.code || "-" }));
@@ -163,18 +184,29 @@ export function createPlaylistView() {
       } else if (e.key === "Enter" || e.key === " ") {
         e.preventDefault();
         select(i);
+      } else if (e.key === "Delete" || e.key === "Backspace") {
+        e.preventDefault();
+        remove(i);
       }
     });
     return li;
   }
 
+  // A row leaves: the focus goes to the row now in its place (or the last).
+  // (The list is drawn again inside removeTrack, so the place is set first.)
+  function remove(i) {
+    if (!dj.set[i]) return;
+    refocus = Math.min(i, dj.set.length - 2);
+    if (!removeTrack(i)) refocus = null;
+  }
+  let refocus = null;
+
   function joinRow(i) {
     const a = dj.set[i];
     const b = dj.set[i + 1];
     const h = transitionHint(a, b);
-    const tr = dj.transitions[i];
+    const join = joinAt(i);
     const li = el("li", `dj-pl-join is-${h.overall}`);
-    li.setAttribute("role", "presentation");
     const ca = camelot(a.key);
     const cb = camelot(b.key);
     const keyHint = el("span", `dj-hint is-${h.harmonic}`);
@@ -184,7 +216,12 @@ export function createPlaylistView() {
       ? t(h.jump.half ? "dj.tempo.jumpHalf" : "dj.tempo.jump", { pct: signed(h.jump.pct) })
       : t("dj.tempo.unknown");
     tempoHint.append(icon("sync", 13), el("span", "", jumpText));
-    const plan = el("span", "dj-join-plan", t("dj.pl.joinPlan", { bars: tr.bars, preset: t(`dj.preset.${tr.preset}`) }));
+    // The transition here: its button opens the join editor.
+    const plan = button("dj-btn dj-btn-quiet dj-join-plan dj-pl-join-edit", () => toggleJoinEditor(i, plan));
+    plan.dataset.join = String(i);
+    plan.append(icon("sync", 13), el("span", "", t("dj.pl.joinPlan", { bars: join.bars, preset: t(`dj.preset.${join.style}`) })));
+    plan.setAttribute("aria-label", t("dj.pl.joinEdit", { from: a.title, to: b.title, bars: join.bars, preset: t(`dj.preset.${join.style}`) }));
+    plan.setAttribute("aria-haspopup", "dialog");
     li.append(el("span", "dj-join-line"), keyHint, tempoHint, plan);
     return li;
   }
@@ -239,6 +276,55 @@ export function createPlaylistView() {
     grip.addEventListener("pointermove", onMove);
     grip.addEventListener("pointerup", onUp);
     grip.addEventListener("pointercancel", onUp);
+  }
+
+  // ── A song dragged in from the side library ──
+  // It lands where it is dropped (between the rows it is dropped between),
+  // or moves there when it is in the set already.
+
+  const fromLibrary = (e) => [...(e.dataTransfer?.types || [])].includes(TRACK_DRAG_TYPE);
+  const libraryIndex = (e) => dropIndex([...list.querySelectorAll(".dj-pl-row")].map((r) => {
+    const b = r.getBoundingClientRect();
+    return { top: b.top, height: b.height };
+  }), e.clientY);
+  scroller.addEventListener("dragover", (e) => {
+    if (!fromLibrary(e)) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = "copy";
+    const rs = [...list.querySelectorAll(".dj-pl-row")];
+    const k = libraryIndex(e);
+    const box = scroller.getBoundingClientRect();
+    const y = k < rs.length ? rs[k].getBoundingClientRect().top - 3 : (rs.length ? rs[rs.length - 1].getBoundingClientRect().bottom + 3 : box.top + 8);
+    drop.hidden = false;
+    drop.style.top = `${y - box.top + scroller.scrollTop}px`;
+  });
+  scroller.addEventListener("dragleave", (e) => {
+    if (!scroller.contains(e.relatedTarget)) drop.hidden = true;
+  });
+  scroller.addEventListener("drop", (e) => {
+    if (!fromLibrary(e)) return;
+    e.preventDefault();
+    drop.hidden = true;
+    const id = e.dataTransfer.getData(TRACK_DRAG_TYPE);
+    if (id) addTrack(id, libraryIndex(e));
+  });
+
+  // ── Where the set plays ──
+  // The row of the song heard on a deck: "Playing on A, 1:23 of 4:56",
+  // written only when it changes (the decks tell every 50 ms).
+
+  function paintNow() {
+    const n = dj.now;
+    for (const li of list.querySelectorAll(".dj-pl-row")) {
+      const i = Number(li.dataset.i);
+      const on = !!n && n.index === i && dj.set[i]?.id === n.id;
+      li.classList.toggle("is-playing", on);
+      const tag = li.querySelector(".dj-pl-now");
+      if (!tag) continue;
+      const text = on ? t("dj.pl.playing", { letter: n.deck, time: fmtClock(n.pos), length: fmtClock(dj.set[i].duration) }) : "";
+      if (tag.textContent !== text) tag.textContent = text;
+      tag.hidden = !on;
+    }
   }
 
   // ── Side ──
@@ -339,7 +425,7 @@ export function createPlaylistView() {
     const from = dj.set[dj.selected];
     sugTitle.textContent = from ? t("dj.sug.title", { title: from.title }) : t("dj.sug.titleNone");
     sugList.replaceChildren();
-    const cands = suggestNext(from, notInSet());
+    const cands = suggestNext(from, suggestable());
     if (!cands.length) {
       sugList.append(el("li", "dj-sug-empty", t("dj.sug.empty")));
       return;
@@ -350,7 +436,7 @@ export function createPlaylistView() {
       const cam = camelotBadge(camelot(c.key));
       const names = el("span", "dj-sug-names");
       const title = el("span", "dj-sug-title", c.title);
-      title.title = `${c.title}${c.artist ? `, ${c.artist}` : ""}${c.real ? "" : ` (${t("dj.fakeTag")})`}`;
+      title.title = `${c.title}${c.artist ? `, ${c.artist}` : ""}`;
       // How it would join: the key (short) and the tempo change, each in
       // its own colour, so a good key with a far tempo reads as both.
       const meta = el("span", "dj-sug-meta");
@@ -361,7 +447,7 @@ export function createPlaylistView() {
       tempoChip.title = h.jump ? t(h.jump.half ? "dj.tempo.jumpHalf" : "dj.tempo.jump", { pct: signed(h.jump.pct) }) : t("dj.tempo.unknown");
       meta.append(bpm, keyChip, tempoChip);
       names.append(title, meta);
-      const add = button("dj-icon-btn dj-icon-sm dj-add", () => addTrack(c, dj.selected + 1));
+      const add = button("dj-icon-btn dj-icon-sm dj-add", () => addTrack(c.id, dj.set.length ? dj.selected + 1 : 0));
       add.append(icon("plus", 14));
       add.setAttribute("aria-label", t("dj.sug.add", { title: c.title }));
       add.title = t("dj.sug.addTitle");
@@ -372,12 +458,19 @@ export function createPlaylistView() {
 
   function render() {
     const focused = document.activeElement?.closest?.(".dj-pl-row")?.dataset.i;
+    const joinFocused = document.activeElement?.closest?.(".dj-pl-join-edit")?.dataset.join;
     list.replaceChildren();
     dj.set.forEach((tr, i) => {
       list.append(row(tr, i));
       if (i < dj.set.length - 1) list.append(joinRow(i));
     });
-    if (focused != null && root.contains(document.activeElement) === false) focusRow(Number(focused));
+    empty.hidden = dj.set.length > 0;
+    if (refocus != null) {
+      if (refocus >= 0) focusRow(refocus);
+      refocus = null;
+    } else if (focused != null && root.contains(document.activeElement) === false) focusRow(Number(focused));
+    else if (joinFocused != null && root.contains(document.activeElement) === false) list.querySelector(`.dj-pl-join-edit[data-join="${joinFocused}"]`)?.focus({ preventScroll: true });
+    paintNow();
     paintStats();
     paintWheel();
     paintSuggest();
@@ -387,8 +480,8 @@ export function createPlaylistView() {
   return {
     el: root,
     update(what) {
-      if (what === "peaks" || what === "zoom" || what === "envelope") return;
-      render();
+      if (what === "now") paintNow();
+      else if (what !== "peaks" && what !== "zoom") render();
     },
   };
 }

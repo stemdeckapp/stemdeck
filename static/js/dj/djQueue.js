@@ -1,32 +1,38 @@
-// DJ Mode, Decks: the Queue under the decks, the songs to play next, and
-// Auto-mix, which plays it from the top.
+// DJ Mode, Decks: the Queue under the decks, the set in play order, and
+// Auto-mix, which plays it.
+//
+// The Queue is DJ Mode's one set (djSet.js): the Playlist and the Timeline
+// show the same songs in the same order, and an edit in any of the three is
+// an edit of all three.
 //
 // Songs come from the side library: a row dragged in (catalog.js
 // TRACK_DRAG_TYPE, as Karaoke's queue takes one, karaokeQueue.js), or the
 // Queue button on a row. Rows are put in order by dragging them, or with
 // Alt and the up and down arrows; X, Delete or Backspace takes one out. A
 // song is in the Queue once, as in Karaoke's: adding it again moves it
-// (karaokeModel.queueInsert).
+// (djModel.placeAt).
 //
 // Each row has its cover, title and artist, BPM, how it goes with what the
 // decks play (djFit.goesWith; "On A", "On B" or "On A and B" for a song on a
-// deck) and its length, and loads on deck A or B. The Queue is kept on the
+// deck) and its length, and loads on deck A or B. The set is kept on the
 // server (GET and PUT /api/dj/queue, app/api/dj.py), so it is there after a
 // reload.
 //
-// Auto-mix: its switch, the song it blends in next and when, and what is
-// left, are in the Queue's header. With it on, djDecks.js loads the Queue's
-// first song that is on no deck onto the idle deck in good time and blends
-// it in over AUTO_FADE_BARS bars; the song leaves the Queue once its blend
-// starts.
+// Auto-mix: its switch, the song it brings in next, how and when, and what
+// is left, are in the Queue's header. With it on, djDecks.js loads the song
+// after the playing one (djModel.nextInSet) onto the idle deck in good time
+// and brings it in with the join the Playlist shows (its bars and style).
+// The songs stay in the set as it plays it: the Playlist and the Timeline
+// show where it is.
 
 import { t } from "../i18n.js";
 import { el, button, tx, icon, makeSwitch } from "./djUi.js";
-import { fadeCountdown, fmtClock } from "./djModel.js";
+import { fadeCountdown, fmtClock, nextInSet, joinFor } from "./djModel.js";
 import { goesWith, outgoingDeck, deckOf } from "./djFit.js";
-import { queueInsert, queueRemove, queueClean, dropIndex } from "../karaoke/karaokeModel.js";
+import { dropIndex } from "../karaoke/karaokeModel.js";
 import { TRACK_DRAG_TYPE } from "../catalog.js";
-import { fetchQueue, saveQueue } from "./djApi.js";
+import { dj, onChange, setIds, addTrack, removeTrack } from "./djStore.js";
+import { refreshSet } from "./djSet.js";
 
 // What a Queue row carries while it is dragged inside the Queue. Not
 // text/plain: the library's own drop targets read that as a track id.
@@ -63,17 +69,20 @@ function cover(tr, size) {
   return c;
 }
 
+/** What Auto-mix says it does at a join: "blend over 16 bars". */
+export function howText(join) {
+  return t(`dj.auto.how.${join.style}`, { bars: join.bars });
+}
+
 /**
  * `deck(letter)` gives what a deck plays ({track, bpm, key, pos, pct,
- * playing, rate}) or null; `track(id)` the deck copy of a library song or
- * null (djLibrary.js); `load(letter, id)` puts a song on a deck;
+ * playing, rate}) or null; `load(letter, id)` puts a song on a deck;
  * `lastDeck()` the deck Enter loads on; `autoState()` Auto-mix's blend in
- * progress; `onAuto(on)` the switch moved; `fadeBars` the blend's length.
+ * progress; `onAuto(on)` the switch moved.
  */
-export function createQueue({ deck, track, load, lastDeck, autoState, onAuto, fadeBars }) {
+export function createQueue({ deck, load, lastDeck, autoState, onAuto }) {
   const root = el("section", "dj-qbox");
   tx(root, "karaoke.tabQueue", "aria-label");
-  let ids = [];
   let auto = false;
   let shownSig = "";
   let focusId = null;
@@ -114,83 +123,20 @@ export function createQueue({ deck, track, load, lastDeck, autoState, onAuto, fa
   root.append(head, scroll);
 
   const decksNow = () => ({ A: deck("A"), B: deck("B") });
-  /** The songs shown: the Queue's ids the decks can play, in order. */
-  const shown = () => ids.map((id) => track(id)).filter(Boolean);
+  /** The songs shown: the set's songs the decks can play, in order. */
+  const shown = () => dj.set;
 
   // ── Changing it ──
-  //
-  // The Queue shown is the server's, as last read or saved (`saved`, with
-  // its revision), with the changes made here and not saved yet laid on
-  // top (`pending`: each a function from a list to a list). A save sends
-  // the list built on that revision; when another tab saved first the
-  // server refuses it with the Queue as it is now, and the same changes
-  // are laid on that and sent again. Saved whole with no revision, the
-  // last tab to save undid the other's change.
+  // Through the store, which keeps the set on the server (djSet.js).
 
-  let saved = { songs: [], rev: null };
-  let pending = [];
-  let saving = false;
-  const build = () => pending.reduce((list, op) => op(list), saved.songs);
-  // Painted only when the list changed: a save answered with the list the
-  // page already shows draws nothing again (the row in focus stays).
-  function rebuild() {
-    const next = build();
-    if (next.length === ids.length && next.every((x, i) => x === ids[i])) return;
-    ids = next;
-    paint();
-  }
-
-  function change(op) {
-    pending.push(op);
-    rebuild();
-    flush();
-  }
-
-  async function flush() {
-    if (saving) return;
-    saving = true;
-    // A few rounds at most: each refusal means another tab saved meanwhile.
-    for (let round = 0; pending.length && round < 5; round++) {
-      const sent = pending.length;
-      const r = await saveQueue(build(), saved.rev);
-      if (r.ok) {
-        // The server leaves out a song that cannot play any more (deleted or
-        // put in the Trash, here or elsewhere): its list is the one kept.
-        saved = { songs: r.songs, rev: r.rev };
-        pending = pending.slice(sent);
-      } else if (r.conflict) {
-        saved = { songs: r.songs, rev: r.rev };
-      } else break; // not saved: kept here, sent again with the next change
-      rebuild();
-    }
-    saving = false;
-  }
-
-  // `id` right after `after` (first when null; last when `after` is gone),
-  // taken out of wherever it was.
-  const placeAfter = (list, id, after) => {
-    const rest = list.filter((x) => x !== id);
-    if (after === null) return [id, ...rest];
-    const i = rest.indexOf(after);
-    return i < 0 ? [...rest, id] : [...rest.slice(0, i + 1), id, ...rest.slice(i + 1)];
-  };
-
-  /** Put `id` in the Queue at `index` (the end when omitted); moves it if it is there. */
+  /** Put `id` in the set at `index` among the rows shown (the end when omitted); moves it if it is there. */
   function add(id, index) {
-    if (!id) return;
-    // Positions are among the rows shown: kept as "after that song", so the
-    // change means the same laid on a list another tab changed.
-    const placed = queueInsert(shown().map((tr) => tr.id), id, index);
-    const at = placed.indexOf(id);
-    const after = at > 0 ? placed[at - 1] : null;
-    // Last: last of the list it lands on, whatever another tab put there.
-    if (at === placed.length - 1) change((list) => [...list.filter((x) => x !== id), id]);
-    else change((list) => placeAfter(list, id, after));
+    if (id) addTrack(id, index);
   }
 
   function remove(id) {
-    if (!ids.includes(id)) return;
-    change((list) => queueRemove(list, id));
+    const i = dj.set.findIndex((tr) => tr.id === id);
+    if (i >= 0) removeTrack(i);
   }
 
   // ── Drag and drop ──
@@ -241,6 +187,7 @@ export function createQueue({ deck, track, load, lastDeck, autoState, onAuto, fa
     const now = decksNow();
     const r = el("tr");
     r.dataset.id = tr.id;
+    r.classList.toggle("is-now", dj.now?.id === tr.id);
     r.draggable = true;
     r.tabIndex = 0;
     r.setAttribute("aria-label", t("dj.queue.rowAria", { title: tr.title, n: position + 1 }));
@@ -265,7 +212,7 @@ export function createQueue({ deck, track, load, lastDeck, autoState, onAuto, fa
       loads.append(b);
     }
     const x = button("dj-load-btn dj-qbox-remove", () => {
-      focusId = ids[ids.indexOf(tr.id) + 1] ?? ids[ids.indexOf(tr.id) - 1] ?? null;
+      focusId = neighbour(tr.id);
       remove(tr.id);
     });
     x.append(icon("x", 13, 1.6));
@@ -289,7 +236,7 @@ export function createQueue({ deck, track, load, lastDeck, autoState, onAuto, fa
         load(lastDeck(), tr.id);
       } else if (e.key === "Delete" || e.key === "Backspace") {
         e.preventDefault();
-        focusId = ids[ids.indexOf(tr.id) + 1] ?? ids[ids.indexOf(tr.id) - 1] ?? null;
+        focusId = neighbour(tr.id);
         remove(tr.id);
       } else if (e.altKey && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
         e.preventDefault();
@@ -314,10 +261,17 @@ export function createQueue({ deck, track, load, lastDeck, autoState, onAuto, fa
     return r;
   }
 
+  // The row the focus goes to when one leaves: the next, else the one before.
+  function neighbour(id) {
+    const ids = setIds();
+    const i = ids.indexOf(id);
+    return ids[i + 1] ?? ids[i - 1] ?? null;
+  }
+
   function paintRows() {
     const list = shown();
     const now = decksNow();
-    const sig = [now.A?.track.id, now.A?.bpm?.toFixed(1), now.B?.track.id, now.B?.bpm?.toFixed(1), list.map((tr) => tr.id).join(",")].join("|");
+    const sig = [now.A?.track.id, now.A?.bpm?.toFixed(1), now.B?.track.id, now.B?.bpm?.toFixed(1), dj.now?.id, list.map((tr) => tr.id).join(",")].join("|");
     if (sig === shownSig) return;
     shownSig = sig;
     // The rows are made again (a deck's tempo moving changes them too): a
@@ -328,7 +282,9 @@ export function createQueue({ deck, track, load, lastDeck, autoState, onAuto, fa
     empty.hidden = list.length > 0;
     table.hidden = !list.length;
     count.textContent = list.length ? String(list.length) : "";
-    left.textContent = fmtClock(list.reduce((s, tr) => s + (tr.duration || 0), 0));
+    // What is left: the songs after the one heard (all of them when none of the set is).
+    const from = dj.now ? dj.now.index + 1 : 0;
+    left.textContent = fmtClock(list.slice(from).reduce((s, tr) => s + (tr.duration || 0), 0));
     if (focusId) {
       tbody.querySelector(`tr[data-id="${CSS.escape(focusId)}"]`)?.focus();
       focusId = null;
@@ -337,27 +293,38 @@ export function createQueue({ deck, track, load, lastDeck, autoState, onAuto, fa
 
   // ── Auto-mix ──
 
-  /** The song Auto-mix blends in next: the Queue's first that is on no deck. */
-  function nextSong() {
+  /**
+   * The song Auto-mix brings in next after the song on deck `outId` (the
+   * playing deck's when omitted): the one after it in the set, or, when it
+   * is not in the set, the set's first song on no deck.
+   */
+  function nextSong(outId) {
     const now = decksNow();
-    return shown().find((tr) => tr.id !== now.A?.track.id && tr.id !== now.B?.track.id) || null;
+    const out = outId === undefined ? outgoing()?.track.id : outId;
+    const id = nextInSet(setIds(), out ?? null, [now.A?.track.id, now.B?.track.id].filter(Boolean));
+    return id ? dj.set.find((tr) => tr.id === id) || null : null;
   }
 
   /** Every frame while a deck plays: the next blend's countdown, written only when it changes. */
   function tick() {
     const a = autoState?.();
-    const how = t("dj.auto.how.blend", { bars: fadeBars });
     let text;
     if (a?.phase === "blend") text = t("dj.queue.blending", { title: a.track.title });
     else if (a?.phase === "loading" || a?.phase === "ready") text = t("dj.queue.loading", { title: a.track.title });
     else {
+      const out = outgoing();
       const song = nextSong();
-      if (!song) text = t(ids.length ? "dj.queue.noneLeft" : "dj.queue.nothing");
-      else if (!auto) text = t("dj.queue.nextOff", { title: song.title, how });
-      else {
-        const out = outgoing();
-        const wait = out ? fadeCountdown({ duration: out.track.duration, pos: out.pos, bpm: out.bpm / (out.rate || 1), pct: out.pct }, fadeBars) : 0;
-        text = t("dj.queue.next", { title: song.title, how, time: fmtClock(wait) });
+      if (!song) {
+        const ids = setIds();
+        text = t(!ids.length ? "dj.queue.nothing" : out && ids.includes(out.track.id) ? "dj.queue.end" : "dj.queue.noneLeft");
+      } else {
+        const join = joinFor(setIds(), dj.joins, out?.track.id, song.id);
+        const how = howText(join);
+        if (!auto) text = t("dj.queue.nextOff", { title: song.title, how });
+        else {
+          const wait = out ? fadeCountdown({ duration: out.track.duration, pos: out.pos, bpm: out.bpm / (out.rate || 1), pct: out.pct }, join.bars) : 0;
+          text = t("dj.queue.next", { title: song.title, how, time: fmtClock(wait) });
+        }
       }
     }
     if (next.textContent !== text) next.textContent = text;
@@ -375,16 +342,15 @@ export function createQueue({ deck, track, load, lastDeck, autoState, onAuto, fa
     tick();
   }
 
-  /** The Queue as the server has it now, with the changes not saved yet on top. */
-  async function refresh() {
-    const stored = await fetchQueue();
-    // A read answered after a save that went past it is older than `saved`.
-    if (!stored || (saved.rev !== null && stored.rev < saved.rev)) return;
-    saved = { songs: queueClean(stored.songs), rev: stored.rev };
-    rebuild();
-  }
+  // The set changed (here, in the Playlist or the Timeline, or another
+  // tab), a song became readable, or the song heard moved on.
+  onChange((what) => {
+    if (what === "set" || what === "library") {
+      shownSig = "";
+      paint();
+    } else if (what === "now") paintRows();
+  });
 
-  refresh();
   paint();
   return {
     el: root,
@@ -393,14 +359,8 @@ export function createQueue({ deck, track, load, lastDeck, autoState, onAuto, fa
     add,
     autoOn: () => auto,
     next: nextSong,
-    /** Read the Queue again (another tab may have changed it). */
-    refresh,
-    /** Auto-mix started to blend `id` in: it leaves the Queue. */
-    take(id) {
-      if (ids.includes(id)) remove(id);
-    },
-    /** Take `id` out of the Queue (it went to the Trash), saved as any removal is. */
-    remove,
+    /** Read the set again (another tab may have changed it). */
+    refresh: refreshSet,
     /** A song became readable (djLibrary.js read it): show it. */
     invalidate() {
       shownSig = "";

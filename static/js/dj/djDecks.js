@@ -4,7 +4,8 @@
 // Top to bottom: both songs' waveforms around one shared playhead, and
 // whether their beats line up; deck A, the mixer and deck B; the Queue and
 // Auto-mix (djQueue.js). Songs come from the side library beside DJ Mode
-// (djLibrary.js): its A and B buttons, Enter, a drop on a deck.
+// (djLibrary.js): its A and B buttons, Enter, a drop on a deck; and from the
+// Playlist's A and B (djStore.loadOnDeck).
 //
 // Each deck plays a song's stems (djDeckEngine.js) through the mixer
 // (djMixer.js). A deck has a platter (drag it to move the song by hand), Play, Cue
@@ -16,11 +17,11 @@
 import { t, plural, getLanguage, hasKey } from "../i18n.js";
 import { sectionDisplayName } from "../sections.js";
 import { el, button, pressButton, tx, icon, svg } from "./djUi.js";
-import { dj, onChange, change, setPro } from "./djStore.js";
+import { dj, onChange, change, setPro, setNow, setIds, setDeckLoader } from "./djStore.js";
 import { peaksOf, loadPeaks } from "./djData.js";
 import {
   harmonicMatch, harmonicLevel, playingBpm, beatStatus, beatMatch,
-  eqDb, jogSeconds, spinStep, fmtTenths, fmtClock, fmtPct, barsToSec, partsHeard,
+  eqDb, jogSeconds, spinStep, fmtTenths, fmtClock, fmtPct, barsToSec, partsHeard, joinFor, blendPlan,
 } from "./djModel.js";
 import {
   beatLoop, beatIndexAt, beatTime, downbeatSet, localBpm, matchRate, alignTarget, nearestBeat,
@@ -61,9 +62,8 @@ const SPIN_REST = Object.freeze({ angle: 0, ease: 0, speed: 0, pos: null });
 // Reduced motion: the disc stays still and its strobe ring lights while the
 // deck plays, instead of turning (dj.css has the same query).
 const reducedMotion = typeof matchMedia === "function" ? matchMedia("(prefers-reduced-motion: reduce)") : null;
-// Auto-mix blends over this many bars, and loads the next song this long
-// before the blend starts.
-export const AUTO_FADE_BARS = 16;
+// Auto-mix loads the next song this long before its blend starts. How
+// long the blend is and how it goes are the join's (djModel.joinFor).
 const AUTO_LOAD_AHEAD_SEC = 20;
 
 // Where a deck's controls start, and where a double-click or Home puts them
@@ -264,16 +264,16 @@ export function createDecksView() {
     onSong: () => queue.invalidate(),
   });
 
-  // The Queue under the decks, which Auto-mix plays from the top (djQueue.js).
+  // The Queue under the decks, which Auto-mix plays (djQueue.js).
   const queue = createQueue({
     deck: deckNow,
-    track: (id) => link.track(id),
     load: (L, id) => loadFromLibrary(decks[L], id),
     lastDeck: () => link.lastDeck(),
     autoState: () => mix.auto,
     onAuto: (on) => { if (!on) cancelAuto(); },
-    fadeBars: AUTO_FADE_BARS,
   });
+  // The Playlist's A and B load here too.
+  setDeckLoader((L, id) => loadFromLibrary(decks[L], id));
 
   root.append(over, main, queue.el);
 
@@ -1095,7 +1095,7 @@ export function createDecksView() {
     const seq = ++d.loadSeq;
     const tr = await link.resolve(id);
     if (seq !== d.loadSeq) return false;
-    if (!tr?.real || !tr.files?.length) {
+    if (!tr?.files?.length) {
       d.note = t("dj.dk.notReady");
       paintDeck(d);
       return false;
@@ -1105,7 +1105,7 @@ export function createDecksView() {
 
   /** Put a library song on a deck. A deck that is playing stops first. */
   async function loadTrack(d, tr) {
-    if (!tr?.real || !tr.files?.length) return false;
+    if (!tr?.files?.length) return false;
     const engine = engineFor(d);
     const seq = ++d.loadSeq;
     // Auto-mix waits on this deck for its next song (loading it, or loaded
@@ -1190,13 +1190,12 @@ export function createDecksView() {
   }
 
   // A song put in the Trash (catalog.js, the moment the studio empties for
-  // it) leaves both decks and the Queue. It played on until the Trash was
-  // emptied, and came back to the Queue if it was restored.
+  // it) leaves both decks. It played on until the Trash was emptied. The
+  // store takes it out of the set (djStore.js).
   document.addEventListener(TRACK_TRASHED_EVENT, (e) => {
     const id = e.detail?.id;
     if (!id) return;
     for (const d of [decks.A, decks.B]) if (d.track?.id === id) unloadDeck(d);
-    queue.remove(id);
   });
 
   function buildPoints(d) {
@@ -1416,29 +1415,64 @@ export function createDecksView() {
   }
 
   // ── Auto-mix ──
-  // With Auto-mix on and one deck playing, the other deck takes the next
-  // song of the queue in good time, matches its beat, starts on the playing
-  // deck's downbeat when the blend is due, and the crossfader moves across
-  // over AUTO_FADE_BARS bars of the playing deck. The deck that played out
-  // stops at the end of the blend.
+  // With Auto-mix on and one deck playing, the other deck takes the song
+  // after it in the set (the Queue) in good time, matches its beat, starts
+  // on the playing deck's downbeat when the blend is due, and plays the join
+  // the Playlist shows there (djModel.joinFor): over its bars of the playing
+  // deck, in its style (djModel.blendPlan: the crossfader, and the stems
+  // each style silences for a while). The deck that played out stops at the
+  // end of the blend. The songs stay in the set.
+
+  // Put back the stems a blend silenced, as they were before it (a stem
+  // switched by hand meanwhile stays as the hand left it).
+  function releaseParts(a) {
+    for (const side of ["from", "into"]) {
+      const d = decks[a[side]];
+      const muted = a.muted?.[side] || [];
+      if (!d || !muted.length) continue;
+      for (const p of muted) d.parts[p] = a.before[side][p];
+      applyParts(d);
+      paintDeck(d);
+    }
+    if (a.muted) a.muted = { from: [], into: [] };
+  }
+
+  // The stems the blend's style silences now, on both decks: changed only
+  // when the plan's own list does, so a stem switched by hand stays switched.
+  function applyPlanParts(a, plan) {
+    for (const [side, want] of [["from", plan.outMuted], ["into", plan.inMuted]]) {
+      const had = a.muted[side];
+      if (had.length === want.length && had.every((p, i) => p === want[i])) continue;
+      const d = decks[a[side]];
+      for (const p of had) if (!want.includes(p)) d.parts[p] = a.before[side][p];
+      for (const p of want) if (PARTS.includes(p)) d.parts[p] = false;
+      a.muted[side] = [...want];
+      applyParts(d);
+      paintDeck(d);
+    }
+  }
 
   function cancelAuto() {
+    if (mix.auto?.phase === "blend") releaseParts(mix.auto);
     mix.auto = null;
   }
 
   function autoTick() {
-    if (!queue.autoOn()) { mix.auto = null; return; }
+    if (!queue.autoOn()) { if (mix.auto) cancelAuto(); return; }
     const a = mix.auto;
     if (a?.phase === "blend") {
       const mixer = mixerIfMade();
       const now = mixer.ctx.currentTime;
       const f = Math.max(0, Math.min(1, (now - a.startC) / a.fadeSec));
-      mix.x = a.x0 + (a.x1 - a.x0) * f;
+      const plan = blendPlan(a.join.style, f);
+      mix.x = a.x0 + (a.x1 - a.x0) * plan.x;
       mixer.setCrossfader(mix.x);
       ui.paintXf();
+      applyPlanParts(a, plan);
       if (f >= 1) {
         const out = decks[a.from];
         out.engine.pause();
+        releaseParts(a);
         paintDeck(out);
         mix.auto = null;
         paintShared();
@@ -1451,19 +1485,25 @@ export function createDecksView() {
     const into = decks[other(out.letter)];
     const bpm = playingBpm(songBpm(out), out.pct);
     if (!bpm) return;
-    const fadeSec = barsToSec(AUTO_FADE_BARS, bpm);
     const left = (durOf(out) - posOf(out)) / rateOf(out);
     // The next song goes on the idle deck in good time; loadTrack matches
-    // its speed once it has loaded (autoMatch).
+    // its speed once it has loaded (autoMatch). Already there (put by hand),
+    // it is matched where it is.
     if (!a || a.from !== out.letter) {
-      if (left > fadeSec + AUTO_LOAD_AHEAD_SEC) return;
-      const next = queue.next();
+      const next = queue.next(out.track.id);
       if (!next) return;
+      const join = joinFor(setIds(), dj.joins, out.track.id, next.id);
+      if (left > barsToSec(join.bars, bpm) + AUTO_LOAD_AHEAD_SEC) return;
       mix.auto = { phase: "loading", from: out.letter, into: into.letter, track: next };
-      loadTrack(into, next);
+      if (into.track?.id === next.id && !into.loading && !into.error && into.engine) autoMatch(into);
+      else loadTrack(into, next);
       paintShared();
       return;
     }
+    // The join into the song waiting: the set's own between the two, read
+    // now, so a change made while it waits is the one played.
+    const join = joinFor(setIds(), dj.joins, out.track.id, a.track.id);
+    const fadeSec = barsToSec(join.bars, bpm);
     if (a.phase !== "ready" || left > fadeSec) return;
     // The playing deck under a hand has no next downbeat to land on: the
     // blend waits until the hand lets go.
@@ -1482,18 +1522,36 @@ export function createDecksView() {
       const wait = (beatTime(out.grid.beats, i) - hA) / rateOf(out);
       at += wait;
     }
+    const blend = {
+      phase: "blend", from: out.letter, into: into.letter, track: into.track, join,
+      startC: at + engine.playDelay(), fadeSec, x0: mix.x, x1: into.letter === "A" ? -1 : 1,
+      before: { from: { ...out.parts }, into: { ...into.parts } }, muted: { from: [], into: [] },
+    };
+    // The style's first stems go before a sound is heard (a bass swap's
+    // incoming bass is silent from its first beat).
+    applyPlanParts(blend, blendPlan(join.style, 0));
     engine.play({ from, at });
     if (inStep) lockTo(into, out, at + engine.playDelay(), from);
     into.played = true;
-    // Its blend has started: it leaves the Queue, and the next one is up.
-    queue.take(into.track.id);
     notePlayed(into.track.id).then((ok) => { if (ok) link.refreshLists(); });
-    mix.auto = {
-      phase: "blend", from: out.letter, into: into.letter, track: into.track,
-      startC: at + engine.playDelay(), fadeSec, x0: mix.x, x1: into.letter === "A" ? -1 : 1,
-    };
+    mix.auto = blend;
     paintDeck(into);
     paintShared();
+  }
+
+  /**
+   * The song of the decks that is heard, for the Playlist and the Timeline:
+   * during a blend the one going out (its song is still the set's place);
+   * otherwise the one deck playing, or with both playing the one the
+   * crossfader leans to. {id, deck, pos}, or null when neither plays.
+   */
+  function heard() {
+    const playing = [decks.A, decks.B].filter((d) => d.track && isPlaying(d));
+    if (!playing.length) return null;
+    let d = playing[0];
+    if (mix.auto?.phase === "blend" && isPlaying(decks[mix.auto.from])) d = decks[mix.auto.from];
+    else if (playing.length === 2) d = mix.x > 0 ? decks.B : decks.A;
+    return { id: d.track.id, deck: d.letter, pos: posOf(d) };
   }
 
   // The song Auto-mix blends in next has loaded on `into`: its speed so its
@@ -1902,6 +1960,7 @@ export function createDecksView() {
     lockTick();
     autoTick();
     fxTempoTick();
+    setNow(heard());
     // A deck that stopped by itself (its song ended): repaint its button.
     const now = `${isPlaying(decks.A)}|${isPlaying(decks.B)}`;
     if (now !== playState) {
@@ -1984,10 +2043,17 @@ export function createDecksView() {
 
   return {
     el: root,
+    /** DJ Mode opened: the side library is its crate, in every view. */
+    enter() {
+      link.open();
+    },
+    /** DJ Mode closed: the library is the library again. */
+    leave() {
+      link.close();
+    },
     show() {
       shown = true;
       colours = null;
-      link.open();
       // Another tab may have changed the Queue while this one was away.
       queue.refresh();
       paintAll();
@@ -1997,7 +2063,6 @@ export function createDecksView() {
     },
     hide() {
       shown = false;
-      link.close();
       cancelAnimationFrame(raf);
       raf = 0;
       lastFrame = 0;

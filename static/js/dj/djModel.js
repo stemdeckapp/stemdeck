@@ -2,12 +2,12 @@
 //
 // No DOM, no fetch and no imports, so tests/js/dj-model.test.mjs runs it in
 // node. Everything the views draw is derived from these: the Camelot code of
-// a key, how well two neighbours fit (key and tempo), where each track sits
-// in the mix, the envelopes (volume, per-stem, tempo) and the cue sheet.
+// a key, how well two neighbours fit (key and tempo), where each song sits
+// in the set, the transition at each join and how Auto-mix plays it, the
+// set's own edits (add, move, remove, a join changed) and the cue sheet.
 //
-// The Decks and the Queue apply them to the library's songs. The Playlist,
-// Timeline and Export previews apply them to a set whose order, transitions
-// and envelopes are invented (djData.js marks that part FAKE).
+// The set is the Queue (djSet.js keeps it on the server): the Decks' Queue,
+// the Playlist and the Timeline all show it, and Auto-mix plays it.
 
 // ── Keys and the Camelot wheel ──
 
@@ -137,6 +137,8 @@ export function suggestNext(from, candidates) {
   if (!from) return [...candidates];
   return [...candidates].sort((x, y) => nextScore(from, x) - nextScore(from, y));
 }
+
+const clamp = (n, lo, hi) => Math.min(hi, Math.max(lo, n));
 
 // ── Live decks ──
 
@@ -376,19 +378,7 @@ export function fmtRecClock(sec) {
   return h ? `${h}:${mm}:${ss}` : `${mm}:${ss}`;
 }
 
-// ── Lists ──
-
-/** A copy of `list` with the item at `from` moved to `to`. */
-export function moveItem(list, from, to) {
-  const out = [...list];
-  if (from < 0 || from >= out.length) return out;
-  const dest = Math.max(0, Math.min(out.length - 1, to));
-  const [item] = out.splice(from, 1);
-  out.splice(dest, 0, item);
-  return out;
-}
-
-// ── Layout of the mix ──
+// ── Layout of the set ──
 
 export const BEATS_PER_BAR = 4;
 
@@ -397,107 +387,221 @@ export function barsToSec(bars, bpm, beatsPerBar = BEATS_PER_BAR) {
   return bpm > 0 ? (bars * beatsPerBar * 60) / bpm : 0;
 }
 
+// The tempo a song without one is laid out at.
+export const FALLBACK_BPM = 120;
+
 /**
- * Where each track plays in the mix.
- *
- * Each track is time-stretched to the set tempo where it starts, so its
- * length in the mix is its own length times its BPM over the mix BPM. The
- * next track starts the transition's length in bars before this one ends.
- * An overlap never takes more than half of either track.
- *
- * `tempoAt(fraction)` reads the tempo curve (fraction 0 to 1 of the mix).
- * The curve is in mix time and the mix length depends on the tempo, so the
- * layout runs twice: the second pass reads the curve against the first
- * pass's length.
- *
- * @returns {{items: Array<{start:number,end:number,mixBpm:number,rate:number,overlapIn:number,overlapOut:number}>, total:number}}
+ * Seconds two songs overlap at a join on the Timeline: `bars` bars at the
+ * outgoing song's tempo, never more than half of either song, so a short
+ * song is not swallowed by its neighbours. Auto-mix blends over the bars
+ * alone (barsToSec): the two agree for any song longer than twice its
+ * blend (over 64 s for 16 bars at 120 BPM).
  */
-export function layoutSet(tracks, transitions, tempoAt) {
-  let total = tracks.reduce((s, tr) => s + (tr.duration || 0), 0) || 1;
-  let out = null;
-  for (let pass = 0; pass < 2; pass++) {
-    const items = [];
-    let start = 0;
-    for (let i = 0; i < tracks.length; i++) {
-      const tr = tracks[i];
-      const own = tr.bpm > 0 ? tr.bpm : 120;
-      const curve = tempoAt ? tempoAt(Math.min(1, start / total)) : null;
-      const mixBpm = curve > 0 ? curve : own;
-      const rate = mixBpm / own;
-      const len = (tr.duration || 0) / rate;
-      const item = { start, end: start + len, mixBpm, rate, overlapIn: items.length ? items[items.length - 1].overlapOut : 0, overlapOut: 0 };
-      items.push(item);
-      if (i < tracks.length - 1) {
-        const nextLen = (tracks[i + 1].duration || 0) / rate;
-        const bars = transitions[i]?.bars ?? 16;
-        const overlap = Math.min(barsToSec(bars, mixBpm), len / 2, nextLen / 2);
-        item.overlapOut = overlap;
-        start = item.end - overlap;
-      }
+export function blendSec(bars, bpm, outLen, inLen) {
+  const want = barsToSec(bars, bpm > 0 ? bpm : FALLBACK_BPM);
+  return Math.max(0, Math.min(want, (Number(outLen) || 0) / 2, (Number(inLen) || 0) / 2));
+}
+
+/**
+ * Where each song plays in the set, each at its own tempo and length. The
+ * next song starts the join's overlap (blendSec: its bars at the outgoing
+ * song's tempo) before this one ends. `joins[i]` is the join between song i
+ * and song i + 1 ({bars}); a missing one is DEFAULT_JOIN.
+ *
+ * @returns {{items: Array<{start:number,end:number,bpm:number|null,overlapIn:number,overlapOut:number}>, total:number}}
+ */
+export function layoutSet(tracks, joins = []) {
+  const items = [];
+  let start = 0;
+  for (let i = 0; i < tracks.length; i++) {
+    const tr = tracks[i];
+    const len = Math.max(0, Number(tr.duration) || 0);
+    const bpm = tr.bpm > 0 ? tr.bpm : null;
+    const item = { start, end: start + len, bpm, overlapIn: items.length ? items[items.length - 1].overlapOut : 0, overlapOut: 0 };
+    items.push(item);
+    if (i < tracks.length - 1) {
+      const overlap = blendSec(cleanJoin(joins[i]).bars, bpm, len, Number(tracks[i + 1].duration) || 0);
+      item.overlapOut = overlap;
+      start = item.end - overlap;
     }
-    total = items.length ? items[items.length - 1].end : 0;
-    out = { items, total };
   }
-  return out;
+  return { items, total: items.length ? items[items.length - 1].end : 0 };
 }
 
-// ── Envelopes ──
-// An envelope is a list of points {x, v}, x from 0 to 1 across what it
-// belongs to (a track, a transition, the mix), v from lo to hi.
-
-/** The envelope's value at x, linear between points. */
-export function envValue(points, x) {
-  if (!points?.length) return 1;
-  if (x <= points[0].x) return points[0].v;
-  for (let i = 1; i < points.length; i++) {
-    const p = points[i - 1];
-    const q = points[i];
-    if (x <= q.x) return q.x === p.x ? q.v : p.v + ((q.v - p.v) * (x - p.x)) / (q.x - p.x);
-  }
-  return points[points.length - 1].v;
+/** The place in the set (seconds from its start) of `sec` into song `index`, or null. */
+export function setPosition(layout, index, sec) {
+  const it = layout?.items?.[index];
+  if (!it) return null;
+  return Math.max(it.start, Math.min(it.end, it.start + (Number(sec) || 0)));
 }
 
-const EPS = 0.002;
-const clamp = (n, lo, hi) => Math.min(hi, Math.max(lo, n));
+/** The song at `sec` in the set (the later one where two overlap), or -1. */
+export function songAt(layout, sec) {
+  const items = layout?.items || [];
+  for (let i = items.length - 1; i >= 0; i--) if (sec >= items[i].start && sec < items[i].end) return i;
+  if (items.length && sec >= items[items.length - 1].end && sec <= items[items.length - 1].end + 1e-6) return items.length - 1;
+  return -1;
+}
+
+/** The whole bar of song `index` nearest `sec` (bars counted from the song's start, at its tempo). */
+export function snapToBar(layout, index, sec) {
+  const it = layout?.items?.[index];
+  if (!it) return sec;
+  const bar = barsToSec(1, it.bpm || FALLBACK_BPM);
+  const k = Math.round((sec - it.start) / bar);
+  return Math.max(it.start, Math.min(it.end, it.start + k * bar));
+}
+
+// ── Transitions ──
+//
+// Each join of the set has a length in bars and a style. A join belongs to
+// the song it brings in: a song moved keeps how it comes in. Auto-mix plays
+// the join the Playlist and Timeline show (joinFor), and every style is one
+// the live decks play (blendPlan): the crossfader and the songs' own stems.
+
+export const JOIN_BARS = Object.freeze([4, 8, 16, 32]);
+export const JOIN_STYLES = Object.freeze(["blend", "bassSwap", "vocalsOut", "drumsOut", "cut"]);
+export const DEFAULT_JOIN = Object.freeze({ bars: 16, style: "blend" });
+
+/** A join with only what the decks can play: an unknown length or style is the default's. */
+export function cleanJoin(j) {
+  const bars = JOIN_BARS.includes(j?.bars) ? j.bars : DEFAULT_JOIN.bars;
+  const style = JOIN_STYLES.includes(j?.style) ? j.style : DEFAULT_JOIN.style;
+  return { bars, style };
+}
+
+/** How song `id` comes in: its join, from the set's joins by song id. */
+export function joinInto(joins, id) {
+  return cleanJoin(joins?.[id]);
+}
+
+/** The joins between neighbours in order: joins[i] is how song i + 1 comes in. */
+export function joinsOf(ids, joins) {
+  return ids.slice(1).map((id) => joinInto(joins, id));
+}
 
 /**
- * A copy with point i moved to (x, v): x stays between its neighbours, and
- * the first and last points stay at the ends (only their value moves).
+ * The join Auto-mix plays from `outId` into `inId`: the set's own when the
+ * two are neighbours in it, in that order (the join the Playlist and the
+ * Timeline show there); otherwise (a song put on a deck by hand) the default.
  */
-export function envMove(points, i, x, v, { lo = 0, hi = 1 } = {}) {
-  const out = points.map((p) => ({ ...p }));
-  if (!out[i]) return out;
-  const last = out.length - 1;
-  let nx = x;
-  if (i === 0) nx = out[0].x;
-  else if (i === last) nx = out[last].x;
-  else nx = clamp(x, out[i - 1].x + EPS, out[i + 1].x - EPS);
-  out[i] = { x: nx, v: clamp(v, lo, hi) };
-  return out;
+export function joinFor(ids, joins, outId, inId) {
+  const i = ids.indexOf(outId);
+  return i >= 0 && ids[i + 1] === inId ? joinInto(joins, inId) : { ...DEFAULT_JOIN };
 }
 
-/** A copy with a point added at x, on the line (v omitted) or at v. */
-export function envAdd(points, x, v, { lo = 0, hi = 1 } = {}) {
-  const nx = clamp(x, 0, 1);
-  const nv = clamp(v ?? envValue(points, nx), lo, hi);
-  const out = points.map((p) => ({ ...p }));
-  // Never before the first point or after the last, never on a neighbour.
-  const index = out.findIndex((p) => p.x > nx);
-  if (index <= 0) return { points: out, index: -1 };
-  if (Math.abs(out[index - 1].x - nx) < EPS * 2 || Math.abs(out[index].x - nx) < EPS * 2) return { points: out, index: -1 };
-  out.splice(index, 0, { x: nx, v: nv });
-  return { points: out, index };
+/**
+ * Where a blend stands `f` of the way through (0 to 1): how far the
+ * crossfader has moved towards the incoming deck (0 to 1), and which stems
+ * of each deck are silenced.
+ *   blend      the crossfader moves evenly.
+ *   bassSwap   the crossfader moves evenly; the incoming bass is silent
+ *              until halfway, then the outgoing bass is.
+ *   vocalsOut  the crossfader moves evenly; the outgoing vocals go silent
+ *              as the blend starts.
+ *   drumsOut   the same with the outgoing drums.
+ *   cut        the crossfader stays on the outgoing deck, then jumps over
+ *              at the end.
+ * @returns {{x: number, outMuted: string[], inMuted: string[]}}
+ */
+export function blendPlan(style, f) {
+  const p = Math.min(1, Math.max(0, Number(f) || 0));
+  switch (style) {
+    case "bassSwap":
+      return p < 0.5 ? { x: p, outMuted: [], inMuted: ["bass"] } : { x: p, outMuted: ["bass"], inMuted: [] };
+    case "vocalsOut":
+      return { x: p, outMuted: ["vocals"], inMuted: [] };
+    case "drumsOut":
+      return { x: p, outMuted: ["drums"], inMuted: [] };
+    case "cut":
+      return { x: p >= 1 ? 1 : 0, outMuted: [], inMuted: [] };
+    default:
+      return { x: p, outMuted: [], inMuted: [] };
+  }
 }
 
-/** A copy with point i removed. The two end points stay. */
-export function envRemove(points, i) {
-  if (i <= 0 || i >= points.length - 1) return points.map((p) => ({ ...p }));
-  return points.filter((_, j) => j !== i).map((p) => ({ ...p }));
+/**
+ * The song Auto-mix brings in next. When the outgoing song is in the set,
+ * the one after it (null at the end). Otherwise the set's first song that
+ * is on no deck. `onDeck` is the ids on the decks now.
+ */
+export function nextInSet(ids, outId, onDeck = []) {
+  const i = outId == null ? -1 : ids.indexOf(outId);
+  if (i >= 0) return ids[i + 1] ?? null;
+  return ids.find((id) => !onDeck.includes(id)) ?? null;
 }
 
-// ── Stems ──
+// ── The set's edits ──
+// The set is {songs: [ids in play order], joins: {id: {bars, style}}}. Each
+// edit returns a copy; a song is in the set once.
 
-export const TRANSITION_STEMS = Object.freeze(["drums", "bass", "vocals", "other"]);
+const songsOf = (s) => (Array.isArray(s?.songs) ? s.songs : []);
+const joinsMap = (s) => (s?.joins && typeof s.joins === "object" ? s.joins : {});
+
+/**
+ * `id` right after `after` (first when `after` is null; last when `after`
+ * is not in the set), taken out of wherever it was. Kept as "after that
+ * song" rather than an index, so the edit means the same laid on a set
+ * another tab changed meanwhile.
+ */
+export function setPlace(state, id, after) {
+  const rest = songsOf(state).filter((x) => x !== id);
+  let songs;
+  if (after === null) songs = [id, ...rest];
+  else {
+    const i = rest.indexOf(after);
+    songs = i < 0 ? [...rest, id] : [...rest.slice(0, i + 1), id, ...rest.slice(i + 1)];
+  }
+  return { songs, joins: { ...joinsMap(state) } };
+}
+
+/** `id` last, taken out of wherever it was. */
+export function setAppend(state, id) {
+  return { songs: [...songsOf(state).filter((x) => x !== id), id], joins: { ...joinsMap(state) } };
+}
+
+/** The set without `id`, and without how it came in. */
+export function setRemove(state, id) {
+  const joins = { ...joinsMap(state) };
+  delete joins[id];
+  return { songs: songsOf(state).filter((x) => x !== id), joins };
+}
+
+/** How `id` comes in, changed; the default is not stored. A song not in the set: no change. */
+export function setJoin(state, id, join) {
+  const songs = songsOf(state);
+  const joins = { ...joinsMap(state) };
+  if (!songs.includes(id)) return { songs: [...songs], joins };
+  const j = cleanJoin(join);
+  if (j.bars === DEFAULT_JOIN.bars && j.style === DEFAULT_JOIN.style) delete joins[id];
+  else joins[id] = j;
+  return { songs: [...songs], joins };
+}
+
+/**
+ * Where `id` goes to land at `index` among the songs shown (`shown`: the
+ * set's songs that can play now, in order): {after} for setPlace, or
+ * {last: true} for setAppend. `index` counts the shown songs without `id`.
+ */
+export function placeAt(shown, id, index) {
+  const rest = shown.filter((x) => x !== id);
+  const at = Math.max(0, Math.min(rest.length, Number.isInteger(index) ? index : rest.length));
+  if (at >= rest.length) return { last: true };
+  return { after: at === 0 ? null : rest[at - 1] };
+}
+
+/**
+ * The selected song after the set changed: the same song wherever it went;
+ * when it left, the song now in its place (the last one when it was last).
+ * @returns {{index: number, id: string|null}}
+ */
+export function keepSelection(ids, selId, oldIndex) {
+  const i = selId == null ? -1 : ids.indexOf(selId);
+  if (i >= 0) return { index: i, id: selId };
+  if (!ids.length) return { index: 0, id: null };
+  const at = Math.max(0, Math.min(ids.length - 1, Number(oldIndex) || 0));
+  return { index: at, id: ids[at] };
+}
 
 // ── Time and cue sheets ──
 
@@ -535,10 +639,19 @@ export function markTimes(layout) {
 
 const cueQuote = (s) => `"${String(s ?? "").replace(/"/g, "'")}"`;
 
+/**
+ * A cue sheet's FILE type for the rendered file, by its extension: MP3 for
+ * an MP3; WAVE for a WAV and for FLAC, as cue sheet readers expect (the
+ * format has no FLAC type).
+ */
+export function cueFileType(file) {
+  return /\.mp3$/i.test(String(file ?? "")) ? "MP3" : "WAVE";
+}
+
 /** A CUE sheet for the rendered file. */
 export function cueSheet({ title, performer, file, tracks, layout }) {
   const marks = markTimes(layout);
-  const lines = [`PERFORMER ${cueQuote(performer)}`, `TITLE ${cueQuote(title)}`, `FILE ${cueQuote(file)} WAVE`];
+  const lines = [`PERFORMER ${cueQuote(performer)}`, `TITLE ${cueQuote(title)}`, `FILE ${cueQuote(file)} ${cueFileType(file)}`];
   tracks.forEach((tr, i) => {
     lines.push(`  TRACK ${String(i + 1).padStart(2, "0")} AUDIO`);
     lines.push(`    TITLE ${cueQuote(tr.title)}`);

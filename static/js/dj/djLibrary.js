@@ -1,16 +1,17 @@
-// DJ Mode, Decks: the library sidebar as the decks' crate.
+// DJ Mode: the library sidebar as the decks' crate.
 //
-// While the Decks view shows, the side library (catalog.js) is where songs
-// come from, with everything it already has: its search, its folders, its
-// favourites, the songs' states and import. This module hands it the hooks
-// that make it DJ Mode's (catalog.js setLibraryDeckMode) and takes them back
-// when the decks go, so nothing of it is left in Practice, Advanced or
-// Karaoke:
+// While DJ Mode is open, in every view, the side library (catalog.js) is
+// where songs come from, with everything it already has: its search, its
+// folders, its favourites, the songs' states and import. This module hands
+// it the hooks that make it DJ Mode's (catalog.js setLibraryDeckMode) and
+// takes them back when DJ Mode closes, so nothing of it is left in
+// Practice, Advanced or Karaoke:
 //
 // - A and B on each finished song load it on that deck; Enter on a row loads
 //   it on the deck used last (deck A until one is). The same song may go on
 //   both decks, and its row says where it is: "On A", "On B", "On A and B".
-// - Queue on each finished song adds it to the Queue under the decks.
+// - Queue on each finished song adds it to the set: the Queue under the
+//   decks, which the Playlist and the Timeline show too (djSet.js).
 // - The "Fits" tag and the "Fits the decks" sort, by djFit.js.
 // - Recently played and the lists made in DJ Mode, from the server
 //   (GET /api/dj/crates, app/api/dj.py), as folders of their own.
@@ -18,13 +19,13 @@
 //
 // The library keeps its own copy of a song (its row); a deck needs the
 // server's (the stems' files, the beat grid's tempo and key), which DJ Mode
-// read when it opened (djData.loadLibrary). A song added since, an import
-// that finished while DJ Mode was open, is read the first time it is asked
-// for (djData.loadSong).
+// reads each time it opens (djData.loadLibrary). A song added since, an
+// import that finished while DJ Mode was open, is read the first time it is
+// asked for (djStore.songOf).
 
 import { t } from "../i18n.js";
 import { setLibraryDeckMode, refreshLibraryDecks, getTrackSummary } from "../catalog.js";
-import { dj, addSong } from "./djStore.js";
+import { dj, addSong, songOf, onChange } from "./djStore.js";
 import { loadSong } from "./djData.js";
 import { fitOf, deckOf } from "./djFit.js";
 import { fetchCrates } from "./djApi.js";
@@ -42,35 +43,20 @@ export function createLibraryLink({ decks, load, queue, onSong }) {
   let lists = [];
   let recent = [];
   let shownSig = "";
-  const asked = new Set();
-  let index = new Map();
-  let indexed = -1;
 
   /**
-   * The deck's own copy of a library song, or null until it has one. Null
-   * too for a song the library does not offer now (catalog.getTrackSummary,
-   * as Karaoke's queue asks): put in the Trash, deleted, or not finished.
-   * DJ Mode's own copy is read once, when it opens, so it still holds such a
-   * song; without this the Queue went on showing it and Auto-mix played it.
+   * The deck's own copy of a library song, or null until it has one; null
+   * too for a song the library does not offer now (in the Trash, deleted,
+   * not finished). The store reads one it has not yet (djStore.songOf).
    */
-  function trackOf(id) {
-    if (!getTrackSummary(id)) return null;
-    if (indexed !== dj.library.length) {
-      index = new Map(dj.library.filter((tr) => tr.real).map((tr) => [tr.id, tr]));
-      indexed = dj.library.length;
-    }
-    const tr = index.get(id);
-    if (tr || asked.has(id)) return tr || null;
-    // Not read yet: once, in the background, then the tags and the sort again.
-    asked.add(id);
-    loadSong(id).then((song) => {
-      if (!song) return;
-      addSong(song);
-      if (on) refreshLibraryDecks({ rebuild: true });
-      onSong?.();
-    });
-    return null;
-  }
+  const trackOf = (id) => songOf(id);
+
+  // A song became readable, or the library changed: the tags and the sort again.
+  onChange((what) => {
+    if (what !== "library") return;
+    if (on) refreshLibraryDecks({ rebuild: true });
+    onSong?.();
+  });
 
   /**
    * The song for a deck: the copy DJ Mode has, else read now; null when it
@@ -124,7 +110,7 @@ export function createLibraryLink({ decks, load, queue, onSong }) {
     resolve,
     /** The deck copy of a library song now, or null (asked for in the background). */
     track: trackOf,
-    /** The decks show: the library is their crate. */
+    /** DJ Mode opened: the library is its crate. */
     open() {
       if (on) return;
       on = true;
@@ -132,7 +118,7 @@ export function createLibraryLink({ decks, load, queue, onSong }) {
       setLibraryDeckMode(hooks);
       refreshLists();
     },
-    /** The decks went: the library is the library again. */
+    /** DJ Mode closed: the library is the library again. */
     close() {
       if (!on) return;
       on = false;
@@ -151,7 +137,7 @@ export function createLibraryLink({ decks, load, queue, onSong }) {
     refresh() {
       if (!on) return;
       const now = decks();
-      const sig = `${now.A?.track?.id}|${now.B?.track?.id}|` + dj.library.filter((tr) => tr.real).map((tr) => `${tr.id}:${fit(tr.id)?.rank ?? "-"}`).join(",");
+      const sig = `${now.A?.track?.id}|${now.B?.track?.id}|` + dj.library.map((tr) => `${tr.id}:${fit(tr.id)?.rank ?? "-"}`).join(",");
       if (sig === shownSig) return;
       shownSig = sig;
       refreshLibraryDecks();

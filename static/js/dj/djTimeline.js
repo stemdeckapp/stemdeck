@@ -1,34 +1,38 @@
-// DJ Mode (preview mockup), Timeline: the whole mix laid out in time, the
-// way MixMeister's timeline shows it.
+// DJ Mode, Timeline: the set laid out in time, the way MixMeister's
+// timeline shows it.
 //
-// - Tracks sit on two alternating rows, A and B, so each overlap (a
-//   transition) is the stretch where both rows sound. A transition is a
-//   button: it chooses that join.
-// - The tempo curve runs above the tracks across the whole set: each track
-//   is time-stretched to the tempo where it starts (djModel.layoutSet), so
-//   dragging the curve moves every track after it.
-// - The selected track shows its volume envelope, and under the rows its
-//   per-stem envelopes (drums, bass, vocals, other): StemDeck's own, since
-//   every song is already split.
+// - The set is the Queue (djSet.js), the same songs as the Playlist. Each
+//   song plays at its own tempo for its own length (djModel.layoutSet).
+// - Songs sit on two alternating rows, A and B, so each overlap (a
+//   transition) is the stretch where both rows sound. Its width is the
+//   join's bars at the outgoing song's tempo. A transition is a button: it
+//   opens the join editor (djJoin.js), the same one as the Playlist's.
+// - While a song of the set plays on a deck, a live line shows where the
+//   set is, and the view keeps it in sight.
+// - The ruler is a slider for the cursor: a click, or the arrow keys (one
+//   bar of the song under it with Snap on, one second with it off), Page Up
+//   and Page Down (a song back or on), Home and End; Enter selects the song
+//   under the cursor.
 // - Zoom: the slider, the buttons, Fit, or Ctrl and the mouse wheel.
-//
-// Every envelope is the shared editor of djUi.js (drag a point, double-click
-// to add or remove, arrow keys on a focused point).
 
 import { t } from "../i18n.js";
-import { el, button, tx, icon, makeSwitch, makeEnvelope, waveSvg, camelotBadge } from "./djUi.js";
-import { dj, layout, change, select, selectJoin, TEMPO_MIN, TEMPO_MAX } from "./djStore.js";
+import { el, button, tx, icon, makeSwitch, waveSvg, camelotBadge } from "./djUi.js";
+import { dj, layout, change, select, joinAt } from "./djStore.js";
 import { peaksOf } from "./djData.js";
-import { camelot, transitionHint, fmtClock, fmtPct, barsToSec, TRANSITION_STEMS } from "./djModel.js";
+import { camelot, transitionHint, fmtClock, songAt, snapToBar, barsToSec, FALLBACK_BPM } from "./djModel.js";
+import { ensureJoinEditor, toggleJoinEditor, joinEditorOpen } from "./djJoin.js";
 
 const PPS_MAX = 40;
 const TICK_STEPS = [5, 10, 15, 30, 60, 120, 300, 600];
+// The arrow keys' step with Snap off, in seconds.
+const STEP_SEC = 1;
 
 export function createTimelineView() {
   const root = el("section", "dj-timeline");
   let fit = 1;
   let snap = true;
-  let playhead = 0;
+  // The cursor, in seconds of the set: where the ruler puts it.
+  let cursor = 0;
 
   // ── Toolbar ──
   const bar = el("div", "dj-card dj-tl-bar");
@@ -49,6 +53,7 @@ export function createTimelineView() {
   const snapSw = makeSwitch("dj-tl-snap", "dj.tl.snap", snap, (on) => { snap = on; });
   const help = tx(el("span", "dj-tl-help"), "dj.tl.help");
   const clock = el("span", "dj-tl-clock");
+  clock.setAttribute("aria-live", "off");
   bar.append(zoomOut, zoom, zoomIn, fitBtn, snapSw.b, help, el("span", "dj-spacer"), clock);
 
   // ── Lanes: a fixed label column and a scrolling content column ──
@@ -57,8 +62,10 @@ export function createTimelineView() {
   const scroller = el("div", "dj-tl-scroll");
   const content = el("div", "dj-tl-content");
   scroller.append(content);
+  const empty = tx(el("p", "dj-tl-empty"), "dj.tl.empty");
   frame.append(labels, scroller);
-  root.append(bar, frame);
+  root.append(bar, frame, empty);
+  ensureJoinEditor();
 
   scroller.addEventListener("wheel", (e) => {
     if (!e.ctrlKey) return;
@@ -98,21 +105,32 @@ export function createTimelineView() {
 
   // ── Render ──
 
+  let ruler = null;
+
   function render() {
-    const focus = focusedPoint();
+    const focus = focusedItem();
     const lay = layout();
     const pps = dj.pps;
-    const width = Math.floor(lay.total * pps) + 24;
-    content.style.width = `${width}px`;
+    const has = dj.set.length > 0;
+    empty.hidden = has;
+    frame.hidden = !has;
     content.replaceChildren();
     labels.replaceChildren();
+    cursor = Math.min(cursor, lay.total);
+    const width = Math.floor(lay.total * pps) + 24;
+    content.style.width = `${width}px`;
     zoom.value = String(toSlider(pps));
     zoomOut.disabled = pps <= fit * 1.001;
     zoomIn.disabled = pps >= PPS_MAX * 0.999;
 
-    // Ruler
+    // Ruler: the cursor's slider.
     labels.append(tx(el("div", "dj-tl-label dj-tl-label-ruler"), "dj.tl.time"));
-    const ruler = el("div", "dj-tl-ruler");
+    ruler = el("div", "dj-tl-ruler");
+    ruler.tabIndex = 0;
+    ruler.setAttribute("role", "slider");
+    tx(ruler, "dj.tl.rulerAria", "aria-label");
+    ruler.setAttribute("aria-valuemin", "0");
+    ruler.setAttribute("aria-valuemax", String(Math.round(lay.total)));
     const stepSec = TICK_STEPS.find((s) => s * pps >= 70) || TICK_STEPS[TICK_STEPS.length - 1];
     for (let s = 0; s <= lay.total; s += stepSec) {
       const tick = el("span", "dj-tl-tick", fmtClock(s));
@@ -121,43 +139,12 @@ export function createTimelineView() {
     }
     ruler.addEventListener("pointerdown", (e) => {
       const r = content.getBoundingClientRect();
-      playhead = Math.max(0, Math.min(lay.total, (e.clientX - r.left) / pps));
-      paintPlayhead();
+      moveCursor((e.clientX - r.left) / dj.pps, snap);
     });
-    tx(ruler, "dj.tl.rulerAria", "aria-label");
+    ruler.addEventListener("keydown", onRulerKey);
     content.append(ruler);
 
-    // Tempo
-    const tempoLabel = el("div", "dj-tl-label dj-tl-label-tempo");
-    tempoLabel.append(tx(el("span", "dj-tl-label-name"), "dj.tl.tempo"), el("span", "dj-tl-label-sub", t("dj.tl.tempoRange", { lo: TEMPO_MIN, hi: TEMPO_MAX })));
-    labels.append(tempoLabel);
-    const tempo = el("div", "dj-tl-tempo");
-    tempo.dataset.env = "tempo";
-    for (const g of [100, 120, 140, 160]) {
-      const line = el("span", "dj-tl-grid", String(g));
-      line.style.top = `${(1 - (g - TEMPO_MIN) / (TEMPO_MAX - TEMPO_MIN)) * 100}%`;
-      tempo.append(line);
-    }
-    const lanesW = lay.total * pps;
-    const tempoHost = el("div", "dj-tl-tempo-host");
-    tempoHost.style.width = `${lanesW}px`;
-    tempo.append(tempoHost);
-    makeEnvelope({
-      host: tempoHost,
-      cls: "dj-env-tempo",
-      lo: TEMPO_MIN,
-      hi: TEMPO_MAX,
-      labelKey: "dj.tl.tempoPoint",
-      format: (v) => t("dj.bpm", { bpm: Math.round(v) }),
-      get: () => dj.tempo,
-      set: (pts, done) => {
-        dj.tempo = pts.map((p) => ({ x: p.x, v: Math.round(p.v * 2) / 2 }));
-        if (done) change("tempo");
-      },
-    });
-    content.append(tempo);
-
-    // Track rows
+    // Song rows
     for (const row of ["A", "B"]) {
       const lab = el("div", "dj-tl-label dj-tl-label-row");
       lab.append(el("span", "dj-tl-row-letter", row), tx(el("span", "dj-tl-label-name"), "dj.tl.row", "text", { row }));
@@ -166,48 +153,12 @@ export function createTimelineView() {
     const rows = el("div", "dj-tl-rows");
     lay.items.forEach((it, i) => rows.append(block(it, i, pps)));
     // Transitions over both rows
-    for (let i = 0; i < dj.transitions.length; i++) rows.append(region(i, lay, pps));
+    for (let i = 0; i < dj.set.length - 1; i++) rows.append(region(i, lay, pps));
     content.append(rows);
 
-    // Per-stem envelopes of the selected track
-    const selTr = dj.set[dj.selected];
-    const selIt = lay.items[dj.selected];
-    const stemHead = el("div", "dj-tl-label dj-tl-label-stems");
-    stemHead.append(tx(el("span", "dj-tl-label-name"), "dj.tl.stemsOf", "text", { title: selTr?.title || "" }));
-    labels.append(stemHead);
-    const stemBand = el("div", "dj-tl-stems-head");
-    content.append(stemBand);
-    for (const s of TRANSITION_STEMS) {
-      const lab = el("div", `dj-tl-label dj-tl-label-stem dj-stem-${s}`);
-      lab.append(el("span", "dj-stem-chip"), el("span", "dj-tl-label-name", t(`stem.${s}`)));
-      labels.append(lab);
-      const lane = el("div", `dj-tl-stem dj-stem-${s}`);
-      if (selTr && selIt) {
-        const host = el("div", "dj-tl-stem-host");
-        host.dataset.env = `stem-${s}`;
-        host.style.left = `${selIt.start * pps}px`;
-        host.style.width = `${(selIt.end - selIt.start) * pps}px`;
-        const pk = peaksOf(selTr);
-        if (pk) host.append(waveSvg(pk[s], 0, 1, "dj-wave dj-wave-stem"));
-        makeEnvelope({
-          host,
-          cls: `dj-env-stem dj-env-${s}`,
-          labelKey: "dj.tl.stemPoint",
-          labelVars: () => ({ stem: t(`stem.${s}`), title: selTr.title }),
-          get: () => dj.stemEnv.get(selTr.id)[s],
-          set: (pts, done) => {
-            dj.stemEnv.get(selTr.id)[s] = snapPoints(pts, selIt);
-            if (done) change("envelope");
-          },
-        });
-        lane.append(host);
-      }
-      content.append(lane);
-    }
-
-    const ph = el("div", "dj-tl-playhead");
-    content.append(ph);
-    paintPlayhead();
+    content.append(el("div", "dj-tl-playhead"), el("div", "dj-tl-live"));
+    paintCursor();
+    paintLive(false);
     restoreFocus(focus);
   }
 
@@ -215,43 +166,31 @@ export function createTimelineView() {
     const tr = dj.set[i];
     const b = el("div", `dj-tl-block dj-tl-row-${i % 2 ? "b" : "a"}`);
     b.classList.toggle("is-selected", i === dj.selected);
+    b.dataset.i = String(i);
     b.style.left = `${it.start * pps}px`;
     b.style.width = `${Math.max(8, (it.end - it.start) * pps)}px`;
+    const bpm = it.bpm ? t("dj.bpm", { bpm: Math.round(it.bpm) }) : "-";
     const head = button("dj-tl-block-head", () => select(i));
-    head.append(el("span", "dj-tl-block-num", String(i + 1)), el("span", "dj-tl-block-title", tr.title), camelotBadge(camelot(tr.key)), el("span", "dj-tl-block-bpm", t("dj.tl.blockBpm", { bpm: Math.round(it.mixBpm), pct: fmtPct((it.rate - 1) * 100) })));
-    head.setAttribute("aria-label", t("dj.tl.blockAria", { n: i + 1, title: tr.title, start: fmtClock(it.start), end: fmtClock(it.end), bpm: Math.round(it.mixBpm) }));
+    head.append(el("span", "dj-tl-block-num", String(i + 1)), el("span", "dj-tl-block-title", tr.title), camelotBadge(camelot(tr.key)), el("span", "dj-tl-block-bpm", bpm));
+    head.setAttribute("aria-label", t("dj.tl.blockAria", { n: i + 1, title: tr.title, start: fmtClock(it.start), end: fmtClock(it.end), bpm: it.bpm ? Math.round(it.bpm) : "-" }));
     head.setAttribute("aria-pressed", String(i === dj.selected));
     const body = el("div", "dj-tl-block-body");
-    body.dataset.env = `vol-${i}`;
     const pk = peaksOf(tr);
     if (pk) body.append(waveSvg(pk.all, 0, 1));
     else body.append(el("span", "dj-tl-loading"));
     // Fade shading at the block's ends, where it overlaps its neighbours.
-    if (it.overlapIn > 0) {
+    const len = it.end - it.start;
+    if (it.overlapIn > 0 && len > 0) {
       const f = el("span", "dj-tl-fade dj-tl-fade-in");
-      f.style.width = `${(it.overlapIn / (it.end - it.start)) * 100}%`;
+      f.style.width = `${(it.overlapIn / len) * 100}%`;
       body.append(f);
     }
-    if (it.overlapOut > 0) {
+    if (it.overlapOut > 0 && len > 0) {
       const f = el("span", "dj-tl-fade dj-tl-fade-out");
-      f.style.width = `${(it.overlapOut / (it.end - it.start)) * 100}%`;
+      f.style.width = `${(it.overlapOut / len) * 100}%`;
       body.append(f);
     }
-    makeEnvelope({
-      host: body,
-      cls: "dj-env-vol",
-      labelKey: "dj.tl.volPoint",
-      labelVars: () => ({ title: tr.title }),
-      editable: () => i === dj.selected,
-      get: () => dj.volume.get(tr.id),
-      set: (pts, done) => {
-        dj.volume.set(tr.id, snapPoints(pts, it));
-        if (done) change("envelope");
-      },
-    });
-    body.addEventListener("pointerdown", (e) => {
-      if (i !== dj.selected && !e.target.closest(".dj-env-dot")) select(i);
-    });
+    body.addEventListener("pointerdown", () => select(i));
     b.append(head, body);
     return b;
   }
@@ -259,64 +198,132 @@ export function createTimelineView() {
   function region(i, lay, pps) {
     const a = lay.items[i];
     const nxt = lay.items[i + 1];
-    const tr = dj.transitions[i];
+    const join = joinAt(i);
+    const preset = t(`dj.preset.${join.style}`);
     const h = transitionHint(dj.set[i], dj.set[i + 1]);
     const r = button(`dj-tl-region is-${h.overall}`);
-    r.classList.toggle("is-selected", i === dj.join);
+    r.dataset.join = String(i);
+    r.classList.toggle("is-selected", joinEditorOpen() === i);
     r.style.left = `${nxt.start * pps}px`;
     const widthPx = Math.max(6, (a.end - nxt.start) * pps);
     r.style.width = `${widthPx}px`;
     // A narrow region (zoomed out) labels its length only; the full text is
     // its accessible name and its tooltip either way.
-    const full = t("dj.tl.regionLabel", { bars: tr.bars, preset: t(`dj.preset.${tr.preset}`) });
-    const label = el("span", "dj-tl-region-label", widthPx < 90 ? String(tr.bars) : full);
-    r.append(label);
-    r.setAttribute("aria-label", t("dj.tl.regionAria", { from: dj.set[i].title, to: dj.set[i + 1].title, bars: tr.bars, preset: t(`dj.preset.${tr.preset}`) }));
+    const full = t("dj.tl.regionLabel", { bars: join.bars, preset });
+    r.append(el("span", "dj-tl-region-label", widthPx < 90 ? String(join.bars) : full));
+    r.setAttribute("aria-label", t("dj.tl.regionAria", { from: dj.set[i].title, to: dj.set[i + 1].title, bars: join.bars, preset }));
+    r.setAttribute("aria-haspopup", "dialog");
     r.title = `${full}. ${t("dj.tl.regionTitle")}`;
-    r.addEventListener("click", () => selectJoin(i));
+    r.addEventListener("click", () => {
+      toggleJoinEditor(i, r);
+      for (const x of content.querySelectorAll(".dj-tl-region")) x.classList.toggle("is-selected", joinEditorOpen() === Number(x.dataset.join));
+    });
     return r;
   }
 
-  /** With Snap on, a track's points land on its bar lines. */
-  function snapPoints(pts, it) {
-    if (!snap) return pts;
-    const len = it.end - it.start;
-    const barSec = barsToSec(1, it.mixBpm);
-    if (!(len > 0) || !(barSec > 0)) return pts;
-    const last = pts.length - 1;
-    return pts.map((p, k) => {
-      if (k === 0 || k === last) return p;
-      const x = (Math.round((p.x * len) / barSec) * barSec) / len;
-      const lo = pts[k - 1].x + 0.002;
-      const hi = pts[k + 1].x - 0.002;
-      return { x: Math.min(hi, Math.max(lo, x)), v: p.v };
-    });
-  }
+  // ── The cursor ──
 
-  function paintPlayhead() {
-    const ph = content.querySelector(".dj-tl-playhead");
-    if (ph) ph.style.left = `${playhead * dj.pps}px`;
+  /** Put the cursor at `sec`, on the nearest bar of the song under it with `snapIt`. */
+  function moveCursor(sec, snapIt) {
     const lay = layout();
-    const at = lay.items.findIndex((it) => playhead >= it.start && playhead < it.end);
-    clock.textContent = t("dj.tl.clock", { time: fmtClock(playhead), total: fmtClock(lay.total), track: at >= 0 ? at + 1 : "-" });
+    let at = Math.max(0, Math.min(lay.total, sec));
+    if (snapIt) {
+      const i = songAt(lay, at);
+      if (i >= 0) at = snapToBar(lay, i, at);
+    }
+    cursor = at;
+    paintCursor();
+    keepInSight(cursor);
   }
 
-  // Focus survives a redraw: the same point of the same envelope.
-  function focusedPoint() {
+  function onRulerKey(e) {
+    const lay = layout();
+    const i = songAt(lay, cursor);
+    let to = null;
+    if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+      const dir = e.key === "ArrowLeft" ? -1 : 1;
+      if (snap && i >= 0) {
+        // One bar of the song under the cursor, from the bar it is on.
+        const here = snapToBar(lay, i, cursor);
+        const barSec = barsToSec(1, lay.items[i].bpm || FALLBACK_BPM);
+        to = Math.abs(here - cursor) > 1e-3 && Math.sign(here - cursor) === dir ? here : here + dir * barSec;
+      } else to = cursor + dir * STEP_SEC;
+    } else if (e.key === "PageUp" || e.key === "PageDown") {
+      // The start of the song before or after the one under the cursor.
+      const k = i < 0 ? 0 : i;
+      const it = lay.items[k];
+      if (e.key === "PageUp") to = it && cursor > it.start + 0.5 ? it.start : lay.items[Math.max(0, k - 1)]?.start ?? 0;
+      else to = lay.items[k + 1]?.start ?? lay.total;
+    } else if (e.key === "Home") to = 0;
+    else if (e.key === "End") to = lay.total;
+    else if (e.key === "Enter" || e.key === " ") {
+      if (i >= 0) select(i);
+      e.preventDefault();
+      return;
+    } else return;
+    e.preventDefault();
+    moveCursor(to, false);
+  }
+
+  function paintCursor() {
+    const lay = layout();
+    const ph = content.querySelector(".dj-tl-playhead");
+    if (ph) ph.style.left = `${cursor * dj.pps}px`;
+    const at = songAt(lay, cursor);
+    const text = t("dj.tl.clock", { time: fmtClock(cursor), total: fmtClock(lay.total), track: at >= 0 ? at + 1 : "-" });
+    if (ruler) {
+      ruler.setAttribute("aria-valuenow", String(Math.round(cursor)));
+      ruler.setAttribute("aria-valuetext", at >= 0 ? t("dj.tl.rulerValue", { time: fmtClock(cursor), n: at + 1, title: dj.set[at].title }) : fmtClock(cursor));
+    }
+    if (!dj.now && clock.textContent !== text) clock.textContent = text;
+  }
+
+  // ── Where the set plays (the decks, every 50 ms) ──
+
+  let liveIndex = -1;
+  function paintLive(follow = true) {
+    const line = content.querySelector(".dj-tl-live");
+    const n = dj.now;
+    const lay = layout();
+    if (line) {
+      line.hidden = !n;
+      if (n) line.style.left = `${n.at * dj.pps}px`;
+    }
+    const index = n ? n.index : -1;
+    if (index !== liveIndex) {
+      liveIndex = index;
+      for (const b of content.querySelectorAll(".dj-tl-block")) b.classList.toggle("is-playing", Number(b.dataset.i) === index);
+    }
+    if (n) {
+      const text = t("dj.tl.clockLive", { letter: n.deck, time: fmtClock(n.at), total: fmtClock(lay.total), track: n.index + 1 });
+      if (clock.textContent !== text) clock.textContent = text;
+      if (follow) keepInSight(n.at);
+    } else paintCursor();
+  }
+
+  // A time scrolled into view when it is outside it: a third of the way in.
+  function keepInSight(sec) {
+    const x = sec * dj.pps;
+    const w = scroller.clientWidth;
+    if (!w) return;
+    if (x < scroller.scrollLeft + 8 || x > scroller.scrollLeft + w - 24) scroller.scrollLeft = Math.max(0, x - w / 3);
+  }
+
+  // Focus survives a redraw: the same transition, the same song, the ruler.
+  function focusedItem() {
     const a = document.activeElement;
     if (!(a instanceof Element) || !content.contains(a)) return null;
-    const host = a.closest("[data-env]");
-    if (host && a.classList.contains("dj-env-dot")) return { env: host.dataset.env, i: a.dataset.i };
-    if (a.classList.contains("dj-tl-region")) return { region: [...content.querySelectorAll(".dj-tl-region")].indexOf(a) };
+    if (a.classList.contains("dj-tl-region")) return { region: a.dataset.join };
     if (a.classList.contains("dj-tl-block-head")) return { head: [...content.querySelectorAll(".dj-tl-block-head")].indexOf(a) };
+    if (a.classList.contains("dj-tl-ruler")) return { ruler: true };
     return null;
   }
   function restoreFocus(f) {
     if (!f) return;
     let n = null;
-    if (f.env) n = content.querySelector(`[data-env="${f.env}"] .dj-env-dot[data-i="${f.i}"]`);
-    else if (f.region != null) n = content.querySelectorAll(".dj-tl-region")[f.region];
+    if (f.region != null) n = content.querySelector(`.dj-tl-region[data-join="${f.region}"]`);
     else if (f.head != null) n = content.querySelectorAll(".dj-tl-block-head")[f.head];
+    else if (f.ruler) n = ruler;
     n?.focus({ preventScroll: true });
   }
 
@@ -332,9 +339,13 @@ export function createTimelineView() {
     },
     hide() {},
     update(what) {
-      if (what === "envelope" || what === "zoom") return;
       if (!shown) return;
-      if (what === "set" || what === "tempo") {
+      if (what === "now") {
+        paintLive();
+        return;
+      }
+      if (what === "zoom") return;
+      if (what === "set" || what === "library" || what === "all") {
         const old = fit;
         measureFit();
         if (Math.abs(dj.pps - old) < 1e-6) dj.pps = fit;
