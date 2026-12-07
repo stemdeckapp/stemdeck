@@ -1208,6 +1208,10 @@ test("every DJ Mode Guide entry points at a control that is there", async ({ pag
   await load(page, "A", JOB_ID);
   await load(page, "B", MP3_JOB_ID);
   await dj(page, ".dj-level-pro").click();
+  // The second effect control is Feedback or Decay by the effect chosen:
+  // deck A keeps the echo (Feedback), deck B takes the reverb (Decay).
+  await dj(page, '.dj-deck.dj-side-b .dj-fx-pick[data-fx="reverb"]').click();
+  await expect(dj(page, ".dj-deck.dj-side-b .dj-fx-second")).toHaveAttribute("data-second", "decay");
   await dj(page, ".dj-deck.dj-side-a .dj-pad-play").click();
   await dj(page, ".dj-deck.dj-side-a .dj-jump.is-add").click();
   await expect.poll(async () => (await (await request.get(`/api/dj/cues/${JOB_ID}`)).json()).cues.length).toBe(1);
