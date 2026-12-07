@@ -30,8 +30,10 @@ test.describe("studio modes", () => {
     expect(await page.locator(".mode-item").evaluateAll((items) => items.map((n) => n.dataset.mode)))
       .toEqual(["practice", "daw", "karaoke", "streamer", "dj"]);
     await expect(page.locator('.mode-item[data-mode="streaming"]')).toHaveCount(0);
-    // No mode carries an Experimental tag since 0.21.0 shipped (#1088).
-    await expect(page.locator(".mode-item .mode-item-tag")).toHaveCount(0);
+    // Only DJ Mode carries the Experimental tag (#1217). The other modes
+    // shipped in 0.21.0 and lost theirs then (#1088).
+    await expect(page.locator(".mode-item .mode-item-tag")).toHaveCount(1);
+    await expect(page.locator('.mode-item[data-mode="dj"] .mode-item-tag')).toHaveText("Experimental");
     await page.locator('.mode-item[data-mode="daw"]').click();
     await expect(page.locator("html")).toHaveAttribute("data-mode", "daw");
     await expect(page.locator("#t-rec")).toBeVisible();

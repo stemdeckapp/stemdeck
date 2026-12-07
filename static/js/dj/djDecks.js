@@ -320,7 +320,11 @@ export function createDecksView() {
     // song has none (no picture, or one that fails to load or is empty), and
     // a strobe ring, on a layer of its own that the frame loop only rotates
     // (spinDisc, below). The times over it do not turn, and the shade under
-    // them keeps them readable on any cover.
+    // them keeps them readable on any cover. It turns inside a round well
+    // that does not turn and clips it (dj.css .dj-platter-well): a square
+    // box turned 45 degrees is 1.41 times as wide, and without the clip
+    // its corners made the decks scroll sideways four times a turn.
+    const well = el("div", "dj-platter-well");
     const disc = el("div", "dj-platter-disc");
     const art = el("span", "dj-platter-art is-logo");
     const artImg = el("img", "dj-platter-cover");
@@ -350,7 +354,8 @@ export function createDecksView() {
     }
     ds.append(strobe);
     disc.append(art, ds);
-    platter.append(disc, el("span", "dj-platter-shade"));
+    well.append(disc);
+    platter.append(well, el("span", "dj-platter-shade"));
     // The rim: a fixed tick ring, and a dot for each jump point at its place
     // in the song. The song's progress is the REMAIN time in the centre and
     // the waveform strip above; the rim no longer draws it.
@@ -447,7 +452,7 @@ export function createDecksView() {
     }
     parts.append(partBox);
     // The effect strip: which effect, how much, its timing in beats, On (a
-    // press) or held (a hold), and which parts it is on (djFx.js).
+    // press) or held (a hold), and the parts it applies to (djFx.js).
     const fx = el("div", "dj-deck-group dj-deck-fx dj-pro-only");
     fx.append(tx(el("span", "dj-cap"), "dj.dk.effect"));
     const fxRow = el("div", "dj-fx-row");
@@ -492,10 +497,13 @@ export function createDecksView() {
     const partPick = el("div", "dj-chips dj-fx-parts");
     tx(partPick, "dj.dk.fxPartsAria", "aria-label", { letter: L });
     partPick.setAttribute("role", "group");
+    // Captioned "Applies to", not "On": the On button beside it switches the
+    // effect on. The chips are not .dj-part: they choose where the effect
+    // goes, not which parts play, and are drawn unlike the Parts chips above.
     partPick.append(tx(el("span", "dj-fx-cap"), "dj.dk.fxPartsCap"));
     const fxParts = {};
     for (const p of FX_PARTS) {
-      const b = button("dj-chip dj-part dj-fx-part", () => {
+      const b = button("dj-chip dj-fx-part", () => {
         d.fx.parts[p] = !d.fx.parts[p];
         d.engine?.setFxParts(d.fx.parts);
         paintDeck(d);

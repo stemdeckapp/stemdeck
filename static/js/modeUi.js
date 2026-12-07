@@ -72,6 +72,8 @@ function paint() {
     item.setAttribute("aria-checked", String(on));
     item.querySelector(".mode-item-name").textContent = t(`mode.${m}`);
     item.querySelector(".mode-item-desc").textContent = t(`mode.${m}Desc`);
+    const tag = item.querySelector(".mode-item-tag");
+    if (tag) tag.textContent = t("mode.experimental");
   }
   if (menu) menu.setAttribute("aria-label", t("mode.menuAria"));
 }
@@ -89,6 +91,9 @@ function build() {
     item.tabIndex = -1;
     const head = el("span", "mode-item-head");
     head.append(el("span", "mode-item-check"), el("span", "mode-item-name"));
+    // DJ Mode is still experimental (#1217). The others shipped in 0.21.0
+    // and lost the tag then (#1088).
+    if (m === "dj") head.append(el("span", "mode-item-tag"));
     item.append(head, el("span", "mode-item-desc"));
     item.addEventListener("click", (e) => {
       e.stopPropagation();
