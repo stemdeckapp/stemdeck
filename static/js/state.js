@@ -81,6 +81,9 @@ export const bgRippleEl = $("bg-ripple");
 export const bgSnapEl = $("bg-snap");
 export const bgBarLenEl = $("bg-barlen");
 export const bgHintEl = $("bg-hint");
+export const bgTempoEl = $("bg-bpm");
+export const bgLockEl = $("bg-lock");
+export const bgStatusEl = $("bg-status");
 export const stemListEl = document.querySelector(".stem-list");
 
 // ─── Mutable state ───

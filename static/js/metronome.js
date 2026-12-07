@@ -189,6 +189,17 @@ export function computeCountIn(
 }
 
 /**
+ * Whether `engine` can play a click at all, whatever the grid: the check
+ * createMetronome makes before it looks at the beats. The grid editor asks it
+ * on a song with no grid yet, where there is no metronome to ask (#1095).
+ */
+export function canScheduleClicks(engine) {
+  return Boolean(engine?.audioContext && engine.getMasterNode?.()
+    && typeof engine.sourceTimeToCtxTime === "function"
+    && typeof engine.ctxTimeToSourceTime === "function");
+}
+
+/**
  * @param {object} engine        Audio engine exposing sourceTimeToCtxTime,
  *                               ctxTimeToSourceTime, getScheduleEpoch,
  *                               isClockReady, getMasterNode, audioContext.
@@ -200,14 +211,12 @@ export function createMetronome(
   beats,
   { volume = 0.6, beatsPerBar = 0, sound = DEFAULT_CLICK_SOUND } = {},
 ) {
-  const ctx = engine?.audioContext;
-  const master = engine?.getMasterNode?.();
-  if (!ctx || !master
-      || typeof engine.sourceTimeToCtxTime !== "function"
-      || typeof engine.ctxTimeToSourceTime !== "function") {
+  if (!canScheduleClicks(engine)) {
     console.warn("[metronome] engine does not support click scheduling");
     return null;
   }
+  const ctx = engine.audioContext;
+  const master = engine.getMasterNode();
 
   let base = Array.isArray(beats) ? beats.filter((b) => Number.isFinite(b)) : [];
   if (!base.length) {

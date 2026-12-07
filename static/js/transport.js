@@ -18,7 +18,7 @@ import {
   footerTimeElapsed, footerTimeTotal,
   loopStartInput, loopEndInput,
   metroBtn, metroPanel, metroMoreBtn, metroVolEl, metroVolBtn, metroVolPanel, metroVolLabel, metroBarEl, metroBarCustomEl, metroGroupEl, metroNoteEl,
-  metroHalfBtn, metroOneBtn, metroDoubleBtn, metroCountInEl, metroSoundEl,
+  metroHalfBtn, metroOneBtn, metroDoubleBtn, metroCountInEl, metroSoundEl, metroEditBtn,
   metronomeSound, setMetronomeSound,
   metronome, metronomeEnabled, metronomeVolume, metronomeBeatsPerBar, metronomeHasBars,
   metronomeCountInBars, setMetronomeCountInBars,
@@ -1848,6 +1848,10 @@ function _renderMetroNote(grid) {
  *
  * So the panel stays and its controls go inert, which is also what the
  * disabled attribute already tells a screen reader.
+ *
+ * Except Grid. A song with no grid is where the editor makes one (#1095), so
+ * whether Grid works is the editor's own question (setBeatGridAvailable in
+ * beatgridUi.js), not whether there is a grid to click to.
  */
 function setMetroOptionsAvailable(available) {
   if (!metroPanel) return;
@@ -1857,6 +1861,7 @@ function setMetroOptionsAvailable(available) {
   metroPanel.classList.remove("hidden");
   metroPanel.classList.toggle("unavailable", !available);
   for (const el of metroPanel.querySelectorAll("button, select, input")) {
+    if (el === metroEditBtn) continue;
     el.disabled = !available;
   }
 }

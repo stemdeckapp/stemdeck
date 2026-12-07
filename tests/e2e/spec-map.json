@@ -261,9 +261,14 @@
       "specs": ["timeline-tags"]
     },
     {
-      "why": "Beat grid, metronome and count-in",
-      "paths": ["static/js/beatgrid.js", "static/js/beatgridUi.js", "static/js/metronome.js", "static/js/clickSounds.js", "app/pipeline/click_render.py", "app/pipeline/click_sounds.py"],
-      "specs": ["click-track", "click-sound", "count-in-replay", "lane-alignment", "footer-fit", "zoom", "live-wave"]
+      "why": "Beat grid, metronome and count-in; the grid editor's tempo box, Lock tempo and its pure math (#1095)",
+      "paths": ["static/js/beatgrid.js", "static/js/beatgridUi.js", "static/js/beatgridMath.js", "static/js/metronome.js", "static/js/clickSounds.js", "app/pipeline/click_render.py", "app/pipeline/click_sounds.py"],
+      "specs": ["click-track", "click-sound", "count-in-replay", "lane-alignment", "footer-fit", "zoom", "live-wave", "beatgrid-tempo", "grid-value-box", "help-mode"]
+    },
+    {
+      "why": "The one reading of a song's beat grid (#1095), the detected file with the user's edits over it or the user's grid alone: GET, PATCH and DELETE /api/jobs/{id}/beats, the click export, the MIDI file tempo and the REAPER project",
+      "paths": ["app/core/beat_grid.py", "app/api/jobs.py", "app/api/stems.py"],
+      "specs": ["beatgrid-tempo", "click-track", "lane-midi", "reaper-export", "export-all-stems"]
     },
     {
       "why": "Speed, pitch and transpose: the stretch stages and the pitch bus",

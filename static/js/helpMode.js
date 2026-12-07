@@ -425,6 +425,8 @@ const HELP = [
   [".bg-check:has(#bg-ripple)", "help.bgRipple"],
   [".bg-check:has(#bg-snap)", "help.bgSnap"],
   [".bg-meter", "help.bgBarLen", null, "beatgrid.barAria"],
+  [".bg-tempo", "help.bgTempo", null, "beatgrid.tempoAria"],
+  [".bg-check:has(#bg-lock)", "help.bgLock"],
   ["#bg-undo, #bg-redo", "help.bgUndo", null, "help.eqUndoTitle"],
   ["#bg-reset", "help.bgReset"],
   ["#bg-done", "help.bgDone"],

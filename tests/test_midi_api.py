@@ -420,6 +420,27 @@ async def test_bass_uses_its_range_the_detail_asked_and_the_song_tempo(jobs_dir,
     assert plan["bpm"] == pytest.approx(150.0) and plan["bar_start"] == pytest.approx(0.65)
 
 
+async def test_a_grid_made_without_detection_sets_the_file_tempo(jobs_dir, client, worker):
+    """A song where detection found no grid and the user made one at a typed
+    tempo (#1095): the file is written at that tempo and meter, from its
+    first bar line, as for any grid the user edited."""
+    _song(jobs_dir)
+    beats = [round(0.3 + k * 60 / 123.5, 6) for k in range(60)]
+    (jobs_dir / JOB / "stems" / "beats.user.json").write_text(
+        json.dumps({"version": 1, "beats": beats, "bars": [{"beat": 2, "beats_per_bar": 3}]}),
+        encoding="utf-8",
+    )
+    assert not (jobs_dir / JOB / "stems" / "beats.json").exists()
+    async with client as c:
+        assert (await c.post(f"/api/jobs/{JOB}/midi", json={"stem": "bass"})).status_code == 202
+        entry = (await _settled(c, "bass"))["midi"]["bass"]
+    assert entry["tempo_source"] == "song"
+    plan = worker.calls[-1][2]
+    assert plan["bpm"] == pytest.approx(123.5, abs=1e-3)
+    assert plan["beats_per_bar"] == 3
+    assert plan["bar_start"] == pytest.approx(beats[2], abs=1e-6)
+
+
 async def test_the_detail_setting_is_the_default(jobs_dir, client, worker):
     _song(jobs_dir)
     async with client as c:
