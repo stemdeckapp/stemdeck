@@ -50,10 +50,10 @@ import { ensurePrints, knownPrints, requestPrints } from "./fx/fxPrint.js";
 import { bpmFromBeats } from "./fx/chainModel.js";
 import { exportMasterParam, setMixSource, resetForSong as resetMasterForSong } from "./masterEngine.js";
 import { vuLevel } from "./vuScale.js";
-import { createMetronome } from "./metronome.js";
+import { createMetronome, canScheduleClicks } from "./metronome.js";
 import { DEFAULT_CLICK_SOUND } from "./clickSounds.js";
-import { initBeatGrid, destroyBeatGrid } from "./beatgrid.js";
-import { setBeatGridAvailable, syncBeatGridButtons } from "./beatgridUi.js";
+import { initBeatGrid, destroyBeatGrid, isBeatGridEditing } from "./beatgrid.js";
+import { setBeatGridAvailable, syncBeatGridUi } from "./beatgridUi.js";
 import {
   loadMixIntoState, resetMixerState, refreshMixerVisuals,
   setLaneControlsEnabled, ensureMixerStateDefaults, applyMix,
@@ -65,7 +65,7 @@ import {
   applyWaveZoom, resetWaveZoom, WAVE_ZOOM_MAX,
   buildPresenceRuler, updateFooterTimes,
   updatePresencePlayhead, resetSpeed, resetPitch, updatePitchAvailability, restoreGlobals,
-  updateMetronomeAvailability, applyMetronomeAccent,
+  updateMetronomeAvailability, applyMetronomeAccent, toggleMetronome,
 } from "./transport.js";
 import { destroySections } from "./sections.js";
 import { destroyTimelineTags } from "./timelineTags.js";
@@ -1452,19 +1452,31 @@ export function wireUpAudio(jobId, stems, duration, thumbnail, title = "", peaks
     return out;
   });
 
-  // Beat grid for the click track. Fetched alongside peaks; a 404 is the
-  // normal answer for jobs separated before the beat-grid stage existed, and
-  // simply leaves the click control disabled.
+  // Beat grid for the click track. Fetched alongside peaks. A 404 is the
+  // normal answer for a song where detection found no steady beat, or one
+  // separated before the beat-grid stage existed: the click stays off and
+  // the grid editor opens empty, to make one from a tempo (#1095). Any other
+  // failure is not "no grid": the grid the song has could not be read, and an
+  // editor offering to make one would replace the user's own on the first
+  // save. So the editor stays shut then, and so it does with no job to save to.
+  // Settles to { grid } (null when there is none) or { failed: reason key }.
   const _beatsPromise = jobId
     ? (() => {
         const ac = new AbortController();
         const timer = setTimeout(() => ac.abort(), 5000);
         return fetch(`/api/jobs/${jobId}/beats`, { signal: ac.signal })
-          .then((r) => (r.ok ? r.json() : null))
-          .catch(() => null)
+          .then((r) => {
+            if (r.ok) return r.json().then((grid) => ({ grid }));
+            if (r.status === 404) return { grid: null };
+            throw new Error(`GET beats ${r.status}`);
+          })
+          .catch((e) => {
+            console.warn("[player] beat grid could not be read:", e);
+            return { failed: "click.reason.gridUnreadable" };
+          })
           .finally(() => clearTimeout(timer));
       })()
-    : Promise.resolve(null);
+    : Promise.resolve({ failed: "click.reason.noBeatGrid" });
 
   for (const stem of stems) {
     const row = mixerEl.querySelector(`.lane-header[data-stem="${stem.name}"]`);
@@ -1806,47 +1818,79 @@ export function wireUpAudio(jobId, stems, duration, thumbnail, title = "", peaks
           // Click track. Bound to this engine instance, so it is rebuilt on
           // every engine bring-up (including the chunked -> fulldecode
           // fallback above) and torn down with it.
-          _beatsPromise.then((grid) => {
+          _beatsPromise.then(({ grid, failed }) => {
             if (token !== visualRenderToken || multitrack !== mt || audioEngine !== eng) return;
             teardownMetronome();
-            const beats = Array.isArray(grid?.beats) ? grid.beats : null;
-            // The tempo a synced delay follows (fxEngine.js).
-            setChainTempo(bpmFromBeats(beats));
-            if (!beats?.length) {
-              updateMetronomeAvailability(null, t("click.reason.noBeatGrid"));
+            // The click follows the grid as it is now: built when the first
+            // grid appears (a song with none gets one in the editor), handed
+            // every edit, and taken down if the grid goes again (Reset or
+            // Undo on a grid made from nothing). Bound to this engine and
+            // this metronome only.
+            let m = null;
+            const followGrid = (beats, bars, meta = null) => {
+              if (audioEngine !== eng) return;
+              // The tempo a synced delay follows (fxEngine.js).
+              setChainTempo(bpmFromBeats(beats));
+              setExportClickAvailable(beats.length > 0);
+              if (!beats.length) {
+                if (m) {
+                  m.destroy();
+                  if (metronome === m) setMetronome(null);
+                  m = null;
+                }
+                // Grid makes one from a tempo wherever this engine can click.
+                updateMetronomeAvailability(null, t(canScheduleClicks(eng)
+                  ? "click.reason.noBeatGridMake" : "click.reason.noBeatGrid"));
+                return;
+              }
+              if (m) {
+                m.setBeats(beats);
+              } else {
+                m = createMetronome(eng, beats, {
+                  volume: metronomeVolume,
+                  beatsPerBar: metronomeBeatsPerBar,
+                  sound: metronomeSound,
+                });
+                setMetronome(m);
+                updateMetronomeAvailability(m ? { ...meta, beats, bars } : null,
+                  m ? "" : t("click.reason.unavailableOnPath"));
+                // A grid made in the open editor is heard at once: the
+                // editor is a click-track tool (beatgridUi.js), and it was
+                // opened with no click to switch on.
+                if (m && isBeatGridEditing()) toggleMetronome(true);
+                else if (m && metronomeEnabled) m.setEnabled(true);
+              }
+              setMetronomeHasBars(bars.length > 0);
+              // One place decides how accents are driven; the panel's Accent
+              // setting can override the detected bar marks.
+              applyMetronomeAccent();
+            };
+            if (failed) {
+              setChainTempo(null);
               setExportClickAvailable(false);
+              updateMetronomeAvailability(null, t(failed));
               return;
             }
-            const m = createMetronome(eng, beats, {
-              volume: metronomeVolume,
-              beatsPerBar: metronomeBeatsPerBar,
-              sound: metronomeSound,
-            });
-            setMetronome(m);
-            updateMetronomeAvailability(m ? grid : null,
-              m ? "" : t("click.reason.unavailableOnPath"));
-            if (m && metronomeEnabled) m.setEnabled(true);
+            followGrid(
+              Array.isArray(grid?.beats) ? grid.beats : [],
+              Array.isArray(grid?.bars) ? grid.bars : [],
+              grid,
+            );
 
             // Grid editor over the same data. Every edit pushes straight into
             // the running click, so a dragged beat is audible on the next beat
-            // rather than after a reload.
+            // rather than after a reload. Offered wherever this engine can
+            // click, grid or not.
             const editable = initBeatGrid({
               jobId,
               grid,
               duration: totalDuration,
               onChange: (nextBeats, nextBars) => {
-                m?.setBeats?.(nextBeats);
-                setChainTempo(bpmFromBeats(nextBeats));
-                setMetronomeHasBars(Array.isArray(nextBars) && nextBars.length > 0);
-                applyMetronomeAccent();
-                syncBeatGridButtons();
+                followGrid(nextBeats, nextBars);
+                syncBeatGridUi();
               },
             });
-            setBeatGridAvailable(!!editable && !!m);
-            setExportClickAvailable(!!beats?.length);
-            // One place decides how accents are driven; the panel's Accent
-            // setting can override the detected bar marks.
-            applyMetronomeAccent();
+            setBeatGridAvailable(!!editable && canScheduleClicks(eng));
           });
           if (kind === "chunked") {
             // Streaming path: the engine holds no full buffers. Overview waveforms

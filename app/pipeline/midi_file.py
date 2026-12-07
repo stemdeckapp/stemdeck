@@ -22,7 +22,6 @@ by that one amount before they are written, as its authors' own writer does.)
 from __future__ import annotations
 
 import json
-import logging
 import math
 import numbers
 import os
@@ -42,8 +41,6 @@ from app.core.config import (
     MIDI_VELOCITY_MAX,
     MIDI_VELOCITY_MIN,
 )
-
-logger = logging.getLogger("stemdeck.midi")
 
 VENDOR_DIR = Path(__file__).resolve().parent.parent / "_vendor" / "transcribe"
 MODEL_PATH = VENDOR_DIR / "basic_pitch" / "saved_models" / "icassp_2022" / "nmp.onnx"
@@ -114,30 +111,6 @@ def _beats(value: Any) -> list[float] | None:
             return None
         beats.append(t)
     return beats
-
-
-def read_grid(stems_dir: Path) -> tuple[dict[str, Any] | None, bool]:
-    """(beats.json with the user's edits applied, whether there were edits).
-    The grid an export clicks to: the same rule as stems._read_beat_grid.
-    Here rather than in midi.py so the worker can read it too
-    (onset_beats)."""
-    computed = stems_dir / "beats.json"
-    try:
-        grid = json.loads(computed.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None, False
-    if not isinstance(grid, dict):
-        return None, False
-    user = stems_dir / "beats.user.json"
-    if user.is_file():
-        try:
-            edits = json.loads(user.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            logger.warning("ignoring unreadable beat edits in %s", stems_dir)
-            return grid, False
-        if isinstance(edits, dict) and isinstance(edits.get("beats"), list) and edits["beats"]:
-            return {**grid, "beats": edits["beats"], "bars": edits.get("bars") or []}, True
-    return grid, False
 
 
 def onset_beats(grid: dict[str, Any] | None, *, edited: bool = False) -> list[float] | None:

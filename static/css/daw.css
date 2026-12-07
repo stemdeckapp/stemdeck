@@ -3647,7 +3647,8 @@ input, textarea { font-family: inherit; }
   font-size: 11px; font-weight: 600; color: var(--fg-2); cursor: pointer; user-select: none;
 }
 .bg-check input[type="checkbox"] { accent-color: var(--accent); cursor: pointer; }
-.bg-meter input[type="number"] {
+.bg-meter input[type="number"],
+.bg-tempo input[type="number"] {
   /* Wide enough for two digits (1-32) beside the native spin button, which
      keeps ~15px of the box even while it is not hovered (#803). */
   width: 44px; padding: 2px 2px;
@@ -3655,8 +3656,22 @@ input, textarea { font-family: inherit; }
   border-radius: 4px; color: var(--fg);
   font-family: inherit; font-size: 11px; font-weight: 600; text-align: center;
 }
+/* The tempo box holds up to 300.00: six characters beside the spin button. */
+.bg-tempo input[type="number"] { width: 68px; font-variant-numeric: tabular-nums; }
+/* Waiting for the second Enter that replaces hand-placed beats (#1095). */
+.bg-tempo input.armed { border-color: var(--accent); }
+.bg-tempo input.invalid { border-color: var(--danger); }
 .bg-spacer { flex: 1; min-width: 8px; }
-.bg-hint { font-size: 10.5px; color: var(--muted); flex-basis: 100%; }
+/* Its own line under the tools: what to do now, and what the editor answered. */
+.bg-foot {
+  flex-basis: 100%;
+  display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap;
+}
+.bg-hint { font-size: 10.5px; color: var(--muted); flex: 1 1 auto; }
+.bg-status { font-size: 10.5px; font-weight: 600; color: var(--fg-2); }
+.bg-status:empty { display: none; }
+.bg-status.warn { color: var(--accent); }
+.bg-status.error { color: var(--danger); }
 
 /* Click track options: inline in the Click track cluster, always visible once
    a track has a beat grid (#269 follow-up -- no popover, no click to reveal
@@ -6459,6 +6474,18 @@ input, textarea { font-family: inherit; }
   opacity: 0.4;
   pointer-events: none;
 }
+/* Except Grid, while it works: on a song with no beat grid it is the way to
+ * make one (#1095). Inline the panel has no box of its own (display:
+ * contents above), so its opacity reaches nothing and the inherited
+ * pointer-events is all that has to be undone. Wrapped, it has a box again,
+ * and the fade moves onto the controls other than Grid. */
+.footer-metro-panel.unavailable > #t-metro-edit:enabled {
+  pointer-events: auto;
+}
+.footer-clusters.collapse-wrap .footer-metro-panel.unavailable { opacity: 1; }
+.footer-clusters.collapse-wrap .footer-metro-panel.unavailable > :not(#t-metro-edit:enabled) {
+  opacity: 0.4;
+}
 /* Except when the panel is the popover (#697). There it has a box of its own,
  * and fading that box with its contents left a 40% ghost of a panel floating
  * over the lanes, their lines showing through it and no edge to tie it to the
@@ -6472,6 +6499,10 @@ input, textarea { font-family: inherit; }
 .footer-clusters.collapse-click .footer-metro-panel.unavailable > * {
   opacity: 0.4;
   pointer-events: none;
+}
+.footer-clusters.collapse-click .footer-metro-panel.unavailable > #t-metro-edit:enabled {
+  opacity: 1;
+  pointer-events: auto;
 }
 
 /* Vocals and its two mode buttons, as one thing.

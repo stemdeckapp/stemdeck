@@ -209,6 +209,57 @@ def test_click_lane_is_none_when_its_render_fails(jobs_dir, monkeypatch, outcome
     assert not list((stems_mod._CLICK_CACHE_DIR).glob("*.wav"))
 
 
+def _user_grid(jobs_dir, beats, duration_sec):
+    """A song where detection found no grid and the user made one (#1095)."""
+    job = Job(id=JOB, status="done", duration_sec=duration_sec)
+    _jobs[job.id] = job
+    stems = jobs_dir / JOB / "stems"
+    stems.mkdir(parents=True, exist_ok=True)
+    (stems / "beats.user.json").write_text(
+        json.dumps({"version": 1, "beats": list(beats),
+                    "bars": [{"beat": 0, "beats_per_bar": 4}]}),
+        encoding="utf-8",
+    )  # fmt: skip
+
+
+def test_click_export_follows_a_grid_made_without_detection(jobs_dir, monkeypatch):
+    """The click renders from the user's grid, sized to the song: such a grid
+    has no `duration` of its own, and a zero-length click would export
+    silence without an error."""
+    beats = [round(0.1 + k * 60 / 123.5, 6) for k in range(6)]
+    _user_grid(jobs_dir, beats, duration_sec=3.0)
+    seen: dict = {}
+
+    def render(dest, beats_arg, bars, duration, **_k):
+        seen.update(beats=beats_arg, bars=bars, duration=duration)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(b"RIFF")
+        return dest
+
+    monkeypatch.setattr(stems_mod, "render_click_wav", render)
+    lane = stems_mod._click_lane(JOB, True, 1.0, 0, 0.6)
+    assert lane is not None and lane.path.is_file()
+    assert seen == {"beats": beats, "bars": [{"beat": 0, "beats_per_bar": 4}], "duration": 3.0}
+
+
+def test_click_export_of_a_user_grid_renders_the_whole_song(jobs_dir):
+    """The same, rendered for real: the click WAV spans the song's duration."""
+    _user_grid(jobs_dir, [0.5, 1.0, 1.5, 2.0], duration_sec=3.0)
+    lane = stems_mod._click_lane(JOB, True, 1.0, 0, 0.6)
+    assert lane is not None
+    info = sf.info(str(lane.path))
+    assert info.frames == round(3.0 * info.samplerate)
+
+
+def test_user_grid_without_a_recorded_duration_still_has_one(jobs_dir):
+    """A job whose duration was never recorded clicks to one beat past the
+    last, never to a zero-length file."""
+    _user_grid(jobs_dir, [0.5, 1.0, 1.5, 2.0], duration_sec=None)
+    grid = stems_mod._read_beat_grid(JOB)
+    assert grid["duration"] == 2.5
+    assert grid["bpm"] == 120.0
+
+
 def test_click_lane_count_in_reuses_a_cached_render(jobs_dir, monkeypatch):
     _grid(jobs_dir)
     first = stems_mod._click_lane(JOB, True, 1.0, 0, 0.6, count_in_bars=1)
