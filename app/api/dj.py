@@ -8,10 +8,13 @@ Three JSON files under the data folder, no database:
   (``PUT /api/jobs/{id}/favorite``), so there is one truth for them.
 - ``dj/cues.json``: per song, the cue points added on a deck ("+ Add"), in
   song seconds.
-- ``dj/queue.json``: the Queue under the decks, the songs Auto-mix plays
-  from top to bottom, each once, at most ``QUEUE_MAX``. The page sends the
-  whole list on every change (add, move, remove), so the order it shows is
-  the order kept.
+- ``dj/queue.json``: the Queue, DJ Mode's one set: the songs Auto-mix plays
+  from top to bottom, each once, at most ``QUEUE_MAX``, and how each comes
+  in (``joins``: a length in bars and a style, by job id; a song with none
+  comes in with the default). The Queue under the decks, the Playlist and
+  the Timeline all show it. The page sends the whole list on every change
+  (add, move, remove, a transition changed), so the order it shows is the
+  order kept. A file from before transitions has no ``joins`` and loads.
 
 Routes, under ``/api/dj``::
 
@@ -23,8 +26,8 @@ Routes, under ``/api/dj``::
     DELETE /crates/{crate}/songs/{job_id}  take a song out
     GET    /cues/{job_id}                  a song's cue points
     PUT    /cues/{job_id}   {cues}         replace them
-    GET    /queue                          the Queue and its revision
-    PUT    /queue           {songs, rev}   replace it (each once; the ones that cannot
+    GET    /queue                          the Queue, its transitions and its revision
+    PUT    /queue    {songs, joins?, rev}  replace it (each once; the ones that cannot
                                            play are left out, and the answer says so);
                                            409 with the Queue as it is when `rev` is
                                            not the revision stored (another tab saved)
@@ -50,7 +53,7 @@ from typing import Any
 
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field, StrictInt, StrictStr, field_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr, field_validator
 
 from app.core import config
 from app.core.config import JOB_ID_RE
@@ -71,6 +74,11 @@ RECENT_MAX = 50
 CUES_MAX = 64
 QUEUE_MAX = 500
 STORE_VERSION = 1
+# A transition's lengths in bars, and its styles: the ones Auto-mix plays
+# (static/js/dj/djModel.js JOIN_BARS, JOIN_STYLES, blendPlan). A song with
+# no transition stored comes in with the default, 16 bars of "blend".
+JOIN_BARS = (4, 8, 16, 32)
+JOIN_STYLES = ("blend", "bassSwap", "vocalsOut", "drumsOut", "cut")
 
 # Where the three files live. None means DATA_DIR/dj, read when it is needed so
 # a test (tests/conftest.py) can point it at its own folder.
@@ -181,11 +189,37 @@ class CuesBody(BaseModel):
     cues: list[float] = Field(max_length=CUES_MAX)
 
 
+class JoinBody(BaseModel):
+    """How a song of the Queue comes in: a length in bars and a style."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    bars: StrictInt
+    style: StrictStr = Field(max_length=32)
+
+    @field_validator("bars")
+    @classmethod
+    def _bars(cls, v: int) -> int:
+        if v not in JOIN_BARS:
+            raise ValueError("bad bars")
+        return v
+
+    @field_validator("style")
+    @classmethod
+    def _style(cls, v: str) -> str:
+        if v not in JOIN_STYLES:
+            raise ValueError("bad style")
+        return v
+
+
 class QueueBody(BaseModel):
     songs: list[StrictStr] = Field(max_length=QUEUE_MAX)
     # The revision the page built its list on (GET's or the last PUT's).
     # Without it the list is saved whatever is there now.
     rev: StrictInt | None = Field(default=None, ge=0)
+    # How each song comes in, by its job id. Left out, the transitions kept
+    # stay as they are (a page from before transitions saves only songs).
+    joins: dict[StrictStr, JoinBody] | None = Field(default=None, max_length=QUEUE_MAX)
 
 
 def _parse(model: type[BaseModel], raw: bytes) -> BaseModel | JSONResponse:
@@ -406,18 +440,39 @@ async def put_cues(job_id: str, request: Request):
 # --- the Queue ---------------------------------------------------------------
 
 
-def _queue_state() -> tuple[list[str], int]:
-    """The stored Queue, with anything malformed or repeated left out, and its
-    revision: how many times it has been saved (0 before the first)."""
+def _clean_join(raw: Any) -> dict[str, Any] | None:
+    """A stored transition the decks can play, or None (malformed, or one a
+    later version wrote that this one does not know)."""
+    if not isinstance(raw, dict):
+        return None
+    bars, style = raw.get("bars"), raw.get("style")
+    if isinstance(bars, bool) or bars not in JOIN_BARS or style not in JOIN_STYLES:
+        return None
+    return {"bars": bars, "style": style}
+
+
+def _queue_state() -> tuple[list[str], dict[str, dict[str, Any]], int]:
+    """The stored Queue, with anything malformed or repeated left out; how
+    its songs come in (only for songs in it); and its revision: how many
+    times it has been saved (0 before the first). A Queue saved before
+    transitions has none: every song comes in with the default."""
     data = _read("queue.json")
     raw = data.get("songs")
     out: list[str] = []
     for s in raw if isinstance(raw, list) else []:
         if isinstance(s, str) and JOB_ID_RE.match(s) and s not in out:
             out.append(s)
+    out = out[:QUEUE_MAX]
+    raw_joins = data.get("joins")
+    joins: dict[str, dict[str, Any]] = {}
+    if isinstance(raw_joins, dict):
+        for job_id, j in raw_joins.items():
+            clean = _clean_join(j)
+            if clean is not None and job_id in out:
+                joins[job_id] = clean
     rev = data.get("rev")
     rev = rev if isinstance(rev, int) and not isinstance(rev, bool) and rev >= 0 else 0
-    return out[:QUEUE_MAX], rev
+    return out, joins, rev
 
 
 def _playable(job_id: str) -> bool:
@@ -426,17 +481,18 @@ def _playable(job_id: str) -> bool:
     return job is not None and job.status == "done" and job.trashed_at is None
 
 
-def _queue_out(songs: list[str], rev: int) -> dict[str, Any]:
+def _queue_out(songs: list[str], joins: dict[str, dict[str, Any]], rev: int) -> dict[str, Any]:
     # A song deleted from the library, put in the Trash, or not finished, is
-    # not offered.
-    return {"songs": [s for s in songs if _playable(s)], "rev": rev}
+    # not offered, and neither is how it comes in.
+    kept = [s for s in songs if _playable(s)]
+    return {"songs": kept, "joins": {s: joins[s] for s in kept if s in joins}, "rev": rev}
 
 
 @router.get("/queue")
 def get_queue() -> dict[str, Any]:
     with _lock:
-        songs, rev = _queue_state()
-    return _queue_out(songs, rev)
+        songs, joins, rev = _queue_state()
+    return _queue_out(songs, joins, rev)
 
 
 @router.put("/queue")
@@ -450,6 +506,11 @@ async def put_queue(request: Request):
     on the old list for the rest of the visit, every add, move and remove
     lost. The answer is the list kept, so the page drops what was left out,
     and its new revision.
+
+    ``joins`` says how each song comes in ({bars, style}, by job id); each
+    one names a song of ``songs``. Sent, it replaces the transitions kept;
+    left out (a page from before transitions), the ones kept stay with
+    their songs.
     """
     body = await _body(request, QueueBody)
     if isinstance(body, JSONResponse):
@@ -458,11 +519,18 @@ async def put_queue(request: Request):
         return _not_found()
     if len(set(body.songs)) != len(body.songs):
         return _refuse(422, "repeated_song", "A song is in the Queue once.")
+    if body.joins is not None and any(k not in body.songs for k in body.joins):
+        return _refuse(422, "bad_join", "A transition names a song that is not in the Queue.")
     songs = [s for s in body.songs if _playable(s)]
+    sent = (
+        None
+        if body.joins is None
+        else {k: {"bars": j.bars, "style": j.style} for k, j in body.joins.items()}
+    )
 
     def save():
         with _lock:
-            stored, rev = _queue_state()
+            stored, stored_joins, rev = _queue_state()
             # Saved since this page last read it (another tab): refused, with
             # what is there now, so the page puts its change on top of that
             # rather than over it. Last write wins lost the other tab's change.
@@ -471,11 +539,13 @@ async def put_queue(request: Request):
                     {
                         "detail": "The Queue was changed elsewhere.",
                         "code": "queue_changed",
-                        **_queue_out(stored, rev),
+                        **_queue_out(stored, stored_joins, rev),
                     },
                     status_code=409,
                 )
-            _write("queue.json", {"songs": songs, "rev": rev + 1})
-        return {"songs": songs, "rev": rev + 1}
+            base = stored_joins if sent is None else sent
+            joins = {s: base[s] for s in songs if s in base}
+            _write("queue.json", {"songs": songs, "joins": joins, "rev": rev + 1})
+        return {"songs": songs, "joins": joins, "rev": rev + 1}
 
     return await asyncio.to_thread(save)
