@@ -28,8 +28,6 @@
   --dj-row-a-edge: rgba(94, 200, 192, 0.55);
   --dj-row-b-edge: rgba(143, 180, 255, 0.55);
   --dj-loop-bg: rgba(244, 183, 64, 0.16);
-  --dj-env: var(--accent);
-  --dj-tempo: #7dd3fc;
   --dj-hot-1: var(--eq-band-1);
   --dj-hot-2: var(--eq-band-2);
   --dj-hot-3: var(--eq-band-3);
@@ -59,10 +57,7 @@
   --dj-radius-card: 14px;
   --dj-tl-label-w: 150px;
   --dj-tl-ruler-h: 26px;
-  --dj-tl-tempo-h: 92px;
   --dj-tl-row-h: 116px;
-  --dj-tl-stem-head-h: 30px;
-  --dj-tl-stem-h: 54px;
 
   position: fixed;
   left: var(--sidebar-w, 390px);
@@ -217,19 +212,6 @@
   background: var(--cam-bg, transparent);
   color: var(--cam, var(--muted));
   font: 700 11.5px var(--font-mono);
-}
-.dj-tag {
-  display: inline-block;
-  margin-left: 6px;
-  padding: 0 5px;
-  border: 1px solid var(--dj-edge);
-  border-radius: 4px;
-  color: var(--muted);
-  font-size: 10px;
-  font-weight: 600;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-  vertical-align: 1px;
 }
 
 .dj-hint {
@@ -432,7 +414,7 @@
 .dj-playlist > .dj-pl-main { height: 100%; }
 .dj-pl-cols, .dj-pl-row {
   display: grid;
-  grid-template-columns: 28px 26px minmax(180px, 1fr) 150px 104px 64px 60px 64px 92px;
+  grid-template-columns: 28px 26px minmax(180px, 1fr) 64px 104px 64px 60px 64px 168px;
   align-items: center;
   column-gap: 10px;
 }
@@ -494,8 +476,6 @@
 .dj-pl-artist { color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .dj-pl-bpm { display: flex; flex-direction: column; gap: 1px; font-family: var(--font-mono); }
 .dj-pl-bpm b { font-size: 14px; }
-.dj-pl-bpm small { color: var(--muted); font-size: 11px; white-space: nowrap; }
-.dj-pl-bpm small.is-far { color: var(--dj-ok); }
 .dj-pl-key { color: var(--dj-text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .dj-pl-len { color: var(--dj-text-2); font-family: var(--font-mono); }
 .dj-pl-stems { display: flex; gap: 5px; }
@@ -514,7 +494,15 @@
 .dj-pl-join.is-good .dj-join-line { background: var(--dj-good); }
 .dj-pl-join.is-ok .dj-join-line { background: var(--dj-ok); }
 .dj-pl-join.is-bad .dj-join-line { background: var(--dj-bad); }
-.dj-join-plan { color: var(--muted); font-size: 12px; margin-left: 4px; }
+.dj-join-plan { margin-left: 4px; height: 26px; padding: 0 9px; gap: 6px; color: var(--dj-text-2); font-size: 12px; }
+.dj-join-plan[aria-expanded="true"], .dj-join-plan:hover { color: var(--fg); }
+.dj-pl-empty, .dj-tl-empty { margin: 0; padding: 18px 14px; color: var(--muted); font-size: 13px; line-height: 1.5; }
+.dj-tl-empty { padding: 24px 16px; }
+.dj-pl-now { color: var(--accent); font: 600 11px var(--font-mono); white-space: nowrap; }
+.dj-pl-now[hidden] { display: none; }
+.dj-pl-row.is-playing { box-shadow: inset 3px 0 0 var(--accent); background: var(--dj-sel-bg); }
+.dj-pl-loads { margin-right: 4px; }
+.dj-pl-loads .dj-load-btn { height: 26px; padding: 0 9px; }
 .dj-pl-drop {
   position: absolute;
   left: 8px;
@@ -587,7 +575,6 @@
 .dj-tl-label-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dj-tl-label-sub { color: var(--muted-2); font: 500 10.5px var(--font-mono); }
 .dj-tl-label-ruler { height: var(--dj-tl-ruler-h); color: var(--muted); font-size: 11px; }
-.dj-tl-label-tempo { height: var(--dj-tl-tempo-h); flex-direction: column; align-items: flex-start; justify-content: center; gap: 2px; }
 .dj-tl-label-row { height: var(--dj-tl-row-h); }
 .dj-tl-row-letter {
   display: grid;
@@ -600,8 +587,6 @@
   font: 700 12px var(--font-mono);
 }
 .dj-tl-label-row + .dj-tl-label-row .dj-tl-row-letter { background: var(--dj-row-b); color: var(--dj-row-b-edge); }
-.dj-tl-label-stems { height: var(--dj-tl-stem-head-h); color: var(--muted); font-size: 11px; background: var(--dj-ws); }
-.dj-tl-label-stem { height: var(--dj-tl-stem-h); }
 
 .dj-tl-ruler {
   position: relative;
@@ -619,20 +604,6 @@
   color: var(--muted);
   font: 500 10.5px var(--font-mono);
   white-space: nowrap;
-}
-.dj-tl-tempo { position: relative; height: var(--dj-tl-tempo-h); border-bottom: 1px solid var(--dj-line); }
-.dj-tl-tempo-host { position: absolute; left: 0; top: 8px; bottom: 8px; }
-.dj-tl-grid {
-  position: absolute;
-  left: 0;
-  right: 0;
-  height: 0;
-  border-top: 1px dashed var(--dj-line);
-  color: var(--muted-2);
-  font: 500 9.5px var(--font-mono);
-  padding-left: 4px;
-  line-height: 0;
-  margin-top: 8px;
 }
 .dj-tl-rows { position: relative; height: calc(var(--dj-tl-row-h) * 2); border-bottom: 1px solid var(--dj-line); }
 .dj-tl-block {
@@ -707,46 +678,160 @@
 .dj-tl-region.is-bad .dj-tl-region-label { border-color: rgba(229, 72, 77, 0.7); color: var(--dj-bad); }
 .dj-tl-region.is-selected { border: 1.5px solid var(--accent); background: repeating-linear-gradient(135deg, rgba(244, 183, 64, 0.10) 0 6px, transparent 6px 12px); }
 .dj-tl-region.is-selected .dj-tl-region-label { background: var(--accent); border-color: var(--accent); color: var(--dj-on-accent); }
-.dj-tl-stems-head { height: var(--dj-tl-stem-head-h); border-bottom: 1px solid var(--dj-line); background: var(--dj-ws); }
-.dj-tl-stem { position: relative; height: var(--dj-tl-stem-h); border-bottom: 1px solid var(--dj-line); }
-.dj-tl-stem-host {
-  position: absolute;
-  top: 4px;
-  bottom: 4px;
-  border-radius: 5px;
-  background: color-mix(in srgb, var(--stem) 8%, transparent);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--stem) 30%, transparent);
-  --wave: color-mix(in srgb, var(--stem) 45%, transparent);
-}
-.dj-tl-stem-host > .dj-wave { position: absolute; left: 0; top: 2px; width: 100%; height: calc(100% - 4px); }
+/* Play from the playhead, hands-free; Stop while the set runs. */
+.dj-tl-play-icon { display: inline-flex; }
+.dj-tl-play[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
+.dj-tl-play:disabled { opacity: 0.45; cursor: default; }
+/* Played as a cut: no overlap, the region is the playing song's last bars before the jump. */
+.dj-tl-region.is-cut { min-width: 6px; border-style: solid; background: none; }
+/* The label is the handle: drag it to move where the join starts. */
+.dj-tl-region-label { cursor: grab; touch-action: none; }
+.dj-tl-region.is-dragging { border-color: var(--accent); }
+.dj-tl-region.is-dragging .dj-tl-region-label { cursor: grabbing; border-color: var(--accent); color: var(--fg); }
 .dj-tl-playhead { position: absolute; top: 0; bottom: 0; width: 0; border-left: 2px solid var(--fg); pointer-events: none; z-index: 5; }
-
-/* ── Envelope editor ── */
-.dj-env { position: absolute; inset: 0; }
-.dj-env-svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
-.dj-env-line { fill: none; stroke: var(--env, var(--dj-env)); stroke-width: 1.8; }
-.dj-env-area { fill: var(--env-fill, transparent); }
-.dj-env-dots { position: absolute; inset: 0; pointer-events: none; }
-.dj-env-dot {
+/* Where the set plays on the decks, live. */
+.dj-tl-live { position: absolute; top: 0; bottom: 0; width: 0; border-left: 2px solid var(--accent); box-shadow: 0 0 6px var(--accent); pointer-events: none; z-index: 6; }
+.dj-tl-live[hidden] { display: none; }
+.dj-tl-block.is-playing { border-color: var(--accent); }
+.dj-tl-ruler:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
+.dj-tl-frame[hidden], .dj-tl-empty[hidden], .dj-pl-empty[hidden] { display: none; }
+/* Moving songs: a block drags left or right; a song from the library drops in.
+   The marker is the gap the song would land in. A block a run holds in
+   place (the song playing and those before it) says so with its cursor. */
+.dj-tl-block { cursor: grab; user-select: none; }
+.dj-tl-block .dj-tl-block-head { cursor: inherit; }
+.dj-tl-block.is-dragging { z-index: 4; cursor: grabbing; opacity: 0.85; box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45); }
+.dj-tl-block.is-locked { cursor: not-allowed; }
+.dj-tl-block-head > svg { flex: none; color: var(--muted); }
+.dj-tl-insert {
   position: absolute;
+  top: var(--dj-tl-ruler-h);
+  height: calc(var(--dj-tl-row-h) * 2);
+  width: 3px;
+  margin-left: -1.5px;
+  border-radius: 2px;
+  background: var(--accent);
+  box-shadow: 0 0 0 3px var(--gold-soft);
+  pointer-events: none;
+  z-index: 7;
+}
+.dj-tl-insert[hidden] { display: none; }
+.dj-timeline.is-drop .dj-tl-frame, .dj-timeline.is-drop .dj-tl-empty { outline: 2px dashed var(--accent); outline-offset: -2px; }
+/* A transition's fades: each song's gain over the overlap, drawn across it. */
+.dj-tl-curves { position: absolute; inset: 4px 0; width: 100%; height: calc(100% - 8px); pointer-events: none; overflow: visible; }
+.dj-tl-curve { fill: none; stroke-width: 1.75; stroke-linejoin: round; opacity: 0.95; }
+.dj-tl-curve-a { stroke: var(--dj-row-a-edge); }
+.dj-tl-curve-b { stroke: var(--dj-row-b-edge); }
+/* Its two fade handles, each on its own song's row: where the playing
+   song's fade-out starts and where the next song's fade-in ends. */
+.dj-tl-fade-handle, .dj-tl-edge {
+  position: absolute;
+  height: calc(var(--dj-tl-row-h) - 12px);
   width: 12px;
-  height: 12px;
-  margin: -6px 0 0 -6px;
-  border: 2px solid var(--env, var(--dj-env));
+  margin-left: -6px;
+  z-index: 4;
+  cursor: ew-resize;
+  touch-action: none;
+  outline: none;
+}
+.dj-tl-fade-handle::before, .dj-tl-edge::before {
+  content: "";
+  position: absolute;
+  left: 5px;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  border-radius: 1px;
+  background: var(--dj-faint);
+  opacity: 0.7;
+}
+.dj-tl-fade-handle::after {
+  content: "";
+  position: absolute;
+  left: 1px;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  border: 2px solid var(--dj-ws);
+  background: var(--fg);
+}
+.dj-tl-fade-handle::after { top: calc(50% - 5px); }
+.dj-tl-on-a { top: 6px; }
+.dj-tl-on-b { top: calc(var(--dj-tl-row-h) + 6px); }
+.dj-tl-fade-handle:hover::before, .dj-tl-fade-handle.is-dragging::before { background: var(--accent); opacity: 1; }
+.dj-tl-fade-handle:hover::after, .dj-tl-fade-handle.is-dragging::after { background: var(--accent); }
+/* Its right edge: the transition's length (Free when moved). */
+.dj-tl-edge { cursor: col-resize; }
+.dj-tl-edge::before { width: 3px; left: 4.5px; top: 18%; bottom: 18%; background: var(--dj-text-2); opacity: 0.45; }
+.dj-tl-edge:hover::before, .dj-tl-edge.is-dragging::before { background: var(--accent); opacity: 1; }
+.dj-tl-fade-handle:focus-visible, .dj-tl-edge:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 0; border-radius: 4px; }
+/* Its Audition button, under the label. */
+.dj-tl-audition {
+  position: absolute;
+  top: calc(var(--dj-tl-row-h) + 14px);
+  z-index: 4;
+  transform: translateX(-50%);
+  width: 24px;
+  height: 24px;
   border-radius: 50%;
   background: var(--dj-ws);
-  cursor: grab;
-  pointer-events: auto;
-  touch-action: none;
-  transition: transform var(--t-fast) var(--easing);
+  border: 1px solid var(--dj-edge);
 }
-.dj-env-dot:hover, .dj-env-dot:focus-visible { transform: scale(1.3); background: var(--env, var(--dj-env)); }
-.dj-env-dot:focus-visible { outline-offset: 3px; }
-.dj-env-dragging .dj-env-dot { cursor: grabbing; }
-.dj-env-locked .dj-env-line { stroke-opacity: 0.35; stroke-dasharray: 3 3; }
-.dj-env-vol { --env: var(--accent); inset: 4px 0; }
-.dj-env-tempo { --env: var(--dj-tempo); --env-fill: color-mix(in srgb, var(--dj-tempo) 8%, transparent); }
-.dj-env-stem { --env: var(--stem); --env-fill: color-mix(in srgb, var(--stem) 14%, transparent); }
+.dj-tl-audition[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
+/* Undo and Redo, and the short note an undo step skipped or an audition refused leaves. */
+.dj-tl-undo:disabled, .dj-tl-redo:disabled, .dj-pl-undo:disabled, .dj-pl-redo:disabled { opacity: 0.4; cursor: default; }
+.dj-tl-note, .dj-pl-note { color: var(--dj-text-2); font-size: 12px; }
+.dj-tl-note:empty, .dj-pl-note:empty { display: none; }
+.dj-pl-history { margin-left: auto; display: flex; align-items: center; gap: 6px; }
+/* The join editor: the fades' curve, why a style has none, and Audition. */
+.dj-join-curves[hidden] { display: none; }
+.dj-join-fade-note { margin-top: 6px; }
+.dj-join-audition { margin-top: 12px; display: inline-flex; align-items: center; gap: 6px; }
+.dj-join-audition-icon { display: inline-flex; }
+.dj-join-audition[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
+/* The Playlist's and the Queue's rows a run holds in place: a lock, and no drag. */
+.dj-pl-row.is-locked .dj-pl-grip, .dj-qbox-table tbody tr.is-locked { cursor: not-allowed; }
+.dj-pl-row.is-locked .dj-pl-grip { opacity: 0.4; }
+.dj-pl-num > svg, .dj-songs-title > svg { margin-left: 3px; vertical-align: -1px; color: var(--muted); }
+.dj-songs-title > svg { margin: 0 4px 0 0; }
+
+/* ── The join editor (djJoin.js) ── */
+.dj-join-pop {
+  position: fixed;
+  z-index: 40;
+  width: 300px;
+  max-width: calc(100vw - 16px);
+  padding: 10px 12px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--panel);
+  box-shadow: inset 0 0 0 1px var(--border-strong), var(--shadow-panel);
+}
+.dj-join-pop[hidden] { display: none; }
+.dj-join-head { display: flex; align-items: flex-start; gap: 8px; }
+.dj-join-title { flex: 1; min-width: 0; margin: 2px 0 0; font: 600 13px/1.35 var(--font-sans); overflow-wrap: anywhere; }
+.dj-join-cap { margin: 10px 0 6px; color: var(--muted); font: 600 10px/1 var(--font-sans); letter-spacing: 0.08em; text-transform: uppercase; }
+.dj-join-group { display: flex; flex-wrap: wrap; gap: 6px; }
+.dj-join-opt {
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--dj-edge);
+  border-radius: var(--radius-xs);
+  background: var(--panel-2);
+  color: var(--dj-text-2);
+  font: 500 12px/1 var(--font-sans);
+  cursor: pointer;
+}
+.dj-join-opt:hover { background: var(--panel-3); color: var(--fg); }
+.dj-join-opt[aria-pressed="true"] { border-color: var(--accent); background: var(--dj-sel-bg); color: var(--fg); }
+.dj-join-note { margin: 10px 0 0; color: var(--muted); font-size: 12px; line-height: 1.4; }
+/* Where the join starts in the playing song, and where the next song starts. */
+.dj-join-point { align-items: center; flex-wrap: nowrap; }
+.dj-join-step { display: inline-flex; align-items: center; justify-content: center; width: 28px; padding: 0; }
+.dj-join-value { min-width: 7ch; color: var(--fg); font: 600 12px/1 var(--font-mono); font-variant-numeric: tabular-nums; text-align: center; }
+.dj-join-opt:disabled { opacity: 0.45; cursor: default; }
+.dj-join-opt:disabled:hover { background: var(--panel-2); color: var(--dj-text-2); }
+.dj-qbox-table tbody tr.is-now td { background: var(--dj-sel-bg); }
+.dj-rec-export .dj-tab-tag { margin-left: auto; }
 
 /* ── Decks ── */
 .dj-side-a { --side: var(--dj-a); }
@@ -793,6 +878,9 @@
 .dj-ov-status { display: flex; align-items: center; height: 24px; border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); background: var(--bg); }
 .dj-ov-gap { flex: 0 0 56px; }
 .dj-ov-status-box { flex: 1; min-width: 0; display: flex; align-items: center; justify-content: center; gap: 10px; }
+/* Auto-mix let go to a hand: a short note, gone after a few seconds. */
+.dj-run-note { color: var(--accent); font: 600 12px/1.2 var(--font-sans); white-space: nowrap; }
+.dj-run-note:empty { margin-left: -10px; }
 .dj-ov-status-main { display: inline-flex; align-items: center; gap: 6px; color: var(--dj-ok); font: 600 12px/1 var(--font-sans); white-space: nowrap; }
 .dj-ov-status.is-lined .dj-ov-status-main { color: var(--dj-good); }
 .dj-ov-status-main .dj-dot { width: 7px; height: 7px; border-radius: 4px; }
@@ -1426,7 +1514,7 @@
 
 /* ── Live: what the real decks added ── */
 
-/* The tabs of the two previews carry a small tag. */
+/* A preview carries a small tag (Export, in the Record mix menu). */
 .dj-tab { display: inline-flex; align-items: center; gap: 6px; }
 .dj-tab-tag {
   padding: 3px 5px;
@@ -1598,7 +1686,7 @@
 
 /* ── Narrower workspaces (the layer's own width) ── */
 @container dj (max-width: 1280px) {
-  .dj-pl-cols, .dj-pl-row { grid-template-columns: 24px 24px minmax(160px, 1fr) 104px 96px 56px 48px 86px; }
+  .dj-pl-cols, .dj-pl-row { grid-template-columns: 24px 24px minmax(160px, 1fr) 56px 96px 56px 48px 160px; }
   .dj-pl-cols > :nth-child(8), .dj-pl-row > .dj-pl-stems { display: none; }
 }
 /* Decks: the mixer under the two decks, laid out across. */

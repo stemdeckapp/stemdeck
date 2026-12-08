@@ -22,8 +22,16 @@
 // on the grid and two decks at matched rates stay in phase.
 //
 // Graph: per stem, buffer sources -> its part's gain (vocals, drums, bass,
-// other) -> the dry or the fx bus (setFxParts) -> that bus's worklet -> its
-// gate (eject's fade) -> `output` or `fxOutput` (the mixer's effect).
+// other: the mute and solo) -> its part's style gain (a transition's stems,
+// scheduled ahead: setStyleParts) -> the dry or the fx bus (setFxParts) ->
+// that bus's worklet -> its gate (eject's fade) -> `output` or `fxOutput`
+// (the mixer's effect).
+//
+// Auto-mix plays a transition on the audio clock: the speed steps of its
+// tempo glide (scheduleRates) and the stems its style silences
+// (setStyleParts) are put on the AudioContext's timeline when it is armed,
+// seconds ahead, so a hidden tab whose timers run once a second plays them
+// on time.
 
 import { fetchWavHeader, pcmToAudioBuffer, CHUNK_SEC } from "../chunkedAudioEngine.js";
 import { loadStretchWorklet, deckLatencySeconds, deckPrefeedFrames, deckWarmFrames, disposeStretchNode } from "../tempoStage.js";
@@ -152,16 +160,28 @@ export function createDeckEngine(ctx, { output, fxOutput = null, onEnded, onErro
   const busNames = Object.keys(buses);
   // Each part: on or off (setPart), then a gain into each bus (setFxParts).
   const parts = Object.fromEntries(PARTS.map((p) => [p, ctx.createGain()]));
+  // A transition's stems, apart from the hand's mute and solo: the two
+  // multiply, so neither undoes the other.
+  const styled = Object.fromEntries(PARTS.map((p) => [p, ctx.createGain()]));
+  for (const p of PARTS) parts[p].connect(styled[p]);
   const route = Object.fromEntries(PARTS.map((p) => {
     const to = {};
     for (const b of busNames) {
       const g = ctx.createGain();
       g.gain.value = b === "dry" ? 1 : 0;
-      parts[p].connect(g).connect(buses[b].input);
+      styled[p].connect(g).connect(buses[b].input);
       to[b] = g;
     }
     return [p, to];
   }));
+  // When the style's gains change, per part: [{c, on}] in time order (for
+  // renderSources, which mixes what a pre-fed start is heard with).
+  let styleAt = Object.fromEntries(PARTS.map((p) => [p, []]));
+  const styleOnAt = (p, c) => {
+    let on = true;
+    for (const e of styleAt[p]) if (e.c <= c) on = e.on;
+    return on;
+  };
   const partOn = Object.fromEntries(PARTS.map((p) => [p, true]));
   // The bus each part plays into.
   const partBus = Object.fromEntries(PARTS.map((p) => [p, "dry"]));
@@ -263,8 +283,15 @@ export function createDeckEngine(ctx, { output, fxOutput = null, onEnded, onErro
   let endsAt = Infinity; // context time the last piece ends (heard later by the latency)
   const nodes = new Set(); // {node, when}
   let waiting = null; // a chunk the plan is waiting for
+  // Speed changes scheduled ahead (scheduleRates): {c, rate} at source
+  // context times, in order. plan() plans up to each at the speed before it
+  // and from it at its own, so it lands on its time to the sample.
+  let steps = [];
 
-  const latency = () => (stNode ? deckLatencySeconds({ workletFrames: latencyFrames, stage, rate, sampleRate: ctx.sampleRate }) : 0);
+  // The speed the sources are read at now: `rate` is the newest anchor's,
+  // which may be a step planned seconds ahead.
+  const rateNow = () => (anchors.length ? anchorAt(anchors, ctx.currentTime).rate : rate);
+  const latency = () => (stNode ? deckLatencySeconds({ workletFrames: latencyFrames, stage, rate: rateNow(), sampleRate: ctx.sampleRate }) : 0);
   const srcRate = () => rate; // sources are read at the deck's rate, worklet or not
 
   function setRateParams(r, at) {
@@ -283,6 +310,7 @@ export function createDeckEngine(ctx, { output, fxOutput = null, onEnded, onErro
   async function load(jobStems) {
     songSeq++;
     // A song that was playing fades out rather than being cut.
+    dropSteps();
     fadeOut();
     downloads.abort();
     downloads = new AbortController();
@@ -297,6 +325,7 @@ export function createDeckEngine(ctx, { output, fxOutput = null, onEnded, onErro
     loop = null;
     anchors = [];
     sched = null;
+    clearStyle();
     pinned = [];
     failed = new Map();
     clearTimeout(retryTimer);
@@ -571,9 +600,27 @@ export function createDeckEngine(ctx, { output, fxOutput = null, onEnded, onErro
   function plan() {
     if (!playing || held !== null || !sched) return;
     const has = (k) => !!chunkAt(k);
-    const out = planPieces({ c: sched.c, p: sched.p, untilC: ctx.currentTime + SCHEDULE_AHEAD, rate, loop, chunkSec, duration, has });
-    for (const piece of out.pieces) startPiece(piece);
-    sched = { c: out.c, p: out.p };
+    const until = ctx.currentTime + SCHEDULE_AHEAD;
+    let out;
+    // Up to each speed step due before `until` at the speed before it, then
+    // from the step at its own: a new anchor on its exact time.
+    for (let guard = 0; guard < 1000; guard++) {
+      const step = steps[0];
+      const endC = step && step.c < until ? step.c : Infinity;
+      out = planPieces({ c: sched.c, p: sched.p, untilC: until, endC, rate, loop, chunkSec, duration, has });
+      for (const piece of out.pieces) startPiece(piece);
+      sched = { c: out.c, p: out.p };
+      if (out.ended || out.waitingFor !== null || endC === Infinity) break;
+      steps.shift();
+      // A step whose time went by unplanned (the audio waited for a chunk)
+      // takes effect where the plan is.
+      const c = Math.max(step.c, sched.c);
+      if (step.rate !== rate) {
+        rate = step.rate;
+        setRateParams(rate, c);
+        anchor(c, sched.p).step = true;
+      }
+    }
     if (out.ended) endsAt = Math.min(endsAt, out.c);
     if (out.waitingFor !== null && waiting !== out.waitingFor) {
       const k = out.waitingFor;
@@ -737,7 +784,7 @@ export function createDeckEngine(ctx, { output, fxOutput = null, onEnded, onErro
       const f0 = (piece.when - c0) * sr;
       const f1 = Math.min(frames, f0 + (piece.dur / rate) * sr);
       for (const s of stems) {
-        if (!partOn[s.part]) continue;
+        if (!partOn[s.part] || !styleOnAt(s.part, piece.when)) continue;
         const buf = buffers?.get(s.name);
         if (!buf) continue;
         const { l, r } = mixes[partBus[s.part]];
@@ -895,6 +942,7 @@ export function createDeckEngine(ctx, { output, fxOutput = null, onEnded, onErro
   function play({ from, at } = {}) {
     if (playing || destroyed || !duration) return false;
     held = null;
+    dropSteps();
     if (ctx.state === "suspended") ctx.resume().catch(() => {});
     if (Number.isFinite(from)) paused = Math.max(0, Math.min(duration, from));
     if (paused >= duration - 0.05) paused = 0;
@@ -916,6 +964,7 @@ export function createDeckEngine(ctx, { output, fxOutput = null, onEnded, onErro
     paused = position();
     held = null;
     playing = false;
+    dropSteps();
     tick.cancel();
     clearTimeout(retryTimer);
     pendingStart = null;
@@ -940,6 +989,8 @@ export function createDeckEngine(ctx, { output, fxOutput = null, onEnded, onErro
       held = null;
       tick.cancel();
     }
+    dropSteps();
+    clearStyle();
     fadeOut(() => {
       if (seq !== songSeq || destroyed) return;
       stopNodes(0);
@@ -967,6 +1018,7 @@ export function createDeckEngine(ctx, { output, fxOutput = null, onEnded, onErro
    */
   function seek(sec, { at } = {}) {
     const t = Math.max(0, Math.min(duration || 0, Number(sec) || 0));
+    cancelRates();
     if (!playing) { paused = t; return; }
     // Still waiting to start: start from here instead.
     if (pendingStart) { startHeard(t, at); return; }
@@ -989,6 +1041,7 @@ export function createDeckEngine(ctx, { output, fxOutput = null, onEnded, onErro
     if (!playing) return;
     if (on) {
       if (held !== null) return;
+      cancelRates();
       held = position();
       // Silent under the hand, faded rather than cut; letting go within the
       // fade takes over from it (startHeard).
@@ -1011,6 +1064,7 @@ export function createDeckEngine(ctx, { output, fxOutput = null, onEnded, onErro
    * speed, from the same song second at the same time.
    */
   function setRate(r) {
+    cancelRates();
     const next = Math.max(0.5, Math.min(1.5, Number(r) || 1));
     if (next === rate) return;
     if (!playing || held !== null || pendingStart) {
@@ -1036,6 +1090,7 @@ export function createDeckEngine(ctx, { output, fxOutput = null, onEnded, onErro
 
   /** Loop song seconds start to end (null: no loop, carry on from here). */
   function setLoop(next) {
+    cancelRates();
     loop = next && next.end > next.start ? { start: next.start, end: next.end } : null;
     if (playing && held === null && !pendingStart) reanchor();
   }
@@ -1050,6 +1105,107 @@ export function createDeckEngine(ctx, { output, fxOutput = null, onEnded, onErro
     if (!parts[part]) return;
     partOn[part] = !!on;
     parts[part].gain.setTargetAtTime(on ? 1 : 0, ctx.currentTime, PART_FADE);
+  }
+
+  // ── A transition, scheduled ahead ──
+
+  /**
+   * Speed changes at times ahead: `list` is [{at, rate}], `at` the context
+   * time each is heard from (as play's `at` plus playDelay). Each is put on
+   * the source clock one latency earlier and planned as it comes (plan),
+   * so the change is in the audio graph seconds before it is heard. A step
+   * is part of the deck's clock like any anchor: heardAt, the end and the
+   * strips follow it. Replaces any steps not played yet.
+   */
+  function scheduleRates(list) {
+    const lat = latency();
+    steps = (list || [])
+      .filter((x) => Number.isFinite(x?.at) && Number(x.rate) > 0)
+      .map((x) => ({ c: x.at - lat, rate: Math.max(0.5, Math.min(1.5, Number(x.rate))) }))
+      .sort((a, b) => a.c - b.c);
+    plan();
+  }
+
+  // The worklets' speed changes from context time `c` on are taken back.
+  function cancelParams(c) {
+    for (const n of nodesOf()) {
+      for (const name of ["tempo", "feed"]) n.parameters.get(name).cancelScheduledValues(c);
+    }
+  }
+
+  // The deck stops (pause, a new song, eject) or starts again (play):
+  // speed steps not played yet are forgotten, those planned ahead too, and
+  // the deck keeps the speed it has now.
+  function dropSteps() {
+    const had = steps.length > 0 || anchors.some((a) => a.step && a.c > ctx.currentTime);
+    steps = [];
+    if (!had) return;
+    rate = rateNow();
+    cancelParams(ctx.currentTime);
+    setRateParams(rate, ctx.currentTime);
+  }
+
+  /**
+   * Speed steps given up: the ones not planned yet, and those planned ahead
+   * (pieces and anchors past now + LEAD at a later step's speed). The deck
+   * goes on from there at the speed it has then, as if never scheduled.
+   */
+  function cancelRates() {
+    const had = steps.length > 0;
+    steps = [];
+    if (!playing || held !== null || pendingStart || !anchors.length) return;
+    const c = ctx.currentTime + LEAD;
+    const ahead = anchors.some((a) => a.step && a.c > c);
+    if (!had && !ahead) return;
+    if (startsLater(c)) return;
+    const now = anchorAt(anchors, c);
+    const p = sourceAt(now, c);
+    anchors = anchors.filter((a) => a.c <= c);
+    rate = now.rate;
+    cancelParams(c);
+    setRateParams(rate, c);
+    stopNodes(c);
+    anchor(c, p);
+    plan();
+  }
+
+  /**
+   * The stems a transition's style silences, scheduled: `list` is [{at,
+   * part, on}], `at` the context time the change is heard. Each goes on
+   * the part's style gain one latency earlier (the gain is in front of the
+   * worklet) over PART_FADE. Separate from the hand's mute and solo
+   * (setPart): a stem the hand switches during the transition stays as
+   * the hand leaves it, and the style's change still lands.
+   */
+  function setStyleParts(list) {
+    const lat = latency();
+    for (const e of list || []) {
+      if (!styled[e.part] || !Number.isFinite(e.at)) continue;
+      const c = Math.max(ctx.currentTime, e.at - lat);
+      styled[e.part].gain.setTargetAtTime(e.on ? 1 : 0, c, PART_FADE);
+      styleAt[e.part].push({ c, on: !!e.on });
+      styleAt[e.part].sort((a, b) => a.c - b.c);
+    }
+  }
+
+  /** Which stems the style silences now (for the deck's stem cards). */
+  const styleOff = () => PARTS.filter((p) => !styleOnAt(p, ctx.currentTime - latency()));
+
+  /**
+   * The style's stems let go: changes not made yet are cancelled and every
+   * style gain goes back to 1 at `at` (default now). A stem the style
+   * silences now is silent until then; the caller hands it to the mute
+   * first when it should stay silent (a hand takes over).
+   */
+  function clearStyle(at = ctx.currentTime) {
+    const c = Math.max(ctx.currentTime, at);
+    for (const p of PARTS) {
+      const g = styled[p].gain;
+      g.cancelScheduledValues(ctx.currentTime);
+      g.setValueAtTime(styleOnAt(p, ctx.currentTime) ? 1 : 0, ctx.currentTime);
+      g.setTargetAtTime(1, c, PART_FADE);
+    }
+    styleAt = Object.fromEntries(PARTS.map((p) => [p, [{ c, on: true }]]));
   }
 
   /**
@@ -1096,6 +1252,11 @@ export function createDeckEngine(ctx, { output, fxOutput = null, onEnded, onErro
     pause,
     seek,
     setRate,
+    scheduleRates,
+    cancelRates,
+    setStyleParts,
+    clearStyle,
+    styleOff,
     setLoop,
     setPart,
     setFxParts,
@@ -1106,7 +1267,10 @@ export function createDeckEngine(ctx, { output, fxOutput = null, onEnded, onErro
     hold,
     isHeld: () => held !== null,
     isPlaying: () => playing,
-    getRate: () => rate,
+    /** The speed the deck plays at now (a step scheduled ahead is not yet). */
+    getRate: rateNow,
+    /** Speed steps scheduled and not yet planned (for the tests). */
+    pendingSteps: () => steps.length,
     getDuration: () => duration,
     getPosition: position,
     positionAt,

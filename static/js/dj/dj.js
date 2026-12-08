@@ -13,17 +13,19 @@
 // The tabs:
 //   Decks       djDecks.js       two decks playing the library's songs, the
 //                                mixer, and the Queue with Auto-mix (djQueue.js)
-//   Playlist    djPlaylist.js    PREVIEW: order, BPM, key, Camelot, hints
-//   Timeline    djTimeline.js    PREVIEW: the mix laid out, tempo, envelopes
-// The previews' set, transitions and envelopes are invented (djData.js marks
-// them FAKE). The header's Record mix records what the master plays; its
-// menu also opens Export (djExport.js), a preview too.
+//   Playlist    djPlaylist.js    the set in order: BPM, key, Camelot, how each
+//                                join fits, and each join's transition
+//   Timeline    djTimeline.js    the set laid out in time, live as it plays
+// All three show one set, the Queue, kept on the server (djSet.js). The
+// header's Record mix records what the master plays; its menu also opens
+// Export (djExport.js), a preview: its render writes no file yet.
 
 import { t, plural, onLanguageChange } from "../i18n.js";
 import { el, button, tx, icon, relabel } from "./djUi.js";
-import { dj, VIEWS, LEVEL_DEFAULTS, seed, onChange, change, setView, layout } from "./djStore.js";
+import { dj, VIEWS, LEVEL_DEFAULTS, init, onChange, change, setView, layout, refreshLibrary, undo, redo } from "./djStore.js";
 import { bindReset } from "../controlReset.js";
-import { loadLibrary, loadPeaks } from "./djData.js";
+import { loadLibrary, loadPeaks, peaksOf } from "./djData.js";
+import { refreshSet } from "./djSet.js";
 import { fmtClock, fmtRecClock } from "./djModel.js";
 import { getMixer, mixerIfMade, cueOutputs } from "./djMixer.js";
 import { transport, togglePlayPause } from "../transport.js";
@@ -52,8 +54,6 @@ let madeInert = [];
 // Record mix: the master, recorded by the mixer (djMixer.js). `file` is the
 // last recording, offered to save until the next one starts.
 const rec = { on: false, last: 0, timer: 0, file: null };
-// Views shown as previews, with their tag.
-const PREVIEW_VIEWS = new Set(["playlist", "timeline"]);
 // The headphone output select's entry that asks for the outputs' names.
 const ASK = "\u0000ask";
 
@@ -74,7 +74,6 @@ function build() {
   mark.append(icon("logo", 16, 1.5));
   const titles = el("div", "dj-head-titles");
   const title = tx(el("h2", "dj-head-title"), "dj.title");
-  tx(title, "dj.mockNote", "title");
   const summary = el("p", "dj-head-sub");
   titles.append(title, summary);
 
@@ -109,7 +108,9 @@ function build() {
   recNote.hidden = true;
   const exportItem = button("dj-menu-item dj-rec-export", () => { closeRecMenu(); openExport(); });
   exportItem.setAttribute("role", "menuitem");
-  exportItem.append(icon("export", 14, 1.5), tx(el("span"), "dj.head.export"));
+  // Export is still a preview: its tag says so, and its title why.
+  exportItem.append(icon("export", 14, 1.5), tx(el("span"), "dj.head.export"), tx(el("span", "dj-tab-tag"), "dj.view.previewTag"));
+  tx(exportItem, "dj.view.previewTitle", "title");
   recMenu.append(recToggle, recSave, recNote, exportItem);
   recMenu.addEventListener("keydown", onMenuKey);
   recWrap.append(recBtn, recMenu);
@@ -127,10 +128,6 @@ function build() {
     b.setAttribute("aria-controls", `djView-${v}`);
     b.dataset.view = v;
     b.append(tx(el("span"), `dj.view.${v}`));
-    if (PREVIEW_VIEWS.has(v)) {
-      b.append(tx(el("span", "dj-tab-tag"), "dj.view.previewTag"));
-      tx(b, "dj.view.previewTitle", "title");
-    }
     tabs.append(b);
     tabBtns[v] = b;
   }
@@ -351,7 +348,7 @@ function openExport() {
 
 async function fill() {
   const library = await loadLibrary();
-  seed(library);
+  init(library || []);
   ui.loading.remove();
   for (const v of VIEWS) {
     const view = VIEW_FACTORY[v]();
@@ -364,18 +361,39 @@ async function fill() {
     views[v] = view;
   }
   onChange(onStoreChange);
+  if (open) views.decks.enter?.();
   paintHead();
   showView();
-  // The waveforms, one song at a time (real peaks for library songs, a
-  // drawn stand-in for the invented ones); every view redraws as each lands.
-  for (const tr of dj.library) {
-    await loadPeaks(tr);
-    if (open) change("peaks");
+  loadSetPeaks();
+}
+
+// The waveforms of the set's songs, one song at a time; every view redraws
+// as each lands. Again whenever the set changes (a song added).
+let peaksRunning = false;
+async function loadSetPeaks() {
+  if (peaksRunning) return;
+  peaksRunning = true;
+  try {
+    for (let tr = dj.set.find((x) => !peaksOf(x)); tr; tr = dj.set.find((x) => !peaksOf(x))) {
+      await loadPeaks(tr);
+      if (open) change("peaks");
+    }
+  } finally {
+    peaksRunning = false;
   }
 }
 
 function onStoreChange(what) {
+  // Where the decks are, every 50 ms while one plays: the views shown only.
+  if (what === "now") {
+    for (const v of VIEWS) {
+      const view = views[v];
+      if (view && !view.el.hidden) view.update?.("now");
+    }
+    return;
+  }
   if (what === "view") showView();
+  if (what === "set") loadSetPeaks();
   paintHead();
   if (ui.dialog.open && what !== "peaks") exportView?.update(what);
   for (const v of VIEWS) {
@@ -421,7 +439,7 @@ function paintHead() {
   }
   const lay = layout();
   ui.summary.textContent = t("dj.head.summary", {
-    name: t("dj.setName"),
+    name: t("karaoke.tabQueue"),
     tracks: plural("dj.head.tracks", dj.set.length),
     length: fmtClock(lay.total),
   });
@@ -455,6 +473,14 @@ function onRootKey(e) {
   if (e.key === "Escape" && !e.defaultPrevented && !isTyping(e.target)) {
     e.preventDefault();
     closeDj();
+  }
+  // Undo and redo the set's edits (djStore.undo, redo): Ctrl+Z, and
+  // Ctrl+Shift+Z or Ctrl+Y (Cmd on a Mac). A text field keeps its own.
+  const k = e.key.toLowerCase();
+  if ((e.ctrlKey || e.metaKey) && !e.altKey && (k === "z" || k === "y") && !e.defaultPrevented && !isTyping(e.target)) {
+    e.preventDefault();
+    if (k === "y" || e.shiftKey) redo();
+    else undo();
   }
   e.stopPropagation();
 }
@@ -539,6 +565,11 @@ export function openDj() {
       ui.loading.textContent = t("dj.loadFailed");
     });
   } else if (dj.ready) {
+    // Read again: a song finished, deleted or put in the Trash while DJ
+    // Mode was closed, and the set another tab changed.
+    refreshLibrary();
+    refreshSet();
+    views.decks?.enter?.();
     showView();
   }
   notify();
@@ -555,6 +586,7 @@ export function closeDj() {
   // it cannot be seen.
   setRecording(false);
   views.decks?.stopAll?.();
+  views.decks?.leave?.();
   // And the mixer stops rendering (its recorder was stopped just above, so
   // the last of a recording is already handed over).
   mixerIfMade()?.sleep();

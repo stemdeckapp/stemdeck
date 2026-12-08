@@ -62,28 +62,32 @@ export async function notePlayed(jobId) {
   return (await call("POST", "/api/dj/crates/recent/songs", { job_id: jobId })).ok;
 }
 
-// The Queue as the server answers it: {songs, rev}, or null when it is not one.
+// The Queue as the server answers it: {songs, joins, rev}, or null when it
+// is not one. A server from before transitions sends no joins: none set.
 function queueOf(data) {
   if (!Array.isArray(data?.songs) || !Number.isInteger(data?.rev)) return null;
-  return { songs: data.songs.filter((id) => typeof id === "string"), rev: data.rev };
+  const joins = data.joins && typeof data.joins === "object" && !Array.isArray(data.joins) ? data.joins : {};
+  return { songs: data.songs.filter((id) => typeof id === "string"), joins: { ...joins }, rev: data.rev };
 }
 
-/** The Queue: {songs (ids in order), rev (its revision)}, or null when it could not be read. */
+/** The Queue: {songs (ids in order), joins (how each comes in, by id), rev (its revision)}, or null when it could not be read. */
 export async function fetchQueue() {
   const r = await call("GET", "/api/dj/queue");
   return r.ok ? queueOf(r.data) : null;
 }
 
 /**
- * Keep the Queue: the whole list, in order, built on revision `rev` (null:
- * whatever is there). Resolves {ok: true, songs, rev} with the list the
- * server kept (it leaves out a song that cannot play any more: deleted, in
- * the Trash) and its new revision; {conflict: true, songs, rev} when
- * another tab saved since `rev`, with the Queue as it is now; or {} when it
- * could not be saved.
+ * Keep the Queue: the whole list in order and how each song comes in
+ * (`joins`), built on revision `rev` (null: whatever is there). Resolves
+ * {ok: true, songs, joins, rev} with what the server kept (it leaves out a
+ * song that cannot play any more: deleted, in the Trash) and its new
+ * revision; {conflict: true, songs, joins, rev} when another tab saved
+ * since `rev`, with the Queue as it is now; or {} when it could not be saved.
  */
-export async function saveQueue(ids, rev = null) {
-  const r = await call("PUT", "/api/dj/queue", rev === null ? { songs: ids } : { songs: ids, rev });
+export async function saveQueue(ids, joins, rev = null) {
+  const body = { songs: ids, joins: joins || {} };
+  if (rev !== null) body.rev = rev;
+  const r = await call("PUT", "/api/dj/queue", body);
   const q = queueOf(r.data);
   if (r.ok && q) return { ok: true, ...q };
   if (r.status === 409 && r.data?.code === "queue_changed" && q) return { conflict: true, ...q };

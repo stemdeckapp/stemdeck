@@ -121,10 +121,14 @@ const seekDeck = (page, L, sec) => ev(page, async ([deck, s]) => {
 }, [L, sec]);
 
 test.describe("DJ Mode decks", () => {
-  test("opens on Decks; Playlist and Timeline are tagged Preview, and the transition editor is gone", async ({ page }) => {
+  test("opens on Decks; no view is tagged Preview, only Export in the Record mix menu", async ({ page }) => {
     await openDj(page);
+    // Playlist and Timeline show the real set (the Queue); Export still
+    // writes no file, and says so on its menu item.
     const tabs = await dj(page, ".dj-tab").evaluateAll((bs) => bs.map((b) => [b.dataset.view, !!b.querySelector(".dj-tab-tag")]));
-    expect(tabs).toEqual([["decks", false], ["playlist", true], ["timeline", true]]);
+    expect(tabs).toEqual([["decks", false], ["playlist", false], ["timeline", false]]);
+    await expect(dj(page, ".dj-rec-export .dj-tab-tag")).toHaveCount(1);
+    await expect(dj(page, ".dj-mock-note, .dj-tag")).toHaveCount(0);
     await expect(dj(page, '.dj-tab[data-view="decks"]')).toHaveAttribute("aria-selected", "true");
     // The songs come from the side library, every finished one with A and
     // B; DJ Mode has no library, search or list of its own any more.
@@ -944,7 +948,7 @@ test.describe("DJ Mode decks", () => {
     await expect.poll(async () => (await (await request.get(`/api/dj/cues/${JOB_ID}`)).json()).cues).toEqual([]);
   });
 
-  test("Auto-mix blends in the Queue's first song on the idle deck, and it leaves the Queue", async ({ page, request }) => {
+  test("Auto-mix blends in the Queue's first song on the idle deck, and it stays in the Queue", async ({ page, request }) => {
     await request.put("/api/dj/queue", { data: { songs: [SIBLING_JOB_ID] } });
     await openDj(page);
     await expect(dj(page, `.dj-qbox-table tbody tr[data-id="${SIBLING_JOB_ID}"]`)).toBeVisible();
@@ -952,15 +956,18 @@ test.describe("DJ Mode decks", () => {
     await dj(page, ".dj-auto-switch").click();
     await expect(dj(page, ".dj-qbox-next")).toContainText("E2E Fixture Track (again)");
     await dj(page, ".dj-deck.dj-side-a .dj-pad-play").click();
-    // The 6 s song is inside the 16 bar blend from its start: the Queue's
+    // On the 6 s song the join cannot start at once (Play was pressed where
+    // it would start), so it moves to the next bar with room: the Queue's
     // song (the 2 s sibling, so it may end soon after) plays on B and the
     // crossfader leaves A.
     await page.waitForFunction((id) => {
       const { decks, mix } = window.__dj.decksDebug();
       return !!decks.B.engine?.isPlaying() && decks.B.track?.id === id && decks.B.played && mix.x > -0.99 && mix.auto?.phase === "blend";
     }, SIBLING_JOB_ID, { timeout: 15000 });
-    await expect(dj(page, ".dj-qbox-table tbody tr")).toHaveCount(0);
-    await expect.poll(async () => (await (await request.get("/api/dj/queue")).json()).songs).toEqual([]);
+    // The Queue is the set: a song played stays in it, marked as heard now.
+    await expect(dj(page, ".dj-qbox-table tbody tr")).toHaveCount(1);
+    expect((await (await request.get("/api/dj/queue")).json()).songs).toEqual([SIBLING_JOB_ID]);
+    await request.put("/api/dj/queue", { data: { songs: [] } });
     await request.delete(`/api/dj/crates/recent/songs/${JOB_ID}`);
     await request.delete(`/api/dj/crates/recent/songs/${SIBLING_JOB_ID}`);
   });
@@ -995,10 +1002,11 @@ test.describe("DJ Mode decks", () => {
       await page.mouse.up();
     }
     await page.waitForFunction(() => window.__dj.decksDebug().mix.auto?.phase === "blend", null, { timeout: 5000 });
-    // B starts on A's next downbeat, up to a bar (2 s) away: once it is heard.
+    // B starts on the downbeat the join is planned on: measured once it is
+    // heard, while the join still plays both.
     await page.waitForFunction(() => {
       const { mixer, mix } = window.__dj.decksDebug();
-      return !mix.auto || mixer.ctx.currentTime > mix.auto.startC + 0.3;
+      return !!mix.auto?.sch && mixer.ctx.currentTime > mix.auto.sch.inStart + 0.3;
     }, null, { timeout: 5000 });
     // In step with A, at A's tempo: the same song at 1x, beats within 10 ms.
     const after = await ev(page, async () => {
@@ -1197,11 +1205,26 @@ test.describe("DJ Mode decks", () => {
   });
 });
 
+test("the Guide marks only what DJ Mode shows, not the studio it covers", async ({ page }) => {
+  await openDj(page);
+  // DJ Mode makes the studio under it inert. Those controls keep a box, so a
+  // check on size alone marked them: empty rings all over the decks.
+  await expect(page.locator(".daw-main-col[inert]")).toBeAttached();
+  await page.locator("#helpModeBtn").click();
+  await expect(page.locator("body")).toHaveClass(/help-mode/);
+  await expect(dj(page, ".help-target").first()).toBeAttached();
+  await expect(page.locator("[inert] .help-target")).toHaveCount(0);
+  await page.locator("#helpModeBtn").click();
+  await expect(page.locator("body")).not.toHaveClass(/help-mode/);
+});
+
 test("every DJ Mode Guide entry points at a control that is there", async ({ page, request }) => {
   await request.put(`/api/dj/cues/${JOB_ID}`, { data: { cues: [] } });
-  // The states some controls appear in: a song in the Queue, a list made in
-  // DJ Mode (shown as a folder of the side library), a cue point.
-  await request.put("/api/dj/queue", { data: { songs: [SIBLING_JOB_ID] } });
+  // The states some controls appear in: two songs in the Queue (so the
+  // Playlist and the Timeline show a transition, and the join editor is
+  // built), a list made in DJ Mode (shown as a folder of the side library),
+  // a cue point.
+  await request.put("/api/dj/queue", { data: { songs: [SIBLING_JOB_ID, MP3_JOB_ID] } });
   const made = await (await request.post("/api/dj/crates", { data: { name: "E2E guide" } })).json();
   await request.post(`/api/dj/crates/${made.id}/songs`, { data: { job_id: JOB_ID } });
   await openDj(page);

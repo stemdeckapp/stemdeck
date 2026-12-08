@@ -545,8 +545,9 @@ const HELP = [
   ["#karaoke .kk-voice", "help.kkVoice", null, "karaoke.voiceForm"],
   ["#karaoke .kk-transport", "help.kkTransport", null, "karaoke.transport"],
   // DJ Mode (dj/dj.js): its header, the decks, the mixer, the library and
-  // Auto-mix, then the Playlist, Timeline and Export previews. The layer
-  // covers the studio, so every selector starts at #djMode.
+  // Auto-mix, then the Playlist and Timeline (the Queue's set), the join
+  // editor they share, and the Export preview. The layer covers the studio,
+  // so every selector starts at #djMode.
   ['#djMode .dj-rec', "help.djRecord"],
   ['#djMode .dj-rec-toggle', "help.djRecordToggle"],
   ['#djMode .dj-rec-save', "help.djRecordSave"],
@@ -611,20 +612,45 @@ const HELP = [
   ['#djMode .dj-load-btn[data-deck]', "help.djLoad"],
   ['#djMode .dj-qbox-table tbody tr', "help.djQueueRow"],
   ['#djMode .dj-qbox', "help.djQueue", null, "karaoke.tabQueue"],
+  // The join editor (dj/djJoin.js), opened from a Playlist row or a Timeline transition.
+  ['#djMode .dj-join-bars', "help.djJoinBars"],
+  ['#djMode .dj-join-free', "help.djJoinFree"],
+  ['#djMode .dj-join-style[data-style="blend"]', "help.djJoinBlend"],
+  ['#djMode .dj-join-style[data-style="bassSwap"]', "help.djJoinBassSwap"],
+  ['#djMode .dj-join-style[data-style="vocalsOut"]', "help.djJoinVocalsOut"],
+  ['#djMode .dj-join-style[data-style="drumsOut"]', "help.djJoinDrumsOut"],
+  ['#djMode .dj-join-style[data-style="cut"]', "help.djJoinCut"],
+  ['#djMode .dj-join-out-earlier, #djMode .dj-join-out-later', "help.djJoinOut"],
+  ['#djMode .dj-join-out-reset', "help.djJoinOutReset"],
+  ['#djMode .dj-join-in-earlier, #djMode .dj-join-in-later', "help.djJoinIn"],
+  ['#djMode .dj-join-in-reset', "help.djJoinInReset"],
+  ['#djMode .dj-join-curve', "help.djJoinCurve"],
+  ['#djMode .dj-join-fade-reset', "help.djJoinFadeReset"],
+  ['#djMode .dj-join-audition, #djMode .dj-tl-audition', "help.djAudition"],
+  ['#djMode .dj-join-close', "help.djJoinClose"],
+  ['#djMode .dj-pl-join-edit', "help.djPlJoin"],
   ['#djMode .dj-pl-grip', "help.djPlGrip"],
   ['#djMode .dj-pl-up', "help.djPlUp"],
   ['#djMode .dj-pl-down', "help.djPlDown"],
   ['#djMode .dj-pl-remove', "help.djPlRemove"],
   ['#djMode .dj-add', "help.djPlAdd"],
   ['#djMode .dj-pl-row', "help.djPlRow"],
+  ['#djMode .dj-tl-play', "help.djTlPlay"],
+  ['#djMode .dj-tl-undo, #djMode .dj-pl-undo', "help.djUndo"],
+  ['#djMode .dj-tl-redo, #djMode .dj-pl-redo', "help.djRedo"],
   ['#djMode .dj-tl-zoomout', "help.djTlZoomOut"],
   ['#djMode .dj-tl-zoomin', "help.djTlZoomIn"],
   ['#djMode .dj-tl-zoom', "help.djTlZoom"],
   ['#djMode .dj-tl-fit', "help.djTlFit"],
   ['#djMode .dj-tl-snap', "help.djTlSnap"],
-  ['#djMode .dj-tl-block-head', "help.djTlBlock"],
+  ['#djMode .dj-tl-ruler', "help.djTlRuler"],
+  ['#djMode .dj-tl-block', "help.djTlBlock"],
   ['#djMode .dj-tl-region', "help.djTlRegion"],
-  ['#djMode .dj-env', "help.djTlEnvelope"],
+  ['#djMode .dj-tl-fadeh-out', "help.djTlFadeOut"],
+  ['#djMode .dj-tl-fadeh-in', "help.djTlFadeIn"],
+  ['#djMode .dj-tl-edge', "help.djTlEdge"],
+  // The Timeline's rows and its empty message take a song dropped from the library.
+  ['#djMode .dj-tl-rows, #djMode .dj-tl-empty', "help.djTlDrop"],
   ['#djMode .dj-ex-name', "help.djExName"],
   ['#djMode .dj-ex-format', "help.djExFormat"],
   ['#djMode .dj-ex-rate', "help.djExRate"],
@@ -797,6 +823,10 @@ function findEntry(target) {
 }
 
 function isVisible(el) {
+  // A screen laid over the studio (DJ Mode, Karaoke, the streamer) makes
+  // what it covers inert: still laid out, so it has a box, but out of reach
+  // and out of sight. The Guide explains only what can be used now.
+  if (el.closest("[inert]")) return false;
   const r = el.getBoundingClientRect();
   if (r.width > 0 && r.height > 0) return true;
   // display: contents draws no box of its own (a lane's key value in the

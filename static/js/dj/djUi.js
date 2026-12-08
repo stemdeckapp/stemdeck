@@ -1,9 +1,7 @@
-// DJ Mode: small DOM helpers shared by the views, the icon
-// set, the waveform drawing and the envelope editor (the volume, per-stem
-// and tempo envelopes and the transition lanes are all one component).
+// DJ Mode: small DOM helpers shared by the views, the icon set and the
+// waveform drawing.
 
 import { t } from "../i18n.js";
-import { envMove, envRemove, envAdd } from "./djModel.js";
 
 export function el(tag, cls, text) {
   const e = document.createElement(tag);
@@ -148,6 +146,8 @@ const ICONS = {
   folder: ["M3.5 7.5a2 2 0 0 1 2-2h4l2 2h7a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"],
   setlist: ["M4 6.5h16M4 11.5h16M4 16.5h9M17 15v5l4-2.5z"],
   history: ["M4.5 12a7.5 7.5 0 1 0 2.2-5.3M4.5 4.5v4h4"],
+  undo: ["M9 14L4 9l5-5", "M4 9h10.5a5.5 5.5 0 0 1 0 11H11"],
+  redo: ["M15 14l5-5-5-5", "M20 9H9.5a5.5 5.5 0 0 0 0 11H13"],
   search: [["circle", { cx: 11, cy: 11, r: 6 }], "M20 20l-4.5-4.5"],
   vinyl: [["circle", { cx: 12, cy: 12, r: 10 }], ["circle", { cx: 12, cy: 12, r: 6.5 }], ["circle", { cx: 12, cy: 12, r: 2 }]],
 };
@@ -241,142 +241,4 @@ export function waveSvg(arr, from, to, cls = "dj-wave") {
   const s = svg("svg", { class: cls, viewBox: `0 -1 ${n} 2`, preserveAspectRatio: "none", "aria-hidden": "true" });
   s.append(svg("path", { d }));
   return s;
-}
-
-// ── Envelope editor ──
-
-const pct = (n) => `${(n * 100).toFixed(3)}%`;
-
-/**
- * An editable envelope over `host` (x from 0 to 1 across the host's width,
- * v from lo at the bottom to hi at the top).
- * - Drag a point to move it. Double-click the line's area to add a point,
- *   double-click a point to remove it.
- * - Each point is a focusable slider: Left and Right move it in time, Up and
- *   Down change its value (Shift for bigger steps), Delete removes it.
- * `get()` returns the points, `set(points, done)` stores them; done is
- * false while a drag is moving and true when it ends.
- */
-export function makeEnvelope({ host, get, set, lo = 0, hi = 1, cls = "", labelKey, labelVars, format = (v) => `${Math.round(v * 100)}%`, editable = () => true }) {
-  const layer = el("div", `dj-env ${cls}`.trim());
-  const shape = svg("svg", { class: "dj-env-svg", viewBox: "0 0 1000 100", preserveAspectRatio: "none", "aria-hidden": "true" });
-  const area = svg("path", { class: "dj-env-area" });
-  const line = svg("polyline", { class: "dj-env-line", "vector-effect": "non-scaling-stroke" });
-  shape.append(area, line);
-  const dots = el("div", "dj-env-dots");
-  layer.append(shape, dots);
-  host.append(layer);
-
-  const yOf = (v) => 1 - (v - lo) / (hi - lo);
-  const fromPointer = (e) => {
-    const r = layer.getBoundingClientRect();
-    const x = Math.min(1, Math.max(0, (e.clientX - r.left) / Math.max(1, r.width)));
-    const y = Math.min(1, Math.max(0, (e.clientY - r.top) / Math.max(1, r.height)));
-    return { x, v: lo + (1 - y) * (hi - lo) };
-  };
-
-  function paint() {
-    const pts = get() || [];
-    const coords = pts.map((p) => `${(p.x * 1000).toFixed(1)},${(yOf(p.v) * 100).toFixed(2)}`);
-    line.setAttribute("points", coords.join(" "));
-    area.setAttribute("d", pts.length ? `M0,100 L${coords.join(" L")} L1000,100 Z` : "");
-    const on = editable();
-    layer.classList.toggle("dj-env-locked", !on);
-    while (dots.children.length > pts.length) dots.lastChild.remove();
-    while (dots.children.length < pts.length) dots.append(makeDot());
-    pts.forEach((p, i) => {
-      const d = dots.children[i];
-      d.dataset.i = String(i);
-      d.style.left = pct(p.x);
-      d.style.top = pct(yOf(p.v));
-      d.tabIndex = on ? 0 : -1;
-      d.hidden = !on;
-      d.setAttribute("aria-valuemin", String(lo));
-      d.setAttribute("aria-valuemax", String(hi));
-      d.setAttribute("aria-valuenow", String(Math.round(p.v * 100) / 100));
-      d.setAttribute("aria-valuetext", t("dj.env.pointText", { n: i + 1, value: format(p.v), at: Math.round(p.x * 100) }));
-      d.setAttribute("aria-label", t(labelKey || "dj.env.point", typeof labelVars === "function" ? labelVars() : labelVars));
-    });
-  }
-
-  function makeDot() {
-    const d = el("span", "dj-env-dot");
-    d.setAttribute("role", "slider");
-    d.addEventListener("pointerdown", (e) => {
-      if (e.button !== 0) return;
-      e.preventDefault();
-      e.stopPropagation();
-      d.focus({ preventScroll: true });
-      const i = Number(d.dataset.i);
-      d.setPointerCapture(e.pointerId);
-      layer.classList.add("dj-env-dragging");
-      const move = (ev) => {
-        const p = fromPointer(ev);
-        set(envMoveLocal(get(), i, p.x, p.v), false);
-        paint();
-      };
-      const up = () => {
-        d.removeEventListener("pointermove", move);
-        d.removeEventListener("pointerup", up);
-        d.removeEventListener("pointercancel", up);
-        layer.classList.remove("dj-env-dragging");
-        set(get(), true);
-      };
-      d.addEventListener("pointermove", move);
-      d.addEventListener("pointerup", up);
-      d.addEventListener("pointercancel", up);
-    });
-    d.addEventListener("dblclick", (e) => {
-      e.stopPropagation();
-      set(removeLocal(get(), Number(d.dataset.i)), true);
-      paint();
-    });
-    d.addEventListener("keydown", (e) => {
-      const i = Number(d.dataset.i);
-      const p = get()[i];
-      if (!p) return;
-      const big = e.shiftKey;
-      const dv = (hi - lo) * (big ? 0.1 : 0.01);
-      const dx = big ? 0.05 : 0.01;
-      let next = null;
-      if (e.key === "ArrowUp") next = envMoveLocal(get(), i, p.x, p.v + dv);
-      else if (e.key === "ArrowDown") next = envMoveLocal(get(), i, p.x, p.v - dv);
-      else if (e.key === "ArrowLeft") next = envMoveLocal(get(), i, p.x - dx, p.v);
-      else if (e.key === "ArrowRight") next = envMoveLocal(get(), i, p.x + dx, p.v);
-      else if (e.key === "Delete" || e.key === "Backspace") {
-        next = removeLocal(get(), i);
-        set(next, true);
-        paint();
-        dots.children[Math.min(i, dots.children.length - 1)]?.focus();
-        e.preventDefault();
-        e.stopPropagation();
-        return;
-      }
-      if (!next) return;
-      e.preventDefault();
-      e.stopPropagation();
-      set(next, true);
-      paint();
-    });
-    return d;
-  }
-
-  layer.addEventListener("dblclick", (e) => {
-    if (!editable() || e.target.closest(".dj-env-dot")) return;
-    e.stopPropagation();
-    const p = fromPointer(e);
-    const r = addLocal(get(), p.x, p.v);
-    if (r.index < 0) return;
-    set(r.points, true);
-    paint();
-    dots.children[r.index]?.focus({ preventScroll: true });
-  });
-
-  // The model's functions, bound to this envelope's range.
-  const envMoveLocal = (pts, i, x, v) => envMove(pts, i, x, v, { lo, hi });
-  const removeLocal = (pts, i) => envRemove(pts, i);
-  const addLocal = (pts, x, v) => envAdd(pts, x, v, { lo, hi });
-
-  paint();
-  return { layer, paint };
 }

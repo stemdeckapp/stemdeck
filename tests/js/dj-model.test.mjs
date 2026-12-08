@@ -1,15 +1,18 @@
-// DJ Mode (preview mockup): the pure rules behind a set (static/js/dj/djModel.js).
+// DJ Mode: the pure rules behind a set (static/js/dj/djModel.js).
 //
-// What the views draw comes from these: the Camelot code of a key, how two
-// neighbours fit, where each track sits in the mix, envelope edits, the
-// transition presets and the cue sheet. The DOM is not tested here.
+// What the views draw and Auto-mix plays comes from these: the Camelot code
+// of a key, how two neighbours fit, where each song sits in the set, the
+// joins between songs and how each style plays on the decks, the set's
+// edits, and the cue sheet. The DOM is not tested here.
 //
 // Run:  node tests/js/dj-model.test.mjs
 
 import {
   camelot, harmonicMatch, harmonicLevel, compatibleCodes, tempoJump, tempoLevel, transitionHint,
-  suggestNext, moveItem, barsToSec, layoutSet, envValue, envMove, envAdd, envRemove,
-  fmtClock, fmtPct, cueTime, cueSheet, trackList,
+  suggestNext, barsToSec,
+  JOIN_BARS, JOIN_STYLES, DEFAULT_JOIN, JOIN_POINT_MAX, cleanJoin, isDefaultJoin, sameJoin, joinInto, joinsOf, joinFor, blendPlan, nextInSet,
+  setPlace, setAppend, setRemove, setJoin, placeAt, keepSelection,
+  fmtClock, fmtPct, cueTime, cueSheet, trackList, cueFileType,
   playingBpm, matchPct, beatStatus, beatMatch, LINE_ON_MS, LINE_OFF_MS, crossfadeGains, eqDb, eqGain, tempoGap, tempoAligned, ALIGN_ON_BPM, ALIGN_OFF_BPM,
   jogSeconds, platterAngle, fadeCountdown, fmtTenths, fmtRecClock, spinStep, SPIN_START_SEC, SPIN_STOP_SEC, partsHeard,
 } from '../../static/js/dj/djModel.js';
@@ -78,44 +81,111 @@ check('compatible codes of 12B wrap', JSON.stringify(compatibleCodes('E maj')) =
   check('suggestions put the fitting key and tempo first', order[0] === 'next', order.join(','));
 }
 
-// ─── Lists ───
-
-check('moveItem moves down', moveItem(['a', 'b', 'c', 'd'], 0, 2).join('') === 'bcad');
-check('moveItem moves up', moveItem(['a', 'b', 'c', 'd'], 3, 1).join('') === 'adbc');
-check('moveItem clamps the target', moveItem(['a', 'b', 'c'], 0, 9).join('') === 'bca');
-
-// ─── Layout ───
+// ─── Bars to seconds ───
+// Where each song sits in the set, and how each join plays, is the set's
+// plan (djPlan.js), tested in dj-plan.test.mjs.
 
 check('16 bars at 120 BPM last 32 s', near(barsToSec(16, 120), 32));
+check('4 bars at 128 BPM last 7.5 s', near(barsToSec(4, 128), 7.5));
+
+// ─── Joins: length and style per song ───
+
+check('the lengths offered are 4, 8, 16 and 32 bars', JOIN_BARS.join(',') === '4,8,16,32');
+check('the styles offered are the five the decks play', JOIN_STYLES.join(',') === 'blend,bassSwap,vocalsOut,drumsOut,cut');
+check('the default is 16 bars, blend', DEFAULT_JOIN.bars === 16 && DEFAULT_JOIN.style === 'blend');
+check('cleanJoin keeps a known join', cleanJoin({ bars: 8, style: 'cut' }).bars === 8 && cleanJoin({ bars: 8, style: 'cut' }).style === 'cut');
+check('cleanJoin turns the unknown into the default', cleanJoin({ bars: '8', style: 'echo' }).bars === 16 && cleanJoin(null).style === 'blend');
 {
-  const tracks = [{ bpm: 120, duration: 200 }, { bpm: 120, duration: 200 }, { bpm: 60, duration: 100 }];
-  const lay = layoutSet(tracks, [{ bars: 16 }, { bars: 8 }], null);
-  check('first track starts at 0', lay.items[0].start === 0);
-  check('the second starts 32 s before the first ends', near(lay.items[1].start, 168));
-  check('an overlap is shared by both tracks', near(lay.items[0].overlapOut, 32) && near(lay.items[1].overlapIn, 32));
-  check('the total is the last track\'s end', near(lay.total, lay.items[2].end));
-  const curve = layoutSet(tracks, [{ bars: 16 }, { bars: 8 }], () => 125);
-  check('a tempo curve stretches every track', near(curve.items[0].rate, 125 / 120) && near(curve.items[0].end, 200 / (125 / 120)));
-  const huge = layoutSet([{ bpm: 120, duration: 40 }, { bpm: 120, duration: 40 }], [{ bars: 64 }], null);
-  check('an overlap never takes more than half a track', near(huge.items[0].overlapOut, 20));
+  // A join's preparation: where it starts in the playing song (outAt, kept
+  // with the song it was set for) and where the next song starts (inFrom).
+  const full = cleanJoin({ bars: 8, style: 'blend', outAt: 61.23456, outFor: 'a', inFrom: 0.5 });
+  check('cleanJoin keeps outAt with its song, and inFrom', full.outAt === 61.235 && full.outFor === 'a' && full.inFrom === 0.5);
+  check('cleanJoin drops an outAt without the song it was set for', !('outAt' in cleanJoin({ outAt: 10 })) && !('outAt' in cleanJoin({ outAt: 10, outFor: '' })));
+  check('cleanJoin keeps inFrom on its own', cleanJoin({ inFrom: 3 }).inFrom === 3 && !('outAt' in cleanJoin({ inFrom: 3 })));
+  const bad = [-1, NaN, Infinity, JOIN_POINT_MAX + 1, '12', true, null];
+  check('cleanJoin drops a point that is not a time in a song', bad.every((v) => !('outAt' in cleanJoin({ outAt: v, outFor: 'a' })) && !('inFrom' in cleanJoin({ inFrom: v }))));
+  check('cleanJoin keeps the bars and style when a point is bad', cleanJoin({ bars: 4, style: 'cut', inFrom: -2 }).bars === 4);
+  check('a phase-1 join (bars and style only) reads as before', JSON.stringify(cleanJoin({ bars: 8, style: 'cut' })) === JSON.stringify({ bars: 8, style: 'cut' }));
+  check('isDefaultJoin: the default with nothing prepared', isDefaultJoin({}) && isDefaultJoin({ bars: 16, style: 'blend' }) && !isDefaultJoin({ inFrom: 0 }) && !isDefaultJoin({ outAt: 4, outFor: 'a' }));
+  check('sameJoin compares the preparation too', sameJoin({ bars: 8 }, { bars: 8, style: 'blend' }) && !sameJoin({ inFrom: 1 }, { inFrom: 2 }) && !sameJoin({ outAt: 4, outFor: 'a' }, { outAt: 4, outFor: 'b' }));
+}
+{
+  const ids = ['a', 'b', 'c'];
+  const joins = { b: { bars: 8, style: 'bassSwap' }, c: { bars: 32, style: 'drumsOut' } };
+  check('joinInto reads how a song comes in', joinInto(joins, 'b').bars === 8 && joinInto(joins, 'a').bars === 16);
+  const js = joinsOf(ids, joins);
+  check('joinsOf gives one join per neighbour pair, in order', js.length === 2 && js[0].style === 'bassSwap' && js[1].bars === 32);
+  check('joinFor plays the set\'s join between neighbours', joinFor(ids, joins, 'b', 'c').style === 'drumsOut');
+  check('joinFor plays the default into a song that is not next', joinFor(ids, joins, 'a', 'c').style === 'blend' && joinFor(ids, joins, 'a', 'c').bars === 16);
+  check('joinFor plays the default from a song not in the set', joinFor(ids, joins, 'x', 'b').bars === 16);
 }
 
-// ─── Envelopes ───
+// ─── How each style plays on the decks ───
 
 {
-  const pts = [{ x: 0, v: 1 }, { x: 0.5, v: 0.5 }, { x: 1, v: 0 }];
-  check('envValue interpolates', near(envValue(pts, 0.25), 0.75) && near(envValue(pts, 0.75), 0.25));
-  check('envValue holds the ends', envValue(pts, -1) === 1 && envValue(pts, 2) === 0);
-  const moved = envMove(pts, 1, 0.9, 2);
-  check('a middle point stays before its neighbour and in range', moved[1].x < 1 && moved[1].v === 1);
-  const end = envMove(pts, 2, 0.4, 0.3);
-  check('an end point keeps its x', end[2].x === 1 && near(end[2].v, 0.3));
-  const tempo = envMove([{ x: 0, v: 120 }, { x: 1, v: 130 }], 0, 0, 500, { lo: 80, hi: 180 });
-  check('a value is clamped to the envelope range', tempo[0].v === 180);
-  const added = envAdd(pts, 0.25);
-  check('envAdd puts a point on the line in order', added.index === 1 && near(added.points[1].v, 0.75) && added.points.length === 4);
-  check('envAdd refuses a point on top of another', envAdd(pts, 0.5).index === -1);
-  check('envRemove keeps the end points', envRemove(pts, 0).length === 3 && envRemove(pts, 1).length === 2);
+  check('blend moves the crossfader evenly, nothing silenced', blendPlan('blend', 0.25).x === 0.25 && !blendPlan('blend', 0.25).outMuted.length);
+  const early = blendPlan('bassSwap', 0.2);
+  const late = blendPlan('bassSwap', 0.7);
+  check('bass swap: the incoming bass is silent before halfway', early.inMuted.includes('bass') && !early.outMuted.length);
+  check('bass swap: the outgoing bass is silent from halfway', late.outMuted.includes('bass') && !late.inMuted.length && near(late.x, 0.7));
+  check('vocals out: the outgoing vocals are silent from the start', blendPlan('vocalsOut', 0).outMuted.join() === 'vocals');
+  check('drums out: the outgoing drums are silent from the start', blendPlan('drumsOut', 0.5).outMuted.join() === 'drums');
+  check('cut: the crossfader stays until the end, then jumps', blendPlan('cut', 0.99).x === 0 && blendPlan('cut', 1).x === 1);
+  check('a progress out of range is held to 0 to 1', blendPlan('blend', 3).x === 1 && blendPlan('blend', -1).x === 0);
+  check('an unknown style plays as a blend', blendPlan('echo', 0.5).x === 0.5 && !blendPlan('echo', 0.5).outMuted.length);
+}
+
+// ─── What Auto-mix brings in next ───
+
+check('next after a song in the set is the one after it', nextInSet(['a', 'b', 'c'], 'b', ['b']) === 'c');
+check('after the last song there is nothing', nextInSet(['a', 'b'], 'b', ['b']) === null);
+check('after a song not in the set: the set\'s first song on no deck', nextInSet(['a', 'b'], 'x', ['x', 'a']) === 'b');
+check('with nothing playing: the set\'s first song on no deck', nextInSet(['a', 'b'], null, []) === 'a');
+{
+  // When a blend is due: the join's bars at the playing tempo before the end.
+  const ids = ['a', 'b'];
+  const join = joinFor(ids, { b: { bars: 8, style: 'bassSwap' } }, 'a', 'b');
+  const song = { duration: 200, pos: 100, bpm: 128, pct: 0 };
+  check('an 8-bar join at 128 BPM starts its blend 15 s before the end', near(fadeCountdown(song, join.bars), 100 - 15));
+  check('the default join at 128 BPM starts 30 s before the end', near(fadeCountdown(song, joinFor(ids, {}, 'a', 'b').bars), 100 - 30));
+  check('a 32-bar join on a faster deck (+5%) counts the bars at the tempo heard', near(fadeCountdown({ ...song, pct: 5 }, 32), (100 / 1.05) - barsToSec(32, 128 * 1.05), 1e-3));
+}
+
+// ─── The set's edits ───
+
+{
+  const st = { songs: ['a', 'b', 'c'], joins: { b: { bars: 8, style: 'cut' } } };
+  check('setPlace first', setPlace(st, 'c', null).songs.join('') === 'cab');
+  check('setPlace after a song moves it there', setPlace(st, 'a', 'b').songs.join('') === 'bac');
+  check('setPlace after a song gone puts it last', setPlace(st, 'd', 'z').songs.join('') === 'abcd');
+  check('a song is in the set once', setPlace(st, 'b', 'c').songs.join('') === 'acb');
+  check('a moved song keeps how it comes in', setPlace(st, 'b', 'c').joins.b.style === 'cut');
+  check('setAppend adds last, or moves it last', setAppend(st, 'd').songs.join('') === 'abcd' && setAppend(st, 'a').songs.join('') === 'bca');
+  const gone = setRemove(st, 'b');
+  check('setRemove takes the song and its join', gone.songs.join('') === 'ac' && !('b' in gone.joins));
+  check('the edits leave the old set alone', st.songs.join('') === 'abc' && st.joins.b.bars === 8);
+  const j = setJoin(st, 'c', { bars: 4, style: 'vocalsOut' });
+  check('setJoin stores a join', j.joins.c.bars === 4 && j.joins.c.style === 'vocalsOut');
+  check('setJoin does not store the default', !('b' in setJoin(st, 'b', { bars: 16, style: 'blend' }).joins));
+  check('setJoin on a song not in the set changes nothing', !('z' in setJoin(st, 'z', { bars: 4, style: 'cut' }).joins));
+  check('setJoin cleans what it stores', setJoin(st, 'c', { bars: 5, style: 'drumsOut' }).joins.c.bars === 16);
+  check('setJoin stores a default length and style that has a preparation', setJoin(st, 'b', { bars: 16, style: 'blend', inFrom: 2 }).joins.b.inFrom === 2);
+  check('setJoin stores outAt with its song', setJoin(st, 'c', { outAt: 30, outFor: 'b' }).joins.c.outFor === 'b');
+}
+{
+  const shown = ['a', 'b', 'c'];
+  check('placeAt 0 is first', placeAt(shown, 'x', 0).after === null);
+  check('placeAt 2 is after the second', placeAt(shown, 'x', 2).after === 'b');
+  check('placeAt past the end is last', placeAt(shown, 'x', 3).last === true && placeAt(shown, 'x', 99).last === true);
+  check('placeAt counts without the song itself', placeAt(shown, 'a', 1).after === 'b');
+}
+{
+  check('the selection follows its song', keepSelection(['b', 'a'], 'a', 0).index === 1);
+  const r = keepSelection(['a', 'c'], 'b', 1);
+  check('a removed song: the selection goes to the song now in its place', r.index === 1 && r.id === 'c');
+  const last = keepSelection(['a', 'b'], 'c', 2);
+  check('a removed last song: the selection goes to the new last', last.index === 1 && last.id === 'b');
+  check('an empty set selects nothing', keepSelection([], 'a', 0).id === null);
 }
 
 // ─── Time and cue sheets ───
@@ -128,6 +198,8 @@ check('cueTime counts 75 frames a second', cueTime(61.5) === '01:01:38');
   const lay = { items: [{ start: 0, overlapIn: 0 }, { start: 100, overlapIn: 20 }], total: 300 };
   const cue = cueSheet({ title: 'Set', performer: 'Me', file: 'set.wav', tracks, layout: lay });
   check('the cue sheet names the file', cue.includes('FILE "set.wav" WAVE'));
+  check('an MP3 render is FILE type MP3', cueSheet({ title: 'Set', performer: 'Me', file: 'set.mp3', tracks, layout: lay }).includes('FILE "set.mp3" MP3'));
+  check('a FLAC render is FILE type WAVE (the format has no FLAC type)', cueFileType('set.flac') === 'WAVE' && cueFileType('SET.MP3') === 'MP3');
   check('the second track starts mid-transition', cue.includes('INDEX 01 01:50:00'));
   check('quotes in a title cannot break the sheet', cue.includes('TITLE "Two \'B\'"'));
   check('a track without an artist has no PERFORMER line', cue.split('TRACK 02')[1].includes('PERFORMER') === false);

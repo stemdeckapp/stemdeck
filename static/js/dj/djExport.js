@@ -1,12 +1,14 @@
-// DJ Mode (preview mockup), Export: render the mix to one file, and the cue
-// sheet or track list that marks where each song starts in it.
+// DJ Mode, Export (still a preview, tagged so in the Record mix menu): render
+// the mix to one file, and the cue sheet or track list that marks where each
+// song starts in it.
 //
 // Loudness matching reads each song's measured loudness (the library's
 // LUFS) and turns every song to the set's median, so no song jumps out.
 //
 // MOCKUP: Render runs a progress bar and writes nothing. The cue sheet and
-// track list are real text from the set as laid out, and Copy and Download
-// work.
+// track list are real text from the set (the Queue) as the Timeline lays it
+// out, the cue sheet with the FILE type of the format chosen
+// (djModel.cueFileType), and Copy and Download work.
 
 import { t } from "../i18n.js";
 import { el, button, tx, icon, makeSwitch, makeSelect } from "./djUi.js";
@@ -131,7 +133,7 @@ export function createExportView() {
       const g = Number.isFinite(tr.lufs) ? target - tr.lufs : null;
       r.append(
         el("td", "dj-num", fmtClock(marks[i])),
-        el("td", "", `${tr.title}${tr.real ? "" : ` (${t("dj.fakeTag")})`}`),
+        el("td", "", tr.title),
         el("td", "dj-num", Number.isFinite(tr.lufs) ? tr.lufs.toFixed(1) : "-"),
         el("td", `dj-num ${g != null && Math.abs(g) >= 1.5 ? "is-big" : ""}`, g == null ? "-" : t("dj.ex.db", { db: `${g > 0 ? "+" : g < 0 ? "−" : ""}${Math.abs(g).toFixed(1)}` })),
       );
@@ -178,7 +180,7 @@ export function createExportView() {
       status.textContent = "";
     },
     update(what) {
-      if (what === "envelope" || what === "zoom" || what === "peaks") return;
+      if (what === "zoom" || what === "peaks" || what === "now" || what === "run") return;
       paint();
     },
   };

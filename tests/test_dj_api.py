@@ -319,16 +319,17 @@ def test_every_dj_file_is_on_the_disk_before_it_takes_its_name(client, songs, mo
 def test_the_queue_starts_empty(client):
     r = client.get("/api/dj/queue")
     assert r.status_code == 200
-    assert r.json() == {"songs": [], "rev": 0}
+    assert r.json() == {"songs": [], "joins": {}, "rev": 0}
 
 
 def test_the_queue_round_trips_in_its_order(client, songs):
     r = client.put("/api/dj/queue", json={"songs": [OTHER, JOB]})
-    assert r.status_code == 200 and r.json() == {"songs": [OTHER, JOB], "rev": 1}
-    assert client.get("/api/dj/queue").json() == {"songs": [OTHER, JOB], "rev": 1}
+    assert r.status_code == 200 and r.json() == {"songs": [OTHER, JOB], "joins": {}, "rev": 1}
+    assert client.get("/api/dj/queue").json() == {"songs": [OTHER, JOB], "joins": {}, "rev": 1}
     assert _store("queue.json") == {
         "version": dj_mod.STORE_VERSION,
         "songs": [OTHER, JOB],
+        "joins": {},
         "rev": 1,
     }
     # Moved and emptied: the whole list each time.
@@ -344,10 +345,10 @@ def test_two_tabs_saving_the_queue_do_not_undo_each_other(client, songs):
     tab's change: last write won, and the change was gone unsaid."""
     third = _done("aaaaaaaaaaaa").id
     base = client.put("/api/dj/queue", json={"songs": [JOB]}).json()
-    assert base == {"songs": [JOB], "rev": 1}
+    assert base == {"songs": [JOB], "joins": {}, "rev": 1}
     # Both tabs read rev 1. Tab one adds OTHER.
     one = client.put("/api/dj/queue", json={"songs": [JOB, OTHER], "rev": 1})
-    assert one.json() == {"songs": [JOB, OTHER], "rev": 2}
+    assert one.json() == {"songs": [JOB, OTHER], "joins": {}, "rev": 2}
     # Tab two, still on rev 1, adds the third song: refused, with what is
     # there now, and nothing written.
     two = client.put("/api/dj/queue", json={"songs": [JOB, third], "rev": 1})
@@ -356,12 +357,13 @@ def test_two_tabs_saving_the_queue_do_not_undo_each_other(client, songs):
         "detail": "The Queue was changed elsewhere.",
         "code": "queue_changed",
         "songs": [JOB, OTHER],
+        "joins": {},
         "rev": 2,
     }
-    assert client.get("/api/dj/queue").json() == {"songs": [JOB, OTHER], "rev": 2}
+    assert client.get("/api/dj/queue").json() == {"songs": [JOB, OTHER], "joins": {}, "rev": 2}
     # It puts its change on top and saves on rev 2.
     again = client.put("/api/dj/queue", json={"songs": [JOB, OTHER, third], "rev": 2})
-    assert again.json() == {"songs": [JOB, OTHER, third], "rev": 3}
+    assert again.json() == {"songs": [JOB, OTHER, third], "joins": {}, "rev": 3}
 
 
 @pytest.mark.parametrize("rev", [-1, "1", 1.5, True])
@@ -491,3 +493,368 @@ async def test_a_slow_disk_does_not_hold_up_other_requests(songs, monkeypatch):
     # Answered while the saves still write (three, one after another under
     # the lock: about 1.8 s), not after them.
     assert at < 0.5, at
+
+
+# --- the Queue's transitions ---------------------------------------------------
+
+
+def test_a_transition_round_trips_with_its_song(client, songs):
+    joins = {OTHER: {"bars": 8, "style": "bassSwap"}}
+    r = client.put("/api/dj/queue", json={"songs": [JOB, OTHER], "joins": joins})
+    assert r.status_code == 200
+    assert r.json() == {"songs": [JOB, OTHER], "joins": joins, "rev": 1}
+    assert client.get("/api/dj/queue").json()["joins"] == joins
+    assert _store("queue.json")["joins"] == joins
+    # Moved: the transition stays with the song it brings in.
+    r = client.put("/api/dj/queue", json={"songs": [OTHER, JOB], "joins": joins, "rev": 1})
+    assert r.json()["joins"] == joins
+
+
+@pytest.mark.parametrize("bars", [4, 8, 16, 32])
+@pytest.mark.parametrize("style", ["blend", "bassSwap", "vocalsOut", "drumsOut", "cut"])
+def test_every_length_and_style_auto_mix_plays_is_kept(client, songs, bars, style):
+    joins = {OTHER: {"bars": bars, "style": style}}
+    r = client.put("/api/dj/queue", json={"songs": [JOB, OTHER], "joins": joins})
+    assert r.status_code == 200 and r.json()["joins"] == joins
+
+
+def test_a_queue_saved_before_transitions_still_loads(client, songs):
+    """queue.json from before transitions: songs and rev, no joins."""
+    dj_mod._DJ_DIR.mkdir(parents=True, exist_ok=True)
+    (dj_mod._DJ_DIR / "queue.json").write_text(
+        json.dumps({"version": 1, "songs": [OTHER, JOB], "rev": 7}), encoding="utf-8"
+    )
+    assert client.get("/api/dj/queue").json() == {"songs": [OTHER, JOB], "joins": {}, "rev": 7}
+    r = client.put("/api/dj/queue", json={"songs": [JOB, OTHER], "rev": 7})
+    assert r.status_code == 200 and r.json() == {"songs": [JOB, OTHER], "joins": {}, "rev": 8}
+
+
+def test_a_save_without_joins_keeps_the_stored_transitions(client, songs):
+    """A page from before transitions sends songs only: it must not wipe
+    the transitions a newer page set."""
+    third = _done("aaaaaaaaaaaa").id
+    joins = {OTHER: {"bars": 4, "style": "cut"}, third: {"bars": 32, "style": "vocalsOut"}}
+    client.put("/api/dj/queue", json={"songs": [JOB, OTHER, third], "joins": joins})
+    r = client.put("/api/dj/queue", json={"songs": [OTHER, JOB]})
+    # The song that left took its transition with it.
+    assert r.json()["joins"] == {OTHER: {"bars": 4, "style": "cut"}}
+    assert _store("queue.json")["joins"] == {OTHER: {"bars": 4, "style": "cut"}}
+
+
+def test_sent_joins_replace_the_stored_ones(client, songs):
+    client.put(
+        "/api/dj/queue",
+        json={"songs": [JOB, OTHER], "joins": {OTHER: {"bars": 4, "style": "cut"}}},
+    )
+    r = client.put("/api/dj/queue", json={"songs": [JOB, OTHER], "joins": {}})
+    assert r.json()["joins"] == {}
+
+
+def test_a_song_left_out_of_the_queue_takes_its_transition_with_it(client, songs):
+    joins = {OTHER: {"bars": 8, "style": "drumsOut"}}
+    client.put("/api/dj/queue", json={"songs": [JOB, OTHER], "joins": joins})
+    _jobs[OTHER].trashed_at = 1.0
+    assert client.get("/api/dj/queue").json() == {"songs": [JOB], "joins": {}, "rev": 1}
+
+
+def test_a_conflict_answers_with_the_stored_transitions(client, songs):
+    joins = {OTHER: {"bars": 32, "style": "bassSwap"}}
+    client.put("/api/dj/queue", json={"songs": [JOB, OTHER], "joins": joins})
+    r = client.put("/api/dj/queue", json={"songs": [JOB], "rev": 0})
+    assert r.status_code == 409
+    assert r.json()["joins"] == joins
+
+
+@pytest.mark.parametrize(
+    "joins",
+    [
+        {OTHER: {"bars": 12, "style": "blend"}},
+        {OTHER: {"bars": "16", "style": "blend"}},
+        {OTHER: {"bars": 16.0, "style": "blend"}},
+        {OTHER: {"bars": True, "style": "blend"}},
+        {OTHER: {"bars": 16, "style": "echoOut"}},
+        {OTHER: {"bars": 16, "style": "<script>"}},
+        {OTHER: {"bars": 16}},
+        {OTHER: {"bars": 16, "style": "blend", "extra": 1}},
+        {OTHER: "blend"},
+        {OTHER: None},
+        ["blend"],
+        "blend",
+    ],
+)
+def test_a_bad_transition_is_refused_without_echo(client, songs, joins):
+    r = client.put("/api/dj/queue", json={"songs": [JOB, OTHER], "joins": joins})
+    assert r.status_code == 422
+    assert r.json()["code"] == "bad_body"
+    assert "script" not in r.text and "echoOut" not in r.text
+    assert not (dj_mod._DJ_DIR / "queue.json").exists()
+
+
+@pytest.mark.parametrize("key", ["fedcba987654", "../../etc/passwd", "ABCDEFABCDEF"])
+def test_a_transition_for_a_song_not_in_the_queue_is_refused(client, songs, key):
+    r = client.put(
+        "/api/dj/queue",
+        json={"songs": [JOB, OTHER], "joins": {key: {"bars": 8, "style": "blend"}}},
+    )
+    assert r.status_code == 422
+    assert r.json()["code"] == "bad_join"
+    assert "passwd" not in r.text and "ABCDEF" not in r.text
+    assert not (dj_mod._DJ_DIR / "queue.json").exists()
+
+
+def test_stored_transitions_that_cannot_be_played_are_left_out(client, songs):
+    """A hand-edited or newer file: a transition the decks do not know, or
+    for a song not in the Queue, is dropped on read, the rest kept."""
+    dj_mod._DJ_DIR.mkdir(parents=True, exist_ok=True)
+    (dj_mod._DJ_DIR / "queue.json").write_text(
+        json.dumps(
+            {
+                "songs": [JOB, OTHER],
+                "joins": {
+                    JOB: {"bars": 7, "style": "blend"},
+                    OTHER: {"bars": 8, "style": "cut"},
+                    "fedcba987654": {"bars": 8, "style": "cut"},
+                    "x": "nonsense",
+                },
+                "rev": 2,
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert client.get("/api/dj/queue").json() == {
+        "songs": [JOB, OTHER],
+        "joins": {OTHER: {"bars": 8, "style": "cut"}},
+        "rev": 2,
+    }
+    (dj_mod._DJ_DIR / "queue.json").write_text(
+        json.dumps({"songs": [JOB], "joins": ["not", "a", "map"], "rev": 1}), encoding="utf-8"
+    )
+    assert client.get("/api/dj/queue").json()["joins"] == {}
+
+
+# --- a transition's preparation: outAt (with outFor) and inFrom -----------------
+
+
+def test_a_prepared_transition_round_trips(client, songs):
+    joins = {OTHER: {"bars": 8, "style": "blend", "outAt": 182.5, "outFor": JOB, "inFrom": 0.48}}
+    r = client.put("/api/dj/queue", json={"songs": [JOB, OTHER], "joins": joins})
+    assert r.status_code == 200
+    assert r.json()["joins"] == joins
+    assert client.get("/api/dj/queue").json()["joins"] == joins
+    assert _store("queue.json")["joins"] == joins
+
+
+def test_a_prepared_point_is_kept_to_the_millisecond(client, songs):
+    joins = {OTHER: {"bars": 8, "style": "blend", "outAt": 10.123456, "outFor": JOB, "inFrom": 3}}
+    r = client.put("/api/dj/queue", json={"songs": [JOB, OTHER], "joins": joins})
+    assert r.status_code == 200
+    assert r.json()["joins"][OTHER] == {
+        "bars": 8,
+        "style": "blend",
+        "outAt": 10.123,
+        "outFor": JOB,
+        "inFrom": 3.0,
+    }
+
+
+def test_only_one_of_the_points_may_be_set(client, songs):
+    only_in = {OTHER: {"bars": 16, "style": "cut", "inFrom": 12.0}}
+    r = client.put("/api/dj/queue", json={"songs": [JOB, OTHER], "joins": only_in})
+    assert r.status_code == 200 and r.json()["joins"] == only_in
+
+
+def test_a_join_saved_before_its_preparation_still_loads(client, songs):
+    """queue.json from phase 1: joins of bars and style only."""
+    dj_mod._DJ_DIR.mkdir(parents=True, exist_ok=True)
+    (dj_mod._DJ_DIR / "queue.json").write_text(
+        json.dumps(
+            {"songs": [JOB, OTHER], "joins": {OTHER: {"bars": 4, "style": "cut"}}, "rev": 3}
+        ),
+        encoding="utf-8",
+    )
+    assert client.get("/api/dj/queue").json() == {
+        "songs": [JOB, OTHER],
+        "joins": {OTHER: {"bars": 4, "style": "cut"}},
+        "rev": 3,
+    }
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"outAt": 12.0},
+        {"outFor": JOB},
+        {"outAt": -1, "outFor": JOB},
+        {"outAt": 86400.5, "outFor": JOB},
+        {"outAt": "12", "outFor": JOB},
+        {"outAt": True, "outFor": JOB},
+        {"outAt": 12.0, "outFor": "../../etc/passwd"},
+        {"outAt": 12.0, "outFor": 5},
+        {"inFrom": -0.5},
+        {"inFrom": "<script>"},
+        {"inFrom": False},
+        {"inFrom": [1]},
+    ],
+)
+def test_a_bad_preparation_is_refused_without_echo(client, songs, extra):
+    joins = {OTHER: {"bars": 8, "style": "blend", **extra}}
+    r = client.put("/api/dj/queue", json={"songs": [JOB, OTHER], "joins": joins})
+    assert r.status_code == 422
+    assert r.json()["code"] == "bad_body"
+    assert "script" not in r.text and "passwd" not in r.text
+    assert not (dj_mod._DJ_DIR / "queue.json").exists()
+
+
+def test_a_non_finite_preparation_is_refused(client, songs):
+    join = '{"bars": 8, "style": "blend", "inFrom": NaN}'
+    raw = f'{{"songs": ["{JOB}", "{OTHER}"], "joins": {{"{OTHER}": {join}}}}}'
+    r = client.put(
+        "/api/dj/queue", content=raw.encode(), headers={"Content-Type": "application/json"}
+    )
+    assert r.status_code == 422
+    assert not (dj_mod._DJ_DIR / "queue.json").exists()
+
+
+def test_stored_preparation_that_cannot_be_used_is_left_out(client, songs):
+    """A hand-edited file: the transition plays, from the default places."""
+    dj_mod._DJ_DIR.mkdir(parents=True, exist_ok=True)
+    (dj_mod._DJ_DIR / "queue.json").write_text(
+        json.dumps(
+            {
+                "songs": [JOB, OTHER],
+                "joins": {
+                    OTHER: {
+                        "bars": 8,
+                        "style": "cut",
+                        "outAt": -4,
+                        "outFor": JOB,
+                        "inFrom": "soon",
+                    }
+                },
+                "rev": 2,
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert client.get("/api/dj/queue").json()["joins"] == {OTHER: {"bars": 8, "style": "cut"}}
+    (dj_mod._DJ_DIR / "queue.json").write_text(
+        json.dumps(
+            {
+                "songs": [JOB, OTHER],
+                "joins": {OTHER: {"bars": 8, "style": "cut", "outAt": 30, "outFor": "x"}},
+                "rev": 2,
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert client.get("/api/dj/queue").json()["joins"] == {OTHER: {"bars": 8, "style": "cut"}}
+
+
+# --- a transition's Free length (beats, or ms for a cut) and its fades -----------
+
+
+def test_a_free_length_and_fades_round_trip(client, songs):
+    joins = {
+        OTHER: {
+            "bars": 16,
+            "style": "blend",
+            "beats": 22,
+            "fadeOut": 0.25,
+            "fadeIn": 0.6,
+            "curve": "smooth",
+        }
+    }
+    r = client.put("/api/dj/queue", json={"songs": [JOB, OTHER], "joins": joins})
+    assert r.status_code == 200
+    assert r.json()["joins"] == joins
+    assert client.get("/api/dj/queue").json()["joins"] == joins
+    assert _store("queue.json")["joins"] == joins
+
+
+def test_a_free_cut_round_trips_in_ms(client, songs):
+    joins = {OTHER: {"bars": 4, "style": "cut", "ms": 1250}}
+    r = client.put("/api/dj/queue", json={"songs": [JOB, OTHER], "joins": joins})
+    assert r.status_code == 200 and r.json()["joins"] == joins
+
+
+def test_a_fade_is_kept_to_the_thousandth(client, songs):
+    joins = {OTHER: {"bars": 8, "style": "drumsOut", "fadeOut": 0.123456, "fadeIn": 0.95}}
+    r = client.put("/api/dj/queue", json={"songs": [JOB, OTHER], "joins": joins})
+    assert r.status_code == 200
+    assert r.json()["joins"][OTHER] == {
+        "bars": 8,
+        "style": "drumsOut",
+        "fadeOut": 0.123,
+        "fadeIn": 0.95,
+    }
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"beats": 0},
+        {"beats": 257},
+        {"beats": 4.5},
+        {"beats": "8"},
+        {"beats": True},
+        {"ms": -1},
+        {"ms": 300001},
+        {"ms": 12.5},
+        {"ms": False},
+        {"fadeOut": -0.1},
+        {"fadeOut": 0.96},
+        {"fadeOut": "half"},
+        {"fadeOut": True},
+        {"fadeIn": 0.04},
+        {"fadeIn": 1.5},
+        {"fadeIn": [1]},
+        {"curve": "<script>"},
+        {"curve": "cubic"},
+        {"curve": 1},
+    ],
+)
+def test_a_bad_free_length_or_fade_is_refused_without_echo(client, songs, extra):
+    joins = {OTHER: {"bars": 8, "style": "blend", **extra}}
+    r = client.put("/api/dj/queue", json={"songs": [JOB, OTHER], "joins": joins})
+    assert r.status_code == 422
+    assert r.json()["code"] == "bad_body"
+    assert "script" not in r.text
+    assert not (dj_mod._DJ_DIR / "queue.json").exists()
+
+
+def test_a_non_finite_fade_is_refused(client, songs):
+    join = '{"bars": 8, "style": "blend", "fadeIn": Infinity}'
+    raw = f'{{"songs": ["{JOB}", "{OTHER}"], "joins": {{"{OTHER}": {join}}}}}'
+    r = client.put(
+        "/api/dj/queue", content=raw.encode(), headers={"Content-Type": "application/json"}
+    )
+    assert r.status_code == 422
+    assert not (dj_mod._DJ_DIR / "queue.json").exists()
+
+
+def test_a_join_saved_before_free_lengths_and_fades_still_loads(client, songs):
+    """queue.json from before this change: no beats, ms or fades."""
+    dj_mod._DJ_DIR.mkdir(parents=True, exist_ok=True)
+    stored = {OTHER: {"bars": 8, "style": "blend", "outAt": 30.0, "outFor": JOB}}
+    (dj_mod._DJ_DIR / "queue.json").write_text(
+        json.dumps({"songs": [JOB, OTHER], "joins": stored, "rev": 4}), encoding="utf-8"
+    )
+    assert client.get("/api/dj/queue").json()["joins"] == stored
+
+
+def test_stored_free_length_and_fades_that_cannot_be_used_are_left_out(client, songs):
+    """A hand-edited file: the transition plays with its bars and even fades."""
+    dj_mod._DJ_DIR.mkdir(parents=True, exist_ok=True)
+    bad = {
+        "bars": 8,
+        "style": "blend",
+        "beats": 0,
+        "ms": "soon",
+        "fadeOut": 2,
+        "fadeIn": True,
+        "curve": "wobbly",
+    }
+    (dj_mod._DJ_DIR / "queue.json").write_text(
+        json.dumps({"songs": [JOB, OTHER], "joins": {OTHER: bad}, "rev": 2}), encoding="utf-8"
+    )
+    assert client.get("/api/dj/queue").json()["joins"] == {OTHER: {"bars": 8, "style": "blend"}}
