@@ -30,6 +30,9 @@ function unexplained(page) {
     const out = [];
     for (const el of document.querySelectorAll(CONTROLS)) {
       if (el.closest("#helpTip, .help-pill, [hidden], .hidden")) continue;
+      // Under DJ Mode, Karaoke or Performance the studio is inert: covered,
+      // and out of a real pointer's reach. The Guide explains none of it.
+      if (el.closest("[inert]")) continue;
       const r = el.getBoundingClientRect();
       if (!r.width || !r.height || getComputedStyle(el).visibility === "hidden") continue;
       el.dispatchEvent(new PointerEvent("pointerover", { bubbles: true }));
