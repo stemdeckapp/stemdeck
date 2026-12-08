@@ -956,7 +956,8 @@ test.describe("DJ Mode decks", () => {
     await dj(page, ".dj-auto-switch").click();
     await expect(dj(page, ".dj-qbox-next")).toContainText("E2E Fixture Track (again)");
     await dj(page, ".dj-deck.dj-side-a .dj-pad-play").click();
-    // The 6 s song is inside the 16 bar blend from its start: the Queue's
+    // On the 6 s song the join cannot start at once (Play was pressed where
+    // it would start), so it moves to the next bar with room: the Queue's
     // song (the 2 s sibling, so it may end soon after) plays on B and the
     // crossfader leaves A.
     await page.waitForFunction((id) => {
@@ -1001,10 +1002,11 @@ test.describe("DJ Mode decks", () => {
       await page.mouse.up();
     }
     await page.waitForFunction(() => window.__dj.decksDebug().mix.auto?.phase === "blend", null, { timeout: 5000 });
-    // B starts on A's next downbeat, up to a bar (2 s) away: once it is heard.
+    // B starts on the downbeat the join is planned on: measured once it is
+    // heard, while the join still plays both.
     await page.waitForFunction(() => {
       const { mixer, mix } = window.__dj.decksDebug();
-      return !mix.auto || mixer.ctx.currentTime > mix.auto.startC + 0.3;
+      return !!mix.auto?.sch && mixer.ctx.currentTime > mix.auto.sch.inStart + 0.3;
     }, null, { timeout: 5000 });
     // In step with A, at A's tempo: the same song at 1x, beats within 10 ms.
     const after = await ev(page, async () => {

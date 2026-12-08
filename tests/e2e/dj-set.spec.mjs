@@ -1,13 +1,16 @@
 // DJ Mode's set (static/js/dj/djSet.js, djPlaylist.js, djTimeline.js,
-// djJoin.js): the Playlist and the Timeline show the Queue (GET and PUT
-// /api/dj/queue), change it, edit each transition's bars and style with the
-// join editor, and Auto-mix plays the join the set holds.
+// djJoin.js, djPlan.js): the Playlist and the Timeline show the Queue (GET
+// and PUT /api/dj/queue), change it, edit each transition's bars, style,
+// start in the playing song (outAt) and the next song's start (inFrom) with
+// the join editor or the Timeline, and Auto-mix plays the set's plan: the
+// same plan the Timeline draws. The Timeline's Play runs the set from the
+// playhead, hands-free; a hand on a deck takes over.
 //
-// The fixture songs are 6 seconds long at 120 BPM, so every join longer than
-// 3 seconds is held to half a song on the Timeline (djModel.blendSec): a
-// region's width cannot show its bars here, only that it matches the layout.
-// The layout's arithmetic is checked in tests/js/dj-model.test.mjs. Auto-mix
-// does not hold its blend to the song, so its length shows the bars.
+// The fixture songs are 6 seconds long at 120 BPM (12 beats), so every join
+// is held to the whole bars both songs have room for: the plan's own
+// numbers are read in the page and held against what the Timeline draws
+// and what Auto-mix plays. The plan's arithmetic (defaults, the tempo
+// glide, cuts, the schedule) is checked in tests/js/dj-plan.test.mjs.
 
 import { test, expect } from "@playwright/test";
 import { JOB_ID, SIBLING_JOB_ID, seedLibrary, stubUpdateCheck, chooseMode } from "./helpers.mjs";
@@ -18,6 +21,11 @@ const ev = (page, fn, arg) => page.evaluate(fn, arg);
 const libraryRow = (page, id) => page.locator(`#catalogList .cat-item.deck-row[data-id="${id}"] >> visible=true`).first();
 const stored = async (request) => (await (await request.get("/api/dj/queue")).json());
 const plRows = (page) => dj(page, ".dj-pl-row").evaluateAll((rs) => rs.map((r) => r.dataset.id));
+const plan = (page) => ev(page, async () => {
+  const { layout } = await import("/js/dj/djStore.js");
+  const p = layout();
+  return { total: p.total, items: p.items.map((it) => ({ start: it.start, end: it.end })), joins: p.joins.map((j) => ({ start: j.start, dur: j.dur, beats: j.beats, outAt: j.outAt, inFrom: j.inFrom, glide: j.glide, playStyle: j.playStyle })) };
+});
 const queued = (page) => dj(page, ".dj-qbox-table tbody tr").evaluateAll((rs) => rs.map((r) => r.dataset.id));
 
 async function openDj(page) {
@@ -159,48 +167,108 @@ test.describe("DJ Mode's set", () => {
     await expect.poll(async () => (await stored(request)).joins).toEqual({});
   });
 
-  test("the Timeline lays out each song at its own length, a region as wide as the layout's overlap", async ({ page, request }) => {
+  test("the Timeline draws the set's plan: each block and region where the plan has them", async ({ page, request }) => {
     await request.put("/api/dj/queue", { data: { songs: [JOB_ID, MP3_JOB_ID], joins: { [MP3_JOB_ID]: { bars: 4, style: "blend" } } } });
     await openDj(page);
     await view(page, "timeline");
     await expect(dj(page, ".dj-tl-block")).toHaveCount(2);
     const geo = await ev(page, async () => {
       const { dj: state, layout } = await import("/js/dj/djStore.js");
-      const lay = layout();
-      const blocks = [...document.querySelectorAll("#djMode .dj-tl-block")].map((b) => b.getBoundingClientRect().width);
-      const region = document.querySelector('#djMode .dj-tl-region[data-join="0"]').getBoundingClientRect().width;
-      return { pps: state.pps, lay: lay.items.map((it) => [it.start, it.end, it.overlapOut]), durations: state.set.map((tr) => tr.duration), blocks, region };
+      const { planBoxes } = await import("/js/dj/djPlan.js");
+      const boxes = planBoxes(layout());
+      const box = (el) => { const r = el.getBoundingClientRect(); return { left: r.left, width: r.width }; };
+      const blocks = [...document.querySelectorAll("#djMode .dj-tl-block")].map(box);
+      const region = box(document.querySelector('#djMode .dj-tl-region[data-join="0"]'));
+      return { pps: state.pps, boxes, blocks, region, total: layout().total };
     });
-    // Each block is its song's own length (no tempo stretches it).
-    geo.blocks.forEach((w, i) => expect(Math.abs(w - geo.durations[i] * geo.pps)).toBeLessThan(2));
-    expect(Math.abs(geo.region - Math.max(6, geo.lay[0][2] * geo.pps))).toBeLessThan(2);
+    // Widths and offsets in pixels are the plan's seconds at the zoom.
+    geo.blocks.forEach((b, i) => expect(Math.abs(b.width - geo.boxes.blocks[i].width * geo.pps)).toBeLessThan(2));
+    expect(Math.abs((geo.blocks[1].left - geo.blocks[0].left) - geo.boxes.blocks[1].left * geo.pps)).toBeLessThan(2);
+    expect(Math.abs(geo.region.width - Math.max(6, geo.boxes.regions[0].width * geo.pps))).toBeLessThan(2);
     // The ruler moves the playhead from the keyboard: End goes to the set's end.
     await dj(page, ".dj-tl-ruler").focus();
     await page.keyboard.press("End");
-    await expect(dj(page, ".dj-tl-ruler")).toHaveAttribute("aria-valuenow", String(Math.round(geo.lay[1][1])));
+    await expect(dj(page, ".dj-tl-ruler")).toHaveAttribute("aria-valuenow", String(Math.round(geo.total)));
     await page.keyboard.press("Home");
     await expect(dj(page, ".dj-tl-ruler")).toHaveAttribute("aria-valuenow", "0");
   });
 
-  test("Auto-mix plays the set's join: 4 bars of bass swap, its blend 8 s at 120 BPM with the incoming bass silent first", async ({ page, request }) => {
+  test("a transition's start moves with the arrow keys on it, and is saved for the song it was set in", async ({ page, request }) => {
+    await request.put("/api/dj/queue", { data: { songs: [JOB_ID, SIBLING_JOB_ID], joins: { [SIBLING_JOB_ID]: { bars: 4, style: "blend" } } } });
+    await openDj(page);
+    await view(page, "timeline");
+    const region = dj(page, '.dj-tl-region[data-join="0"]');
+    await expect(region).toBeVisible();
+    const before = (await plan(page)).joins[0].outAt;
+    await region.focus();
+    await page.keyboard.press("ArrowRight");
+    // A bar (2 s at 120 BPM) later, kept with the song it was set in.
+    await expect.poll(async () => (await stored(request)).joins[SIBLING_JOB_ID]?.outFor).toBe(JOB_ID);
+    const saved = (await stored(request)).joins[SIBLING_JOB_ID];
+    expect(Math.abs(saved.outAt - (before + 2))).toBeLessThan(0.01);
+    expect({ bars: saved.bars, style: saved.style }).toEqual({ bars: 4, style: "blend" });
+    await expect.poll(async () => (await plan(page)).joins[0].outAt).toBeCloseTo(saved.outAt, 2);
+    await page.keyboard.press("ArrowLeft");
+    await expect.poll(async () => (await stored(request)).joins[SIBLING_JOB_ID]?.outAt).toBeCloseTo(before, 2);
+  });
+
+  test("the join editor moves where the transition starts and where the next song starts, and puts each back", async ({ page, request }) => {
+    await request.put("/api/dj/queue", { data: { songs: [JOB_ID, SIBLING_JOB_ID], joins: { [SIBLING_JOB_ID]: { bars: 4, style: "blend" } } } });
+    await openDj(page);
+    await view(page, "playlist");
+    await dj(page, '.dj-pl-join-edit[data-join="0"]').click();
+    const pop = dj(page, ".dj-join-pop");
+    await expect(pop).toBeVisible();
+    // Nothing prepared: both on their defaults, Default greyed out.
+    await expect(pop.locator(".dj-join-out-reset")).toBeDisabled();
+    await expect(pop.locator(".dj-join-in-reset")).toBeDisabled();
+    const before = (await plan(page)).joins[0];
+    await pop.locator(".dj-join-in-later").click();
+    await expect.poll(async () => (await stored(request)).joins[SIBLING_JOB_ID]?.inFrom).toBeCloseTo(before.inFrom + 2, 1);
+    await expect(pop.locator(".dj-join-in-reset")).toBeEnabled();
+    await pop.locator(".dj-join-out-later").click();
+    await expect.poll(async () => (await stored(request)).joins[SIBLING_JOB_ID]?.outFor).toBe(JOB_ID);
+    // The note says how the join plays: two songs at one tempo, at 120 BPM.
+    await expect(pop.locator(".dj-join-note")).toContainText("120");
+    // From the keyboard: the focus is on the button, Enter presses it.
+    await pop.locator(".dj-join-in-reset").focus();
+    await page.keyboard.press("Enter");
+    await expect.poll(async () => "inFrom" in ((await stored(request)).joins[SIBLING_JOB_ID] || {})).toBe(false);
+    await pop.locator(".dj-join-out-reset").click();
+    // Back on the default 4 bars of blend with nothing prepared: the join is kept as {bars, style}.
+    await expect.poll(async () => (await stored(request)).joins[SIBLING_JOB_ID]).toEqual({ bars: 4, style: "blend" });
+  });
+
+  test("Auto-mix plays the set's join: bass swap on the plan's bars, the incoming bass silent first", async ({ page, request }) => {
     await request.put("/api/dj/queue", { data: { songs: [JOB_ID, SIBLING_JOB_ID], joins: { [SIBLING_JOB_ID]: { bars: 4, style: "bassSwap" } } } });
     await openDj(page);
     await loadA(page, JOB_ID);
     await dj(page, ".dj-auto-switch").click();
-    await expect(dj(page, ".dj-qbox-next")).toContainText("4");
+    await expect(dj(page, ".dj-qbox-next")).toContainText(/bass swap/i);
     await dj(page, ".dj-deck.dj-side-a .dj-pad-play").click();
     await page.waitForFunction(() => window.__dj.decksDebug().mix.auto?.phase === "blend", null, { timeout: 15000 });
     const blend = await ev(page, () => {
       const { mix, decks } = window.__dj.decksDebug();
-      return { bars: mix.auto.join.bars, style: mix.auto.join.style, fadeSec: mix.auto.fadeSec, into: decks.B.track?.id, bBass: decks.B.parts.bass, aBass: decks.A.parts.bass };
+      const a = mix.auto;
+      return {
+        bars: a.join.bars, style: a.join.style, fadeSec: a.fadeSec, beats: a.pj.beats, dur: a.pj.dur, glide: a.pj.glide,
+        into: decks.B.track?.id, bOff: decks.B.engine.styleOff(), aOff: decks.A.engine.styleOff(), bHand: decks.B.parts.bass,
+      };
     });
     expect(blend.into).toBe(SIBLING_JOB_ID);
     expect(blend.bars).toBe(4);
     expect(blend.style).toBe("bassSwap");
-    expect(Math.abs(blend.fadeSec - 8)).toBeLessThan(0.02);
-    // The first half of a bass swap: the incoming bass is silent, the outgoing one plays.
-    expect(blend.bBass).toBe(false);
-    expect(blend.aBass).toBe(true);
+    // Two songs at 120 BPM: a glide at rate 1, whole bars that fit the 6 s songs, 0.5 s a beat.
+    expect(blend.glide).toBe(true);
+    expect(blend.beats % 4).toBe(0);
+    expect(blend.beats).toBeLessThanOrEqual(16);
+    expect(Math.abs(blend.fadeSec - blend.beats * 0.5)).toBeLessThan(0.02);
+    expect(Math.abs(blend.dur - blend.fadeSec)).toBeLessThan(1e-6);
+    // The first half of a bass swap: the incoming bass is silenced by the
+    // style (not by a hand: its own mute stays on), the outgoing one plays.
+    expect(blend.bOff).toEqual(["bass"]);
+    expect(blend.aOff).toEqual([]);
+    expect(blend.bHand).toBe(true);
     // While A plays, the Playlist and the Timeline mark the song heard.
     await view(page, "playlist");
     await expect(dj(page, ".dj-pl-row.is-playing")).toHaveCount(1);
@@ -208,7 +276,7 @@ test.describe("DJ Mode's set", () => {
     expect((await stored(request)).songs).toEqual([JOB_ID, SIBLING_JOB_ID]);
   });
 
-  test("Auto-mix without a join set plays the default: 16 bars of blend", async ({ page, request }) => {
+  test("Auto-mix without a join set plays the default: blend, as long as the songs have room for", async ({ page, request }) => {
     await request.put("/api/dj/queue", { data: { songs: [JOB_ID, SIBLING_JOB_ID] } });
     await openDj(page);
     await loadA(page, JOB_ID);
@@ -217,9 +285,75 @@ test.describe("DJ Mode's set", () => {
     await page.waitForFunction(() => window.__dj.decksDebug().mix.auto?.phase === "blend", null, { timeout: 15000 });
     const blend = await ev(page, () => {
       const { mix, decks } = window.__dj.decksDebug();
-      return { bars: mix.auto.join.bars, style: mix.auto.join.style, fadeSec: mix.auto.fadeSec, bBass: decks.B.parts.bass };
+      return { bars: mix.auto.join.bars, style: mix.auto.join.style, fadeSec: mix.auto.fadeSec, beats: mix.auto.pj.beats, bOff: decks.B.engine.styleOff() };
     });
-    expect({ bars: blend.bars, style: blend.style, bBass: blend.bBass }).toEqual({ bars: 16, style: "blend", bBass: true });
-    expect(Math.abs(blend.fadeSec - 32)).toBeLessThan(0.05);
+    expect({ bars: blend.bars, style: blend.style, bOff: blend.bOff }).toEqual({ bars: 16, style: "blend", bOff: [] });
+    expect(Math.abs(blend.fadeSec - blend.beats * 0.5)).toBeLessThan(0.02);
+  });
+
+  test("the Timeline's Play runs the set hands-free from the playhead, and Stop stops both decks and Auto-mix", async ({ page, request }) => {
+    await request.put("/api/dj/queue", { data: { songs: [JOB_ID, SIBLING_JOB_ID] } });
+    await openDj(page);
+    await view(page, "timeline");
+    const play = dj(page, ".dj-tl-play");
+    await expect(play).toHaveAttribute("aria-pressed", "false");
+    await play.click();
+    // The first song on a deck, the next on the other, Auto-mix on.
+    await page.waitForFunction(() => {
+      const { decks } = window.__dj.decksDebug();
+      return decks.A.engine?.isPlaying() && decks.B.track && !decks.B.loading;
+    }, null, { timeout: 20000 });
+    await expect(play).toHaveAttribute("aria-pressed", "true");
+    await expect(dj(page, ".dj-auto-switch")).toHaveAttribute("aria-checked", "true");
+    expect(await ev(page, () => { const { decks } = window.__dj.decksDebug(); return [decks.A.track.id, decks.B.track.id]; })).toEqual([JOB_ID, SIBLING_JOB_ID]);
+    await play.click();
+    await expect(play).toHaveAttribute("aria-pressed", "false");
+    await expect(dj(page, ".dj-auto-switch")).toHaveAttribute("aria-checked", "false");
+    expect(await ev(page, () => { const { decks } = window.__dj.decksDebug(); return [decks.A, decks.B].some((d) => d.engine?.isPlaying()); })).toBe(false);
+  });
+
+  test("Play from inside a transition starts both songs where the plan has them, part way through", async ({ page, request }) => {
+    await request.put("/api/dj/queue", { data: { songs: [JOB_ID, SIBLING_JOB_ID], joins: { [SIBLING_JOB_ID]: { bars: 2, style: "blend" } } } });
+    await openDj(page);
+    await view(page, "timeline");
+    const p = await plan(page);
+    expect(p.joins[0].glide).toBe(true);
+    const mid = p.joins[0].start + p.joins[0].dur / 2;
+    // The playhead into the middle of the transition, then Play (the button
+    // plays from the playhead; the store's playSet is what it calls).
+    await ev(page, async (sec) => { const { playSet } = await import("/js/dj/djStore.js"); await playSet(sec); }, mid);
+    await page.waitForFunction(() => {
+      const { decks, mix } = window.__dj.decksDebug();
+      return decks.A.engine?.isPlaying() && decks.B.engine?.isPlaying() && mix.auto?.phase === "blend";
+    }, null, { timeout: 20000 });
+    const st = await ev(page, () => {
+      const { mix } = window.__dj.decksDebug();
+      return { x: mix.x, phase: mix.auto.phase };
+    });
+    // The crossfader part way across, not at either end.
+    expect(st.x).toBeGreaterThan(-1);
+    expect(st.x).toBeLessThan(1);
+    await dj(page, ".dj-tl-play").click();
+  });
+
+  test("a hand on a deck takes over from the run: Auto-mix goes off and says so; a volume fader does not", async ({ page, request }) => {
+    await request.put("/api/dj/queue", { data: { songs: [JOB_ID, SIBLING_JOB_ID] } });
+    await openDj(page);
+    await view(page, "timeline");
+    await dj(page, ".dj-tl-play").click();
+    await page.waitForFunction(() => window.__dj.decksDebug().decks.A.engine?.isPlaying(), null, { timeout: 20000 });
+    // A channel's volume leaves the run alone.
+    await ev(page, () => {
+      const input = document.querySelector("#djMode .dj-mx-strip .dj-fader");
+      input.value = String(Number(input.value) - 5);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await expect(dj(page, ".dj-auto-switch")).toHaveAttribute("aria-checked", "true");
+    await expect(dj(page, ".dj-run-note")).toHaveText("");
+    // Cue on the playing deck is a hand on it.
+    await dj(page, ".dj-deck.dj-side-a .dj-pad-cue").click();
+    await expect(dj(page, ".dj-auto-switch")).toHaveAttribute("aria-checked", "false");
+    await expect(dj(page, ".dj-run-note")).toContainText("Auto-mix is off");
+    await expect(dj(page, ".dj-tl-play")).toHaveAttribute("aria-pressed", "false");
   });
 });
