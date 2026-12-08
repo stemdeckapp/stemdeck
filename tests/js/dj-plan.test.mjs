@@ -12,7 +12,7 @@
 // Run:  node tests/js/dj-plan.test.mjs
 
 import {
-  SPEED_RANGE, ARM_LEAD_SEC, armDue, CUT_SEC, songBeats, posAtBeat, beatAt, snapToBar, stepBar,
+  SPEED_RANGE, ARM_LEAD_SEC, armDue, CUT_SEC, GRID_SLIP, songBeats, posAtBeat, beatAt, snapToBar, stepBar,
   planJoin, joinBeatAt, joinStateAt, joinSchedule, planSet, songTimeAt, setTimeOf, songAt, joinAt, planBoxes,
 } from '../../static/js/dj/djPlan.js';
 
@@ -32,15 +32,32 @@ function check(name, condition, detail = '') {
 const near = (a, b, eps = 1e-6) => Math.abs(a - b) < eps;
 
 // A beat grid as the server gives it: beats every 60/bpm seconds from
-// `offset`, the first downbeat at beat `down` (4 beats a bar).
-function grid(bpm, duration, { offset = 0, down = 0, jitter = 0 } = {}) {
+// `offset`, the first downbeat at beat `down` (4 beats a bar). `uneven`
+// gives each beat its own length, as a live drummer's and a real grid's
+// are: a share of the beat (-0.03 is 3 percent short) by beat index.
+function grid(bpm, duration, { offset = 0, down = 0, jitter = 0, uneven = null } = {}) {
   const beats = [];
   let t = offset;
   for (let i = 0; t <= duration + 60 / bpm; i++) {
     beats.push(t);
-    t += 60 / bpm + (jitter ? (i % 2 ? jitter : -jitter) : 0);
+    t += (60 / bpm) * (1 + (uneven ? uneven(i) : 0)) + (jitter ? (i % 2 ? jitter : -jitter) : 0);
   }
   return { beats, bars: [{ beat: down, beats_per_bar: 4 }], bpm };
+}
+// A fixed pseudo-random share in [-1, 1] for beat i (the same every run).
+const wobble = (i) => ((((Math.sin(i * 12.9898 + 4.1414) * 43758.5453) % 1) + 1) % 1) * 2 - 1;
+// The largest change of speed from one step of a glide to the next.
+const worstStep = (pj) => pj.steps.reduce((w, x, k) => (k ? Math.max(w, Math.abs(x.outRate - pj.steps[k - 1].outRate), Math.abs(x.inRate - pj.steps[k - 1].inRate)) : w), 0);
+// The largest distance of either song from its own grid at a downbeat of
+// the glide and at its end, where the decks' steps put it.
+function worstDownbeat(pj, og, ig) {
+  let w = Math.max(Math.abs(pj.outEnd - posAtBeat(og, pj.outIdx + pj.beats)), Math.abs(pj.inEnd - posAtBeat(ig, pj.inIdx + pj.beats * pj.factor)));
+  pj.steps.forEach((x, k) => {
+    if (k % 4) return;
+    w = Math.max(w, Math.abs(x.outPos - posAtBeat(og, pj.outIdx + k)), Math.abs(x.inPos - posAtBeat(ig, pj.inIdx + k * pj.factor)));
+  });
+  const last = pj.steps.at(-1);
+  return Math.max(w, Math.abs(last.outPos + last.outRate * last.dur - pj.outEnd), Math.abs(last.inPos + last.inRate * last.dur - pj.inEnd));
 }
 const song = (id, bpm, duration, opts = {}) => ({ id, bpm, duration, grid: bpm ? grid(bpm, duration, opts) : null, sections: opts.sections });
 const side = (s) => ({ id: s.id, g: songBeats(s), sections: s.sections });
@@ -91,9 +108,9 @@ const side = (s) => ({ id: s.id, g: songBeats(s), sections: s.sections });
   check('120 to 126 BPM (5%) glides', pj.glide && pj.why === null && pj.playStyle === 'bassSwap' && s.length === 64);
   check('the incoming song starts at the outgoing tempo (rate 120/126)', near(s[0].inRate, 120 / 126, 1e-3) && near(s[0].outRate, 1, 1e-3), `${s[0].inRate}`);
   check('by the end the incoming song is at its own tempo and the outgoing one has met it', near(s.at(-1).inRate, 1, 1e-3) && near(s.at(-1).outRate, 126 / 120, 1e-3));
-  check('the glide only rises: no step goes back', s.every((x, k) => k === 0 || x.outRate >= s[k - 1].outRate - 1e-12));
-  check('no jump in speed: each step within 0.3% of the last', s.every((x, k) => k === 0 || Math.abs(x.outRate - s[k - 1].outRate) < 0.003));
-  check('each step is one beat of each song: beats stay locked', s.every((x, k) => near(x.outRate * x.dur, posAtBeat(out.g, pj.outIdx + k + 1) - posAtBeat(out.g, pj.outIdx + k), 1e-9) && near(x.inRate * x.dur, posAtBeat(into.g, pj.inIdx + k + 1) - posAtBeat(into.g, pj.inIdx + k), 1e-9)));
+  check('the glide rises: no step goes back by more than 0.01%', s.every((x, k) => k === 0 || x.outRate >= s[k - 1].outRate - 1e-4));
+  check('no jump in speed: each step within 0.3% of the last', worstStep(pj) < 0.003, `${worstStep(pj)}`);
+  check('every downbeat of both songs lands exactly on its grid', worstDownbeat(pj, out.g, into.g) < 1e-9, `${worstDownbeat(pj, out.g, into.g)}`);
   check('the steps follow each other with no gap', s.every((x, k) => k === 0 || near(x.t, s[k - 1].t + s[k - 1].dur, 1e-9)) && near(pj.dur, s.at(-1).t + s.at(-1).dur, 1e-9));
   check('it lasts between 64 beats at 126 and at 120 BPM', pj.dur > 64 * 60 / 126 && pj.dur < 32, `${pj.dur}`);
   check('every speed is inside the faders\' reach', s.every((x) => Math.abs(x.outRate - 1) <= SPEED_RANGE / 100 + 1e-9 && Math.abs(x.inRate - 1) <= SPEED_RANGE / 100 + 1e-9));
@@ -101,13 +118,38 @@ const side = (s) => ({ id: s.id, g: songBeats(s), sections: s.sections });
 
   const drift = side(song('d', 120, 200, { jitter: 0.004 }));
   const pd = planJoin(drift, into, { bars: 8 });
-  check('a drifting grid stays locked: each step is the outgoing song\'s own beat', pd.glide && pd.steps.every((x, k) => near(x.outRate * x.dur, drift.g.beats[pd.outIdx + k + 1] - drift.g.beats[pd.outIdx + k], 1e-9)));
+  check('a drifting grid stays locked: every downbeat on its own grid', pd.glide && worstDownbeat(pd, drift.g, into.g) < 1e-9);
 
   const half = planJoin(side(song('h', 140, 200)), side(song('i', 70, 200)), { bars: 8 });
   check('140 into 70 BPM counts half time and glides at rate 1', half.glide && half.factor === 0.5 && half.steps.every((x) => near(x.inRate, 1, 1e-6)), `${half.factor}`);
 
   const same = planJoin(out, side(song('c', 120, 200)), { bars: 8 });
   check('two songs at one tempo: every step at rate 1, 8 bars in 16 s', same.steps.every((x) => near(x.outRate, 1) && near(x.inRate, 1)) && near(same.dur, 16));
+}
+
+// ─── Uneven beats: a live drummer, a grid with a short beat ───
+
+{
+  // Each beat up to 3 percent long or short, and one beat of the incoming
+  // song 5 percent short, 120 into 126 BPM (5 percent apart). Followed beat
+  // by beat, a speed would need more than the faders' 8 percent; the
+  // songs' local tempos need about 5.
+  const out = side(song('u', 120, 200, { uneven: (i) => 0.03 * wobble(i) }));
+  const into = side(song('v', 126, 200, { uneven: (i) => (i === 10 ? -0.05 : 0.03 * wobble(i + 500)) }));
+  const pj = planJoin(out, into, { bars: 16, style: 'blend', inFrom: 0 });
+  check('uneven beats 5% apart: the glide is chosen, not a cut', pj.glide && pj.why === null, `${pj.why}`);
+  const single = Math.max(...pj.steps.map((x, k) => Math.abs((posAtBeat(into.g, pj.inIdx + k + 1) - posAtBeat(into.g, pj.inIdx + k)) / x.dur - 1)));
+  check('followed beat by beat, a speed would be past the faders', single > SPEED_RANGE / 100, `${single}`);
+  check('the speeds are smooth: no step more than 1.5% from the last', worstStep(pj) < 0.015, `${worstStep(pj)}`);
+  check('every speed stays inside the faders\' reach', pj.steps.every((x) => Math.abs(x.outRate - 1) <= SPEED_RANGE / 100 && Math.abs(x.inRate - 1) <= SPEED_RANGE / 100));
+  check('every downbeat of both songs lands exactly on its grid', worstDownbeat(pj, out.g, into.g) < 1e-9, `${worstDownbeat(pj, out.g, into.g)}`);
+  check('the outgoing song starts at the speed it plays at', near(pj.steps[0].outRate, 1, 0.01), `${pj.steps[0].outRate}`);
+
+  // A beat 40 percent short is the grid's error, not a drummer's: a cut.
+  const broken = side(song('w', 126, 200, { uneven: (i) => (i === 6 ? -0.4 : 0) }));
+  const pb = planJoin(out, broken, { bars: 16, inFrom: 0 });
+  check(`a beat more than ${GRID_SLIP * 100}% off its neighbours plays the join as a cut (why "grid")`, !pb.glide && pb.why === 'grid', `${pb.why}`);
+  check('an even grid made from a BPM is never taken for a broken one', planJoin(side({ id: 'x', bpm: 120, duration: 200 }), side({ id: 'y', bpm: 124, duration: 200 }), { bars: 8 }).glide);
 }
 
 // ─── What plays as a cut ───

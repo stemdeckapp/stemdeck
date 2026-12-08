@@ -243,7 +243,8 @@ export function createTimelineView() {
     const full = t("dj.tl.regionLabel", { bars, preset });
     const label = el("span", "dj-tl-region-label", widthPx < 90 ? String(bars) : full);
     r.append(label);
-    const why = pj.why === "far" ? t("dj.tl.whyFar") : pj.why === "noTempo" ? t("dj.tl.whyNoTempo") : "";
+    const whyKey = { far: "dj.tl.whyFar", noTempo: "dj.tl.whyNoTempo", grid: "dj.tl.whyGrid" }[pj.why];
+    const why = whyKey ? t(whyKey) : "";
     r.setAttribute("aria-label", t("dj.tl.regionAria", { from: dj.set[i].title, to: dj.set[i + 1].title, bars, preset }) + (why ? ` ${why}` : ""));
     r.setAttribute("aria-haspopup", "dialog");
     r.title = [`${full}.`, why, t("dj.tl.regionTitle")].filter(Boolean).join(" ");

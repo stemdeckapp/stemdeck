@@ -183,6 +183,7 @@ function paint() {
     note = Math.abs(a - b) < 0.05 ? t("dj.join.lastsSame", { time, bpm: a }) : t("dj.join.lastsGlide", { time, from: a, to: b });
   } else if (pj.why === "far") note = t("dj.join.cutFar", { time, n: SPEED_RANGE });
   else if (pj.why === "noTempo") note = t("dj.join.cutNoTempo", { time });
+  else if (pj.why === "grid") note = t("dj.join.cutGrid", { time });
   else note = t("dj.join.cutStyle", { time });
   ui.lasts.textContent = note;
 }

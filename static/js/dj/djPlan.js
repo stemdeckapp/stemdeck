@@ -15,17 +15,25 @@
 // Each song plays at its own tempo (rate 1). At a join the two tempos
 // glide to meet: the incoming song starts at the outgoing one's tempo, so
 // their beats lock, and both glide together, one tempo, until the incoming
-// song is back at its own by the join's end. The glide is a smoothstep in
-// beats (no jump in speed at either end), held beat for beat on both
-// songs' own grids, so a song whose drummer drifts stays locked: every
-// step of the glide is exactly one beat of the outgoing song and the
-// matching beat (or half, or two) of the incoming one.
+// song is back at its own by the join's end. The shared tempo is a
+// smoothstep in beats (no jump in speed at either end).
+//
+// The two songs stay locked on their own grids, bar by bar: every downbeat
+// of the outgoing song lands exactly with the matching downbeat (or half,
+// or two bars) of the incoming one, so a song whose drummer drifts stays
+// in step. Between downbeats each song's place follows a smooth curve
+// (glideCurve), not each single beat: a live drummer's beats vary a few
+// percent one to the next, and a beat grid can hold one short or long
+// beat, and following each beat on its own would jump the speed by as
+// much at every beat.
 //
 // A join the speed faders cannot reach (more than SPEED_RANGE percent
-// apart, half and double time counted), or a song with no tempo, is played
-// as a cut, which needs no matched tempo: the outgoing song plays its bars
-// from outAt at its own tempo and the incoming one starts on the outgoing
-// one's downbeat at their end, from inFrom. The style "cut" is that too.
+// apart, half and double time counted, measured on each song's local
+// tempo over two bars), a song with no tempo, or a beat grid with a beat
+// far off its neighbours (a detection error, GRID_SLIP) is played as a
+// cut, which needs no matched tempo: the outgoing song plays its bars from
+// outAt at its own tempo and the incoming one starts on the outgoing one's
+// downbeat at their end, from inFrom. The style "cut" is that too.
 //
 // No DOM, no Web Audio; tests/js/dj-plan.test.mjs runs it in node.
 
@@ -55,6 +63,13 @@ export const XF_POINTS_PER_BEAT = 4;
 // A cut's crossfader moves in this time, ending on the downbeat: not a
 // step, so it does not click, and too short to hear as a fade.
 export const CUT_SEC = 0.005;
+
+// One beat of a grid this far off the median of the 8 around it is a
+// detection error (a beat missed, doubled or misplaced), not a musician:
+// a live drummer's beats vary by a few percent (5 percent measured on a
+// real grid), a missed or doubled beat by 50 to 100. A join over such a
+// beat plays as a cut (why "grid"), since its bars cannot be locked.
+export const GRID_SLIP = 0.2;
 
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 const smooth = (x) => {
@@ -182,7 +197,8 @@ function defaultOut(side, n, minX) {
  *   beat of the outgoing song (`t` from the join's start; each song's
  *   speed and where it is at the step's start); `inStartsAt` when the
  *   incoming song starts (0, or `dur` for a cut); `why` is null for a
- *   glide, else "style", "noTempo" or "far" (out of the faders' reach).
+ *   glide, else "style", "noTempo", "grid" (a beat far off its
+ *   neighbours, GRID_SLIP) or "far" (out of the faders' reach).
  */
 export function planJoin(out, into, join, { outMin = 0, outRate = 1, range = SPEED_RANGE } = {}) {
   const j = cleanJoin(join);
@@ -229,29 +245,25 @@ export function planJoin(out, into, join, { outMin = 0, outRate = 1, range = SPE
 
   // The glide: one tempo for both, from the outgoing song's to the
   // incoming song's own (in the outgoing song's beats), a step a beat.
-  const steps = [];
-  let reach = tempo && j.style !== "cut";
-  if (reach) {
+  // It is in reach when each song's local tempo (the median of 8 beats,
+  // localBpm) needs a speed inside the faders' range at every beat: the
+  // speeds the faders cover, not single beats of a grid.
+  let why = j.style === "cut" ? "style" : !tempo ? "noTempo" : null;
+  if (!why && (gridSlips(og, outIdx, beats) || gridSlips(ig, inIdx, beats * factor))) why = "grid";
+  const t1 = bpmIn / factor;
+  const mixBpm = (k) => bpmOut + (t1 - bpmOut) * smooth((k + 0.5) / beats);
+  if (!why) {
     const lo = 1 - range / 100 - 1e-9;
     const hi = 1 + range / 100 + 1e-9;
-    const t1 = bpmIn / factor;
-    let t = 0;
-    for (let k = 0; k < beats; k++) {
-      const bpm = bpmOut + (t1 - bpmOut) * smooth((k + 0.5) / beats);
-      const d = 60 / bpm;
-      const o0 = posAtBeat(og, outIdx + k);
-      const i0 = posAtBeat(ig, inIdx + k * factor);
-      const step = {
-        t, dur: d,
-        outRate: (posAtBeat(og, outIdx + k + 1) - o0) / d,
-        inRate: (posAtBeat(ig, inIdx + (k + 1) * factor) - i0) / d,
-        outPos: o0, inPos: i0,
-      };
-      if (!(step.outRate >= lo && step.outRate <= hi && step.inRate >= lo && step.inRate <= hi)) reach = false;
-      steps.push(step);
-      t += d;
+    for (let k = 0; k < beats && !why; k++) {
+      const T = mixBpm(k);
+      const needOut = T / localBpm(og.beats, posAtBeat(og, outIdx + k + 0.5), og.bpm);
+      const needIn = (T * factor) / localBpm(ig.beats, posAtBeat(ig, inIdx + (k + 0.5) * factor), ig.bpm);
+      if (!(needOut >= lo && needOut <= hi && needIn >= lo && needIn <= hi)) why = "far";
     }
   }
+  const steps = why ? [] : glideSteps({ og, ig, outIdx, inIdx, factor, beats, rate0, mixBpm });
+  const reach = !why;
   const base = { bars: j.bars, style: j.style, beats, factor, outAt, outIdx, inFrom, inIdx, outRate: rate0, bpmOut, bpmIn, outEnd: outEndCut };
   if (reach) {
     const dur = steps.reduce((s, x) => s + x.dur, 0);
@@ -262,9 +274,73 @@ export function planJoin(out, into, join, { outMin = 0, outRate = 1, range = SPE
   }
   const dur = Math.max(0, outEndCut - outAt) / rate0;
   return {
-    ...base, playStyle: "cut", why: j.style === "cut" ? "style" : !tempo ? "noTempo" : "far", glide: false, steps: [],
+    ...base, playStyle: "cut", why, glide: false, steps: [],
     dur, overlap: 0, inStartsAt: dur, inEnd: inFrom,
   };
+}
+
+// Whether a real grid has a beat far off its neighbours (GRID_SLIP) in the
+// `n` beats from beat `from`. An even grid made from a BPM has none.
+function gridSlips(g, from, n) {
+  if (!g.real) return false;
+  for (let k = 0; k < Math.ceil(n - 1e-9); k++) {
+    const x = from + k;
+    const span = posAtBeat(g, x + 1) - posAtBeat(g, x);
+    const med = 60 / localBpm(g.beats, posAtBeat(g, x + 0.5), g.bpm);
+    if (!(span > 0) || Math.abs(span / med - 1) > GRID_SLIP) return true;
+  }
+  return false;
+}
+
+/**
+ * Each song's place over a glide, as a smooth curve through its downbeats
+ * (a cubic Hermite curve, C1: no jump in speed anywhere). Knots are the
+ * bar lines of the outgoing song (every BEATS_PER_BAR of its beats, and
+ * the join's end), each at the time the shared tempo reaches it and at the
+ * song's own grid place there, so every downbeat lands exactly. The speed
+ * at a knot is the mean of the two bars around it: a window of two bars,
+ * enough to even out a live drummer's beat-to-beat swing and one short or
+ * long beat of a grid, short enough to follow a song whose tempo really
+ * moves, bar by bar. The outgoing song starts at the speed it plays at, and
+ * the incoming one ends at its own (1), as it goes on after the join.
+ * A step a beat: its speed is the curve's mean over the beat, so the
+ * decks, which play a step at one speed, are exactly on the curve at every
+ * step and on the grid at every downbeat.
+ */
+function glideSteps({ og, ig, outIdx, inIdx, factor, beats, rate0, mixBpm }) {
+  const durs = Array.from({ length: beats }, (_, k) => 60 / mixBpm(k));
+  const at = [0];
+  for (let k = 0; k < beats; k++) at.push(at[k] + durs[k]);
+  const knots = [];
+  for (let b = 0; b < beats; b += BEATS_PER_BAR) knots.push(b);
+  knots.push(beats);
+  const curve = (g, idx, per, s0, s1) => {
+    const tau = knots.map((b) => at[b]);
+    const pos = knots.map((b) => posAtBeat(g, idx + b * per));
+    const m = knots.slice(1).map((_, i) => (pos[i + 1] - pos[i]) / (tau[i + 1] - tau[i]));
+    const slope = knots.map((_, i) => (i === 0 ? s0 ?? m[0] : i === knots.length - 1 ? s1 ?? m[i - 1] : (m[i - 1] + m[i]) / 2));
+    // The place at beat k of the outgoing song (k on the steps' times).
+    return (k) => {
+      let i = Math.min(knots.length - 2, Math.floor(k / BEATS_PER_BAR));
+      if (k >= beats) i = knots.length - 2;
+      const h = tau[i + 1] - tau[i];
+      const u = k >= beats ? 1 : (at[k] - tau[i]) / h;
+      if (u === 0) return pos[i];
+      if (u === 1) return pos[i + 1];
+      const u2 = u * u;
+      const u3 = u2 * u;
+      return (2 * u3 - 3 * u2 + 1) * pos[i] + (u3 - 2 * u2 + u) * h * slope[i] + (-2 * u3 + 3 * u2) * pos[i + 1] + (u3 - u2) * h * slope[i + 1];
+    };
+  };
+  const outAt = curve(og, outIdx, 1, rate0, null);
+  const inAt = curve(ig, inIdx, factor, null, 1);
+  const steps = [];
+  for (let k = 0; k < beats; k++) {
+    const o0 = outAt(k);
+    const i0 = inAt(k);
+    steps.push({ t: at[k], dur: durs[k], outRate: (outAt(k + 1) - o0) / durs[k], inRate: (inAt(k + 1) - i0) / durs[k], outPos: o0, inPos: i0 });
+  }
+  return steps;
 }
 
 /** Which step of a glide holds `t` seconds into the join (the last for t past its end). */
