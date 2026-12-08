@@ -823,6 +823,10 @@ function findEntry(target) {
 }
 
 function isVisible(el) {
+  // A screen laid over the studio (DJ Mode, Karaoke, the streamer) makes
+  // what it covers inert: still laid out, so it has a box, but out of reach
+  // and out of sight. The Guide explains only what can be used now.
+  if (el.closest("[inert]")) return false;
   const r = el.getBoundingClientRect();
   if (r.width > 0 && r.height > 0) return true;
   // display: contents draws no box of its own (a lane's key value in the

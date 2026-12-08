@@ -1205,6 +1205,19 @@ test.describe("DJ Mode decks", () => {
   });
 });
 
+test("the Guide marks only what DJ Mode shows, not the studio it covers", async ({ page }) => {
+  await openDj(page);
+  // DJ Mode makes the studio under it inert. Those controls keep a box, so a
+  // check on size alone marked them: empty rings all over the decks.
+  await expect(page.locator(".daw-main-col[inert]")).toBeAttached();
+  await page.locator("#helpModeBtn").click();
+  await expect(page.locator("body")).toHaveClass(/help-mode/);
+  await expect(dj(page, ".help-target").first()).toBeAttached();
+  await expect(page.locator("[inert] .help-target")).toHaveCount(0);
+  await page.locator("#helpModeBtn").click();
+  await expect(page.locator("body")).not.toHaveClass(/help-mode/);
+});
+
 test("every DJ Mode Guide entry points at a control that is there", async ({ page, request }) => {
   await request.put(`/api/dj/cues/${JOB_ID}`, { data: { cues: [] } });
   // The states some controls appear in: two songs in the Queue (so the
