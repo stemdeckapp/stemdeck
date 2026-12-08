@@ -11,10 +11,14 @@ Three JSON files under the data folder, no database:
 - ``dj/queue.json``: the Queue, DJ Mode's one set: the songs Auto-mix plays
   from top to bottom, each once, at most ``QUEUE_MAX``, and how each comes
   in (``joins``: a length in bars and a style, by job id; a song with none
-  comes in with the default). The Queue under the decks, the Playlist and
-  the Timeline all show it. The page sends the whole list on every change
-  (add, move, remove, a transition changed), so the order it shows is the
-  order kept. A file from before transitions has no ``joins`` and loads.
+  comes in with the default). A join may also carry its preparation:
+  ``outAt``, where in the song before it the transition starts (seconds),
+  with ``outFor``, the job id of the song it was set for, and ``inFrom``,
+  where this song starts (seconds). The Queue under the decks, the Playlist
+  and the Timeline all show it. The page sends the whole list on every
+  change (add, move, remove, a transition changed), so the order it shows
+  is the order kept. A file from before transitions has no ``joins``, and
+  one from before the preparation has joins without it; both load.
 
 Routes, under ``/api/dj``::
 
@@ -53,7 +57,15 @@ from typing import Any
 
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictInt,
+    StrictStr,
+    field_validator,
+    model_validator,
+)
 
 from app.core import config
 from app.core.config import JOB_ID_RE
@@ -79,6 +91,9 @@ STORE_VERSION = 1
 # no transition stored comes in with the default, 16 bars of "blend".
 JOIN_BARS = (4, 8, 16, 32)
 JOIN_STYLES = ("blend", "bassSwap", "vocalsOut", "drumsOut", "cut")
+# A join's outAt and inFrom are song seconds: at most a day
+# (static/js/dj/djModel.js JOIN_POINT_MAX). The page holds them to the song.
+JOIN_POINT_MAX = 86400.0
 
 # Where the three files live. None means DATA_DIR/dj, read when it is needed so
 # a test (tests/conftest.py) can point it at its own folder.
@@ -189,13 +204,58 @@ class CuesBody(BaseModel):
     cues: list[float] = Field(max_length=CUES_MAX)
 
 
+def _join_point(v: Any) -> float | None:
+    """A join's outAt or inFrom: a number of seconds from 0 to JOIN_POINT_MAX,
+    to the millisecond. A bool is not a number here."""
+    if v is None:
+        return None
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        raise ValueError("not a number")
+    f = float(v)
+    if not math.isfinite(f) or f < 0 or f > JOIN_POINT_MAX:
+        raise ValueError("out of range")
+    return round(f, 3)
+
+
 class JoinBody(BaseModel):
-    """How a song of the Queue comes in: a length in bars and a style."""
+    """How a song of the Queue comes in: a length in bars and a style, and
+    optionally its preparation (outAt with outFor, inFrom)."""
 
     model_config = ConfigDict(extra="forbid")
 
     bars: StrictInt
     style: StrictStr = Field(max_length=32)
+    outAt: float | None = None
+    outFor: StrictStr | None = Field(default=None, max_length=64)
+    inFrom: float | None = None
+
+    @field_validator("outAt", "inFrom", mode="before")
+    @classmethod
+    def _point(cls, v: Any) -> float | None:
+        return _join_point(v)
+
+    @field_validator("outFor")
+    @classmethod
+    def _out_for(cls, v: str | None) -> str | None:
+        if v is not None and not JOB_ID_RE.match(v):
+            raise ValueError("bad song")
+        return v
+
+    @model_validator(mode="after")
+    def _out_pair(self) -> JoinBody:
+        # Where the transition starts means something only for the song it was set in.
+        if (self.outAt is None) != (self.outFor is None):
+            raise ValueError("outAt and outFor go together")
+        return self
+
+    def stored(self) -> dict[str, Any]:
+        out: dict[str, Any] = {"bars": self.bars, "style": self.style}
+        if self.outAt is not None:
+            out["outAt"] = self.outAt
+            out["outFor"] = self.outFor
+        if self.inFrom is not None:
+            out["inFrom"] = self.inFrom
+        return out
 
     @field_validator("bars")
     @classmethod
@@ -442,13 +502,27 @@ async def put_cues(job_id: str, request: Request):
 
 def _clean_join(raw: Any) -> dict[str, Any] | None:
     """A stored transition the decks can play, or None (malformed, or one a
-    later version wrote that this one does not know)."""
+    later version wrote that this one does not know). Its preparation is
+    kept when it is usable and left out when it is not: the transition
+    still plays, from the default places."""
     if not isinstance(raw, dict):
         return None
     bars, style = raw.get("bars"), raw.get("style")
     if isinstance(bars, bool) or bars not in JOIN_BARS or style not in JOIN_STYLES:
         return None
-    return {"bars": bars, "style": style}
+    out: dict[str, Any] = {"bars": bars, "style": style}
+    try:
+        out_at = _join_point(raw.get("outAt"))
+        in_from = _join_point(raw.get("inFrom"))
+    except ValueError:
+        out_at = in_from = None
+    out_for = raw.get("outFor")
+    if out_at is not None and isinstance(out_for, str) and JOB_ID_RE.match(out_for):
+        out["outAt"] = out_at
+        out["outFor"] = out_for
+    if in_from is not None:
+        out["inFrom"] = in_from
+    return out
 
 
 def _queue_state() -> tuple[list[str], dict[str, dict[str, Any]], int]:
@@ -507,8 +581,9 @@ async def put_queue(request: Request):
     lost. The answer is the list kept, so the page drops what was left out,
     and its new revision.
 
-    ``joins`` says how each song comes in ({bars, style}, by job id); each
-    one names a song of ``songs``. Sent, it replaces the transitions kept;
+    ``joins`` says how each song comes in ({bars, style}, and optionally
+    outAt with outFor and inFrom, by job id); each one names a song of
+    ``songs``. Sent, it replaces the transitions kept;
     left out (a page from before transitions), the ones kept stay with
     their songs.
     """
@@ -522,11 +597,7 @@ async def put_queue(request: Request):
     if body.joins is not None and any(k not in body.songs for k in body.joins):
         return _refuse(422, "bad_join", "A transition names a song that is not in the Queue.")
     songs = [s for s in body.songs if _playable(s)]
-    sent = (
-        None
-        if body.joins is None
-        else {k: {"bars": j.bars, "style": j.style} for k, j in body.joins.items()}
-    )
+    sent = None if body.joins is None else {k: j.stored() for k, j in body.joins.items()}
 
     def save():
         with _lock:

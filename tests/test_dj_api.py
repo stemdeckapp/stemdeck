@@ -630,3 +630,121 @@ def test_stored_transitions_that_cannot_be_played_are_left_out(client, songs):
         json.dumps({"songs": [JOB], "joins": ["not", "a", "map"], "rev": 1}), encoding="utf-8"
     )
     assert client.get("/api/dj/queue").json()["joins"] == {}
+
+
+# --- a transition's preparation: outAt (with outFor) and inFrom -----------------
+
+
+def test_a_prepared_transition_round_trips(client, songs):
+    joins = {OTHER: {"bars": 8, "style": "blend", "outAt": 182.5, "outFor": JOB, "inFrom": 0.48}}
+    r = client.put("/api/dj/queue", json={"songs": [JOB, OTHER], "joins": joins})
+    assert r.status_code == 200
+    assert r.json()["joins"] == joins
+    assert client.get("/api/dj/queue").json()["joins"] == joins
+    assert _store("queue.json")["joins"] == joins
+
+
+def test_a_prepared_point_is_kept_to_the_millisecond(client, songs):
+    joins = {OTHER: {"bars": 8, "style": "blend", "outAt": 10.123456, "outFor": JOB, "inFrom": 3}}
+    r = client.put("/api/dj/queue", json={"songs": [JOB, OTHER], "joins": joins})
+    assert r.status_code == 200
+    assert r.json()["joins"][OTHER] == {
+        "bars": 8,
+        "style": "blend",
+        "outAt": 10.123,
+        "outFor": JOB,
+        "inFrom": 3.0,
+    }
+
+
+def test_only_one_of_the_points_may_be_set(client, songs):
+    only_in = {OTHER: {"bars": 16, "style": "cut", "inFrom": 12.0}}
+    r = client.put("/api/dj/queue", json={"songs": [JOB, OTHER], "joins": only_in})
+    assert r.status_code == 200 and r.json()["joins"] == only_in
+
+
+def test_a_join_saved_before_its_preparation_still_loads(client, songs):
+    """queue.json from phase 1: joins of bars and style only."""
+    dj_mod._DJ_DIR.mkdir(parents=True, exist_ok=True)
+    (dj_mod._DJ_DIR / "queue.json").write_text(
+        json.dumps(
+            {"songs": [JOB, OTHER], "joins": {OTHER: {"bars": 4, "style": "cut"}}, "rev": 3}
+        ),
+        encoding="utf-8",
+    )
+    assert client.get("/api/dj/queue").json() == {
+        "songs": [JOB, OTHER],
+        "joins": {OTHER: {"bars": 4, "style": "cut"}},
+        "rev": 3,
+    }
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"outAt": 12.0},
+        {"outFor": JOB},
+        {"outAt": -1, "outFor": JOB},
+        {"outAt": 86400.5, "outFor": JOB},
+        {"outAt": "12", "outFor": JOB},
+        {"outAt": True, "outFor": JOB},
+        {"outAt": 12.0, "outFor": "../../etc/passwd"},
+        {"outAt": 12.0, "outFor": 5},
+        {"inFrom": -0.5},
+        {"inFrom": "<script>"},
+        {"inFrom": False},
+        {"inFrom": [1]},
+    ],
+)
+def test_a_bad_preparation_is_refused_without_echo(client, songs, extra):
+    joins = {OTHER: {"bars": 8, "style": "blend", **extra}}
+    r = client.put("/api/dj/queue", json={"songs": [JOB, OTHER], "joins": joins})
+    assert r.status_code == 422
+    assert r.json()["code"] == "bad_body"
+    assert "script" not in r.text and "passwd" not in r.text
+    assert not (dj_mod._DJ_DIR / "queue.json").exists()
+
+
+def test_a_non_finite_preparation_is_refused(client, songs):
+    join = '{"bars": 8, "style": "blend", "inFrom": NaN}'
+    raw = f'{{"songs": ["{JOB}", "{OTHER}"], "joins": {{"{OTHER}": {join}}}}}'
+    r = client.put(
+        "/api/dj/queue", content=raw.encode(), headers={"Content-Type": "application/json"}
+    )
+    assert r.status_code == 422
+    assert not (dj_mod._DJ_DIR / "queue.json").exists()
+
+
+def test_stored_preparation_that_cannot_be_used_is_left_out(client, songs):
+    """A hand-edited file: the transition plays, from the default places."""
+    dj_mod._DJ_DIR.mkdir(parents=True, exist_ok=True)
+    (dj_mod._DJ_DIR / "queue.json").write_text(
+        json.dumps(
+            {
+                "songs": [JOB, OTHER],
+                "joins": {
+                    OTHER: {
+                        "bars": 8,
+                        "style": "cut",
+                        "outAt": -4,
+                        "outFor": JOB,
+                        "inFrom": "soon",
+                    }
+                },
+                "rev": 2,
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert client.get("/api/dj/queue").json()["joins"] == {OTHER: {"bars": 8, "style": "cut"}}
+    (dj_mod._DJ_DIR / "queue.json").write_text(
+        json.dumps(
+            {
+                "songs": [JOB, OTHER],
+                "joins": {OTHER: {"bars": 8, "style": "cut", "outAt": 30, "outFor": "x"}},
+                "rev": 2,
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert client.get("/api/dj/queue").json()["joins"] == {OTHER: {"bars": 8, "style": "cut"}}
