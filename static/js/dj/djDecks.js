@@ -17,7 +17,7 @@
 import { t, plural, getLanguage, hasKey } from "../i18n.js";
 import { sectionDisplayName } from "../sections.js";
 import { el, button, pressButton, tx, icon, svg } from "./djUi.js";
-import { dj, onChange, change, setPro, setNow, setIds, setDeckLoader, setSetPlayer, setRun, layout } from "./djStore.js";
+import { dj, onChange, change, setPro, setNow, setIds, setDeckLoader, setSetPlayer, setRun, setRunLock, layout } from "./djStore.js";
 import { peaksOf, loadPeaks, loadGrid, gridOf } from "./djData.js";
 import {
   harmonicMatch, harmonicLevel, playingBpm, beatStatus, beatMatch,
@@ -1551,10 +1551,14 @@ export function createDecksView() {
       const at = e.side === "in" && e.at <= sch.inStart + 1e-6 ? now : e.at;
       d.engine.setStyleParts([{ at, part: e.part, on: e.on }]);
     }
-    // The crossfade, from where the crossfader is to the incoming deck's side.
+    // The crossfade, from where the crossfader is to the incoming deck's
+    // side: each deck on its own song's travel (the join's fades; both the
+    // same travel with the default ones, the even crossfade).
     const x0 = mix.x;
     const x1 = into.letter === "A" ? -1 : 1;
-    mixer.scheduleCrossfade(sch.xf.map((p) => ({ at: p.at, x: x0 + (x1 - x0) * p.x })));
+    const place = (v) => x0 + (x1 - x0) * v;
+    const own = into.letter === "A" ? ["xa", "xb"] : ["xb", "xa"];
+    mixer.scheduleCrossfade(sch.xf.map((p) => ({ at: p.at, x: place(p.x), [own[0]]: place(p.xIn), [own[1]]: place(p.xOut) })));
     Object.assign(a, { phase: "armed", pj, sch, h0, x0, x1, join: { bars: pj.bars, style: pj.style }, fadeSec: pj.dur });
     paintDeck(into);
     paintShared();
@@ -1573,6 +1577,18 @@ export function createDecksView() {
     Object.assign(a, { phase: "ready", pj: null, sch: null });
   }
 
+  // The song of the set a hands-free run holds in place (the Timeline lets
+  // nothing move up to it, djPlan.runLocked): the song heard; once the next
+  // song's join is under way, or armed too close to its start to be taken
+  // back (REARM_MARGIN_SEC), that next song.
+  function runLockId() {
+    if (!dj.run) return null;
+    const a = mix.auto;
+    const ctx = mixerIfMade()?.ctx;
+    if (a?.track && (a.phase === "blend" || (a.phase === "armed" && ctx && ctx.currentTime >= a.sch.inStart - REARM_MARGIN_SEC))) return a.track.id;
+    return dj.now?.id ?? null;
+  }
+
   // How long before an armed join's next song starts a change to the join
   // is still taken: later than that, the join plays as armed (both decks'
   // first steps may already be on their way to the audio thread).
@@ -1582,9 +1598,19 @@ export function createDecksView() {
   // The set or a song's grid changed while a join is armed: the join is
   // read again and, when it is no longer the one armed, taken back, so the
   // next tick arms the new one (or the next song, when the set's order
-  // moved another one after the playing song).
+  // moved another one after the playing song). Not armed yet (the next song
+  // loading on the other deck, or waiting there): when the set now has
+  // another song after the playing one, the wait is dropped and the next
+  // tick loads that song instead. A song put on that deck by hand is kept
+  // (it is not the one the set planned).
   function rethinkArmed() {
     const a = mix.auto;
+    if (a && (a.phase === "loading" || a.phase === "ready")) {
+      const from = decks[a.from].track;
+      const next = from ? queue.next(from.id) : null;
+      if (a.planned && a.track.id === a.planned && next?.id !== a.planned) mix.auto = null;
+      return;
+    }
     const mixer = mixerIfMade();
     if (a?.phase !== "armed" || !mixer) return;
     if (mixer.ctx.currentTime >= a.sch.inStart - REARM_MARGIN_SEC) return;
@@ -1724,7 +1750,7 @@ export function createDecksView() {
       const until = untilPos(out, pj.outAt);
       mix.next = { until, style: pj.playStyle, bars: pj.beats / BEATS_PER_BAR };
       if (until > AUTO_LOAD_AHEAD_SEC) return;
-      mix.auto = { phase: "loading", ...probe };
+      mix.auto = { phase: "loading", ...probe, planned: next.id };
       if (into.track?.id === next.id && !into.loading && !into.error && into.engine) mix.auto.phase = "ready";
       else loadTrack(into, next);
       paintShared();
@@ -2227,6 +2253,7 @@ export function createDecksView() {
     fxTempoTick();
     setNow(heard());
     setRun(queue.autoOn() && (isPlaying(decks.A) || isPlaying(decks.B) || mix.auto?.phase === "armed"));
+    setRunLock(runLockId());
     // A deck that stopped by itself (its song ended): repaint its button.
     const now = `${isPlaying(decks.A)}|${isPlaying(decks.B)}`;
     if (now !== playState) {

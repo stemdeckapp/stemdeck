@@ -1,23 +1,27 @@
 // DJ Mode: the join editor, the one place a transition of the set changes.
 //
-// A small dialog over DJ Mode: the join's length in bars (4, 8, 16 or 32),
-// its style (djModel.JOIN_STYLES, each one Auto-mix plays,
-// djModel.blendPlan), where it starts in the playing song (outAt) and
-// where the next song starts (inFrom), each a bar earlier or later or back
-// on its default, and what the set's plan makes of it (djPlan.planJoin:
-// how long it lasts, the tempo glide, or why it plays as a cut). The
-// Playlist's join button and the Timeline's transition both open it. A
-// change is saved with the set at once (djStore.setJoinAt, djSet.js);
-// Close, Escape or a press outside it closes it and gives the focus back
-// to what opened it.
+// A small dialog over DJ Mode: the join's length in bars (4, 8, 16 or 32)
+// or Free (the length its overlap's edge is dragged to on the Timeline:
+// beats, or ms for a cut), its style (djModel.JOIN_STYLES, each one
+// Auto-mix plays, djModel.blendPlan), its fades' curve (the fades
+// themselves are the Timeline's two handles; a bass swap and a cut have
+// none, and the dialog says why), where it starts in the playing song
+// (outAt) and where the next song starts (inFrom), each a bar earlier or
+// later or back on its default, what the set's plan makes of it
+// (djPlan.planJoin: how long it lasts, the tempo glide, or why it plays as
+// a cut), and Audition (djStore.auditionJoin: the set from 8 s before the
+// join to 8 s after it, as a run plays it). The Playlist's join button and
+// the Timeline's transition both open it. A change is saved with the set
+// at once (djStore.setJoinAt, djSet.js); Close, Escape or a press outside
+// it closes it and gives the focus back to what opened it.
 //
 // It follows the song it brings in: moved, the dialog shows its new join;
 // taken out of the set, or now first, the dialog closes.
 
 import { t, plural } from "../i18n.js";
 import { el, button, tx, icon } from "./djUi.js";
-import { dj, joinAt, setJoinAt, setJoinOut, setJoinIn, layout, onChange } from "./djStore.js";
-import { JOIN_BARS, JOIN_STYLES, fmtClock, fmtTenths } from "./djModel.js";
+import { dj, joinAt, setJoinAt, setJoinOut, setJoinIn, layout, onChange, auditionJoin } from "./djStore.js";
+import { JOIN_BARS, JOIN_STYLES, JOIN_CURVES, FADE_STYLES, BEATS_PER_BAR, JOIN_BEATS_MAX, JOIN_MS_MAX, isFreeJoin, joinFade, fmtClock, fmtTenths } from "./djModel.js";
 import { stepBar, SPEED_RANGE } from "./djPlan.js";
 
 let ui = null;
@@ -45,18 +49,21 @@ function build() {
   tx(barsGroup, "dj.join.length", "aria-label");
   const bars = new Map();
   for (const n of JOIN_BARS) {
-    const b = button("dj-join-opt dj-join-bars", () => choose({ bars: n }));
+    const b = button("dj-join-opt dj-join-bars", () => chooseBars(n));
     b.dataset.bars = String(n);
     bars.set(n, b);
     barsGroup.append(b);
   }
+  // Free: the length the Timeline's overlap edge sets.
+  const free = button("dj-join-opt dj-join-free", () => chooseFree());
+  barsGroup.append(free);
 
   const styleGroup = el("div", "dj-join-group dj-join-styles");
   styleGroup.setAttribute("role", "group");
   tx(styleGroup, "dj.join.style", "aria-label");
   const styles = new Map();
   for (const s of JOIN_STYLES) {
-    const b = button("dj-join-opt dj-join-style", () => choose({ style: s }));
+    const b = button("dj-join-opt dj-join-style", () => chooseStyle(s));
     b.dataset.style = s;
     styles.set(s, b);
     styleGroup.append(b);
@@ -87,14 +94,37 @@ function build() {
   const outPoint = point("out");
   const inPoint = point("in");
 
+  // The fades' curve, and a word on the handles (or why there are none).
+  const curveGroup = el("div", "dj-join-group dj-join-curves");
+  curveGroup.setAttribute("role", "group");
+  tx(curveGroup, "dj.join.curve", "aria-label");
+  const curves = new Map();
+  for (const c of JOIN_CURVES) {
+    const b = button("dj-join-opt dj-join-curve", () => chooseCurve(c));
+    b.dataset.curve = c;
+    curves.set(c, b);
+    curveGroup.append(b);
+  }
+  const fadeReset = button("dj-join-opt dj-join-fade-reset", () => resetFades());
+  tx(fadeReset, "dj.join.fadeReset");
+  curveGroup.append(fadeReset);
+  const fadeNote = el("p", "dj-join-note dj-join-fade-note");
+
   const lasts = el("p", "dj-join-note");
+  // Audition: the set around this join, as a run plays it; pressed again, it stops.
+  const audition = button("dj-btn dj-join-audition", () => { const i = indexNow(); if (i >= 0) auditionJoin(i); });
+  const auditionIcon = el("span", "dj-join-audition-icon");
+  const auditionText = el("span");
+  audition.append(auditionIcon, auditionText);
   root.append(
     head,
     tx(el("p", "dj-join-cap"), "dj.join.length"), barsGroup,
     tx(el("p", "dj-join-cap"), "dj.join.style"), styleGroup,
+    tx(el("p", "dj-join-cap"), "dj.join.fades"), curveGroup, fadeNote,
     tx(el("p", "dj-join-cap"), "dj.join.out"), outPoint.group,
     tx(el("p", "dj-join-cap"), "dj.join.in"), inPoint.group,
     lasts,
+    audition,
   );
   root.addEventListener("keydown", onKey);
   host.append(root);
@@ -102,9 +132,9 @@ function build() {
   onChange((what) => {
     if (root.hidden) return;
     if (what === "set" || what === "library" || what === "grid") follow();
-    else if (what === "language") paint();
+    else if (what === "language" || what === "audition" || what === "run") paint();
   });
-  return { root, title, bars, styles, lasts, outPoint, inPoint };
+  return { root, title, bars, free, styles, curves, curveGroup, fadeReset, fadeNote, lasts, outPoint, inPoint, audition, auditionIcon, auditionText };
 }
 
 /** Make the dialog (hidden) now, so the Guide finds its controls before it opens. */
@@ -117,11 +147,59 @@ export function ensureJoinEditor() {
 // song left the set or is first.
 const indexNow = () => dj.set.findIndex((tr) => tr.id === inId) - 1;
 
-function choose(part) {
+function choose(part, drop = []) {
   const i = indexNow();
   if (i < 0) return;
-  setJoinAt(i, { ...joinAt(i), ...part });
+  const j = { ...joinAt(i), ...part };
+  for (const k of drop) delete j[k];
+  setJoinAt(i, j);
   paint();
+}
+
+// A length in bars: the Free length goes.
+function chooseBars(n) {
+  choose({ bars: n }, ["beats", "ms"]);
+}
+
+// Free, from the length the join has now: beats of the playing song for a
+// join that glides, ms for a cut. Already Free: nothing changes.
+function chooseFree() {
+  const i = indexNow();
+  const pj = layout().joins[i];
+  if (i < 0 || !pj || isFreeJoin(joinAt(i))) return;
+  if (pj.style === "cut") choose({ ms: Math.min(JOIN_MS_MAX, Math.round(pj.dur * 1000)) });
+  else choose({ beats: Math.min(JOIN_BEATS_MAX, Math.max(1, Math.round(pj.beats))) });
+}
+
+// A style. A Free length stays Free, as long as it is now: in ms when the
+// join becomes a cut, in beats when it stops being one.
+function chooseStyle(style) {
+  const i = indexNow();
+  const pj = layout().joins[i];
+  if (i < 0 || !pj) return;
+  const j = joinAt(i);
+  const part = { style };
+  if (isFreeJoin(j) && (style === "cut") !== (j.style === "cut")) {
+    if (style === "cut") part.ms = Math.min(JOIN_MS_MAX, Math.round(pj.dur * 1000));
+    else part.beats = Math.min(JOIN_BEATS_MAX, Math.max(1, Math.round(pj.beats)));
+  }
+  choose(part);
+}
+
+function chooseCurve(curve) {
+  choose({ curve });
+}
+
+// The fades back on the even crossfade (the curve too).
+function resetFades() {
+  choose({}, ["fadeOut", "fadeIn", "curve"]);
+}
+
+/** The text of a join's length: its bars, or its Free length (beats, or seconds for a cut). */
+export function lengthText(pj) {
+  if (pj.free && pj.style === "cut") return t("dj.join.secN", { sec: (Math.round(pj.dur * 100) / 100).toFixed(2) });
+  if (pj.free) return plural("dj.join.beatsN", Math.round(pj.beats));
+  return plural("dj.join.barsN", Math.round((pj.beats / BEATS_PER_BAR) * 10) / 10);
 }
 
 // A bar earlier or later (`dir` -1 or 1): the transition's start along the
@@ -160,14 +238,36 @@ function paint() {
   const join = joinAt(i);
   const pj = layout().joins[i];
   ui.title.textContent = t("dj.join.title", { from: from.title, to: to.title });
+  const free = isFreeJoin(join);
   for (const [n, b] of ui.bars) {
     b.textContent = plural("dj.join.barsN", n);
-    b.setAttribute("aria-pressed", String(n === join.bars));
+    b.setAttribute("aria-pressed", String(!free && n === join.bars));
   }
+  ui.free.textContent = free && pj ? t("dj.join.freeOn", { len: lengthText(pj) }) : t("dj.join.free");
+  ui.free.setAttribute("aria-pressed", String(free));
+  ui.free.title = t("dj.join.freeTitle");
   for (const [s, b] of ui.styles) {
     b.textContent = t(`dj.preset.${s}`);
     b.setAttribute("aria-pressed", String(s === join.style));
   }
+  // The fades: their curve for a style that has them; else why there are none.
+  const fade = joinFade(join);
+  ui.curveGroup.hidden = !fade;
+  for (const [c, b] of ui.curves) {
+    b.textContent = t(`dj.curve.${c}`);
+    b.setAttribute("aria-pressed", String(!!fade && fade.curve === c));
+  }
+  ui.fadeReset.disabled = !fade || (fade.fadeOut === 0 && fade.fadeIn === 1 && fade.curve === "power");
+  const pctOf = (f) => `${Math.round(f * 100)}%`;
+  if (!FADE_STYLES.includes(join.style)) ui.fadeNote.textContent = t(join.style === "cut" ? "dj.join.fadeNoneCut" : "dj.join.fadeNoneBassSwap");
+  else if (pj && !pj.glide) ui.fadeNote.textContent = t("dj.join.fadeUnused");
+  else ui.fadeNote.textContent = t("dj.join.fadeNote", { out: pctOf(fade.fadeOut), in: pctOf(fade.fadeIn) });
+  // Audition: this join's, or Stop while it plays.
+  const on = dj.audition?.i === i;
+  ui.auditionIcon.replaceChildren(icon(on ? "stopFill" : "playFill", 13, 1.5));
+  ui.auditionText.textContent = t(on ? "dj.join.auditionStop" : "dj.join.audition");
+  ui.audition.setAttribute("aria-pressed", String(on));
+  ui.audition.title = t(dj.run && !dj.audition ? "dj.audition.busy" : "dj.join.auditionTitle");
   if (!pj) return;
   const own = { out: join.outAt !== undefined && join.outFor === from.id, in: join.inFrom !== undefined };
   ui.outPoint.value.textContent = fmtTenths(pj.outAt);
@@ -184,6 +284,7 @@ function paint() {
   } else if (pj.why === "far") note = t("dj.join.cutFar", { time, n: SPEED_RANGE });
   else if (pj.why === "noTempo") note = t("dj.join.cutNoTempo", { time });
   else if (pj.why === "grid") note = t("dj.join.cutGrid", { time });
+  else if (pj.free) note = t("dj.join.cutFree", { time: fmtTenths(pj.dur) });
   else note = t("dj.join.cutStyle", { time });
   ui.lasts.textContent = note;
 }
@@ -247,7 +348,7 @@ function onKey(e) {
     closeJoinEditor();
   } else if (e.key === "Tab") {
     // The focus stays in the dialog while it is open.
-    const items = [...ui.root.querySelectorAll("button:not(:disabled)")];
+    const items = [...ui.root.querySelectorAll("button:not(:disabled)")].filter((b) => b.offsetParent !== null);
     const i = items.indexOf(document.activeElement);
     const next = e.shiftKey ? (i <= 0 ? items.length - 1 : i - 1) : (i + 1) % items.length;
     e.preventDefault();

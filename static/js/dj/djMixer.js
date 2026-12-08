@@ -427,9 +427,12 @@ export function createMixer() {
   /**
    * A crossfade on the audio clock (Auto-mix's transition): `points` are
    * [{at, x}] in context time, x from -1 (all A) to 1 (all B), ramped
-   * linearly between, each point equal power (djModel.crossfadeGains). The
-   * gains hold where they are until the first point. A hand on the
-   * crossfader (setCrossfader) takes over from wherever it has got to.
+   * linearly between, each point equal power (djModel.crossfadeGains). A
+   * point may give each channel its own place instead (`xa` for A, `xb`
+   * for B: a join's two fades, djModel.fadeTravel); `x` is then where the
+   * crossfader is shown and left. The gains hold where they are until the
+   * first point. A hand on the crossfader (setCrossfader) takes over from
+   * wherever it has got to.
    */
   function scheduleCross(points) {
     const list = (points || []).filter((p) => Number.isFinite(p?.at)).sort((a, b) => a.at - b.at);
@@ -437,9 +440,10 @@ export function createMixer() {
     const now = ctx.currentTime;
     for (const L of ["A", "B"]) {
       const param = ch[L].cross.gain;
+      const own = L === "A" ? "xa" : "xb";
       holdNow(param);
       list.forEach((p, i) => {
-        const g = crossfadeGains(p.x);
+        const g = crossfadeGains(Number.isFinite(p[own]) ? p[own] : p.x);
         const v = L === "A" ? g.a : g.b;
         const at = Math.max(now, p.at);
         if (i === 0) param.setValueAtTime(v, at);

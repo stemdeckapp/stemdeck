@@ -37,7 +37,7 @@
 //
 // No DOM, no Web Audio; tests/js/dj-plan.test.mjs runs it in node.
 
-import { BEATS_PER_BAR, FALLBACK_BPM, cleanJoin, blendPlan } from "./djModel.js";
+import { BEATS_PER_BAR, FALLBACK_BPM, JOIN_BEATS_MAX, JOIN_MS_MAX, FADE_MIN, cleanJoin, blendPlan, joinFade, fadeTravel } from "./djModel.js";
 import { beatTime, beatPhase, downbeatSet, localBpm, matchRate } from "./djDeckClock.js";
 
 // The speed fader's reach, percent either way (djDecks.js SPEED_RANGE).
@@ -204,7 +204,11 @@ export function planJoin(out, into, join, { outMin = 0, outRate = 1, range = SPE
   const j = cleanJoin(join);
   const og = out.g;
   const ig = into.g;
-  const want = j.bars * BEATS_PER_BAR;
+  // A Free length in beats is held to whole beats, a length in bars to whole bars.
+  const freeBeats = j.beats !== undefined;
+  const want = freeBeats ? j.beats : j.bars * BEATS_PER_BAR;
+  // A cut with a Free length lasts `ms`, on no beat.
+  const cutMs = j.style === "cut" && j.ms !== undefined ? j.ms : null;
   const minX = beatAt(og, clamp(outMin, 0, og.duration));
   const rate0 = Number(outRate) > 0 ? Number(outRate) : 1;
 
@@ -238,7 +242,7 @@ export function planJoin(out, into, join, { outMin = 0, outRate = 1, range = SPE
   const room = Math.min(roomOut, roomIn);
   let beats = want;
   if (beats > room + 1e-6) {
-    beats = room >= BEATS_PER_BAR ? Math.floor((room + 1e-6) / BEATS_PER_BAR) * BEATS_PER_BAR : Math.max(1, Math.floor(room + 1e-6));
+    beats = room >= BEATS_PER_BAR && !freeBeats ? Math.floor((room + 1e-6) / BEATS_PER_BAR) * BEATS_PER_BAR : Math.max(1, Math.floor(room + 1e-6));
   }
   const bpmIn = localBpm(ig.beats, posAtBeat(ig, inIdx + beats * factor), ig.bpm);
   const outEndCut = posAtBeat(og, outIdx + beats);
@@ -264,17 +268,28 @@ export function planJoin(out, into, join, { outMin = 0, outRate = 1, range = SPE
   }
   const steps = why ? [] : glideSteps({ og, ig, outIdx, inIdx, factor, beats, rate0, mixBpm });
   const reach = !why;
-  const base = { bars: j.bars, style: j.style, beats, factor, outAt, outIdx, inFrom, inIdx, outRate: rate0, bpmOut, bpmIn, outEnd: outEndCut };
+  const free = j.style === "cut" ? cutMs !== null : freeBeats;
+  const base = { bars: j.bars, style: j.style, free, ms: cutMs, beats, factor, outAt, outIdx, inFrom, inIdx, outRate: rate0, bpmOut, bpmIn, outEnd: outEndCut };
   if (reach) {
     const dur = steps.reduce((s, x) => s + x.dur, 0);
     return {
-      ...base, playStyle: j.style, why: null, glide: true, steps,
+      ...base, playStyle: j.style, why: null, glide: true, steps, fade: joinFade(j),
       dur, overlap: dur, inStartsAt: 0, inEnd: posAtBeat(ig, inIdx + beats * factor),
+    };
+  }
+  if (cutMs !== null) {
+    // As long as asked, held to what is left of the playing song; its
+    // beats (fractional) are where the jump falls on its grid.
+    const dur = Math.min(cutMs / 1000, Math.max(0, og.duration - outAt) / rate0);
+    const outEnd = outAt + dur * rate0;
+    return {
+      ...base, beats: Math.max(0, beatAt(og, outEnd) - outIdx), outEnd, playStyle: "cut", why, glide: false, steps: [], fade: null,
+      dur, overlap: 0, inStartsAt: dur, inEnd: inFrom,
     };
   }
   const dur = Math.max(0, outEndCut - outAt) / rate0;
   return {
-    ...base, playStyle: "cut", why, glide: false, steps: [],
+    ...base, playStyle: "cut", why, glide: false, steps: [], fade: null,
     dur, overlap: 0, inStartsAt: dur, inEnd: inFrom,
   };
 }
@@ -365,6 +380,15 @@ export function joinBeatAt(pj, t) {
   return k + (t - pj.steps[k].t) / pj.steps[k].dur;
 }
 
+/** Seconds into the join at beat `b` of the outgoing song (from the join's start, fractional). */
+export function joinTimeAtBeat(pj, b) {
+  if (!pj.glide) return pj.beats > 0 ? (clamp(b, 0, pj.beats) / pj.beats) * pj.dur : 0;
+  if (b <= 0) return 0;
+  if (b >= pj.beats) return pj.dur;
+  const k = Math.floor(b);
+  return pj.steps[k].t + (b - k) * pj.steps[k].dur;
+}
+
 /**
  * The join `t` seconds after it starts: where each song is and at what
  * speed (`inPos` null while the incoming song has not started), the
@@ -379,21 +403,37 @@ export function joinStateAt(pj, t) {
     return {
       t, outPos: pj.outAt + tc * pj.outRate, outRate: pj.outRate,
       inPos: started ? pj.inFrom + Math.max(0, t - pj.dur) : null, inRate: 1,
-      x: started ? 1 : 0, outMuted: [], inMuted: [],
+      x: started ? 1 : 0, xOut: started ? 1 : 0, xIn: started ? 1 : 0, outMuted: [], inMuted: [],
     };
   }
   if (t >= pj.dur) {
     const last = pj.steps[pj.steps.length - 1];
-    return { t, outPos: pj.outEnd, outRate: last.outRate, inPos: pj.inEnd + (t - pj.dur), inRate: 1, x: 1, outMuted: [], inMuted: [] };
+    return { t, outPos: pj.outEnd, outRate: last.outRate, inPos: pj.inEnd + (t - pj.dur), inRate: 1, x: 1, xOut: 1, xIn: 1, outMuted: [], inMuted: [] };
   }
   const k = stepAt(pj, tc);
   const s = pj.steps[k];
-  const plan = blendPlan(pj.playStyle, joinBeatAt(pj, tc) / pj.beats);
+  const f = joinBeatAt(pj, tc) / pj.beats;
+  const plan = blendPlan(pj.playStyle, f);
+  const x = travelAt(pj, f, plan);
   return {
     t, outPos: s.outPos + (tc - s.t) * s.outRate, outRate: s.outRate,
     inPos: s.inPos + (tc - s.t) * s.inRate, inRate: s.inRate,
-    x: plan.x, outMuted: plan.outMuted, inMuted: plan.inMuted,
+    ...x, outMuted: plan.outMuted, inMuted: plan.inMuted,
   };
+}
+
+/**
+ * Each song's crossfader travel `f` of the way through a glide (`plan`:
+ * blendPlan's at f): with the join's fades (djModel.fadeTravel) for a
+ * style that has them, else the style's own even travel for both. `x`,
+ * the one crossfader the decks show, is the two travels' mean (the
+ * travel itself when they are equal, as with the default fades).
+ * @returns {{x: number, xOut: number, xIn: number}}
+ */
+function travelAt(pj, f, plan = blendPlan(pj.playStyle, f)) {
+  if (!pj.fade) return { x: plan.x, xOut: plan.x, xIn: plan.x };
+  const tr = fadeTravel(pj.fade, f);
+  return { x: (tr.xOut + tr.xIn) / 2, xOut: tr.xOut, xIn: tr.xIn };
 }
 
 /**
@@ -411,11 +451,12 @@ export function joinSchedule(pj, h0, fromT = 0) {
   const st = joinStateAt(pj, t0);
   const at = (t) => h0 + t;
   const out = { start: { at: at(t0), ...st }, inStart: at(Math.max(t0, pj.inStartsAt)), end: at(pj.dur), outRates: [], inRates: [], xf: [], parts: [] };
+  const xfAt = (when, tr) => ({ at: at(when), x: tr.x, xOut: tr.xOut, xIn: tr.xIn });
   if (!pj.glide) {
-    out.xf.push({ at: at(t0), x: st.x });
+    out.xf.push(xfAt(t0, st));
     if (t0 < pj.dur) {
-      out.xf.push({ at: at(Math.max(t0, pj.dur - CUT_SEC)), x: 0 });
-      out.xf.push({ at: at(pj.dur), x: 1 });
+      out.xf.push(xfAt(Math.max(t0, pj.dur - CUT_SEC), { x: 0, xOut: 0, xIn: 0 }));
+      out.xf.push(xfAt(pj.dur, { x: 1, xOut: 1, xIn: 1 }));
     }
     return out;
   }
@@ -426,16 +467,26 @@ export function joinSchedule(pj, h0, fromT = 0) {
     out.inRates.push({ at: at(when), rate: s.inRate });
   }
   out.inRates.push({ at: at(pj.dur), rate: 1 });
-  // The crossfader: XF_POINTS_PER_BEAT points a beat, on the beats as the glide times them.
-  out.xf.push({ at: at(t0), x: st.x });
+  // The crossfader: XF_POINTS_PER_BEAT points a beat, on the beats as the
+  // glide times them, each song's own travel at each (its fade), and a
+  // point on each fade's corner (where the fade-out starts and the fade-in
+  // ends), so a ramp between two points never cuts the corner off.
+  out.xf.push(xfAt(t0, st));
+  const pts = [];
   pj.steps.forEach((s, k) => {
-    for (let q = 0; q < XF_POINTS_PER_BEAT; q++) {
-      const t = s.t + (q / XF_POINTS_PER_BEAT) * s.dur;
-      if (t <= t0 + 1e-9) continue;
-      out.xf.push({ at: at(t), x: blendPlan(pj.playStyle, (k + q / XF_POINTS_PER_BEAT) / pj.beats).x });
-    }
+    for (let q = 0; q < XF_POINTS_PER_BEAT; q++) pts.push({ t: s.t + (q / XF_POINTS_PER_BEAT) * s.dur, f: (k + q / XF_POINTS_PER_BEAT) / pj.beats });
   });
-  out.xf.push({ at: at(pj.dur), x: 1 });
+  if (pj.fade) {
+    for (const c of [pj.fade.fadeOut, pj.fade.fadeIn]) {
+      if (c > 0 && c < 1 && !pts.some((p) => Math.abs(p.f - c) < 1e-9)) pts.push({ t: joinTimeAtBeat(pj, c * pj.beats), f: c });
+    }
+    pts.sort((a, b) => a.t - b.t);
+  }
+  for (const p of pts) {
+    if (p.t <= t0 + 1e-9) continue;
+    out.xf.push(xfAt(p.t, travelAt(pj, p.f)));
+  }
+  out.xf.push(xfAt(pj.dur, { x: 1, xOut: 1, xIn: 1 }));
   // The stems: those the style silences at the start (at `fromT`), then a
   // change wherever the style's list changes on a beat, and all back on at
   // the end.
@@ -455,6 +506,103 @@ export function joinSchedule(pj, h0, fromT = 0) {
   }
   out.parts = parts;
   return out;
+}
+
+/** Each song's gain `t` seconds into a join, 0 to 1 (the Timeline draws the fades with it). */
+export function joinGainsAt(pj, t) {
+  const st = joinStateAt(pj, t);
+  return { out: Math.cos((st.xOut * Math.PI) / 2), in: st.inPos === null ? 0 : Math.sin((st.xIn * Math.PI) / 2) };
+}
+
+// ── A join's Free length and its fades, from the Timeline ──
+
+/**
+ * The Free length of a join whose overlap ends `t` seconds after it starts
+ * (its right edge dragged there): {beats} of the outgoing song for a join
+ * that glides (whole bars with `snap`, else whole beats, so the beats stay
+ * locked), {ms} for the style cut (on a bar of the outgoing song, `g`,
+ * with `snap`, else any length). Past the join's end the beats go on at
+ * its last beat's length.
+ * @returns {{beats: number}|{ms: number}}
+ */
+export function freeLengthAt(pj, t, snap, g = null) {
+  const tt = Math.max(0, Number(t) || 0);
+  if (pj.style === "cut") {
+    let sec = tt;
+    if (snap && g) sec = (snapToBar(g, pj.outAt + tt * pj.outRate) - pj.outAt) / pj.outRate;
+    return { ms: Math.round(clamp(sec, 0, JOIN_MS_MAX / 1000) * 1000) };
+  }
+  let b;
+  if (tt <= pj.dur) b = joinBeatAt(pj, tt);
+  else {
+    const last = pj.glide ? pj.steps[pj.steps.length - 1].dur : pj.beats > 0 ? pj.dur / pj.beats : 60 / pj.bpmOut;
+    b = pj.beats + (tt - pj.dur) / last;
+  }
+  const n = snap ? Math.max(1, Math.round(b / BEATS_PER_BAR)) * BEATS_PER_BAR : Math.max(1, Math.round(b));
+  return { beats: Math.min(JOIN_BEATS_MAX, n) };
+}
+
+/**
+ * A Free length a step longer (`dir` 1) or shorter (-1) than the join's
+ * now (the arrow keys on its edge): a bar with `snap`, else a beat (onto
+ * the next whole bar or beat when it is between them). For the style cut,
+ * in ms, to the outgoing song's (`g`) next bar or beat after the jump.
+ * @returns {{beats: number}|{ms: number}}
+ */
+export function stepFreeLength(pj, dir, snap, g = null) {
+  const d = dir < 0 ? -1 : 1;
+  if (pj.style === "cut") {
+    const end = pj.outAt + pj.dur * pj.outRate;
+    let pos;
+    if (g && snap) pos = stepBar(g, end, d);
+    else if (g) {
+      const x = beatAt(g, end);
+      const r = Math.round(x);
+      pos = posAtBeat(g, Math.abs(x - r) < 1e-3 ? r + d : d > 0 ? Math.ceil(x) : Math.floor(x));
+    } else pos = end + (d * 60) / pj.bpmOut;
+    return { ms: Math.round(clamp((pos - pj.outAt) / pj.outRate, 0, JOIN_MS_MAX / 1000) * 1000) };
+  }
+  const unit = snap ? BEATS_PER_BAR : 1;
+  const now = pj.beats / unit;
+  const r = Math.round(now);
+  const next = Math.abs(now - r) < 1e-6 ? r + d : d > 0 ? Math.ceil(now) : Math.floor(now);
+  return { beats: clamp(Math.max(1, next) * unit, unit === 1 ? 1 : BEATS_PER_BAR, JOIN_BEATS_MAX) };
+}
+
+/** Seconds into a glide where a fade handle at fraction `frac` of its overlap is. */
+export function fadeTime(pj, frac) {
+  return joinTimeAtBeat(pj, clamp(frac, 0, 1) * pj.beats);
+}
+
+/**
+ * The fraction of a glide's overlap at `t` seconds into it, for a fade
+ * handle (`which` "out": where the fade-out starts, "in": where the fade-in
+ * ends): on a whole beat with `snap`, and held so each fade keeps
+ * FADE_MIN of the overlap.
+ */
+export function fadeFracAt(pj, t, which, snap) {
+  let b = joinBeatAt(pj, t);
+  if (snap) b = Math.round(b);
+  const f = pj.beats > 0 ? b / pj.beats : 0;
+  const v = which === "out" ? clamp(f, 0, 1 - FADE_MIN) : clamp(f, FADE_MIN, 1);
+  return Math.round(v * 1000) / 1000;
+}
+
+/**
+ * A fade handle a beat earlier or later (`dir` -1 or 1): from fraction
+ * `frac` of the overlap to the next whole beat that way, held as
+ * fadeFracAt holds it.
+ */
+export function stepFade(pj, frac, which, dir) {
+  const b = clamp(frac, 0, 1) * pj.beats;
+  const r = Math.round(b);
+  // A fraction is kept to a thousandth (cleanJoin): a handle put on a beat
+  // is that close to it, and counts as on it.
+  const on = Math.abs(b - r) <= pj.beats * 0.0005 + 1e-9;
+  const next = on ? r + (dir < 0 ? -1 : 1) : dir < 0 ? Math.floor(b) : Math.ceil(b);
+  const f = pj.beats > 0 ? next / pj.beats : 0;
+  const v = which === "out" ? clamp(f, 0, 1 - FADE_MIN) : clamp(f, FADE_MIN, 1);
+  return Math.round(v * 1000) / 1000;
 }
 
 // ── The whole set ──
@@ -579,4 +727,76 @@ export function planBoxes(plan) {
     blocks: plan.items.map((it) => ({ left: it.start, width: it.end - it.start })),
     regions: plan.joins.map((pj) => ({ left: pj.start, width: pj.dur })),
   };
+}
+
+// ── Placing a song on the Timeline ──
+// A song dropped from the library, or a block dragged left or right, goes
+// into a gap between two songs: gap k is before song k (0 the start, n
+// after the last song). During a hands-free run the song playing and those
+// before it stay where they are: the first gap open is the one after it.
+
+/**
+ * The gap at set second `x` among the plan's blocks (planBoxes): the
+ * number of blocks whose middle is at or before it (two songs overlap in
+ * a transition; their middles keep their order). Never before gap `open`.
+ */
+export function gapAt(blocks, x, open = 0) {
+  let k = 0;
+  while (k < blocks.length && x >= blocks[k].left + blocks[k].width / 2) k++;
+  return Math.min(blocks.length, Math.max(0, open, k));
+}
+
+/**
+ * Where gap `k` is drawn, in set seconds: the start of the first song, the
+ * end of the last, and between two songs the middle of where they overlap
+ * (of the space between them when they do not).
+ */
+export function gapTime(blocks, k) {
+  if (!blocks.length) return 0;
+  if (k <= 0) return blocks[0].left;
+  const prev = blocks[Math.min(k, blocks.length) - 1];
+  if (k >= blocks.length) return prev.left + prev.width;
+  return (prev.left + prev.width + blocks[k].left) / 2;
+}
+
+/** The place song `from` ends at when it is dropped into gap `k` (its own place counted out). */
+export function gapToIndex(from, k) {
+  return k > from ? k - 1 : k;
+}
+
+/**
+ * The last song that stays in place during a hands-free run: the place in
+ * `ids` of `lockId` (the song playing, or the next one once its join is too
+ * close to plan again), or -1 when no run is on (everything can move).
+ * Songs 0 to that place cannot move, be taken out or have a song put
+ * before or between them.
+ */
+export function runLocked(ids, run, lockId) {
+  return run && lockId ? ids.indexOf(lockId) : -1;
+}
+
+/**
+ * Where song `id` ends up when it is put into gap `gap` of the set `ids`
+ * (the end when `gap` is null): {from, to}, its place now (-1 when it is
+ * not in the set) and its place after. One rule for every view's drop and
+ * move (the Playlist, the Queue, the Timeline): a song already in the set
+ * has its own place counted out (gapToIndex).
+ */
+export function placeInGap(ids, id, gap) {
+  const from = ids.indexOf(id);
+  const n = ids.length;
+  if (gap == null || !Number.isFinite(Number(gap))) return { from, to: from < 0 ? n : n - 1 };
+  const k = Math.max(0, Math.min(n, Math.trunc(Number(gap))));
+  return { from, to: from < 0 ? k : gapToIndex(from, k) };
+}
+
+/**
+ * Whether an edit of the set leaves the run's lock alone (`locked`, from
+ * runLocked): the song at `from` (-1 for a song not in the set) goes to
+ * place `to` (null: taken out). A locked song neither moves nor leaves,
+ * and no song lands at or before the last locked place.
+ */
+export function editAllowed(locked, from, to) {
+  if (from >= 0 && from <= locked) return false;
+  return to == null || to > locked;
 }

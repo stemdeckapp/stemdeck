@@ -16,6 +16,7 @@
 
 import { fetchQueue, saveQueue } from "./djApi.js";
 import { setPlace, setAppend, setRemove, setJoin, placeAt, sameJoin } from "./djModel.js";
+import { applyStep } from "./djHistory.js";
 
 const EMPTY = Object.freeze({ songs: [], joins: {} });
 
@@ -125,4 +126,19 @@ export function removeFromSet(id) {
 /** How `id` comes in: {bars, style}, and its preparation (outAt with outFor, inFrom). */
 export function setJoinOf(id, join) {
   edit((s) => setJoin(s, id, join));
+}
+
+/**
+ * Undo or redo a step of the set's history (djHistory.applyStep): what the
+ * step changed, from the set `from` back to `to`, laid on the set as it
+ * is now (and on the server's, when another tab saved first), saved as any
+ * edit is.
+ */
+export function stepSet(from, to) {
+  edit((s) => applyStep(s, from, to));
+}
+
+/** What the set would be with that step laid on it now (nothing saved). */
+export function previewStep(from, to) {
+  return applyStep(current, from, to);
 }

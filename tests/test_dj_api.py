@@ -748,3 +748,113 @@ def test_stored_preparation_that_cannot_be_used_is_left_out(client, songs):
         encoding="utf-8",
     )
     assert client.get("/api/dj/queue").json()["joins"] == {OTHER: {"bars": 8, "style": "cut"}}
+
+
+# --- a transition's Free length (beats, or ms for a cut) and its fades -----------
+
+
+def test_a_free_length_and_fades_round_trip(client, songs):
+    joins = {
+        OTHER: {
+            "bars": 16,
+            "style": "blend",
+            "beats": 22,
+            "fadeOut": 0.25,
+            "fadeIn": 0.6,
+            "curve": "smooth",
+        }
+    }
+    r = client.put("/api/dj/queue", json={"songs": [JOB, OTHER], "joins": joins})
+    assert r.status_code == 200
+    assert r.json()["joins"] == joins
+    assert client.get("/api/dj/queue").json()["joins"] == joins
+    assert _store("queue.json")["joins"] == joins
+
+
+def test_a_free_cut_round_trips_in_ms(client, songs):
+    joins = {OTHER: {"bars": 4, "style": "cut", "ms": 1250}}
+    r = client.put("/api/dj/queue", json={"songs": [JOB, OTHER], "joins": joins})
+    assert r.status_code == 200 and r.json()["joins"] == joins
+
+
+def test_a_fade_is_kept_to_the_thousandth(client, songs):
+    joins = {OTHER: {"bars": 8, "style": "drumsOut", "fadeOut": 0.123456, "fadeIn": 0.95}}
+    r = client.put("/api/dj/queue", json={"songs": [JOB, OTHER], "joins": joins})
+    assert r.status_code == 200
+    assert r.json()["joins"][OTHER] == {
+        "bars": 8,
+        "style": "drumsOut",
+        "fadeOut": 0.123,
+        "fadeIn": 0.95,
+    }
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"beats": 0},
+        {"beats": 257},
+        {"beats": 4.5},
+        {"beats": "8"},
+        {"beats": True},
+        {"ms": -1},
+        {"ms": 300001},
+        {"ms": 12.5},
+        {"ms": False},
+        {"fadeOut": -0.1},
+        {"fadeOut": 0.96},
+        {"fadeOut": "half"},
+        {"fadeOut": True},
+        {"fadeIn": 0.04},
+        {"fadeIn": 1.5},
+        {"fadeIn": [1]},
+        {"curve": "<script>"},
+        {"curve": "cubic"},
+        {"curve": 1},
+    ],
+)
+def test_a_bad_free_length_or_fade_is_refused_without_echo(client, songs, extra):
+    joins = {OTHER: {"bars": 8, "style": "blend", **extra}}
+    r = client.put("/api/dj/queue", json={"songs": [JOB, OTHER], "joins": joins})
+    assert r.status_code == 422
+    assert r.json()["code"] == "bad_body"
+    assert "script" not in r.text
+    assert not (dj_mod._DJ_DIR / "queue.json").exists()
+
+
+def test_a_non_finite_fade_is_refused(client, songs):
+    join = '{"bars": 8, "style": "blend", "fadeIn": Infinity}'
+    raw = f'{{"songs": ["{JOB}", "{OTHER}"], "joins": {{"{OTHER}": {join}}}}}'
+    r = client.put(
+        "/api/dj/queue", content=raw.encode(), headers={"Content-Type": "application/json"}
+    )
+    assert r.status_code == 422
+    assert not (dj_mod._DJ_DIR / "queue.json").exists()
+
+
+def test_a_join_saved_before_free_lengths_and_fades_still_loads(client, songs):
+    """queue.json from before this change: no beats, ms or fades."""
+    dj_mod._DJ_DIR.mkdir(parents=True, exist_ok=True)
+    stored = {OTHER: {"bars": 8, "style": "blend", "outAt": 30.0, "outFor": JOB}}
+    (dj_mod._DJ_DIR / "queue.json").write_text(
+        json.dumps({"songs": [JOB, OTHER], "joins": stored, "rev": 4}), encoding="utf-8"
+    )
+    assert client.get("/api/dj/queue").json()["joins"] == stored
+
+
+def test_stored_free_length_and_fades_that_cannot_be_used_are_left_out(client, songs):
+    """A hand-edited file: the transition plays with its bars and even fades."""
+    dj_mod._DJ_DIR.mkdir(parents=True, exist_ok=True)
+    bad = {
+        "bars": 8,
+        "style": "blend",
+        "beats": 0,
+        "ms": "soon",
+        "fadeOut": 2,
+        "fadeIn": True,
+        "curve": "wobbly",
+    }
+    (dj_mod._DJ_DIR / "queue.json").write_text(
+        json.dumps({"songs": [JOB, OTHER], "joins": {OTHER: bad}, "rev": 2}), encoding="utf-8"
+    )
+    assert client.get("/api/dj/queue").json()["joins"] == {OTHER: {"bars": 8, "style": "blend"}}

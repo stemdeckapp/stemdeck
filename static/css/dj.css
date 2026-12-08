@@ -695,6 +695,105 @@
 .dj-tl-block.is-playing { border-color: var(--accent); }
 .dj-tl-ruler:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
 .dj-tl-frame[hidden], .dj-tl-empty[hidden], .dj-pl-empty[hidden] { display: none; }
+/* Moving songs: a block drags left or right; a song from the library drops in.
+   The marker is the gap the song would land in. A block a run holds in
+   place (the song playing and those before it) says so with its cursor. */
+.dj-tl-block { cursor: grab; user-select: none; }
+.dj-tl-block .dj-tl-block-head { cursor: inherit; }
+.dj-tl-block.is-dragging { z-index: 4; cursor: grabbing; opacity: 0.85; box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45); }
+.dj-tl-block.is-locked { cursor: not-allowed; }
+.dj-tl-block-head > svg { flex: none; color: var(--muted); }
+.dj-tl-insert {
+  position: absolute;
+  top: var(--dj-tl-ruler-h);
+  height: calc(var(--dj-tl-row-h) * 2);
+  width: 3px;
+  margin-left: -1.5px;
+  border-radius: 2px;
+  background: var(--accent);
+  box-shadow: 0 0 0 3px var(--gold-soft);
+  pointer-events: none;
+  z-index: 7;
+}
+.dj-tl-insert[hidden] { display: none; }
+.dj-timeline.is-drop .dj-tl-frame, .dj-timeline.is-drop .dj-tl-empty { outline: 2px dashed var(--accent); outline-offset: -2px; }
+/* A transition's fades: each song's gain over the overlap, drawn across it. */
+.dj-tl-curves { position: absolute; inset: 4px 0; width: 100%; height: calc(100% - 8px); pointer-events: none; overflow: visible; }
+.dj-tl-curve { fill: none; stroke-width: 1.75; stroke-linejoin: round; opacity: 0.95; }
+.dj-tl-curve-a { stroke: var(--dj-row-a-edge); }
+.dj-tl-curve-b { stroke: var(--dj-row-b-edge); }
+/* Its two fade handles, each on its own song's row: where the playing
+   song's fade-out starts and where the next song's fade-in ends. */
+.dj-tl-fade-handle, .dj-tl-edge {
+  position: absolute;
+  height: calc(var(--dj-tl-row-h) - 12px);
+  width: 12px;
+  margin-left: -6px;
+  z-index: 4;
+  cursor: ew-resize;
+  touch-action: none;
+  outline: none;
+}
+.dj-tl-fade-handle::before, .dj-tl-edge::before {
+  content: "";
+  position: absolute;
+  left: 5px;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  border-radius: 1px;
+  background: var(--dj-faint);
+  opacity: 0.7;
+}
+.dj-tl-fade-handle::after {
+  content: "";
+  position: absolute;
+  left: 1px;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  border: 2px solid var(--dj-ws);
+  background: var(--fg);
+}
+.dj-tl-fade-handle::after { top: calc(50% - 5px); }
+.dj-tl-on-a { top: 6px; }
+.dj-tl-on-b { top: calc(var(--dj-tl-row-h) + 6px); }
+.dj-tl-fade-handle:hover::before, .dj-tl-fade-handle.is-dragging::before { background: var(--accent); opacity: 1; }
+.dj-tl-fade-handle:hover::after, .dj-tl-fade-handle.is-dragging::after { background: var(--accent); }
+/* Its right edge: the transition's length (Free when moved). */
+.dj-tl-edge { cursor: col-resize; }
+.dj-tl-edge::before { width: 3px; left: 4.5px; top: 18%; bottom: 18%; background: var(--dj-text-2); opacity: 0.45; }
+.dj-tl-edge:hover::before, .dj-tl-edge.is-dragging::before { background: var(--accent); opacity: 1; }
+.dj-tl-fade-handle:focus-visible, .dj-tl-edge:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 0; border-radius: 4px; }
+/* Its Audition button, under the label. */
+.dj-tl-audition {
+  position: absolute;
+  top: calc(var(--dj-tl-row-h) + 14px);
+  z-index: 4;
+  transform: translateX(-50%);
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: var(--dj-ws);
+  border: 1px solid var(--dj-edge);
+}
+.dj-tl-audition[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
+/* Undo and Redo, and the short note an undo step skipped or an audition refused leaves. */
+.dj-tl-undo:disabled, .dj-tl-redo:disabled, .dj-pl-undo:disabled, .dj-pl-redo:disabled { opacity: 0.4; cursor: default; }
+.dj-tl-note, .dj-pl-note { color: var(--dj-text-2); font-size: 12px; }
+.dj-tl-note:empty, .dj-pl-note:empty { display: none; }
+.dj-pl-history { margin-left: auto; display: flex; align-items: center; gap: 6px; }
+/* The join editor: the fades' curve, why a style has none, and Audition. */
+.dj-join-curves[hidden] { display: none; }
+.dj-join-fade-note { margin-top: 6px; }
+.dj-join-audition { margin-top: 12px; display: inline-flex; align-items: center; gap: 6px; }
+.dj-join-audition-icon { display: inline-flex; }
+.dj-join-audition[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
+/* The Playlist's and the Queue's rows a run holds in place: a lock, and no drag. */
+.dj-pl-row.is-locked .dj-pl-grip, .dj-qbox-table tbody tr.is-locked { cursor: not-allowed; }
+.dj-pl-row.is-locked .dj-pl-grip { opacity: 0.4; }
+.dj-pl-num > svg, .dj-songs-title > svg { margin-left: 3px; vertical-align: -1px; color: var(--muted); }
+.dj-songs-title > svg { margin: 0 4px 0 0; }
 
 /* ── The join editor (djJoin.js) ── */
 .dj-join-pop {

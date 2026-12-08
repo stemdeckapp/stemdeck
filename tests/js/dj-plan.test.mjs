@@ -6,14 +6,17 @@
 // tempo, the two gliding to meet, beat for beat on their own grids, within
 // the speed faders' reach), the cut a join falls back to, the schedule
 // Auto-mix puts on the audio clock (all of it, or from a point inside it),
-// and that the Timeline's boxes and Auto-mix's scheduled times are the
-// same numbers. The DOM and Web Audio are not tested here.
+// that the Timeline's boxes and Auto-mix's scheduled times are the same
+// numbers, and where a song dropped or dragged on the Timeline lands (the
+// gap under the pointer, and the run's lock). The DOM and Web Audio are
+// not tested here.
 //
 // Run:  node tests/js/dj-plan.test.mjs
 
 import {
   SPEED_RANGE, ARM_LEAD_SEC, armDue, CUT_SEC, GRID_SLIP, songBeats, posAtBeat, beatAt, snapToBar, stepBar,
   planJoin, joinBeatAt, joinStateAt, joinSchedule, planSet, songTimeAt, setTimeOf, songAt, joinAt, planBoxes,
+  gapAt, gapTime, gapToIndex, runLocked, placeInGap, editAllowed,
 } from '../../static/js/dj/djPlan.js';
 
 let passed = 0;
@@ -277,6 +280,76 @@ const side = (s) => ({ id: s.id, g: songBeats(s), sections: s.sections });
   }
   check('armed with at least 6 s to spare even when the timer runs every 2 s', worst > 6 - 1e-9 && worst <= ARM_LEAD_SEC, `${worst}`);
   check('a join already started is still due (it starts where it is)', armDue(-3) && !armDue(ARM_LEAD_SEC + 0.01));
+}
+
+// ── Placing a song on the Timeline: the gap under the pointer ──
+{
+  // Three songs; the first two overlap 20 s (a transition), the last two
+  // meet with no overlap (a cut).
+  const blocks = [{ left: 0, width: 100 }, { left: 80, width: 100 }, { left: 180, width: 60 }];
+  check('before the first song\'s middle: gap 0', gapAt(blocks, 0) === 0 && gapAt(blocks, 49.9) === 0);
+  check('at the first song\'s middle: gap 1', gapAt(blocks, 50) === 1);
+  check('inside the overlap: the gap between the two songs', gapAt(blocks, 90) === 1);
+  check('past the second song\'s middle: gap 2', gapAt(blocks, 131) === 2);
+  check('past the last song\'s middle, and beyond the end: the end', gapAt(blocks, 211) === 3 && gapAt(blocks, 9999) === 3);
+  check('left of the set: gap 0', gapAt(blocks, -50) === 0);
+  check('an empty set: gap 0', gapAt([], 42) === 0);
+  check('the marker: the start, the end', gapTime(blocks, 0) === 0 && gapTime(blocks, 3) === 240);
+  check('the marker between overlapping songs: the middle of the overlap', near(gapTime(blocks, 1), 90));
+  check('the marker between songs that meet: where they meet', near(gapTime(blocks, 2), 180));
+  check('the marker on an empty set: 0', gapTime([], 0) === 0);
+  // A song dragged: its own place is counted out.
+  check('dragged into a gap before it: that place', gapToIndex(2, 0) === 0 && gapToIndex(2, 1) === 1);
+  check('dragged into a gap after it: one place less', gapToIndex(0, 2) === 1 && gapToIndex(0, 3) === 2);
+  check('dragged into the gaps either side of itself: no move', gapToIndex(1, 1) === 1 && gapToIndex(1, 2) === 1);
+}
+
+// ── The run's lock: the song playing and those before it stay ──
+{
+  const ids = ['a', 'b', 'c', 'd'];
+  check('no run: nothing locked', runLocked(ids, false, 'b') === -1);
+  check('a run with no song of the set heard: nothing locked', runLocked(ids, true, null) === -1 && runLocked(ids, true, 'x') === -1);
+  check('a run on the second song: the first two locked', runLocked(ids, true, 'b') === 1);
+  const blocks = ids.map((_, i) => ({ left: i * 100, width: 100 }));
+  const locked = runLocked(ids, true, 'b');
+  check('a drop over a played song lands after the playing one', gapAt(blocks, 10, locked + 1) === 2 && gapAt(blocks, 160, locked + 1) === 2);
+  check('a drop after the playing song lands where it is let go', gapAt(blocks, 260, locked + 1) === 3 && gapAt(blocks, 999, locked + 1) === 4);
+  // A later song dragged over the played ones stops right after the playing one.
+  check('a later song dragged to the start goes right after the playing one', gapToIndex(3, gapAt(blocks, 0, locked + 1)) === 2);
+  // The lock follows the song, not its place (another tab moved the set).
+  check('the lock is the playing song\'s place now', runLocked(['b', 'a', 'c'], true, 'b') === 0);
+}
+
+// ── One placement rule for every view's drop (Playlist, Queue, Timeline) ──
+{
+  const ids = ['a', 'b', 'c', 'd'];
+  // Moving down: the song's own place is counted out (the Playlist's old
+  // drop landed one place too far down here).
+  check('a song in the set dropped into a gap below it: one place up from the gap', JSON.stringify(placeInGap(ids, 'a', 3)) === JSON.stringify({ from: 0, to: 2 }));
+  check('a song in the set dropped at the end: the last place', JSON.stringify(placeInGap(ids, 'b', 4)) === JSON.stringify({ from: 1, to: 3 }));
+  check('moving up: the gap is the place', JSON.stringify(placeInGap(ids, 'd', 1)) === JSON.stringify({ from: 3, to: 1 }));
+  check('dropped either side of itself: no move', placeInGap(ids, 'b', 1).to === 1 && placeInGap(ids, 'b', 2).to === 1);
+  check('a new song: the gap is its place', JSON.stringify(placeInGap(ids, 'x', 2)) === JSON.stringify({ from: -1, to: 2 }));
+  check('no gap: a new song at the end, a song in the set to the last place', placeInGap(ids, 'x').to === 4 && placeInGap(ids, 'a').to === 3);
+  check('a gap past either end is held to the set', placeInGap(ids, 'x', 99).to === 4 && placeInGap(ids, 'x', -3).to === 0);
+}
+
+// ── The run's lock refuses a set edit that touches a locked place ──
+{
+  // A run on 'b': places 0 and 1 are locked.
+  const ids = ['a', 'b', 'c', 'd'];
+  const locked = runLocked(ids, true, 'b');
+  const allowed = (from, to) => editAllowed(locked, from, to);
+  check('the song playing cannot move or leave', !allowed(1, 3) && !allowed(1, null));
+  check('a played song cannot move or leave', !allowed(0, 2) && !allowed(0, null));
+  check('a later song cannot move before or onto the playing one', !allowed(3, 1) && !allowed(3, 0));
+  check('a later song moves after the playing one, or leaves', allowed(3, 2) && allowed(2, 3) && allowed(3, null));
+  check('a new song cannot go before or between the locked ones', !allowed(-1, 0) && !allowed(-1, 1));
+  check('a new song goes right after the playing one, or later', allowed(-1, 2) && allowed(-1, 4));
+  const drop = (id, gap) => { const p = placeInGap(ids, id, gap); return editAllowed(locked, p.from, p.to); };
+  check('a library drop of a locked song is refused wherever it goes', !drop('a', 4) && !drop('b', 3));
+  check('a library drop of a later song before the playing one is refused', !drop('d', 1));
+  check('no run: every edit is allowed', editAllowed(-1, 0, 3) && editAllowed(-1, 2, null) && editAllowed(-1, -1, 0));
 }
 
 console.log(`\n${passed}/${passed + failed} checks passed`);

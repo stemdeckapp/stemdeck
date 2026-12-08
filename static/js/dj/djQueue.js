@@ -10,7 +10,10 @@
 // Queue button on a row. Rows are put in order by dragging them, or with
 // Alt and the up and down arrows; X, Delete or Backspace takes one out. A
 // song is in the Queue once, as in Karaoke's: adding it again moves it
-// (djModel.placeAt).
+// (djStore.addTrack: a drop goes into the gap under the pointer, the same
+// maths as the Playlist's and the Timeline's). During a hands-free run the
+// song playing and those before it stay in place (djStore's set edits
+// refuse it): their rows show a lock and cannot be dragged or taken out.
 //
 // Each row has its cover, title and artist, BPM, how it goes with what the
 // decks play (djFit.goesWith; "On A", "On B" or "On A and B" for a song on a
@@ -28,11 +31,11 @@
 
 import { t } from "../i18n.js";
 import { el, button, tx, icon, makeSwitch } from "./djUi.js";
-import { fmtClock, nextInSet, joinFor } from "./djModel.js";
+import { fmtClock, nextInSet, joinFor, BEATS_PER_BAR } from "./djModel.js";
 import { goesWith, outgoingDeck, deckOf } from "./djFit.js";
 import { dropIndex } from "../karaoke/karaokeModel.js";
 import { TRACK_DRAG_TYPE } from "../catalog.js";
-import { dj, onChange, setIds, addTrack, removeTrack } from "./djStore.js";
+import { dj, onChange, setIds, addTrack, moveTrack, removeTrack, lockedIndex, layout } from "./djStore.js";
 import { refreshSet } from "./djSet.js";
 
 // What a Queue row carries while it is dragged inside the Queue. Not
@@ -70,9 +73,9 @@ function cover(tr, size) {
   return c;
 }
 
-/** What Auto-mix says it does at a join: "blend over 16 bars". */
+/** What Auto-mix says it does at a join: "blend over 16 bars" (a Free length to a tenth of a bar). */
 export function howText(join) {
-  return t(`dj.auto.how.${join.style}`, { bars: join.bars });
+  return t(`dj.auto.how.${join.style}`, { bars: Math.round(join.bars * 10) / 10 });
 }
 
 /**
@@ -89,7 +92,6 @@ export function createQueue({ deck, load, lastDeck, autoState, nextJoin, onAuto 
   let auto = false;
   let shownSig = "";
   let focusId = null;
-  let draggingId = null;
 
   // ── Header: the title, Auto-mix, what is next, what is left ──
   const head = el("div", "dj-qbox-head");
@@ -132,9 +134,9 @@ export function createQueue({ deck, load, lastDeck, autoState, nextJoin, onAuto 
   // ── Changing it ──
   // Through the store, which keeps the set on the server (djSet.js).
 
-  /** Put `id` in the set at `index` among the rows shown (the end when omitted); moves it if it is there. */
-  function add(id, index) {
-    if (id) addTrack(id, index);
+  /** Put `id` into gap `gap` among the rows shown (the end when omitted); moves it if it is there. */
+  function add(id, gap) {
+    if (id) addTrack(id, gap);
   }
 
   function remove(id) {
@@ -153,12 +155,15 @@ export function createQueue({ deck, load, lastDeck, autoState, nextJoin, onAuto 
     for (const r of rowEls()) r.classList.remove("is-before");
     root.classList.remove("is-drop", "is-drop-end");
   }
+  // The gap under the pointer among all the rows (a row dragged inside the
+  // Queue too: djStore.addTrack counts its own place out), never before or
+  // between the songs a run holds in place.
   const indexAt = (e) => {
-    const among = rowEls().filter((r) => r.dataset.id !== draggingId);
-    return { among, index: dropIndex(among.map((r) => {
+    const among = rowEls();
+    return { among, index: Math.max(lockedIndex() + 1, dropIndex(among.map((r) => {
       const b = r.getBoundingClientRect();
       return { top: b.top, height: b.height };
-    }), e.clientY) };
+    }), e.clientY)) };
   };
   root.addEventListener("dragover", (e) => {
     if (!accepts(e)) return;
@@ -179,7 +184,6 @@ export function createQueue({ deck, load, lastDeck, autoState, nextJoin, onAuto 
     const id = e.dataTransfer.getData(QUEUE_DRAG_TYPE) || e.dataTransfer.getData(TRACK_DRAG_TYPE);
     const { index } = indexAt(e);
     clearMarks();
-    draggingId = null;
     if (id) add(id, index);
   });
   document.addEventListener("dragend", clearMarks);
@@ -191,13 +195,20 @@ export function createQueue({ deck, load, lastDeck, autoState, nextJoin, onAuto 
     const r = el("tr");
     r.dataset.id = tr.id;
     r.classList.toggle("is-now", dj.now?.id === tr.id);
-    r.draggable = true;
+    // Held in place by the run (the song playing, or one before it).
+    const held = position <= lockedIndex();
+    r.classList.toggle("is-locked", held);
+    r.draggable = !held;
     r.tabIndex = 0;
-    r.setAttribute("aria-label", t("dj.queue.rowAria", { title: tr.title, n: position + 1 }));
+    const aria = t("dj.queue.rowAria", { title: tr.title, n: position + 1 });
+    r.setAttribute("aria-label", held ? `${aria} ${t("dj.set.locked")}` : aria);
+    if (held) r.title = t("dj.set.locked");
     const coverCell = el("td", "is-cover");
     coverCell.append(cover(tr, 30));
     const songCell = el("td", "is-song");
-    songCell.append(el("span", "dj-songs-title", tr.title), el("span", "dj-songs-artist-sub", tr.artist || ""));
+    const titleEl = el("span", "dj-songs-title", tr.title);
+    if (held) titleEl.prepend(icon("lock", 12));
+    songCell.append(titleEl, el("span", "dj-songs-artist-sub", tr.artist || ""));
     const goesCell = el("td", "is-goes");
     const on = onDeckKey(tr.id, now.A, now.B);
     const goes = on ? null : goesWith(tr, now.A, now.B);
@@ -221,6 +232,7 @@ export function createQueue({ deck, load, lastDeck, autoState, nextJoin, onAuto 
     x.append(icon("x", 13, 1.6));
     x.setAttribute("aria-label", t("karaoke.queueRemove", { title: tr.title }));
     x.title = t("karaoke.queueRemove", { title: tr.title });
+    x.disabled = held;
     loads.append(x);
     loadCell.append(loads);
     r.append(
@@ -239,6 +251,7 @@ export function createQueue({ deck, load, lastDeck, autoState, nextJoin, onAuto 
         load(lastDeck(), tr.id);
       } else if (e.key === "Delete" || e.key === "Backspace") {
         e.preventDefault();
+        if (held) return;
         focusId = neighbour(tr.id);
         remove(tr.id);
       } else if (e.altKey && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
@@ -246,18 +259,16 @@ export function createQueue({ deck, load, lastDeck, autoState, nextJoin, onAuto 
         const to = Math.max(0, Math.min(total - 1, position + (e.key === "ArrowUp" ? -1 : 1)));
         if (to !== position) {
           focusId = tr.id;
-          add(tr.id, to);
+          if (!moveTrack(position, to)) focusId = null;
         }
       }
     });
     r.addEventListener("dragstart", (e) => {
-      draggingId = tr.id;
       e.dataTransfer.effectAllowed = "move";
       e.dataTransfer.setData(QUEUE_DRAG_TYPE, tr.id);
       r.classList.add("is-dragging");
     });
     r.addEventListener("dragend", () => {
-      draggingId = null;
       r.classList.remove("is-dragging");
       clearMarks();
     });
@@ -274,7 +285,7 @@ export function createQueue({ deck, load, lastDeck, autoState, nextJoin, onAuto 
   function paintRows() {
     const list = shown();
     const now = decksNow();
-    const sig = [now.A?.track.id, now.A?.bpm?.toFixed(1), now.B?.track.id, now.B?.bpm?.toFixed(1), dj.now?.id, list.map((tr) => tr.id).join(",")].join("|");
+    const sig = [now.A?.track.id, now.A?.bpm?.toFixed(1), now.B?.track.id, now.B?.bpm?.toFixed(1), dj.now?.id, lockedIndex(), list.map((tr) => tr.id).join(",")].join("|");
     if (sig === shownSig) return;
     shownSig = sig;
     // The rows are made again (a deck's tempo moving changes them too): a
@@ -325,7 +336,12 @@ export function createQueue({ deck, load, lastDeck, autoState, nextJoin, onAuto 
         // As the plan plays it (a join out of the faders' reach is a cut,
         // and one held to a short song has fewer bars); the set's own join
         // before Auto-mix has planned it.
-        const join = auto && plan ? { style: plan.style, bars: plan.bars } : joinFor(setIds(), dj.joins, out?.track.id, song.id);
+        // The set's own join is read from its plan, so a Free length says
+        // how long it plays.
+        const ids = setIds();
+        const k = ids.indexOf(song.id) - 1;
+        const pj = k >= 0 && ids[k] === out?.track.id ? layout().joins[k] : null;
+        const join = auto && plan ? { style: plan.style, bars: plan.bars } : pj ? { style: pj.playStyle, bars: pj.beats / BEATS_PER_BAR } : joinFor(ids, dj.joins, out?.track.id, song.id);
         const how = howText(join);
         if (!auto) text = t("dj.queue.nextOff", { title: song.title, how });
         else text = t("dj.queue.next", { title: song.title, how, time: fmtClock(Math.max(0, plan?.until ?? 0)) });
@@ -352,7 +368,7 @@ export function createQueue({ deck, load, lastDeck, autoState, nextJoin, onAuto 
     if (what === "set" || what === "library") {
       shownSig = "";
       paint();
-    } else if (what === "now") paintRows();
+    } else if (what === "now" || what === "run") paintRows();
   });
 
   paint();

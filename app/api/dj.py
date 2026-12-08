@@ -14,11 +14,15 @@ Three JSON files under the data folder, no database:
   comes in with the default). A join may also carry its preparation:
   ``outAt``, where in the song before it the transition starts (seconds),
   with ``outFor``, the job id of the song it was set for, and ``inFrom``,
-  where this song starts (seconds). The Queue under the decks, the Playlist
+  where this song starts (seconds); a Free length (``beats`` of the song
+  before it, or ``ms`` for a cut) in place of its bars; and its fades
+  (``fadeOut``, ``fadeIn``: fractions of the overlap, and ``curve``). The
+  Queue under the decks, the Playlist
   and the Timeline all show it. The page sends the whole list on every
   change (add, move, remove, a transition changed), so the order it shows
   is the order kept. A file from before transitions has no ``joins``, and
-  one from before the preparation has joins without it; both load.
+  one from before the preparation, the Free length or the fades has joins
+  without them; all load.
 
 Routes, under ``/api/dj``::
 
@@ -94,6 +98,16 @@ JOIN_STYLES = ("blend", "bassSwap", "vocalsOut", "drumsOut", "cut")
 # A join's outAt and inFrom are song seconds: at most a day
 # (static/js/dj/djModel.js JOIN_POINT_MAX). The page holds them to the song.
 JOIN_POINT_MAX = 86400.0
+# A Free length: whole beats of the song before (64 bars at most), or, for a
+# cut, milliseconds (five minutes at most) (static/js/dj/djModel.js
+# JOIN_BEATS_MAX, JOIN_MS_MAX).
+JOIN_BEATS_MAX = 256
+JOIN_MS_MAX = 300000
+# A join's fades (djModel.js JOIN_CURVES, FADE_MIN): where the playing song's
+# fade-out starts and the next song's fade-in ends, as fractions of the
+# overlap, each leaving FADE_MIN of it; and the curve both follow.
+JOIN_CURVES = ("linear", "smooth", "power")
+FADE_MIN = 0.05
 
 # Where the three files live. None means DATA_DIR/dj, read when it is needed so
 # a test (tests/conftest.py) can point it at its own folder.
@@ -217,9 +231,23 @@ def _join_point(v: Any) -> float | None:
     return round(f, 3)
 
 
+def _join_share(v: Any, lo: float, hi: float) -> float | None:
+    """A fade's place: a fraction of the overlap from lo to hi, to a
+    thousandth. A bool is not a number here."""
+    if v is None:
+        return None
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        raise ValueError("not a number")
+    f = float(v)
+    if not math.isfinite(f) or f < lo or f > hi:
+        raise ValueError("out of range")
+    return round(f, 3)
+
+
 class JoinBody(BaseModel):
     """How a song of the Queue comes in: a length in bars and a style, and
-    optionally its preparation (outAt with outFor, inFrom)."""
+    optionally its preparation (outAt with outFor, inFrom), a Free length
+    (beats, or ms for a cut) and its fades (fadeOut, fadeIn, curve)."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -228,11 +256,33 @@ class JoinBody(BaseModel):
     outAt: float | None = None
     outFor: StrictStr | None = Field(default=None, max_length=64)
     inFrom: float | None = None
+    beats: StrictInt | None = Field(default=None, ge=1, le=JOIN_BEATS_MAX)
+    ms: StrictInt | None = Field(default=None, ge=0, le=JOIN_MS_MAX)
+    fadeOut: float | None = None
+    fadeIn: float | None = None
+    curve: StrictStr | None = Field(default=None, max_length=16)
 
     @field_validator("outAt", "inFrom", mode="before")
     @classmethod
     def _point(cls, v: Any) -> float | None:
         return _join_point(v)
+
+    @field_validator("fadeOut", mode="before")
+    @classmethod
+    def _fade_out(cls, v: Any) -> float | None:
+        return _join_share(v, 0.0, 1.0 - FADE_MIN)
+
+    @field_validator("fadeIn", mode="before")
+    @classmethod
+    def _fade_in(cls, v: Any) -> float | None:
+        return _join_share(v, FADE_MIN, 1.0)
+
+    @field_validator("curve")
+    @classmethod
+    def _curve(cls, v: str | None) -> str | None:
+        if v is not None and v not in JOIN_CURVES:
+            raise ValueError("bad curve")
+        return v
 
     @field_validator("outFor")
     @classmethod
@@ -255,6 +305,10 @@ class JoinBody(BaseModel):
             out["outFor"] = self.outFor
         if self.inFrom is not None:
             out["inFrom"] = self.inFrom
+        for key in ("beats", "ms", "fadeOut", "fadeIn", "curve"):
+            value = getattr(self, key)
+            if value is not None:
+                out[key] = value
         return out
 
     @field_validator("bars")
@@ -522,6 +576,20 @@ def _clean_join(raw: Any) -> dict[str, Any] | None:
         out["outFor"] = out_for
     if in_from is not None:
         out["inFrom"] = in_from
+    # The Free length and the fades: each kept when it is usable.
+    for key, lo, hi in (("beats", 1, JOIN_BEATS_MAX), ("ms", 0, JOIN_MS_MAX)):
+        v = raw.get(key)
+        if isinstance(v, int) and not isinstance(v, bool) and lo <= v <= hi:
+            out[key] = v
+    for key, lo, hi in (("fadeOut", 0.0, 1.0 - FADE_MIN), ("fadeIn", FADE_MIN, 1.0)):
+        try:
+            share = _join_share(raw.get(key), lo, hi)
+        except ValueError:
+            share = None
+        if share is not None:
+            out[key] = share
+    if raw.get("curve") in JOIN_CURVES:
+        out["curve"] = raw["curve"]
     return out
 
 
@@ -582,7 +650,8 @@ async def put_queue(request: Request):
     and its new revision.
 
     ``joins`` says how each song comes in ({bars, style}, and optionally
-    outAt with outFor and inFrom, by job id); each one names a song of
+    outAt with outFor and inFrom, a Free length (beats or ms) and the fades
+    (fadeOut, fadeIn, curve), by job id); each one names a song of
     ``songs``. Sent, it replaces the transitions kept;
     left out (a page from before transitions), the ones kept stay with
     their songs.

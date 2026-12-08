@@ -408,7 +408,29 @@ export const DEFAULT_JOIN = Object.freeze({ bars: 16, style: "blend" });
 // (app/api/dj.py JOIN_POINT_MAX): a day.
 export const JOIN_POINT_MAX = 86400;
 
+// A Free length (the Timeline's overlap edge): `beats` of the outgoing song
+// for a join that glides, `ms` for a cut (any length, not on the beat).
+// The limits are the server's (app/api/dj.py JOIN_BEATS_MAX, JOIN_MS_MAX):
+// 64 bars, and five minutes.
+export const JOIN_BEATS_MAX = 256;
+export const JOIN_MS_MAX = 300000;
+
+// A join's two fades, as fractions of its overlap (in its beats): where the
+// playing song's fade-out starts (`fadeOut`) and where the next song's
+// fade-in ends (`fadeIn`), and the curve both follow. Only the styles that
+// move the crossfader evenly have them; a bass swap keeps its fixed swap,
+// and a cut has no overlap. The default (0, 1, equal power) is the even
+// crossfade every join had before them. A fade-out that starts at the very
+// end, or a fade-in that ends at the very start, would be a jump: each
+// keeps FADE_MIN of the overlap.
+export const JOIN_CURVES = Object.freeze(["linear", "smooth", "power"]);
+export const FADE_STYLES = Object.freeze(["blend", "vocalsOut", "drumsOut"]);
+export const DEFAULT_FADE = Object.freeze({ fadeOut: 0, fadeIn: 1, curve: "power" });
+export const FADE_MIN = 0.05;
+
 const point = (v) => (typeof v === "number" && Number.isFinite(v) && v >= 0 && v <= JOIN_POINT_MAX ? Math.round(v * 1000) / 1000 : null);
+const intIn = (v, lo, hi) => (Number.isInteger(v) && v >= lo && v <= hi ? v : null);
+const share = (v, lo, hi) => (typeof v === "number" && Number.isFinite(v) && v >= lo && v <= hi ? Math.round(v * 1000) / 1000 : null);
 
 /**
  * A join with only what the decks can play: an unknown length or style is
@@ -419,7 +441,11 @@ const point = (v) => (typeof v === "number" && Number.isFinite(v) && v >= 0 && v
  *     one means nothing in the new (djPlan.planJoin uses it only when
  *     outFor is the song before).
  *   - inFrom: where in this song it starts (seconds).
- * A missing or unusable one is left out (djPlan puts the default there).
+ *   - beats (1 to JOIN_BEATS_MAX) or ms (0 to JOIN_MS_MAX): a Free length,
+ *     in place of `bars` (ms for a cut, beats for the others).
+ *   - fadeOut, fadeIn (fractions of the overlap) and curve: the fades.
+ * A missing or unusable one, or one at its default, is left out (djPlan
+ * puts the default there).
  */
 export function cleanJoin(j) {
   const bars = JOIN_BARS.includes(j?.bars) ? j.bars : DEFAULT_JOIN.bars;
@@ -432,20 +458,83 @@ export function cleanJoin(j) {
   }
   const inFrom = point(j?.inFrom);
   if (inFrom !== null) out.inFrom = inFrom;
+  const beats = intIn(j?.beats, 1, JOIN_BEATS_MAX);
+  if (beats !== null) out.beats = beats;
+  const ms = intIn(j?.ms, 0, JOIN_MS_MAX);
+  if (ms !== null) out.ms = ms;
+  const fadeOut = share(j?.fadeOut, 0, 1 - FADE_MIN);
+  if (fadeOut !== null && fadeOut !== DEFAULT_FADE.fadeOut) out.fadeOut = fadeOut;
+  const fadeIn = share(j?.fadeIn, FADE_MIN, 1);
+  if (fadeIn !== null && fadeIn !== DEFAULT_FADE.fadeIn) out.fadeIn = fadeIn;
+  if (JOIN_CURVES.includes(j?.curve) && j.curve !== DEFAULT_FADE.curve) out.curve = j.curve;
   return out;
 }
 
+// Every field of a clean join, for comparing two.
+const JOIN_KEYS = ["bars", "style", "outAt", "outFor", "inFrom", "beats", "ms", "fadeOut", "fadeIn", "curve"];
+
 /** Whether a join is the default one with nothing prepared (not stored). */
 export function isDefaultJoin(j) {
-  const c = cleanJoin(j);
-  return c.bars === DEFAULT_JOIN.bars && c.style === DEFAULT_JOIN.style && c.outAt === undefined && c.inFrom === undefined;
+  return sameJoin(j, DEFAULT_JOIN);
 }
 
 /** Whether two joins are the same, as cleanJoin reads them. */
 export function sameJoin(a, b) {
   const x = cleanJoin(a);
   const y = cleanJoin(b);
-  return x.bars === y.bars && x.style === y.style && x.outAt === y.outAt && x.outFor === y.outFor && x.inFrom === y.inFrom;
+  return JOIN_KEYS.every((k) => x[k] === y[k]);
+}
+
+/**
+ * Whether a join has a Free length: `ms` for a cut, `beats` for the
+ * others (the field of the other kind is kept but not used).
+ */
+export function isFreeJoin(j) {
+  const c = cleanJoin(j);
+  return c.style === "cut" ? c.ms !== undefined : c.beats !== undefined;
+}
+
+/**
+ * The fades a join plays with ({fadeOut, fadeIn, curve}), or null for a
+ * style that has none (a bass swap, a cut).
+ */
+export function joinFade(j) {
+  const c = cleanJoin(j);
+  if (!FADE_STYLES.includes(c.style)) return null;
+  return { fadeOut: c.fadeOut ?? DEFAULT_FADE.fadeOut, fadeIn: c.fadeIn ?? DEFAULT_FADE.fadeIn, curve: c.curve ?? DEFAULT_FADE.curve };
+}
+
+/** A fade's shape at `p` (0 to 1) for a linear or smooth (S) curve: 0 to 1. */
+function fadeShape(curve, p) {
+  return curve === "smooth" ? p * p * (3 - 2 * p) : p;
+}
+
+/**
+ * Each song's own crossfader travel `f` of the way through a join (0 to 1,
+ * in its beats) with fade `fade` (joinFade): xOut for the playing song,
+ * xIn for the next one, each 0 to 1, read through the equal-power
+ * crossfader (crossfadeGains) as each song's gain. The playing song's
+ * travel holds at 0 until fadeOut, the next song's reaches 1 at fadeIn.
+ * Equal power moves each travel evenly; linear and smooth set the travel
+ * that gives a gain on a straight line or an S. With the default fade both
+ * travels are `f` itself, bit for bit: the even crossfade.
+ * @returns {{xOut: number, xIn: number}}
+ */
+export function fadeTravel(fade, f) {
+  const p = Math.min(1, Math.max(0, Number(f) || 0));
+  const d = fade || DEFAULT_FADE;
+  const u = Math.min(1, p / d.fadeIn);
+  const v = Math.max(0, (p - d.fadeOut) / (1 - d.fadeOut));
+  if (d.curve === "power") return { xOut: v, xIn: u };
+  // A gain g on the incoming side is sin(x pi/2), on the outgoing cos(x pi/2).
+  const k = 2 / Math.PI;
+  return { xOut: k * Math.acos(Math.min(1, Math.max(-1, 1 - fadeShape(d.curve, v)))), xIn: k * Math.asin(Math.min(1, Math.max(-1, fadeShape(d.curve, u)))) };
+}
+
+/** Each song's gain `f` of the way through a join with fade `fade`, 0 to 1 (for drawing). */
+export function fadeGains(fade, f) {
+  const x = fadeTravel(fade, f);
+  return { out: Math.cos((x.xOut * Math.PI) / 2), in: Math.sin((x.xIn * Math.PI) / 2) };
 }
 
 /** How song `id` comes in: its join, from the set's joins by song id. */

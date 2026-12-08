@@ -22,7 +22,7 @@
 
 import { t, plural, onLanguageChange } from "../i18n.js";
 import { el, button, tx, icon, relabel } from "./djUi.js";
-import { dj, VIEWS, LEVEL_DEFAULTS, init, onChange, change, setView, layout, refreshLibrary } from "./djStore.js";
+import { dj, VIEWS, LEVEL_DEFAULTS, init, onChange, change, setView, layout, refreshLibrary, undo, redo } from "./djStore.js";
 import { bindReset } from "../controlReset.js";
 import { loadLibrary, loadPeaks, peaksOf } from "./djData.js";
 import { refreshSet } from "./djSet.js";
@@ -473,6 +473,14 @@ function onRootKey(e) {
   if (e.key === "Escape" && !e.defaultPrevented && !isTyping(e.target)) {
     e.preventDefault();
     closeDj();
+  }
+  // Undo and redo the set's edits (djStore.undo, redo): Ctrl+Z, and
+  // Ctrl+Shift+Z or Ctrl+Y (Cmd on a Mac). A text field keeps its own.
+  const k = e.key.toLowerCase();
+  if ((e.ctrlKey || e.metaKey) && !e.altKey && (k === "z" || k === "y") && !e.defaultPrevented && !isTyping(e.target)) {
+    e.preventDefault();
+    if (k === "y" || e.shiftKey) redo();
+    else undo();
   }
   e.stopPropagation();
 }
