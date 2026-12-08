@@ -195,24 +195,6 @@ const FRIEND_GROUPS = [
     ],
   },
   {
-    labelKey: "friends.cat.gear",
-    members: [
-      {
-        name: "Empress Effects",
-        roleKey: "friends.role.empressEffects",
-        url: "https://empresseffects.com",
-        logo: "/img/friends/empress-effects.png",
-      },
-      {
-        name: "Thomann",
-        roleKey: "friends.role.thomann",
-        url: "https://www.instagram.com/thomann.music",
-        logo: "/img/friends/thomann.jpg",
-        avatar: true,
-      },
-    ],
-  },
-  {
     labelKey: "friends.cat.karaoke",
     members: [
       {
