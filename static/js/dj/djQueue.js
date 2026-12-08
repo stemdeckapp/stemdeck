@@ -19,15 +19,16 @@
 // reload.
 //
 // Auto-mix: its switch, the song it brings in next, how and when, and what
-// is left, are in the Queue's header. With it on, djDecks.js loads the song
-// after the playing one (djModel.nextInSet) onto the idle deck in good time
-// and brings it in with the join the Playlist shows (its bars and style).
-// The songs stay in the set as it plays it: the Playlist and the Timeline
-// show where it is.
+// is left, are in the Queue's header. With it on, djDecks.js plays the set
+// hands-free: the song after the playing one (djModel.nextInSet) goes on
+// the idle deck in good time and comes in as the set's plan has it
+// (djPlan.js: where, its bars and style, the tempo glide). The songs stay
+// in the set as it plays it: the Playlist and the Timeline show where it
+// is.
 
 import { t } from "../i18n.js";
 import { el, button, tx, icon, makeSwitch } from "./djUi.js";
-import { fadeCountdown, fmtClock, nextInSet, joinFor } from "./djModel.js";
+import { fmtClock, nextInSet, joinFor } from "./djModel.js";
 import { goesWith, outgoingDeck, deckOf } from "./djFit.js";
 import { dropIndex } from "../karaoke/karaokeModel.js";
 import { TRACK_DRAG_TYPE } from "../catalog.js";
@@ -77,10 +78,12 @@ export function howText(join) {
 /**
  * `deck(letter)` gives what a deck plays ({track, bpm, key, pos, pct,
  * playing, rate}) or null; `load(letter, id)` puts a song on a deck;
- * `lastDeck()` the deck Enter loads on; `autoState()` Auto-mix's blend in
- * progress; `onAuto(on)` the switch moved.
+ * `lastDeck()` the deck Enter loads on; `autoState()` Auto-mix's join in
+ * progress; `nextJoin()` when and how the next join goes ({until (seconds),
+ * style, bars} as the plan plays it, or null); `onAuto(on)` the switch
+ * moved.
  */
-export function createQueue({ deck, load, lastDeck, autoState, onAuto }) {
+export function createQueue({ deck, load, lastDeck, autoState, nextJoin, onAuto }) {
   const root = el("section", "dj-qbox");
   tx(root, "karaoke.tabQueue", "aria-label");
   let auto = false;
@@ -309,8 +312,9 @@ export function createQueue({ deck, load, lastDeck, autoState, onAuto }) {
   function tick() {
     const a = autoState?.();
     let text;
+    const plan = nextJoin?.();
     if (a?.phase === "blend") text = t("dj.queue.blending", { title: a.track.title });
-    else if (a?.phase === "loading" || a?.phase === "ready") text = t("dj.queue.loading", { title: a.track.title });
+    else if (a?.phase === "loading") text = t("dj.queue.loading", { title: a.track.title });
     else {
       const out = outgoing();
       const song = nextSong();
@@ -318,13 +322,13 @@ export function createQueue({ deck, load, lastDeck, autoState, onAuto }) {
         const ids = setIds();
         text = t(!ids.length ? "dj.queue.nothing" : out && ids.includes(out.track.id) ? "dj.queue.end" : "dj.queue.noneLeft");
       } else {
-        const join = joinFor(setIds(), dj.joins, out?.track.id, song.id);
+        // As the plan plays it (a join out of the faders' reach is a cut,
+        // and one held to a short song has fewer bars); the set's own join
+        // before Auto-mix has planned it.
+        const join = auto && plan ? { style: plan.style, bars: plan.bars } : joinFor(setIds(), dj.joins, out?.track.id, song.id);
         const how = howText(join);
         if (!auto) text = t("dj.queue.nextOff", { title: song.title, how });
-        else {
-          const wait = out ? fadeCountdown({ duration: out.track.duration, pos: out.pos, bpm: out.bpm / (out.rate || 1), pct: out.pct }, join.bars) : 0;
-          text = t("dj.queue.next", { title: song.title, how, time: fmtClock(wait) });
-        }
+        else text = t("dj.queue.next", { title: song.title, how, time: fmtClock(Math.max(0, plan?.until ?? 0)) });
       }
     }
     if (next.textContent !== text) next.textContent = text;
@@ -358,6 +362,13 @@ export function createQueue({ deck, load, lastDeck, autoState, onAuto }) {
     tick,
     add,
     autoOn: () => auto,
+    /** Auto-mix on or off, as its switch does (the Timeline's Play and Stop, a hand taking over). */
+    setAuto(on) {
+      if (auto === Boolean(on)) return;
+      auto = Boolean(on);
+      onAuto?.(auto);
+      paint();
+    },
     next: nextSong,
     /** Read the set again (another tab may have changed it). */
     refresh: refreshSet,

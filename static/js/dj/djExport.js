@@ -180,7 +180,7 @@ export function createExportView() {
       status.textContent = "";
     },
     update(what) {
-      if (what === "zoom" || what === "peaks" || what === "now") return;
+      if (what === "zoom" || what === "peaks" || what === "now" || what === "run") return;
       paint();
     },
   };

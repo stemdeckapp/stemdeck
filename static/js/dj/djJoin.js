@@ -1,19 +1,24 @@
 // DJ Mode: the join editor, the one place a transition of the set changes.
 //
-// A small dialog over DJ Mode: the join's length in bars (4, 8, 16 or 32)
-// and its style (djModel.JOIN_STYLES, each one Auto-mix plays,
-// djModel.blendPlan). The Playlist's join button and the Timeline's
-// transition both open it. A change is saved with the set at once
-// (djStore.setJoinAt, djSet.js); Close, Escape or a press outside it closes
-// it and gives the focus back to what opened it.
+// A small dialog over DJ Mode: the join's length in bars (4, 8, 16 or 32),
+// its style (djModel.JOIN_STYLES, each one Auto-mix plays,
+// djModel.blendPlan), where it starts in the playing song (outAt) and
+// where the next song starts (inFrom), each a bar earlier or later or back
+// on its default, and what the set's plan makes of it (djPlan.planJoin:
+// how long it lasts, the tempo glide, or why it plays as a cut). The
+// Playlist's join button and the Timeline's transition both open it. A
+// change is saved with the set at once (djStore.setJoinAt, djSet.js);
+// Close, Escape or a press outside it closes it and gives the focus back
+// to what opened it.
 //
 // It follows the song it brings in: moved, the dialog shows its new join;
 // taken out of the set, or now first, the dialog closes.
 
 import { t, plural } from "../i18n.js";
 import { el, button, tx, icon } from "./djUi.js";
-import { dj, joinAt, setJoinAt, onChange } from "./djStore.js";
-import { JOIN_BARS, JOIN_STYLES, barsToSec, fmtClock, FALLBACK_BPM } from "./djModel.js";
+import { dj, joinAt, setJoinAt, setJoinOut, setJoinIn, layout, onChange } from "./djStore.js";
+import { JOIN_BARS, JOIN_STYLES, fmtClock, fmtTenths } from "./djModel.js";
+import { stepBar, SPEED_RANGE } from "./djPlan.js";
 
 let ui = null;
 // The song the open dialog's join brings in, and what opened it.
@@ -57,11 +62,38 @@ function build() {
     styleGroup.append(b);
   }
 
+  // Where it starts in the playing song, and where the next song starts:
+  // a bar earlier, a bar later, or back on the default.
+  const point = (side) => {
+    const group = el("div", "dj-join-group dj-join-point");
+    group.setAttribute("role", "group");
+    group.dataset.point = side;
+    tx(group, `dj.join.${side}`, "aria-label");
+    const earlier = button(`dj-join-opt dj-join-step dj-join-${side}-earlier`, () => stepPoint(side, -1));
+    earlier.append(icon("minus", 13));
+    tx(earlier, "dj.join.earlier", "title");
+    tx(earlier, `dj.join.${side}EarlierAria`, "aria-label");
+    const value = el("span", `dj-join-value dj-join-${side}-value`);
+    const later = button(`dj-join-opt dj-join-step dj-join-${side}-later`, () => stepPoint(side, 1));
+    later.append(icon("plus", 13));
+    tx(later, "dj.join.later", "title");
+    tx(later, `dj.join.${side}LaterAria`, "aria-label");
+    const reset = button(`dj-join-opt dj-join-${side}-reset`, () => resetPoint(side));
+    tx(reset, "dj.join.reset");
+    tx(reset, `dj.join.${side}ResetAria`, "aria-label");
+    group.append(earlier, value, later, reset);
+    return { group, value, reset };
+  };
+  const outPoint = point("out");
+  const inPoint = point("in");
+
   const lasts = el("p", "dj-join-note");
   root.append(
     head,
     tx(el("p", "dj-join-cap"), "dj.join.length"), barsGroup,
     tx(el("p", "dj-join-cap"), "dj.join.style"), styleGroup,
+    tx(el("p", "dj-join-cap"), "dj.join.out"), outPoint.group,
+    tx(el("p", "dj-join-cap"), "dj.join.in"), inPoint.group,
     lasts,
   );
   root.addEventListener("keydown", onKey);
@@ -69,10 +101,10 @@ function build() {
   document.addEventListener("pointerdown", onOutside, true);
   onChange((what) => {
     if (root.hidden) return;
-    if (what === "set" || what === "library") follow();
+    if (what === "set" || what === "library" || what === "grid") follow();
     else if (what === "language") paint();
   });
-  return { root, title, bars, styles, lasts };
+  return { root, title, bars, styles, lasts, outPoint, inPoint };
 }
 
 /** Make the dialog (hidden) now, so the Guide finds its controls before it opens. */
@@ -92,12 +124,41 @@ function choose(part) {
   paint();
 }
 
+// A bar earlier or later (`dir` -1 or 1): the transition's start along the
+// playing song, or the next song's start along it, on each song's own bars.
+function stepPoint(side, dir) {
+  const i = indexNow();
+  if (i < 0) return;
+  const plan = layout();
+  const pj = plan.joins[i];
+  if (!pj) return;
+  if (side === "out") {
+    const it = plan.items[i];
+    const to = Math.max(it.solo, Math.min(dj.set[i].duration || it.to, stepBar(it.g, pj.outAt, dir)));
+    if (Math.abs(to - pj.outAt) > 1e-3) setJoinOut(i, to);
+  } else {
+    const g = plan.items[i + 1].g;
+    const to = Math.max(0, Math.min(dj.set[i + 1].duration || g.duration, stepBar(g, pj.inFrom, dir)));
+    if (Math.abs(to - pj.inFrom) > 1e-3) setJoinIn(i, to);
+  }
+  paint();
+}
+
+function resetPoint(side) {
+  const i = indexNow();
+  if (i < 0) return;
+  if (side === "out") setJoinOut(i, null);
+  else setJoinIn(i, null);
+  paint();
+}
+
 function paint() {
   const i = indexNow();
   if (i < 0) return;
   const from = dj.set[i];
   const to = dj.set[i + 1];
   const join = joinAt(i);
+  const pj = layout().joins[i];
   ui.title.textContent = t("dj.join.title", { from: from.title, to: to.title });
   for (const [n, b] of ui.bars) {
     b.textContent = plural("dj.join.barsN", n);
@@ -107,11 +168,23 @@ function paint() {
     b.textContent = t(`dj.preset.${s}`);
     b.setAttribute("aria-pressed", String(s === join.style));
   }
-  const bpm = from.bpm > 0 ? from.bpm : FALLBACK_BPM;
-  ui.lasts.textContent = t(from.bpm > 0 ? "dj.join.lasts" : "dj.join.lastsNoBpm", {
-    time: fmtClock(barsToSec(join.bars, bpm)),
-    bpm: Math.round(bpm),
-  });
+  if (!pj) return;
+  const own = { out: join.outAt !== undefined && join.outFor === from.id, in: join.inFrom !== undefined };
+  ui.outPoint.value.textContent = fmtTenths(pj.outAt);
+  ui.inPoint.value.textContent = fmtTenths(pj.inFrom);
+  ui.outPoint.reset.disabled = !own.out;
+  ui.inPoint.reset.disabled = !own.in;
+  // What the plan makes of it: the glide, or a cut and why.
+  const time = fmtClock(pj.dur);
+  let note;
+  if (pj.glide) {
+    const a = Math.round(pj.bpmOut * 10) / 10;
+    const b = Math.round(pj.bpmIn * 10) / 10;
+    note = Math.abs(a - b) < 0.05 ? t("dj.join.lastsSame", { time, bpm: a }) : t("dj.join.lastsGlide", { time, from: a, to: b });
+  } else if (pj.why === "far") note = t("dj.join.cutFar", { time, n: SPEED_RANGE });
+  else if (pj.why === "noTempo") note = t("dj.join.cutNoTempo", { time });
+  else note = t("dj.join.cutStyle", { time });
+  ui.lasts.textContent = note;
 }
 
 function follow() {
@@ -173,7 +246,7 @@ function onKey(e) {
     closeJoinEditor();
   } else if (e.key === "Tab") {
     // The focus stays in the dialog while it is open.
-    const items = [...ui.root.querySelectorAll("button")];
+    const items = [...ui.root.querySelectorAll("button:not(:disabled)")];
     const i = items.indexOf(document.activeElement);
     const next = e.shiftKey ? (i <= 0 ? items.length - 1 : i - 1) : (i + 1) % items.length;
     e.preventDefault();

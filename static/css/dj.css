@@ -678,6 +678,16 @@
 .dj-tl-region.is-bad .dj-tl-region-label { border-color: rgba(229, 72, 77, 0.7); color: var(--dj-bad); }
 .dj-tl-region.is-selected { border: 1.5px solid var(--accent); background: repeating-linear-gradient(135deg, rgba(244, 183, 64, 0.10) 0 6px, transparent 6px 12px); }
 .dj-tl-region.is-selected .dj-tl-region-label { background: var(--accent); border-color: var(--accent); color: var(--dj-on-accent); }
+/* Play from the playhead, hands-free; Stop while the set runs. */
+.dj-tl-play-icon { display: inline-flex; }
+.dj-tl-play[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
+.dj-tl-play:disabled { opacity: 0.45; cursor: default; }
+/* Played as a cut: no overlap, the region is the playing song's last bars before the jump. */
+.dj-tl-region.is-cut { min-width: 6px; border-style: solid; background: none; }
+/* The label is the handle: drag it to move where the join starts. */
+.dj-tl-region-label { cursor: grab; touch-action: none; }
+.dj-tl-region.is-dragging { border-color: var(--accent); }
+.dj-tl-region.is-dragging .dj-tl-region-label { cursor: grabbing; border-color: var(--accent); color: var(--fg); }
 .dj-tl-playhead { position: absolute; top: 0; bottom: 0; width: 0; border-left: 2px solid var(--fg); pointer-events: none; z-index: 5; }
 /* Where the set plays on the decks, live. */
 .dj-tl-live { position: absolute; top: 0; bottom: 0; width: 0; border-left: 2px solid var(--accent); box-shadow: 0 0 6px var(--accent); pointer-events: none; z-index: 6; }
@@ -715,6 +725,12 @@
 .dj-join-opt:hover { background: var(--panel-3); color: var(--fg); }
 .dj-join-opt[aria-pressed="true"] { border-color: var(--accent); background: var(--dj-sel-bg); color: var(--fg); }
 .dj-join-note { margin: 10px 0 0; color: var(--muted); font-size: 12px; line-height: 1.4; }
+/* Where the join starts in the playing song, and where the next song starts. */
+.dj-join-point { align-items: center; flex-wrap: nowrap; }
+.dj-join-step { display: inline-flex; align-items: center; justify-content: center; width: 28px; padding: 0; }
+.dj-join-value { min-width: 7ch; color: var(--fg); font: 600 12px/1 var(--font-mono); font-variant-numeric: tabular-nums; text-align: center; }
+.dj-join-opt:disabled { opacity: 0.45; cursor: default; }
+.dj-join-opt:disabled:hover { background: var(--panel-2); color: var(--dj-text-2); }
 .dj-qbox-table tbody tr.is-now td { background: var(--dj-sel-bg); }
 .dj-rec-export .dj-tab-tag { margin-left: auto; }
 
@@ -763,6 +779,9 @@
 .dj-ov-status { display: flex; align-items: center; height: 24px; border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); background: var(--bg); }
 .dj-ov-gap { flex: 0 0 56px; }
 .dj-ov-status-box { flex: 1; min-width: 0; display: flex; align-items: center; justify-content: center; gap: 10px; }
+/* Auto-mix let go to a hand: a short note, gone after a few seconds. */
+.dj-run-note { color: var(--accent); font: 600 12px/1.2 var(--font-sans); white-space: nowrap; }
+.dj-run-note:empty { margin-left: -10px; }
 .dj-ov-status-main { display: inline-flex; align-items: center; gap: 6px; color: var(--dj-ok); font: 600 12px/1 var(--font-sans); white-space: nowrap; }
 .dj-ov-status.is-lined .dj-ov-status-main { color: var(--dj-good); }
 .dj-ov-status-main .dj-dot { width: 7px; height: 7px; border-radius: 4px; }

@@ -15,7 +15,7 @@
 // to save undid the other's change.
 
 import { fetchQueue, saveQueue } from "./djApi.js";
-import { setPlace, setAppend, setRemove, setJoin, placeAt } from "./djModel.js";
+import { setPlace, setAppend, setRemove, setJoin, placeAt, sameJoin } from "./djModel.js";
 
 const EMPTY = Object.freeze({ songs: [], joins: {} });
 
@@ -34,7 +34,7 @@ function same(a, b) {
   if (a.songs.length !== b.songs.length || a.songs.some((x, i) => x !== b.songs[i])) return false;
   const ka = Object.keys(a.joins);
   if (ka.length !== Object.keys(b.joins).length) return false;
-  return ka.every((k) => b.joins[k] && a.joins[k].bars === b.joins[k].bars && a.joins[k].style === b.joins[k].style);
+  return ka.every((k) => b.joins[k] && sameJoin(a.joins[k], b.joins[k]));
 }
 
 // Told only when the set changed: a save answered with the set the page
@@ -81,7 +81,7 @@ async function flush() {
   }
 }
 
-/** The set now: {songs: [ids in play order], joins: {id: {bars, style}}}. */
+/** The set now: {songs: [ids in play order], joins: {id: {bars, style, outAt?, outFor?, inFrom?}}}. */
 export function getSet() {
   return current;
 }
@@ -122,7 +122,7 @@ export function removeFromSet(id) {
   edit((s) => setRemove(s, id));
 }
 
-/** How `id` comes in: {bars, style}. */
+/** How `id` comes in: {bars, style}, and its preparation (outAt with outFor, inFrom). */
 export function setJoinOf(id, join) {
   edit((s) => setJoin(s, id, join));
 }

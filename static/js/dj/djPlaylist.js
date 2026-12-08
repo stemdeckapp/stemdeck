@@ -481,7 +481,7 @@ export function createPlaylistView() {
     el: root,
     update(what) {
       if (what === "now") paintNow();
-      else if (what !== "peaks" && what !== "zoom") render();
+      else if (what !== "peaks" && what !== "zoom" && what !== "run") render();
     },
   };
 }

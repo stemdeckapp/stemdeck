@@ -1,12 +1,21 @@
 // DJ Mode, Timeline: the set laid out in time, the way MixMeister's
 // timeline shows it.
 //
-// - The set is the Queue (djSet.js), the same songs as the Playlist. Each
-//   song plays at its own tempo for its own length (djModel.layoutSet).
+// - The set is the Queue (djSet.js), the same songs as the Playlist, drawn
+//   from the set's plan (djPlan.js, djStore.layout): the same plan Auto-mix
+//   plays, so every time here is the time heard. Each song plays at its own
+//   tempo; a block is the part of the song the set plays, from where it
+//   comes in (its join's inFrom) to where its transition out ends.
 // - Songs sit on two alternating rows, A and B, so each overlap (a
-//   transition) is the stretch where both rows sound. Its width is the
-//   join's bars at the outgoing song's tempo. A transition is a button: it
-//   opens the join editor (djJoin.js), the same one as the Playlist's.
+//   transition) is the stretch where both rows sound: the join's bars, its
+//   tempo glide included. A cut (the style, or two tempos the faders cannot
+//   reach) has no overlap: its transition is the outgoing song's last bars
+//   before the jump. A transition is a button: it opens the join editor
+//   (djJoin.js), the same one as the Playlist's. Dragged by its label, or
+//   moved with the left and right arrow keys while focused, it moves along
+//   the outgoing song (the join's outAt): on its bars with Snap on.
+// - Play plays the set hands-free from the cursor (djStore.playSet, the
+//   decks' playFrom); Stop stops both decks and Auto-mix.
 // - While a song of the set plays on a deck, a live line shows where the
 //   set is, and the view keeps it in sight.
 // - The ruler is a slider for the cursor: a click, or the arrow keys (one
@@ -17,15 +26,18 @@
 
 import { t } from "../i18n.js";
 import { el, button, tx, icon, makeSwitch, waveSvg, camelotBadge } from "./djUi.js";
-import { dj, layout, change, select, joinAt } from "./djStore.js";
+import { dj, layout, change, select, setJoinOut, playSet, stopSet } from "./djStore.js";
 import { peaksOf } from "./djData.js";
-import { camelot, transitionHint, fmtClock, songAt, snapToBar, barsToSec, FALLBACK_BPM } from "./djModel.js";
+import { camelot, transitionHint, fmtClock, BEATS_PER_BAR } from "./djModel.js";
+import { songAt, songTimeAt, setTimeOf, snapToBar, stepBar, planBoxes } from "./djPlan.js";
 import { ensureJoinEditor, toggleJoinEditor, joinEditorOpen } from "./djJoin.js";
 
 const PPS_MAX = 40;
 const TICK_STEPS = [5, 10, 15, 30, 60, 120, 300, 600];
 // The arrow keys' step with Snap off, in seconds.
 const STEP_SEC = 1;
+// A press on a transition's label that moves this many pixels is a drag.
+const DRAG_PX = 4;
 
 export function createTimelineView() {
   const root = el("section", "dj-timeline");
@@ -54,7 +66,21 @@ export function createTimelineView() {
   const help = tx(el("span", "dj-tl-help"), "dj.tl.help");
   const clock = el("span", "dj-tl-clock");
   clock.setAttribute("aria-live", "off");
-  bar.append(zoomOut, zoom, zoomIn, fitBtn, snapSw.b, help, el("span", "dj-spacer"), clock);
+  // Play from the cursor, hands-free; Stop while the set runs.
+  const playBtn = button("dj-btn dj-tl-play", () => {
+    if (dj.run) stopSet();
+    else playSet(cursor);
+  });
+  const playIcon = el("span", "dj-tl-play-icon");
+  const playText = el("span");
+  playBtn.append(playIcon, playText);
+  function paintPlay() {
+    playIcon.replaceChildren(icon(dj.run ? "stopFill" : "playFill", 14, 1.5));
+    playText.textContent = t(dj.run ? "dj.tl.stop" : "dj.tl.play");
+    playBtn.setAttribute("aria-pressed", String(dj.run));
+    playBtn.disabled = !dj.set.length;
+  }
+  bar.append(playBtn, zoomOut, zoom, zoomIn, fitBtn, snapSw.b, help, el("span", "dj-spacer"), clock);
 
   // ── Lanes: a fixed label column and a scrolling content column ──
   const frame = el("div", "dj-card dj-tl-frame");
@@ -151,32 +177,36 @@ export function createTimelineView() {
       labels.append(lab);
     }
     const rows = el("div", "dj-tl-rows");
-    lay.items.forEach((it, i) => rows.append(block(it, i, pps)));
+    const boxes = planBoxes(lay);
+    lay.items.forEach((it, i) => rows.append(block(it, i, boxes.blocks[i], pps)));
     // Transitions over both rows
-    for (let i = 0; i < dj.set.length - 1; i++) rows.append(region(i, lay, pps));
+    for (let i = 0; i < dj.set.length - 1; i++) rows.append(region(i, lay, boxes.regions[i], pps));
     content.append(rows);
 
     content.append(el("div", "dj-tl-playhead"), el("div", "dj-tl-live"));
+    paintPlay();
     paintCursor();
     paintLive(false);
     restoreFocus(focus);
   }
 
-  function block(it, i, pps) {
+  function block(it, i, box, pps) {
     const tr = dj.set[i];
     const b = el("div", `dj-tl-block dj-tl-row-${i % 2 ? "b" : "a"}`);
     b.classList.toggle("is-selected", i === dj.selected);
     b.dataset.i = String(i);
-    b.style.left = `${it.start * pps}px`;
-    b.style.width = `${Math.max(8, (it.end - it.start) * pps)}px`;
+    b.style.left = `${box.left * pps}px`;
+    b.style.width = `${Math.max(8, box.width * pps)}px`;
     const bpm = it.bpm ? t("dj.bpm", { bpm: Math.round(it.bpm) }) : "-";
     const head = button("dj-tl-block-head", () => select(i));
     head.append(el("span", "dj-tl-block-num", String(i + 1)), el("span", "dj-tl-block-title", tr.title), camelotBadge(camelot(tr.key)), el("span", "dj-tl-block-bpm", bpm));
     head.setAttribute("aria-label", t("dj.tl.blockAria", { n: i + 1, title: tr.title, start: fmtClock(it.start), end: fmtClock(it.end), bpm: it.bpm ? Math.round(it.bpm) : "-" }));
     head.setAttribute("aria-pressed", String(i === dj.selected));
     const body = el("div", "dj-tl-block-body");
+    // The part of the song the set plays, from where it comes in to where it goes out.
     const pk = peaksOf(tr);
-    if (pk) body.append(waveSvg(pk.all, 0, 1));
+    const dur = tr.duration > 0 ? tr.duration : 1;
+    if (pk) body.append(waveSvg(pk.all, Math.max(0, it.from / dur), Math.min(1, it.to / dur)));
     else body.append(el("span", "dj-tl-loading"));
     // Fade shading at the block's ends, where it overlaps its neighbours.
     const len = it.end - it.start;
@@ -195,30 +225,107 @@ export function createTimelineView() {
     return b;
   }
 
-  function region(i, lay, pps) {
-    const a = lay.items[i];
-    const nxt = lay.items[i + 1];
-    const join = joinAt(i);
-    const preset = t(`dj.preset.${join.style}`);
+  function region(i, lay, box, pps) {
+    const pj = lay.joins[i];
+    const bars = Math.round((pj.beats / BEATS_PER_BAR) * 10) / 10;
+    const preset = t(`dj.preset.${pj.playStyle}`);
     const h = transitionHint(dj.set[i], dj.set[i + 1]);
     const r = button(`dj-tl-region is-${h.overall}`);
+    r.classList.toggle("is-cut", !pj.glide);
     r.dataset.join = String(i);
     r.classList.toggle("is-selected", joinEditorOpen() === i);
-    r.style.left = `${nxt.start * pps}px`;
-    const widthPx = Math.max(6, (a.end - nxt.start) * pps);
+    r.style.left = `${box.left * pps}px`;
+    const widthPx = Math.max(6, box.width * pps);
     r.style.width = `${widthPx}px`;
     // A narrow region (zoomed out) labels its length only; the full text is
-    // its accessible name and its tooltip either way.
-    const full = t("dj.tl.regionLabel", { bars: join.bars, preset });
-    r.append(el("span", "dj-tl-region-label", widthPx < 90 ? String(join.bars) : full));
-    r.setAttribute("aria-label", t("dj.tl.regionAria", { from: dj.set[i].title, to: dj.set[i + 1].title, bars: join.bars, preset }));
+    // its accessible name and its tooltip either way. A join played as a
+    // cut although another style was chosen says why.
+    const full = t("dj.tl.regionLabel", { bars, preset });
+    const label = el("span", "dj-tl-region-label", widthPx < 90 ? String(bars) : full);
+    r.append(label);
+    const why = pj.why === "far" ? t("dj.tl.whyFar") : pj.why === "noTempo" ? t("dj.tl.whyNoTempo") : "";
+    r.setAttribute("aria-label", t("dj.tl.regionAria", { from: dj.set[i].title, to: dj.set[i + 1].title, bars, preset }) + (why ? ` ${why}` : ""));
     r.setAttribute("aria-haspopup", "dialog");
-    r.title = `${full}. ${t("dj.tl.regionTitle")}`;
-    r.addEventListener("click", () => {
+    r.title = [`${full}.`, why, t("dj.tl.regionTitle")].filter(Boolean).join(" ");
+    r.addEventListener("click", (e) => {
+      // The click that ends a drag is the drag's.
+      if (dragged) { dragged = false; e.preventDefault(); return; }
       toggleJoinEditor(i, r);
       for (const x of content.querySelectorAll(".dj-tl-region")) x.classList.toggle("is-selected", joinEditorOpen() === Number(x.dataset.join));
     });
+    r.addEventListener("keydown", (e) => {
+      if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+      e.preventDefault();
+      moveOut(i, e.key === "ArrowLeft" ? -1 : 1);
+    });
+    bindDrag(label, r, i);
     return r;
+  }
+
+  // ── Moving a transition along the outgoing song (its join's outAt) ──
+
+  let dragged = false;
+
+  // Where in song i a transition that starts at set second `sec` starts:
+  // the song plays at its own tempo up to its transition, so a second of
+  // the set is a second of the song there.
+  function outAtFor(i, sec) {
+    const it = layout().items[i];
+    let pos = it.solo + (sec - it.soloAt);
+    if (snap) pos = snapToBar(it.g, pos);
+    return Math.max(it.solo, Math.min(dj.set[i].duration || it.to, pos));
+  }
+
+  function bindDrag(handle, r, i) {
+    handle.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0) return;
+      const x0 = e.clientX;
+      const start = layout().joins[i].start;
+      const left0 = parseFloat(r.style.left) || 0;
+      let moving = false;
+      let to = null;
+      handle.setPointerCapture(e.pointerId);
+      const move = (ev) => {
+        const dx = ev.clientX - x0;
+        if (!moving && Math.abs(dx) < DRAG_PX) return;
+        moving = true;
+        r.classList.add("is-dragging");
+        const it = layout().items[i];
+        to = outAtFor(i, start + dx / dj.pps);
+        const shown = it.soloAt + (to - it.solo);
+        r.style.left = `${left0 + (shown - start) * dj.pps}px`;
+        handle.textContent = t("dj.tl.dragAt", { time: fmtClock(to) });
+      };
+      const up = () => {
+        handle.removeEventListener("pointermove", move);
+        handle.removeEventListener("pointerup", up);
+        handle.removeEventListener("pointercancel", up);
+        r.classList.remove("is-dragging");
+        if (moving) {
+          dragged = true;
+          // A click may not follow (released outside): the flag is for this press only.
+          setTimeout(() => { dragged = false; }, 0);
+          if (to !== null) setJoinOut(i, to);
+          // Drawn from the plan again (also when it lands where it was).
+          render();
+        }
+      };
+      handle.addEventListener("pointermove", move);
+      handle.addEventListener("pointerup", up);
+      handle.addEventListener("pointercancel", up);
+    });
+  }
+
+  // The arrow keys on a focused transition: a bar of the outgoing song
+  // earlier or later (a join starts on a bar; Snap is for the pointer).
+  function moveOut(i, dir) {
+    const lay = layout();
+    const it = lay.items[i];
+    const pj = lay.joins[i];
+    let to = stepBar(it.g, pj.outAt, dir);
+    to = Math.max(it.solo, Math.min(dj.set[i].duration || it.to, to));
+    if (Math.abs(to - pj.outAt) < 1e-3) return;
+    setJoinOut(i, to);
   }
 
   // ── The cursor ──
@@ -228,8 +335,10 @@ export function createTimelineView() {
     const lay = layout();
     let at = Math.max(0, Math.min(lay.total, sec));
     if (snapIt) {
+      // The nearest bar of the song under it.
       const i = songAt(lay, at);
-      if (i >= 0) at = snapToBar(lay, i, at);
+      const here = i >= 0 ? songTimeAt(lay, i, at) : null;
+      if (here) at = setTimeOf(lay, i, snapToBar(lay.items[i].g, here.pos));
     }
     cursor = at;
     paintCursor();
@@ -243,10 +352,11 @@ export function createTimelineView() {
     if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
       const dir = e.key === "ArrowLeft" ? -1 : 1;
       if (snap && i >= 0) {
-        // One bar of the song under the cursor, from the bar it is on.
-        const here = snapToBar(lay, i, cursor);
-        const barSec = barsToSec(1, lay.items[i].bpm || FALLBACK_BPM);
-        to = Math.abs(here - cursor) > 1e-3 && Math.sign(here - cursor) === dir ? here : here + dir * barSec;
+        // One bar of the song under the cursor.
+        const here = songTimeAt(lay, i, cursor);
+        to = setTimeOf(lay, i, stepBar(lay.items[i].g, here.pos, dir));
+        // At the song's edge the bar is the next song's.
+        if (Math.abs(to - cursor) < 1e-3) to = cursor + dir * STEP_SEC;
       } else to = cursor + dir * STEP_SEC;
     } else if (e.key === "PageUp" || e.key === "PageDown") {
       // The start of the song before or after the one under the cursor.
@@ -344,8 +454,12 @@ export function createTimelineView() {
         paintLive();
         return;
       }
+      if (what === "run") {
+        paintPlay();
+        return;
+      }
       if (what === "zoom") return;
-      if (what === "set" || what === "library" || what === "all") {
+      if (what === "set" || what === "library" || what === "all" || what === "grid") {
         const old = fit;
         measureFit();
         if (Math.abs(dj.pps - old) < 1e-6) dj.pps = fit;

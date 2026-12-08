@@ -9,8 +9,8 @@
 
 import {
   camelot, harmonicMatch, harmonicLevel, compatibleCodes, tempoJump, tempoLevel, transitionHint,
-  suggestNext, barsToSec, blendSec, layoutSet, setPosition, songAt, snapToBar, FALLBACK_BPM,
-  JOIN_BARS, JOIN_STYLES, DEFAULT_JOIN, cleanJoin, joinInto, joinsOf, joinFor, blendPlan, nextInSet,
+  suggestNext, barsToSec,
+  JOIN_BARS, JOIN_STYLES, DEFAULT_JOIN, JOIN_POINT_MAX, cleanJoin, isDefaultJoin, sameJoin, joinInto, joinsOf, joinFor, blendPlan, nextInSet,
   setPlace, setAppend, setRemove, setJoin, placeAt, keepSelection,
   fmtClock, fmtPct, cueTime, cueSheet, trackList, cueFileType,
   playingBpm, matchPct, beatStatus, beatMatch, LINE_ON_MS, LINE_OFF_MS, crossfadeGains, eqDb, eqGain, tempoGap, tempoAligned, ALIGN_ON_BPM, ALIGN_OFF_BPM,
@@ -81,44 +81,12 @@ check('compatible codes of 12B wrap', JSON.stringify(compatibleCodes('E maj')) =
   check('suggestions put the fitting key and tempo first', order[0] === 'next', order.join(','));
 }
 
-// ─── Layout: each song at its own tempo and length ───
+// ─── Bars to seconds ───
+// Where each song sits in the set, and how each join plays, is the set's
+// plan (djPlan.js), tested in dj-plan.test.mjs.
 
 check('16 bars at 120 BPM last 32 s', near(barsToSec(16, 120), 32));
 check('4 bars at 128 BPM last 7.5 s', near(barsToSec(4, 128), 7.5));
-{
-  const tracks = [{ bpm: 120, duration: 200 }, { bpm: 128, duration: 180 }, { bpm: 0, duration: 100 }];
-  const lay = layoutSet(tracks, [{ bars: 16 }, { bars: 8 }]);
-  check('the first song starts at 0', lay.items[0].start === 0);
-  check('a song lasts its own length: no tempo stretches it', near(lay.items[0].end, 200) && near(lay.items[1].end - lay.items[1].start, 180));
-  check('the second starts its 16 bars at 120 BPM (32 s) before the first ends', near(lay.items[1].start, 168));
-  check('8 bars at the outgoing 128 BPM overlap 15 s', near(lay.items[1].overlapOut, 15) && near(lay.items[2].start, lay.items[1].end - 15));
-  check('an overlap is shared by both songs', near(lay.items[0].overlapOut, 32) && near(lay.items[1].overlapIn, 32));
-  check('each song keeps its own BPM, none for a song without one', lay.items[0].bpm === 120 && lay.items[1].bpm === 128 && lay.items[2].bpm === null);
-  check('the total is the last song\'s end', near(lay.total, lay.items[2].end));
-  check('the first song has no overlap in, the last none out', lay.items[0].overlapIn === 0 && lay.items[2].overlapOut === 0);
-}
-{
-  const lay = layoutSet([{ bpm: 120, duration: 300 }, { bpm: 120, duration: 300 }]);
-  check('a missing join is the default 16 bars', near(lay.items[0].overlapOut, 32));
-  const bad = layoutSet([{ bpm: 120, duration: 300 }, { bpm: 120, duration: 300 }], [{ bars: 7 }]);
-  check('a join of an unknown length is laid out as the default', near(bad.items[0].overlapOut, 32));
-  const longer = layoutSet([{ bpm: 120, duration: 300 }, { bpm: 120, duration: 300 }], [{ bars: 32 }]);
-  check('a longer join overlaps more: 32 bars at 120 BPM is 64 s', near(longer.items[0].overlapOut, 64));
-  check('a song without a tempo joins at the fallback tempo', near(blendSec(16, 0, 300, 300), barsToSec(16, FALLBACK_BPM)));
-  const huge = layoutSet([{ bpm: 120, duration: 40 }, { bpm: 120, duration: 40 }], [{ bars: 32 }]);
-  check('an overlap never takes more than half a song', near(huge.items[0].overlapOut, 20));
-  check('an empty set lays out to nothing', layoutSet([]).total === 0 && layoutSet([]).items.length === 0);
-}
-{
-  const lay = layoutSet([{ bpm: 120, duration: 200 }, { bpm: 120, duration: 200 }], [{ bars: 16 }]);
-  check('setPosition: 10 s into the second song', near(setPosition(lay, 1, 10), 178));
-  check('setPosition holds the song\'s ends', near(setPosition(lay, 1, 999), lay.items[1].end) && setPosition(lay, 5, 1) === null);
-  check('songAt: before the overlap is the first song', songAt(lay, 100) === 0);
-  check('songAt: in the overlap is the later song', songAt(lay, 180) === 1);
-  check('songAt: the very end is the last song, past it none', songAt(lay, lay.total) === 1 && songAt(lay, lay.total + 5) === -1);
-  check('snapToBar lands on the song\'s bars (2 s at 120 BPM)', near(snapToBar(lay, 0, 4.9), 4) && near(snapToBar(lay, 0, 5.1), 6));
-  check('snapToBar counts bars from the song\'s own start', near(snapToBar(lay, 1, 168 + 3.1), 168 + 4));
-}
 
 // ─── Joins: length and style per song ───
 
@@ -127,6 +95,20 @@ check('the styles offered are the five the decks play', JOIN_STYLES.join(',') ==
 check('the default is 16 bars, blend', DEFAULT_JOIN.bars === 16 && DEFAULT_JOIN.style === 'blend');
 check('cleanJoin keeps a known join', cleanJoin({ bars: 8, style: 'cut' }).bars === 8 && cleanJoin({ bars: 8, style: 'cut' }).style === 'cut');
 check('cleanJoin turns the unknown into the default', cleanJoin({ bars: '8', style: 'echo' }).bars === 16 && cleanJoin(null).style === 'blend');
+{
+  // A join's preparation: where it starts in the playing song (outAt, kept
+  // with the song it was set for) and where the next song starts (inFrom).
+  const full = cleanJoin({ bars: 8, style: 'blend', outAt: 61.23456, outFor: 'a', inFrom: 0.5 });
+  check('cleanJoin keeps outAt with its song, and inFrom', full.outAt === 61.235 && full.outFor === 'a' && full.inFrom === 0.5);
+  check('cleanJoin drops an outAt without the song it was set for', !('outAt' in cleanJoin({ outAt: 10 })) && !('outAt' in cleanJoin({ outAt: 10, outFor: '' })));
+  check('cleanJoin keeps inFrom on its own', cleanJoin({ inFrom: 3 }).inFrom === 3 && !('outAt' in cleanJoin({ inFrom: 3 })));
+  const bad = [-1, NaN, Infinity, JOIN_POINT_MAX + 1, '12', true, null];
+  check('cleanJoin drops a point that is not a time in a song', bad.every((v) => !('outAt' in cleanJoin({ outAt: v, outFor: 'a' })) && !('inFrom' in cleanJoin({ inFrom: v }))));
+  check('cleanJoin keeps the bars and style when a point is bad', cleanJoin({ bars: 4, style: 'cut', inFrom: -2 }).bars === 4);
+  check('a phase-1 join (bars and style only) reads as before', JSON.stringify(cleanJoin({ bars: 8, style: 'cut' })) === JSON.stringify({ bars: 8, style: 'cut' }));
+  check('isDefaultJoin: the default with nothing prepared', isDefaultJoin({}) && isDefaultJoin({ bars: 16, style: 'blend' }) && !isDefaultJoin({ inFrom: 0 }) && !isDefaultJoin({ outAt: 4, outFor: 'a' }));
+  check('sameJoin compares the preparation too', sameJoin({ bars: 8 }, { bars: 8, style: 'blend' }) && !sameJoin({ inFrom: 1 }, { inFrom: 2 }) && !sameJoin({ outAt: 4, outFor: 'a' }, { outAt: 4, outFor: 'b' }));
+}
 {
   const ids = ['a', 'b', 'c'];
   const joins = { b: { bars: 8, style: 'bassSwap' }, c: { bars: 32, style: 'drumsOut' } };
@@ -187,6 +169,8 @@ check('with nothing playing: the set\'s first song on no deck', nextInSet(['a', 
   check('setJoin does not store the default', !('b' in setJoin(st, 'b', { bars: 16, style: 'blend' }).joins));
   check('setJoin on a song not in the set changes nothing', !('z' in setJoin(st, 'z', { bars: 4, style: 'cut' }).joins));
   check('setJoin cleans what it stores', setJoin(st, 'c', { bars: 5, style: 'drumsOut' }).joins.c.bars === 16);
+  check('setJoin stores a default length and style that has a preparation', setJoin(st, 'b', { bars: 16, style: 'blend', inFrom: 2 }).joins.b.inFrom === 2);
+  check('setJoin stores outAt with its song', setJoin(st, 'c', { outAt: 30, outFor: 'b' }).joins.c.outFor === 'b');
 }
 {
   const shown = ['a', 'b', 'c'];

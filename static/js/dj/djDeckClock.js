@@ -38,23 +38,37 @@ export function anchorAt(anchors, c) {
  * loop's end or the song's end. `has(chunk)` says whether a chunk's audio is
  * there; planning stops at the first that is not.
  *
+ * With `endC`, nothing is planned past that context time: the last piece is
+ * cut there, and the answer's (c, p) is exactly (endC, the song second read
+ * then). A speed change scheduled ahead (djDeckEngine scheduleRates) plans
+ * up to its time at the old speed, then on from there at the new one.
+ *
  * @returns {{pieces: object[], c: number, p: number, ended: boolean, waitingFor: number|null}}
  */
-export function planPieces({ c, p, untilC, rate, loop, chunkSec, duration, has = () => true }) {
+export function planPieces({ c, p, untilC, endC = Infinity, rate, loop, chunkSec, duration, has = () => true }) {
   const pieces = [];
   const looping = loop && loop.end > loop.start;
   let ended = false;
   let waitingFor = null;
   let guard = 0;
-  while (c < untilC && guard++ < 10000) {
+  const stop = Math.min(untilC, endC);
+  while (c < stop - 1e-12 && guard++ < 10000) {
     if (looping && p >= loop.end - 1e-9) p = loop.start;
     if (p >= duration - 1e-9) { ended = true; break; }
     const chunk = Math.floor(p / chunkSec + 1e-9);
     if (!has(chunk)) { waitingFor = chunk; break; }
     let end = Math.min((chunk + 1) * chunkSec, duration);
     if (looping && p < loop.end) end = Math.min(end, loop.end);
-    const dur = end - p;
+    let dur = end - p;
     if (dur <= 1e-9) { p = end; continue; }
+    // Cut at endC: the piece ends on the step, the next plays at its speed.
+    if (c + dur / rate > endC) {
+      dur = (endC - c) * rate;
+      pieces.push({ when: c, chunk, offset: p - chunk * chunkSec, dur });
+      p += dur;
+      c = endC;
+      break;
+    }
     pieces.push({ when: c, chunk, offset: p - chunk * chunkSec, dur });
     c += dur / rate;
     p = end;

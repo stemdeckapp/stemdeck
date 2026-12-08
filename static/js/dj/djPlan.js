@@ -1,0 +1,506 @@
+// DJ Mode: the set's plan, as pure functions.
+//
+// One plan says when everything in a set happens, and both the Timeline
+// (which draws it) and Auto-mix (which plays it, djDecks.js) read it, so
+// the times the Timeline shows are the times heard. From the set's songs
+// (their length, tempo and beat grid) and its joins (bars, style, and the
+// join's preparation: outAt, where the outgoing song starts its
+// transition, and inFrom, where the incoming song starts), it gives:
+//
+//   - each song's start and end in set time, and the part of it played
+//   - each join's start in set time, its length, and the two songs'
+//     speeds over it, a step on every beat (the tempo glide)
+//   - the crossfader's travel and the stems each style silences, by time
+//
+// Each song plays at its own tempo (rate 1). At a join the two tempos
+// glide to meet: the incoming song starts at the outgoing one's tempo, so
+// their beats lock, and both glide together, one tempo, until the incoming
+// song is back at its own by the join's end. The glide is a smoothstep in
+// beats (no jump in speed at either end), held beat for beat on both
+// songs' own grids, so a song whose drummer drifts stays locked: every
+// step of the glide is exactly one beat of the outgoing song and the
+// matching beat (or half, or two) of the incoming one.
+//
+// A join the speed faders cannot reach (more than SPEED_RANGE percent
+// apart, half and double time counted), or a song with no tempo, is played
+// as a cut, which needs no matched tempo: the outgoing song plays its bars
+// from outAt at its own tempo and the incoming one starts on the outgoing
+// one's downbeat at their end, from inFrom. The style "cut" is that too.
+//
+// No DOM, no Web Audio; tests/js/dj-plan.test.mjs runs it in node.
+
+import { BEATS_PER_BAR, FALLBACK_BPM, cleanJoin, blendPlan } from "./djModel.js";
+import { beatTime, beatPhase, downbeatSet, localBpm, matchRate } from "./djDeckClock.js";
+
+// The speed fader's reach, percent either way (djDecks.js SPEED_RANGE).
+export const SPEED_RANGE = 8;
+
+// Auto-mix arms a join (puts its whole schedule on the audio clock) this
+// many seconds before it starts. The timer that decides when runs every
+// 50 ms in a tab in front, and about once a second in a hidden tab or a
+// minimised window (tickLoop.js, the performance skill): armed 8 s ahead,
+// a timer that is late by 1 s still arms with 7 s to spare, more than the
+// decks' own schedule (djDeckEngine SCHEDULE_AHEAD, 3 s) and a start's
+// lead need. A webview that stalls its timers for several seconds (a
+// desktop app made idle) still arms in time. Anything later than that
+// starts the join where it should be by then (joinStateAt), never late.
+export const ARM_LEAD_SEC = 8;
+
+/** Arm now: the join starts in `until` seconds (real time), or has started. */
+export const armDue = (until) => until <= ARM_LEAD_SEC;
+
+// The crossfader's points per beat of a join: ramped linearly between
+// them, an equal-power curve within 0.3 dB at 4 a beat.
+export const XF_POINTS_PER_BEAT = 4;
+// A cut's crossfader moves in this time, ending on the downbeat: not a
+// step, so it does not click, and too short to hear as a fade.
+export const CUT_SEC = 0.005;
+
+const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+const smooth = (x) => {
+  const p = clamp(x, 0, 1);
+  return p * p * (3 - 2 * p);
+};
+
+// ── A song's beats ──
+
+/**
+ * A song's beats as the plan counts them: its beat grid when it has one
+ * ({beats, bars, bpm}), else a grid at its BPM from 0 (FALLBACK_BPM when
+ * it has none; `tempo` false then, and its joins are cuts).
+ * @returns {{beats: number[], down: Set<number>, bpm: number, real: boolean, tempo: boolean, duration: number}}
+ */
+export function songBeats(song) {
+  const duration = Math.max(0, Number(song?.duration) || 0);
+  const g = song?.grid;
+  if (Array.isArray(g?.beats) && g.beats.length >= 2) {
+    const beats = g.beats;
+    const own = Number(g.bpm) > 0 ? Number(g.bpm) : Number(song.bpm) > 0 ? Number(song.bpm) : localBpm(beats, beats[0], FALLBACK_BPM);
+    return { beats, down: downbeatSet(beats, g.bars), bpm: own, real: true, tempo: true, duration };
+  }
+  const known = Number(song?.bpm) > 0;
+  const bpm = known ? Number(song.bpm) : FALLBACK_BPM;
+  const ibi = 60 / bpm;
+  const n = Math.max(2, Math.ceil(duration / ibi) + 2);
+  const beats = Array.from({ length: n }, (_, i) => i * ibi);
+  return { beats, down: downbeatSet(beats, []), bpm, real: false, tempo: known, duration };
+}
+
+/** The song second at beat `x` (fractional: 2.5 is half way from beat 2 to 3). */
+export function posAtBeat(g, x) {
+  const i = Math.floor(x);
+  const a = beatTime(g.beats, i);
+  const b = beatTime(g.beats, i + 1);
+  return a + (x - i) * (b - a);
+}
+
+/** The beat (fractional) at song second `sec`. */
+export function beatAt(g, sec) {
+  return beatPhase(g.beats, sec);
+}
+
+/**
+ * A downbeat's index near song second `sec`: "near" the nearest, "before"
+ * the last at or before it, "after" the first at or after it. Null with no
+ * downbeat within 32 beats.
+ */
+export function downbeatNear(g, sec, mode = "near") {
+  const x = beatAt(g, sec);
+  const i0 = Math.max(0, Math.floor(x));
+  let best = null;
+  for (let i = Math.max(0, i0 - 32); i <= i0 + 33; i++) {
+    if (!g.down.has(i)) continue;
+    if (mode === "before" && i > x + 1e-6) continue;
+    if (mode === "after" && i < x - 1e-6) continue;
+    if (best === null || Math.abs(i - x) < Math.abs(best - x)) best = i;
+  }
+  return best;
+}
+
+/** `sec` on the nearest bar of the song (unchanged when it has no downbeat near). */
+export function snapToBar(g, sec) {
+  const i = downbeatNear(g, sec, "near");
+  return i === null ? sec : posAtBeat(g, i);
+}
+
+/** The bar after (`dir` 1) or before (-1) song second `sec`. */
+export function stepBar(g, sec, dir) {
+  const here = downbeatNear(g, sec, dir > 0 ? "after" : "before");
+  if (here === null) return sec + dir * (BEATS_PER_BAR * 60) / g.bpm;
+  let i = here;
+  if (Math.abs(posAtBeat(g, i) - sec) < 1e-3) {
+    let guard = 0;
+    do i += dir; while (!g.down.has(i) && i > 0 && guard++ < 64);
+  }
+  return posAtBeat(g, Math.max(0, i));
+}
+
+// ── One join ──
+
+/**
+ * Where a join starts by default, as a beat index of the outgoing song:
+ * the last of its section boundaries that leaves room for `n` beats after
+ * it, on its nearest bar; without one, the bar that leaves `n` beats to
+ * the song's end. Never before `minX` (the beat where the song's own
+ * incoming join ends).
+ */
+function defaultOut(side, n, minX) {
+  const g = side.g;
+  const lastX = beatAt(g, g.duration);
+  const fits = (x) => x >= minX - 1e-6 && x + n <= lastX + 1e-6;
+  const bounds = (side.sections || [])
+    .map((s) => Number(s?.start))
+    .filter((t) => Number.isFinite(t) && t > 0 && t < g.duration)
+    .sort((a, b) => b - a);
+  for (const t of bounds) {
+    const i = downbeatNear(g, t, "near");
+    if (i !== null && fits(i)) return i;
+  }
+  const end = downbeatNear(g, posAtBeat(g, lastX - n), "before");
+  if (end !== null && fits(end)) return end;
+  const first = downbeatNear(g, posAtBeat(g, minX), "after");
+  return first !== null ? Math.max(first, minX) : minX;
+}
+
+/**
+ * How a join plays, from the outgoing and the incoming song ({id,
+ * duration, g: songBeats, sections}) and the join ({bars, style, outAt,
+ * outFor, inFrom}).
+ *
+ * `outMin` is where in the outgoing song its own incoming join ends (the
+ * transition never starts before it); `outRate` the outgoing song's speed
+ * when the join starts (1: its own tempo, as the set plans it; Auto-mix
+ * passes the speed it really plays at).
+ *
+ * @returns {{
+ *   bars, style, playStyle, why, beats, factor, glide,
+ *   outAt, outIdx, outEnd, inFrom, inIdx, inEnd, outRate,
+ *   dur, overlap, inStartsAt, bpmOut, bpmIn,
+ *   steps: Array<{t, dur, outRate, inRate, outPos, inPos}>
+ * }}
+ *   `dur` is the join's length in real seconds; `steps` the glide, one a
+ *   beat of the outgoing song (`t` from the join's start; each song's
+ *   speed and where it is at the step's start); `inStartsAt` when the
+ *   incoming song starts (0, or `dur` for a cut); `why` is null for a
+ *   glide, else "style", "noTempo" or "far" (out of the faders' reach).
+ */
+export function planJoin(out, into, join, { outMin = 0, outRate = 1, range = SPEED_RANGE } = {}) {
+  const j = cleanJoin(join);
+  const og = out.g;
+  const ig = into.g;
+  const want = j.bars * BEATS_PER_BAR;
+  const minX = beatAt(og, clamp(outMin, 0, og.duration));
+  const rate0 = Number(outRate) > 0 ? Number(outRate) : 1;
+
+  // Where it starts in each song.
+  let outIdx;
+  if (j.outAt !== undefined && j.outFor === out.id) outIdx = beatAt(og, clamp(j.outAt, 0, og.duration));
+  else outIdx = defaultOut(out, want, minX);
+  if (outIdx < minX - 1e-6) {
+    const up = downbeatNear(og, posAtBeat(og, minX), "after");
+    outIdx = up !== null ? Math.max(up, minX) : minX;
+  }
+  let inIdx;
+  if (j.inFrom !== undefined) inIdx = beatAt(ig, clamp(j.inFrom, 0, ig.duration));
+  else {
+    const first = downbeatNear(ig, 0, "after");
+    inIdx = first !== null ? first : 0;
+  }
+  const outAt = posAtBeat(og, outIdx);
+  const inFrom = posAtBeat(ig, inIdx);
+
+  // The two tempos, and how the incoming song's beats count against the
+  // outgoing one's (1, or 2 and 1/2 for double and half time).
+  const tempo = og.tempo && ig.tempo;
+  const bpmOut = localBpm(og.beats, outAt, og.bpm) * rate0;
+  let factor = 1;
+  if (tempo) factor = matchRate(localBpm(ig.beats, inFrom, ig.bpm), bpmOut, range).factor;
+
+  // As many beats as both songs have room for, in whole bars.
+  const roomOut = beatAt(og, og.duration) - outIdx;
+  const roomIn = (beatAt(ig, ig.duration) - inIdx) / factor;
+  const room = Math.min(roomOut, roomIn);
+  let beats = want;
+  if (beats > room + 1e-6) {
+    beats = room >= BEATS_PER_BAR ? Math.floor((room + 1e-6) / BEATS_PER_BAR) * BEATS_PER_BAR : Math.max(1, Math.floor(room + 1e-6));
+  }
+  const bpmIn = localBpm(ig.beats, posAtBeat(ig, inIdx + beats * factor), ig.bpm);
+  const outEndCut = posAtBeat(og, outIdx + beats);
+
+  // The glide: one tempo for both, from the outgoing song's to the
+  // incoming song's own (in the outgoing song's beats), a step a beat.
+  const steps = [];
+  let reach = tempo && j.style !== "cut";
+  if (reach) {
+    const lo = 1 - range / 100 - 1e-9;
+    const hi = 1 + range / 100 + 1e-9;
+    const t1 = bpmIn / factor;
+    let t = 0;
+    for (let k = 0; k < beats; k++) {
+      const bpm = bpmOut + (t1 - bpmOut) * smooth((k + 0.5) / beats);
+      const d = 60 / bpm;
+      const o0 = posAtBeat(og, outIdx + k);
+      const i0 = posAtBeat(ig, inIdx + k * factor);
+      const step = {
+        t, dur: d,
+        outRate: (posAtBeat(og, outIdx + k + 1) - o0) / d,
+        inRate: (posAtBeat(ig, inIdx + (k + 1) * factor) - i0) / d,
+        outPos: o0, inPos: i0,
+      };
+      if (!(step.outRate >= lo && step.outRate <= hi && step.inRate >= lo && step.inRate <= hi)) reach = false;
+      steps.push(step);
+      t += d;
+    }
+  }
+  const base = { bars: j.bars, style: j.style, beats, factor, outAt, outIdx, inFrom, inIdx, outRate: rate0, bpmOut, bpmIn, outEnd: outEndCut };
+  if (reach) {
+    const dur = steps.reduce((s, x) => s + x.dur, 0);
+    return {
+      ...base, playStyle: j.style, why: null, glide: true, steps,
+      dur, overlap: dur, inStartsAt: 0, inEnd: posAtBeat(ig, inIdx + beats * factor),
+    };
+  }
+  const dur = Math.max(0, outEndCut - outAt) / rate0;
+  return {
+    ...base, playStyle: "cut", why: j.style === "cut" ? "style" : !tempo ? "noTempo" : "far", glide: false, steps: [],
+    dur, overlap: 0, inStartsAt: dur, inEnd: inFrom,
+  };
+}
+
+/** Which step of a glide holds `t` seconds into the join (the last for t past its end). */
+function stepAt(pj, t) {
+  const s = pj.steps;
+  let lo = 0;
+  let hi = s.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    if (s[mid].t <= t) lo = mid;
+    else hi = mid - 1;
+  }
+  return lo;
+}
+
+/** The beat of the outgoing song (from the join's start, fractional) at `t` seconds into the join. */
+export function joinBeatAt(pj, t) {
+  if (!pj.glide) return pj.dur > 0 ? (clamp(t, 0, pj.dur) / pj.dur) * pj.beats : 0;
+  if (t <= 0) return 0;
+  if (t >= pj.dur) return pj.beats;
+  const k = stepAt(pj, t);
+  return k + (t - pj.steps[k].t) / pj.steps[k].dur;
+}
+
+/**
+ * The join `t` seconds after it starts: where each song is and at what
+ * speed (`inPos` null while the incoming song has not started), the
+ * crossfader's travel from the outgoing song to the incoming one (0 to 1),
+ * and the stems the style silences.
+ * @returns {{t, outPos, outRate, inPos: number|null, inRate, x, outMuted: string[], inMuted: string[]}}
+ */
+export function joinStateAt(pj, t) {
+  const tc = clamp(t, 0, pj.dur);
+  if (!pj.glide) {
+    const started = t >= pj.dur;
+    return {
+      t, outPos: pj.outAt + tc * pj.outRate, outRate: pj.outRate,
+      inPos: started ? pj.inFrom + Math.max(0, t - pj.dur) : null, inRate: 1,
+      x: started ? 1 : 0, outMuted: [], inMuted: [],
+    };
+  }
+  if (t >= pj.dur) {
+    const last = pj.steps[pj.steps.length - 1];
+    return { t, outPos: pj.outEnd, outRate: last.outRate, inPos: pj.inEnd + (t - pj.dur), inRate: 1, x: 1, outMuted: [], inMuted: [] };
+  }
+  const k = stepAt(pj, tc);
+  const s = pj.steps[k];
+  const plan = blendPlan(pj.playStyle, joinBeatAt(pj, tc) / pj.beats);
+  return {
+    t, outPos: s.outPos + (tc - s.t) * s.outRate, outRate: s.outRate,
+    inPos: s.inPos + (tc - s.t) * s.inRate, inRate: s.inRate,
+    x: plan.x, outMuted: plan.outMuted, inMuted: plan.inMuted,
+  };
+}
+
+/**
+ * Everything a join does after `fromT` seconds into it (0: all of it), on
+ * a clock where the join starts at `h0` (the AudioContext time it is heard
+ * from, or the set time on the Timeline): when the incoming song starts
+ * and from where; each song's speed changes; the crossfader's points
+ * ({at, x}: travel 0 to 1, ramped between); the stems the style switches
+ * ({at, side: "out"|"in", part, on}); and when it ends.
+ * @returns {{start: {at, inPos, inRate, outPos, outRate, x, outMuted, inMuted}, inStart: number, end: number,
+ *   outRates: Array<{at, rate}>, inRates: Array<{at, rate}>, xf: Array<{at, x}>, parts: Array<{at, side, part, on}>}}
+ */
+export function joinSchedule(pj, h0, fromT = 0) {
+  const t0 = clamp(fromT, 0, pj.dur);
+  const st = joinStateAt(pj, t0);
+  const at = (t) => h0 + t;
+  const out = { start: { at: at(t0), ...st }, inStart: at(Math.max(t0, pj.inStartsAt)), end: at(pj.dur), outRates: [], inRates: [], xf: [], parts: [] };
+  if (!pj.glide) {
+    out.xf.push({ at: at(t0), x: st.x });
+    if (t0 < pj.dur) {
+      out.xf.push({ at: at(Math.max(t0, pj.dur - CUT_SEC)), x: 0 });
+      out.xf.push({ at: at(pj.dur), x: 1 });
+    }
+    return out;
+  }
+  for (const s of pj.steps) {
+    if (s.t + s.dur <= t0 + 1e-9) continue;
+    const when = Math.max(t0, s.t);
+    out.outRates.push({ at: at(when), rate: s.outRate });
+    out.inRates.push({ at: at(when), rate: s.inRate });
+  }
+  out.inRates.push({ at: at(pj.dur), rate: 1 });
+  // The crossfader: XF_POINTS_PER_BEAT points a beat, on the beats as the glide times them.
+  out.xf.push({ at: at(t0), x: st.x });
+  pj.steps.forEach((s, k) => {
+    for (let q = 0; q < XF_POINTS_PER_BEAT; q++) {
+      const t = s.t + (q / XF_POINTS_PER_BEAT) * s.dur;
+      if (t <= t0 + 1e-9) continue;
+      out.xf.push({ at: at(t), x: blendPlan(pj.playStyle, (k + q / XF_POINTS_PER_BEAT) / pj.beats).x });
+    }
+  });
+  out.xf.push({ at: at(pj.dur), x: 1 });
+  // The stems: those the style silences at the start (at `fromT`), then a
+  // change wherever the style's list changes on a beat, and all back on at
+  // the end.
+  const parts = [];
+  for (const p of st.outMuted) parts.push({ at: at(t0), side: "out", part: p, on: false });
+  for (const p of st.inMuted) parts.push({ at: at(t0), side: "in", part: p, on: false });
+  let prev = { outMuted: [], inMuted: [] };
+  for (let k = 0; k <= pj.beats; k++) {
+    const t = k < pj.beats ? pj.steps[k].t : pj.dur;
+    const now = k < pj.beats ? blendPlan(pj.playStyle, k / pj.beats) : { outMuted: [], inMuted: [] };
+    for (const [side, key] of [["out", "outMuted"], ["in", "inMuted"]]) {
+      if (t <= t0 + 1e-9) continue;
+      for (const p of prev[key]) if (!now[key].includes(p)) parts.push({ at: at(t), side, part: p, on: true });
+      for (const p of now[key]) if (!prev[key].includes(p)) parts.push({ at: at(t), side, part: p, on: false });
+    }
+    prev = now;
+  }
+  out.parts = parts;
+  return out;
+}
+
+// ── The whole set ──
+
+/**
+ * The set's plan: `songs` in play order ({id, duration, bpm, grid?,
+ * sections?}), `joins[i]` how song i + 1 comes in (raw, as stored; a
+ * missing one is the default).
+ *
+ * @returns {{items: Array<{id, start, end, from, to, solo, soloAt, bpm, overlapIn, overlapOut, g}>, joins: Array<object>, total: number}}
+ *   items[i]: song i is heard from set second `start` (song second
+ *   `from`) to `end` (song second `to`); from `soloAt` (song second
+ *   `solo`, where its incoming join ends) it plays alone at its own tempo
+ *   until its outgoing join. joins[i] is planJoin's answer for the join
+ *   into song i + 1, with its `start` and `end` in set seconds.
+ */
+export function planSet(songs, joins = [], { range = SPEED_RANGE } = {}) {
+  const items = [];
+  const plans = [];
+  let entry = { start: 0, from: 0, solo: 0, soloAt: 0, overlap: 0 };
+  for (let i = 0; i < songs.length; i++) {
+    const s = songs[i];
+    const g = songBeats(s);
+    const item = {
+      id: s.id, start: entry.start, from: entry.from, solo: entry.solo, soloAt: entry.soloAt,
+      end: 0, to: g.duration, bpm: g.tempo ? g.bpm : null, overlapIn: entry.overlap, overlapOut: 0, g,
+    };
+    items.push(item);
+    if (i < songs.length - 1) {
+      const nx = songs[i + 1];
+      const pj = planJoin(
+        { id: s.id, g, sections: s.sections },
+        { id: nx.id, g: songBeats(nx), sections: nx.sections },
+        joins[i],
+        { outMin: item.solo, range },
+      );
+      pj.start = item.soloAt + (pj.outAt - item.solo);
+      pj.end = pj.start + pj.dur;
+      plans.push(pj);
+      item.end = pj.end;
+      item.to = pj.outEnd;
+      item.overlapOut = pj.overlap;
+      entry = { start: pj.start + pj.inStartsAt, from: pj.inFrom, solo: pj.inEnd, soloAt: pj.end, overlap: pj.overlap };
+    } else {
+      item.end = item.soloAt + Math.max(0, g.duration - item.solo);
+    }
+  }
+  return { items, joins: plans, total: items.length ? Math.max(...items.map((it) => it.end)) : 0 };
+}
+
+/**
+ * Song `i` at set second `sec`: where it is and at what speed. Held to the
+ * part of the song the set plays.
+ * @returns {{pos: number, rate: number}|null}
+ */
+export function songTimeAt(plan, i, sec) {
+  const it = plan?.items?.[i];
+  if (!it) return null;
+  const s = clamp(sec, it.start, it.end);
+  const before = i > 0 ? plan.joins[i - 1] : null;
+  const after = plan.joins[i] || null;
+  if (before && s < it.soloAt) {
+    const st = joinStateAt(before, s - before.start);
+    return st.inPos === null ? { pos: it.from, rate: 1 } : { pos: st.inPos, rate: st.inRate };
+  }
+  if (after && s >= after.start) {
+    const st = joinStateAt(after, s - after.start);
+    return { pos: st.outPos, rate: st.outRate };
+  }
+  return { pos: it.solo + (s - it.soloAt), rate: 1 };
+}
+
+/** The set second at which song `i` is at song second `pos` (null for no such song). */
+export function setTimeOf(plan, i, pos) {
+  const it = plan?.items?.[i];
+  if (!it) return null;
+  const p = Number(pos) || 0;
+  const before = i > 0 ? plan.joins[i - 1] : null;
+  const after = plan.joins[i] || null;
+  let sec;
+  if (before && p < it.solo) {
+    if (!before.glide) sec = it.start;
+    else sec = before.start + timeAtPos(before, p, "in");
+  } else if (after && p >= after.outAt) {
+    sec = after.glide ? after.start + timeAtPos(after, p, "out") : after.start + (p - after.outAt) / after.outRate;
+  } else sec = it.soloAt + (p - it.solo);
+  return clamp(sec, it.start, it.end);
+}
+
+// Seconds into a glide at which one of its songs is at song second `p`.
+function timeAtPos(pj, p, side) {
+  const key = side === "in" ? "inPos" : "outPos";
+  const rate = side === "in" ? "inRate" : "outRate";
+  const s = pj.steps;
+  let k = 0;
+  while (k + 1 < s.length && s[k + 1][key] <= p) k++;
+  return clamp(s[k].t + (p - s[k][key]) / s[k][rate], 0, pj.dur);
+}
+
+/** The song heard at set second `sec` (the later one where two are), or -1. */
+export function songAt(plan, sec) {
+  const items = plan?.items || [];
+  for (let i = items.length - 1; i >= 0; i--) if (sec >= items[i].start && sec < items[i].end) return i;
+  if (items.length && Math.abs(sec - plan.total) <= 1e-6) return items.length - 1;
+  return -1;
+}
+
+/** The join under set second `sec` (its start included, its end not), or -1. */
+export function joinAt(plan, sec) {
+  const js = plan?.joins || [];
+  for (let j = 0; j < js.length; j++) if (sec >= js[j].start && sec < js[j].end) return j;
+  return -1;
+}
+
+/**
+ * Where the Timeline draws the plan, in set seconds: each song's block and
+ * each join's transition. The Timeline multiplies these by its zoom; the
+ * node test holds them against the times joinSchedule gives Auto-mix.
+ */
+export function planBoxes(plan) {
+  return {
+    blocks: plan.items.map((it) => ({ left: it.start, width: it.end - it.start })),
+    regions: plan.joins.map((pj) => ({ left: pj.start, width: pj.dur })),
+  };
+}

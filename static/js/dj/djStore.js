@@ -2,9 +2,15 @@
 //
 // The views never keep their own copy of the set: they read `dj` and call
 // the edits here, and `change()` tells every listener what changed ("set",
-// "select", "now", "view", "zoom", "level", "cue", "library", "peaks"; dj.js
-// also calls a view's update with "all" when it is shown after it went
-// stale, and "language").
+// "select", "now", "view", "zoom", "level", "cue", "library", "peaks",
+// "grid": a song's beat grid was read and the plan moved with it; "run":
+// a hands-free run started or ended; dj.js also calls a view's update with
+// "all" when it is shown after it went stale, and "language").
+//
+// The set's plan (djPlan.planSet: when each song and each join is heard,
+// and how fast each song plays) is computed here, once per change, from
+// the set, its joins and the songs' beat grids (djData.loadGrid, the same
+// grids the decks play on). The Timeline draws it and Auto-mix plays it.
 //
 // The set is the Queue on the server (djSet.js). `dj.set` is its songs that
 // can play now, in order, as the library's songs (djData.js); `dj.joins` how
@@ -12,8 +18,9 @@
 // every 50 ms).
 
 import { getTrackSummary, TRACK_TRASHED_EVENT } from "../catalog.js";
-import { layoutSet, joinsOf, joinInto, keepSelection, setPosition, DEFAULT_JOIN } from "./djModel.js";
-import { loadLibrary, loadSong } from "./djData.js";
+import { joinsOf, joinInto, keepSelection, DEFAULT_JOIN } from "./djModel.js";
+import { planSet, setTimeOf } from "./djPlan.js";
+import { loadLibrary, loadSong, loadGrid, gridOf } from "./djData.js";
 import { getSet, onSetChange, refreshSet, addToSet, removeFromSet, setJoinOf } from "./djSet.js";
 
 // The tabs, in order. Export is not a tab: it opens from the header's
@@ -38,6 +45,9 @@ export const dj = {
   // Where the decks are in the set: {id, index, deck, pos (song seconds),
   // at (set seconds)}, or null when no deck plays a song of the set.
   now: null,
+  // A hands-free run: Auto-mix on and a deck playing (djDecks.js), the
+  // Timeline's Play turned to Stop.
+  run: false,
   view: "decks",
   // Simple shows the controls a set needs; Pro adds the EQ knobs, loop
   // sizes, jump points and effects.
@@ -71,10 +81,34 @@ export function change(what) {
   }
 }
 
-/** Where each song sits in the set, computed once per change. */
+/**
+ * The set's plan (djPlan.planSet), computed once per change: each song with
+ * its beat grid when it has been read (until then at its BPM).
+ */
 export function layout() {
-  if (!layoutCache) layoutCache = layoutSet(dj.set, joinsOf(dj.set.map((tr) => tr.id), dj.joins));
+  if (!layoutCache) {
+    const songs = dj.set.map((tr) => ({ ...tr, grid: gridOf(tr.id) ?? null }));
+    layoutCache = planSet(songs, joinsOf(dj.set.map((tr) => tr.id), dj.joins));
+  }
   return layoutCache;
+}
+
+// The set's songs' grids, read once each; the plan is computed again when
+// they land (one "grid" change for those that land together).
+let gridChange = 0;
+function readGrids() {
+  for (const tr of dj.set) {
+    if (gridOf(tr.id) !== undefined) continue;
+    loadGrid(tr.id).then(() => {
+      if (gridChange) return;
+      gridChange = setTimeout(() => {
+        gridChange = 0;
+        layoutCache = null;
+        placeNow();
+        change("grid");
+      }, 50);
+    });
+  }
 }
 
 // ── The library's songs ──
@@ -161,6 +195,7 @@ function rebuildSet() {
   dj.selectedId = sel.id;
   layoutCache = null;
   placeNow();
+  readGrids();
 }
 
 /** Fill the state from the library and the server's set (once). */
@@ -211,6 +246,30 @@ export function setJoinAt(i, join) {
   if (tr) setJoinOf(tr.id, join);
 }
 
+/**
+ * Where the transition between song i and song i + 1 starts in song i
+ * (seconds; null puts it back on its default), kept with the join for the
+ * song it was set in.
+ */
+export function setJoinOut(i, sec) {
+  const out = dj.set[i];
+  if (!out || !dj.set[i + 1]) return;
+  const j = { ...joinAt(i) };
+  delete j.outAt;
+  delete j.outFor;
+  if (sec !== null && Number.isFinite(sec)) Object.assign(j, { outAt: Math.max(0, sec), outFor: out.id });
+  setJoinAt(i, j);
+}
+
+/** Where song i + 1 starts (seconds; null puts it back on its first downbeat). */
+export function setJoinIn(i, sec) {
+  if (!dj.set[i + 1]) return;
+  const j = { ...joinAt(i) };
+  delete j.inFrom;
+  if (sec !== null && Number.isFinite(sec)) j.inFrom = Math.max(0, sec);
+  setJoinAt(i, j);
+}
+
 export function select(index) {
   if (!dj.set[index] || index === dj.selected) return;
   dj.selected = index;
@@ -224,7 +283,7 @@ function placeNow() {
   const n = dj.now;
   if (!n) return;
   const i = dj.set.findIndex((tr) => tr.id === n.id);
-  dj.now = i < 0 ? null : { ...n, index: i, at: setPosition(layout(), i, n.pos) };
+  dj.now = i < 0 ? null : { ...n, index: i, at: setTimeOf(layout(), i, n.pos) };
 }
 
 /**
@@ -236,7 +295,7 @@ export function setNow(n) {
   let next = null;
   if (n?.id) {
     const i = dj.set.findIndex((tr) => tr.id === n.id);
-    if (i >= 0) next = { id: n.id, index: i, deck: n.deck, pos: n.pos, at: setPosition(layout(), i, n.pos) };
+    if (i >= 0) next = { id: n.id, index: i, deck: n.deck, pos: n.pos, at: setTimeOf(layout(), i, n.pos) };
   }
   const was = dj.now;
   if (!was && !next) return;
@@ -255,6 +314,30 @@ export function setDeckLoader(fn) {
 /** Put song `id` on deck `letter` ("A" or "B"). */
 export function loadOnDeck(letter, id) {
   return deckLoader ? deckLoader(letter === "B" ? "B" : "A", id) : Promise.resolve(false);
+}
+
+let setPlayer = null;
+
+/** The decks register how the set is played from a point and stopped. */
+export function setSetPlayer(p) {
+  setPlayer = p;
+}
+
+/** Play the set hands-free from set second `sec` (the Timeline's Play). */
+export function playSet(sec) {
+  return setPlayer ? setPlayer.play(sec) : Promise.resolve(false);
+}
+
+/** Stop the set: both decks and Auto-mix (the Timeline's Stop). */
+export function stopSet() {
+  setPlayer?.stop();
+}
+
+/** The decks say whether a hands-free run is on. */
+export function setRun(on) {
+  if (dj.run === Boolean(on)) return;
+  dj.run = Boolean(on);
+  change("run");
 }
 
 export function setPro(on) {

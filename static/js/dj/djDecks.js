@@ -17,12 +17,15 @@
 import { t, plural, getLanguage, hasKey } from "../i18n.js";
 import { sectionDisplayName } from "../sections.js";
 import { el, button, pressButton, tx, icon, svg } from "./djUi.js";
-import { dj, onChange, change, setPro, setNow, setIds, setDeckLoader } from "./djStore.js";
-import { peaksOf, loadPeaks } from "./djData.js";
+import { dj, onChange, change, setPro, setNow, setIds, setDeckLoader, setSetPlayer, setRun, layout } from "./djStore.js";
+import { peaksOf, loadPeaks, loadGrid, gridOf } from "./djData.js";
 import {
   harmonicMatch, harmonicLevel, playingBpm, beatStatus, beatMatch,
-  eqDb, jogSeconds, spinStep, fmtTenths, fmtClock, fmtPct, barsToSec, partsHeard, joinFor, blendPlan,
+  eqDb, jogSeconds, spinStep, fmtTenths, fmtClock, fmtPct, partsHeard, joinFor, BEATS_PER_BAR,
 } from "./djModel.js";
+import {
+  songBeats, planJoin, joinSchedule, joinStateAt, songTimeAt, songAt, joinAt, armDue, SPEED_RANGE,
+} from "./djPlan.js";
 import {
   beatLoop, beatIndexAt, beatTime, downbeatSet, localBpm, matchRate, alignTarget, nearestBeat,
   beatPhase, beatScale, lockRate, phaseOffset, smoothPhase, phaseState,
@@ -32,7 +35,7 @@ import { getMixer, mixerIfMade, EQ_BANDS } from "./djMixer.js";
 import {
   FX_EFFECTS, FX_BEATS, FX_PARTS, FX_DEFAULTS, FX_SECOND, FX_SETTINGS, FX_FEEDBACK_MAX, fxParams, fxSettings, beatLabel, filterSetting, onAfterRelease,
 } from "./djFx.js";
-import { fetchBeats, fetchCues, saveCues, notePlayed } from "./djApi.js";
+import { fetchCues, saveCues, notePlayed } from "./djApi.js";
 import { createQueue } from "./djQueue.js";
 import { createLibraryLink } from "./djLibrary.js";
 import { TRACK_DRAG_TYPE, TRACK_TRASHED_EVENT } from "../catalog.js";
@@ -41,7 +44,6 @@ import { partsOf } from "./djWave.js";
 import { createStrip } from "./djStrip.js";
 import { STEM_COLORS } from "../constants.js";
 
-const SPEED_RANGE = 8;
 const LOOP_BEATS = [1, 2, 4, 8, 16];
 // The most jump points a deck shows: its sections, then its cue points.
 const MAX_POINTS = 8;
@@ -62,9 +64,18 @@ const SPIN_REST = Object.freeze({ angle: 0, ease: 0, speed: 0, pos: null });
 // Reduced motion: the disc stays still and its strobe ring lights while the
 // deck plays, instead of turning (dj.css has the same query).
 const reducedMotion = typeof matchMedia === "function" ? matchMedia("(prefers-reduced-motion: reduce)") : null;
-// Auto-mix loads the next song this long before its blend starts. How
-// long the blend is and how it goes are the join's (djModel.joinFor).
+// Auto-mix loads the next song this long before its join starts (where
+// and how it goes are the set's plan's, djPlan.js); it arms the join
+// djPlan.ARM_LEAD_SEC before.
 const AUTO_LOAD_AHEAD_SEC = 20;
+// A join whose start is less than this away when Auto-mix first plans it
+// (the song was started by hand at or past it) moves on to the next place
+// with room. A join further off is played where the set has it: arm()
+// starts it on time with well under a second of lead, and a next song
+// still loading by then joins it where it is.
+const LATE_JOIN_SEC = 1;
+// How long the note that a hand took over from Auto-mix stays.
+const RUN_NOTE_MS = 6000;
 
 // Where a deck's controls start, and where a double-click or Home puts them
 // back (controlReset.js): the speed fader at 0% (1x), the volume fader, an
@@ -98,6 +109,9 @@ function newDeck(letter) {
     },
     fxBpm: 0,
     phones: false,
+    // The stems a transition's style silences now (djDeckEngine styleOff),
+    // shown dimmed on the stem cards as a mute is.
+    styleOff: [],
     level: 0,
     loading: false,
     error: null,
@@ -133,7 +147,9 @@ function tickPath(c, r0, r1, count, every = 1, offset = 0) {
 export function createDecksView() {
   const root = el("section", "dj-decks");
   const decks = { A: newDeck("A"), B: newDeck("B") };
-  const mix = { x: MIX_DEFAULT_X, auto: null };
+  // The crossfader; Auto-mix's join (armed or under way, or the song it
+  // waits on); and when and how the next join goes, for the Queue's line.
+  const mix = { x: MIX_DEFAULT_X, auto: null, next: null };
   let shown = false;
   let colours = null;
   const ui = { A: {}, B: {} };
@@ -192,7 +208,18 @@ export function createDecksView() {
   phase.hidden = true;
   phase.setAttribute("aria-live", "off");
   tx(phase, "dj.phase.title", "title");
-  statusBox.append(statusMain, statusSub, phase);
+  // A hand took over from Auto-mix (takeOver): said for a moment. The
+  // live region stays in the page and only its text changes, so a screen
+  // reader announces it.
+  const runNote = el("span", "dj-run-note");
+  runNote.setAttribute("role", "status");
+  let runNoteTimer = 0;
+  function showRunNote(text) {
+    runNote.textContent = text;
+    clearTimeout(runNoteTimer);
+    runNoteTimer = setTimeout(() => { runNote.textContent = ""; }, RUN_NOTE_MS);
+  }
+  statusBox.append(statusMain, statusSub, phase, runNote);
   status.append(el("span", "dj-ov-gap"), statusBox);
   const playhead = el("span", "dj-ov-playhead");
   playhead.setAttribute("aria-hidden", "true");
@@ -203,6 +230,7 @@ export function createDecksView() {
   function bindScrub(strip, d) {
     strip.addEventListener("pointerdown", (e) => {
       if (e.button !== 0 || !ready(d)) return;
+      takeOver();
       strip.setPointerCapture(e.pointerId);
       strip.classList.add("is-held");
       let x0 = e.clientX;
@@ -238,6 +266,7 @@ export function createDecksView() {
       } else if (e.key === "Home") to = 0;
       else return;
       e.preventDefault();
+      takeOver();
       unlockFrom(d.letter);
       d.engine.seek(Math.max(0, Math.min(durOf(d), to)));
       paintMotion(d);
@@ -270,6 +299,7 @@ export function createDecksView() {
     load: (L, id) => loadFromLibrary(decks[L], id),
     lastDeck: () => link.lastDeck(),
     autoState: () => mix.auto,
+    nextJoin: () => mix.next,
     onAuto: (on) => { if (!on) cancelAuto(); },
   });
   // The Playlist's A and B load here too.
@@ -580,6 +610,7 @@ export function createDecksView() {
     p.addEventListener("pointerdown", (e) => {
       if (e.button !== 0 || !ready(d)) return;
       e.preventDefault();
+      takeOver();
       p.focus({ preventScroll: true });
       p.setPointerCapture(e.pointerId);
       p.classList.add("is-held");
@@ -616,6 +647,7 @@ export function createDecksView() {
       const dir = e.key === "ArrowRight" || e.key === "ArrowUp" ? 1 : e.key === "ArrowLeft" || e.key === "ArrowDown" ? -1 : 0;
       if (!dir) return;
       e.preventDefault();
+      takeOver();
       if (isPlaying(d)) {
         d.lock = null;
         // 4% for a moment, 16% with Shift.
@@ -779,8 +811,8 @@ export function createDecksView() {
       xfInput.setAttribute("aria-valuetext", Math.abs(mix.x) < 0.005 ? t("dj.mixer.centre") : t(mix.x < 0 ? "dj.mixer.towardA" : "dj.mixer.towardB", { pct: Math.round(Math.abs(mix.x) * 100) }));
     };
     const setX = (x) => {
-      // A hand on the crossfader takes over from Auto-mix's blend.
-      if (mix.auto?.phase === "blend") cancelAuto();
+      // A hand on the crossfader takes over from Auto-mix.
+      takeOver();
       mix.x = x;
       mixerIfMade()?.setCrossfader(x);
       paintXf();
@@ -1089,6 +1121,11 @@ export function createDecksView() {
    * says so on the deck, and the deck keeps what it had.
    */
   async function loadFromLibrary(d, id) {
+    // A song put by hand on a deck that plays, or that an armed join
+    // uses, is the hand taking over; on the idle deck while Auto-mix waits
+    // it is the next song instead (loadTrack).
+    const a = mix.auto;
+    if (isPlaying(d) || ((a?.phase === "armed" || a?.phase === "blend") && (a.into === d.letter || a.from === d.letter))) takeOver();
     // The last song asked for wins: a song DJ Mode has not read yet is read
     // from the server first, and one asked for after it (already read) used
     // to load at once and then be replaced by the slower, earlier one.
@@ -1109,13 +1146,12 @@ export function createDecksView() {
     const engine = engineFor(d);
     const seq = ++d.loadSeq;
     // Auto-mix waits on this deck for its next song (loading it, or loaded
-    // and matched): a song put here now is the next one, and its speed is
-    // matched again once it has loaded (autoMatch). It kept the speed
-    // matched for the Queue's song and blended this one in at it. A new
-    // song on this deck once its blend has started, or on the deck Auto-mix
-    // blends out of, ends Auto-mix's blend, or its wait for one.
+    // and not armed yet): a song put here now is the next one, played with
+    // the join from the playing song into it. A new song on this deck once
+    // its join is armed, or on the deck Auto-mix mixes out of, ends
+    // Auto-mix's join, or its wait for one.
     const a = mix.auto;
-    if (a?.into === d.letter && a.phase !== "blend") Object.assign(a, { phase: "loading", track: tr, inReach: false });
+    if (a?.into === d.letter && (a.phase === "loading" || a.phase === "ready")) Object.assign(a, { phase: "loading", track: tr });
     else if (a?.into === d.letter || a?.from === d.letter) cancelAuto();
     d.track = tr;
     d.loading = true;
@@ -1137,7 +1173,9 @@ export function createDecksView() {
     paintDeck(d);
     paintShared();
     loadPeaks(tr).then(() => { if (d.track === tr) paintMotion(d); });
-    const [ok, grid, cues] = await Promise.all([engine.load(tr.files), fetchBeats(tr.id), fetchCues(tr.id)]);
+    // The grid the set's plan reads too (djData.loadGrid), so Auto-mix plays
+    // the beats the Timeline lays out.
+    const [ok, grid, cues] = await Promise.all([engine.load(tr.files), loadGrid(tr.id), fetchCues(tr.id)]);
     if (seq !== d.loadSeq) return false;
     d.loading = false;
     const waiting = mix.auto?.into === d.letter && mix.auto.track === tr && mix.auto.phase === "loading";
@@ -1156,7 +1194,7 @@ export function createDecksView() {
     const twin = decks[other(d.letter)];
     d.cues = twin.track?.id === tr.id && !twin.loading ? twin.cues : cues;
     buildPoints(d);
-    if (waiting) autoMatch(d);
+    if (waiting) mix.auto.phase = "ready";
     paintDeck(d);
     paintShared();
     return true;
@@ -1210,6 +1248,7 @@ export function createDecksView() {
 
   function togglePlay(d) {
     if (!ready(d)) return;
+    takeOver();
     if (isPlaying(d)) {
       unlockFrom(d.letter);
       d.engine.pause();
@@ -1230,6 +1269,7 @@ export function createDecksView() {
   // Cue: back to the start, stopped.
   function cueDeck(d) {
     if (!ready(d)) return;
+    takeOver();
     unlockFrom(d.letter);
     d.engine.pause();
     d.engine.seek(0);
@@ -1238,6 +1278,7 @@ export function createDecksView() {
 
   function setSpeed(d, pct) {
     // The person takes the speed back; a deck following it keeps following.
+    takeOver();
     d.lock = null;
     d.pct = Math.max(-SPEED_RANGE, Math.min(SPEED_RANGE, Number(pct) || 0));
     d.engine?.setRate(rateOf(d));
@@ -1251,6 +1292,7 @@ export function createDecksView() {
   function matchBeat(d) {
     const o = decks[other(d.letter)];
     if (!ready(d) || !ready(o)) return;
+    takeOver();
     const mine = localBpm(d.grid?.beats, posOf(d), songBpm(d));
     const theirs = localBpm(o.grid?.beats, posOf(o), songBpm(o));
     if (!(mine > 0) || !(theirs > 0)) {
@@ -1360,6 +1402,7 @@ export function createDecksView() {
   // again takes it off, another size changes it from the same start.
   function toggleLoop(d, n) {
     if (!ready(d)) return;
+    takeOver();
     unlockFrom(d.letter);
     const beats = d.grid?.beats;
     if (!beats?.length) { d.note = t("dj.dk.noGrid"); paintDeck(d); return; }
@@ -1382,6 +1425,7 @@ export function createDecksView() {
       setCues(d, d.cues.filter((_, i) => i !== point.i));
       return;
     }
+    takeOver();
     // Jumping out of a loop ends it.
     if (d.loop && (point.sec < d.loop.start || point.sec >= d.loop.end)) {
       d.loop = null;
@@ -1415,128 +1459,295 @@ export function createDecksView() {
   }
 
   // ── Auto-mix ──
-  // With Auto-mix on and one deck playing, the other deck takes the song
-  // after it in the set (the Queue) in good time, matches its beat, starts
-  // on the playing deck's downbeat when the blend is due, and plays the join
-  // the Playlist shows there (djModel.joinFor): over its bars of the playing
-  // deck, in its style (djModel.blendPlan: the crossfader, and the stems
-  // each style silences for a while). The deck that played out stops at the
-  // end of the blend. The songs stay in the set.
+  // With Auto-mix on and one deck playing, the set's plan (djPlan.js) is
+  // played hands-free: the song after the playing one goes on the other
+  // deck in good time, and each join is armed ARM_LEAD_SEC before it
+  // starts (a cut, before its jump). Arming puts the whole join on the
+  // AudioContext's clock at once (djPlan.joinSchedule): the incoming song's start (from the join's
+  // inFrom, when the outgoing song reaches its outAt), both songs' speed
+  // steps of the tempo glide (djDeckEngine.scheduleRates), the crossfade
+  // (djMixer.scheduleCrossfade) and the stems the style silences
+  // (djDeckEngine.setStyleParts). The 50 ms timer below only decides when
+  // to arm, shows the join as it goes, and tidies up after it (the
+  // outgoing deck stops): a hidden tab, whose timers run once a second,
+  // plays the join exactly as a tab in front does. The songs stay in the
+  // set.
+  //
+  // A hand on the run (Play, Cue, a jump or a scrub, the platter, a loop,
+  // the speed fader, Match beat, the crossfader, a song loaded on a deck
+  // that plays) ends it: Auto-mix goes off, each deck keeps the speed and
+  // the stems it has, and a note says so (takeOver). EQ, effects, mute,
+  // solo and volume leave it running.
 
-  // Put back the stems a blend silenced, as they were before it (a stem
-  // switched by hand meanwhile stays as the hand left it).
-  function releaseParts(a) {
-    for (const side of ["from", "into"]) {
-      const d = decks[a[side]];
-      const muted = a.muted?.[side] || [];
-      if (!d || !muted.length) continue;
-      for (const p of muted) d.parts[p] = a.before[side][p];
-      applyParts(d);
-      paintDeck(d);
-    }
-    if (a.muted) a.muted = { from: [], into: [] };
+  // How far ahead of the earliest a deck can start the incoming song is
+  // started, so both decks' starts are planned in the same frame.
+  const START_MARGIN = 0.12;
+  const sideOfDeck = (d) => ({
+    id: d.track.id,
+    g: songBeats({ duration: d.track.duration || durOf(d), bpm: d.track.bpm, grid: d.grid }),
+    sections: d.track.sections,
+  });
+  const sideOfTrack = (tr) => ({ id: tr.id, g: songBeats({ ...tr, grid: gridOf(tr.id) ?? null }), sections: tr.sections });
+
+  // Where in the playing song its outgoing join may start: where its own
+  // incoming join ends, as the set's plan has it (0 for a song not in it).
+  function planMin(id) {
+    const plan = layout();
+    const i = plan.items.findIndex((it) => it.id === id);
+    return i >= 0 ? plan.items[i].solo : 0;
   }
 
-  // The stems the blend's style silences now, on both decks: changed only
-  // when the plan's own list does, so a stem switched by hand stays switched.
-  function applyPlanParts(a, plan) {
-    for (const [side, want] of [["from", plan.outMuted], ["into", plan.inMuted]]) {
-      const had = a.muted[side];
-      if (had.length === want.length && had.every((p, i) => p === want[i])) continue;
-      const d = decks[a[side]];
-      for (const p of had) if (!want.includes(p)) d.parts[p] = a.before[side][p];
-      for (const p of want) if (PARTS.includes(p)) d.parts[p] = false;
-      a.muted[side] = [...want];
-      applyParts(d);
+  // The join Auto-mix plays from the playing deck into `a.track`: the
+  // set's own between the two (joinFor), read now, so a change made while
+  // it waits is the one played.
+  function planFor(a) {
+    const out = decks[a.from];
+    const into = decks[a.into];
+    const join = joinFor(setIds(), dj.joins, out.track.id, a.track.id);
+    const onDeck = into.track?.id === a.track.id && !into.loading && !into.error;
+    return planJoin(sideOfDeck(out), onDeck ? sideOfDeck(into) : sideOfTrack(a.track), join, { outMin: a.outMin, outRate: rateOf(out), range: SPEED_RANGE });
+  }
+
+  // Seconds (real time) until the playing deck reaches `sec` of its song.
+  const untilPos = (d, sec) => (sec - posOf(d)) / rateOf(d);
+  // Seconds until a join needs the next song: a glide at its start, a cut
+  // at its jump (the playing song's bars before it need nothing armed, so
+  // a cut is armed ARM_LEAD_SEC before the jump, as a glide before its start).
+  const dueIn = (pj, until) => until + (pj.glide ? 0 : pj.dur);
+
+  /**
+   * Put a join on the audio clock: `h0` is the context time its start is
+   * heard (the outgoing song at outAt), `fromT` how far into it to start
+   * (a run started inside it). A start that can no longer be made on time
+   * (a timer far behind) starts where the join is by then.
+   */
+  function arm(a, pj, h0, fromT = 0) {
+    const mixer = getMixer();
+    const out = decks[a.from];
+    const into = decks[a.into];
+    const now = mixer.ctx.currentTime;
+    const soonest = into.engine.earliest() + START_MARGIN + into.engine.playDelay();
+    const t1 = Math.min(pj.dur, Math.max(0, fromT, pj.glide ? soonest - h0 : 0));
+    const sch = joinSchedule(pj, h0, t1);
+    // The incoming song: at its first speed, from where the join has it (a
+    // cut's jump already gone by: from where its song is by now).
+    const inAt = h0 + pj.inStartsAt;
+    const inHeard = pj.glide ? sch.inStart : Math.max(inAt, soonest);
+    const inPos = pj.glide ? sch.start.inPos : pj.inFrom + (inHeard - inAt);
+    into.lock = null;
+    into.pct = ((pj.glide ? sch.start.inRate : 1) - 1) * 100;
+    into.engine.setRate(1 + into.pct / 100);
+    into.engine.play({ from: inPos, at: inHeard - into.engine.playDelay() });
+    into.played = true;
+    notePlayed(into.track.id).then((ok) => { if (ok) link.refreshLists(); });
+    // The glide's steps on both decks.
+    out.lock = null;
+    if (sch.outRates.length) out.engine.scheduleRates(sch.outRates);
+    if (sch.inRates.length) into.engine.scheduleRates(sch.inRates);
+    // The style's stems: the incoming song's first ones before a sound of
+    // it is heard (a bass swap's incoming bass is silent from its start).
+    for (const e of sch.parts) {
+      const d = e.side === "out" ? out : into;
+      const at = e.side === "in" && e.at <= sch.inStart + 1e-6 ? now : e.at;
+      d.engine.setStyleParts([{ at, part: e.part, on: e.on }]);
+    }
+    // The crossfade, from where the crossfader is to the incoming deck's side.
+    const x0 = mix.x;
+    const x1 = into.letter === "A" ? -1 : 1;
+    mixer.scheduleCrossfade(sch.xf.map((p) => ({ at: p.at, x: x0 + (x1 - x0) * p.x })));
+    Object.assign(a, { phase: "armed", pj, sch, h0, x0, x1, join: { bars: pj.bars, style: pj.style }, fadeSec: pj.dur });
+    paintDeck(into);
+    paintShared();
+  }
+
+  // An armed join taken back before it starts (its join changed meanwhile):
+  // the incoming deck waits at its start again, unarmed.
+  function disarm(a) {
+    const out = decks[a.from];
+    const into = decks[a.into];
+    out.engine.cancelRates();
+    into.engine.pause();
+    into.engine.seek(a.pj.inFrom);
+    for (const d of [out, into]) d.engine.clearStyle();
+    getMixer().setCrossfader(mix.x);
+    Object.assign(a, { phase: "ready", pj: null, sch: null });
+  }
+
+  // How long before an armed join's next song starts a change to the join
+  // is still taken: later than that, the join plays as armed (both decks'
+  // first steps may already be on their way to the audio thread).
+  const REARM_MARGIN_SEC = 0.25;
+  const SAME_PLAN = ["outAt", "inFrom", "beats", "playStyle", "glide", "factor", "bpmIn"];
+
+  // The set or a song's grid changed while a join is armed: the join is
+  // read again and, when it is no longer the one armed, taken back, so the
+  // next tick arms the new one (or the next song, when the set's order
+  // moved another one after the playing song).
+  function rethinkArmed() {
+    const a = mix.auto;
+    const mixer = mixerIfMade();
+    if (a?.phase !== "armed" || !mixer) return;
+    if (mixer.ctx.currentTime >= a.sch.inStart - REARM_MARGIN_SEC) return;
+    const out = decks[a.from];
+    const next = out.track ? queue.next(out.track.id) : null;
+    if (next?.id !== a.track.id) {
+      disarm(a);
+      mix.auto = null;
+      return;
+    }
+    const pj = planFor(a);
+    if (SAME_PLAN.every((k) => Math.abs((pj[k] ?? 0) - (a.pj[k] ?? 0)) < 1e-6 || pj[k] === a.pj[k])) return;
+    disarm(a);
+  }
+
+  /**
+   * The hand takes over a join that is armed or under way: each deck keeps
+   * the speed it has now (the steps not played are dropped), a stem the
+   * style silences now stays silent as a mute the hand can undo, the
+   * crossfader stays where it is, and an incoming song not started yet
+   * waits at its start.
+   */
+  function letGo(a) {
+    const mixer = mixerIfMade();
+    if (!mixer || !a.sch) return;
+    const now = mixer.ctx.currentTime;
+    const started = now >= a.sch.inStart - 0.01;
+    for (const d of [decks[a.from], decks[a.into]]) {
+      if (!d.engine) continue;
+      d.engine.cancelRates();
+      if (d === decks[a.into] && !started) {
+        d.engine.pause();
+        d.engine.clearStyle();
+        d.pct = 0;
+        d.engine.setRate(1);
+      } else {
+        d.pct = (d.engine.getRate() - 1) * 100;
+        const off = d.engine.styleOff();
+        for (const p of off) d.parts[p] = false;
+        if (off.length) applyParts(d);
+        d.engine.clearStyle(now + 0.05);
+      }
+      d.styleOff = [];
       paintDeck(d);
     }
+    if (now >= a.sch.start.at) mix.x = a.x0 + (a.x1 - a.x0) * joinStateAt(a.pj, now - a.h0).x;
+    mixer.setCrossfader(mix.x);
+    ui.paintXf();
   }
 
   function cancelAuto() {
-    if (mix.auto?.phase === "blend") releaseParts(mix.auto);
+    const a = mix.auto;
     mix.auto = null;
+    if (a && (a.phase === "armed" || a.phase === "blend")) letGo(a);
+  }
+
+  // A hand on a deck or the crossfader while Auto-mix plays the set:
+  // Auto-mix lets go, and says so for a moment. Before anything plays, a
+  // hand starting a deck starts the run instead.
+  function takeOver() {
+    if (!queue.autoOn() || !(isPlaying(decks.A) || isPlaying(decks.B) || mix.auto?.phase === "armed")) return;
+    runSeq++;
+    cancelAuto();
+    queue.setAuto(false);
+    showRunNote(t("dj.run.tookOver"));
+  }
+
+  // Where the join under way is, every tick: the crossfader and the
+  // speeds and stems the decks show (the audio is already scheduled); and
+  // at its end the outgoing deck stops and goes back to its own speed.
+  function followBlend(a) {
+    const mixer = mixerIfMade();
+    const now = mixer.ctx.currentTime;
+    if (now < a.sch.start.at) return;
+    if (a.phase !== "blend") {
+      a.phase = "blend";
+      paintShared();
+    }
+    const out = decks[a.from];
+    const into = decks[a.into];
+    if (now >= a.sch.end) {
+      out.engine.pause();
+      out.engine.clearStyle();
+      out.pct = 0;
+      out.engine.setRate(1);
+      into.engine.clearStyle();
+      for (const d of [out, into]) d.styleOff = [];
+      into.pct = (into.engine.getRate() - 1) * 100;
+      mix.x = a.x1;
+      mixer.setCrossfader(mix.x);
+      ui.paintXf();
+      mix.auto = null;
+      paintDeck(out);
+      paintDeck(into);
+      paintShared();
+      return;
+    }
+    mix.x = a.x0 + (a.x1 - a.x0) * joinStateAt(a.pj, now - a.h0).x;
+    ui.paintXf();
+    for (const d of [out, into]) {
+      const pct = (d.engine.getRate() - 1) * 100;
+      const off = d.engine.styleOff();
+      const changed = Math.abs(pct - d.pct) > 0.02 || off.join() !== (d.styleOff || []).join();
+      d.pct = pct;
+      d.styleOff = off;
+      if (changed) paintDeck(d);
+    }
   }
 
   function autoTick() {
-    if (!queue.autoOn()) { if (mix.auto) cancelAuto(); return; }
+    if (!queue.autoOn()) { if (mix.auto) cancelAuto(); mix.next = null; return; }
     const a = mix.auto;
-    if (a?.phase === "blend") {
-      const mixer = mixerIfMade();
-      const now = mixer.ctx.currentTime;
-      const f = Math.max(0, Math.min(1, (now - a.startC) / a.fadeSec));
-      const plan = blendPlan(a.join.style, f);
-      mix.x = a.x0 + (a.x1 - a.x0) * plan.x;
-      mixer.setCrossfader(mix.x);
-      ui.paintXf();
-      applyPlanParts(a, plan);
-      if (f >= 1) {
-        const out = decks[a.from];
-        out.engine.pause();
-        releaseParts(a);
-        paintDeck(out);
-        mix.auto = null;
-        paintShared();
-      }
+    if (a?.phase === "armed" || a?.phase === "blend") {
+      followBlend(a);
+      mix.next = a.pj ? { until: Math.max(0, a.h0 - mixerIfMade().ctx.currentTime), style: a.pj.playStyle, bars: a.pj.beats / BEATS_PER_BAR } : null;
       return;
     }
     const playingDecks = [decks.A, decks.B].filter(isPlaying);
-    if (playingDecks.length !== 1) return;
+    if (playingDecks.length !== 1) { mix.next = null; return; }
     const out = playingDecks[0];
     const into = decks[other(out.letter)];
-    const bpm = playingBpm(songBpm(out), out.pct);
-    if (!bpm) return;
-    const left = (durOf(out) - posOf(out)) / rateOf(out);
-    // The next song goes on the idle deck in good time; loadTrack matches
-    // its speed once it has loaded (autoMatch). Already there (put by hand),
-    // it is matched where it is.
+    // The next song goes on the idle deck in good time. Already there (put
+    // by hand), it is played where it is.
     if (!a || a.from !== out.letter) {
       const next = queue.next(out.track.id);
-      if (!next) return;
-      const join = joinFor(setIds(), dj.joins, out.track.id, next.id);
-      if (left > barsToSec(join.bars, bpm) + AUTO_LOAD_AHEAD_SEC) return;
-      mix.auto = { phase: "loading", from: out.letter, into: into.letter, track: next };
-      if (into.track?.id === next.id && !into.loading && !into.error && into.engine) autoMatch(into);
+      if (!next) { mix.next = null; return; }
+      const probe = { from: out.letter, into: into.letter, track: next, outMin: planMin(out.track.id) };
+      let pj = planFor(probe);
+      // Started at or past where its join would have started (by hand, or
+      // Auto-mix switched on late): the join moves on to the next place
+      // there is room for it. A cut counts from its jump: inside its bars
+      // (the Timeline's Play there) the cut still comes on time.
+      if (dueIn(pj, untilPos(out, pj.outAt)) < LATE_JOIN_SEC) {
+        probe.outMin = Math.max(probe.outMin, posOf(out) + LATE_JOIN_SEC * rateOf(out));
+        pj = planFor(probe);
+      }
+      const until = untilPos(out, pj.outAt);
+      mix.next = { until, style: pj.playStyle, bars: pj.beats / BEATS_PER_BAR };
+      if (until > AUTO_LOAD_AHEAD_SEC) return;
+      mix.auto = { phase: "loading", ...probe };
+      if (into.track?.id === next.id && !into.loading && !into.error && into.engine) mix.auto.phase = "ready";
       else loadTrack(into, next);
       paintShared();
       return;
     }
-    // The join into the song waiting: the set's own between the two, read
-    // now, so a change made while it waits is the one played.
-    const join = joinFor(setIds(), dj.joins, out.track.id, a.track.id);
-    const fadeSec = barsToSec(join.bars, bpm);
-    if (a.phase !== "ready" || left > fadeSec) return;
-    // The playing deck under a hand has no next downbeat to land on: the
-    // blend waits until the hand lets go.
-    if (out.engine.isHeld()) return;
-    // Due: the incoming song's first downbeat lands on the playing deck's next.
-    const engine = into.engine;
-    let at = engine.earliest() + 0.05;
-    const from = firstDownbeat(into);
-    const inStep = a.inReach && out.grid && into.grid;
-    if (inStep) {
-      const T0 = at + engine.playDelay();
-      const hA = out.engine.heardAt(T0);
-      let i = Math.max(0, beatIndexAt(out.grid.beats, hA));
-      let guard = 0;
-      while ((!out.grid.down.has(i) || beatTime(out.grid.beats, i) < hA) && guard++ < 64) i++;
-      const wait = (beatTime(out.grid.beats, i) - hA) / rateOf(out);
-      at += wait;
+    const pj = planFor(a);
+    const until = untilPos(out, pj.outAt);
+    mix.next = { until, style: pj.playStyle, bars: pj.beats / BEATS_PER_BAR };
+    if (a.phase !== "ready") return;
+    // The next song waits at the speed it starts at: the playing song's
+    // tempo for a glide, its own for a cut.
+    const pct = ((pj.glide ? pj.steps[0].inRate : 1) - 1) * 100;
+    if (!isPlaying(into) && Math.abs(pct - into.pct) > 0.01) {
+      into.lock = null;
+      into.pct = pct;
+      into.engine.setRate(1 + pct / 100);
+      paintDeck(into);
     }
-    const blend = {
-      phase: "blend", from: out.letter, into: into.letter, track: into.track, join,
-      startC: at + engine.playDelay(), fadeSec, x0: mix.x, x1: into.letter === "A" ? -1 : 1,
-      before: { from: { ...out.parts }, into: { ...into.parts } }, muted: { from: [], into: [] },
-    };
-    // The style's first stems go before a sound is heard (a bass swap's
-    // incoming bass is silent from its first beat).
-    applyPlanParts(blend, blendPlan(join.style, 0));
-    engine.play({ from, at });
-    if (inStep) lockTo(into, out, at + engine.playDelay(), from);
-    into.played = true;
-    notePlayed(into.track.id).then((ok) => { if (ok) link.refreshLists(); });
-    mix.auto = blend;
-    paintDeck(into);
-    paintShared();
+    if (!armDue(dueIn(pj, until))) return;
+    // The playing deck under a hand has no clock to plan on: the join
+    // waits until the hand lets go.
+    if (out.engine.isHeld()) return;
+    arm(a, pj, mixerIfMade().ctx.currentTime + until);
   }
 
   /**
@@ -1554,38 +1765,92 @@ export function createDecksView() {
     return { id: d.track.id, deck: d.letter, pos: posOf(d) };
   }
 
-  // The song Auto-mix blends in next has loaded on `into`: its speed so its
-  // tempo from its first downbeat is the playing deck's, whichever song it
-  // is (the Queue's, or one put on the deck by hand while Auto-mix waited).
-  // Out of the speed fader's reach the blend still runs, at the nearest
-  // speed, but its beats are not held together; with no tempo to match on
-  // either deck it plays at its own speed.
-  function autoMatch(into) {
-    const a = mix.auto;
-    const out = decks[a.from];
-    const theirs = localBpm(out.grid?.beats, posOf(out), songBpm(out));
-    const mine = localBpm(into.grid?.beats, firstDownbeat(into), songBpm(into));
-    let inReach = false;
-    let rate = 1;
-    into.note = "";
-    if (mine > 0 && theirs > 0) {
-      const m = matchRate(mine, theirs * rateOf(out), SPEED_RANGE);
-      rate = m.rate;
-      inReach = m.ok;
-      if (!m.ok) into.note = t("dj.dk.matchFar", { n: SPEED_RANGE });
+  // ── Playing the set from a point (the Timeline's Play) ──
+
+  // Moved by every Play, Stop and takeover: a Play still loading its songs
+  // when another comes gives way.
+  let runSeq = 0;
+
+  /**
+   * Play the set hands-free from set second `sec`: the song there on a
+   * deck at that point of it and at its planned speed, the next song on
+   * the other deck, Auto-mix on, and the set runs to its end.
+   *
+   * Inside a transition the run starts in it, as planned: both songs at
+   * their places and speeds of the glide, the crossfader part way and the
+   * style's stems as they are there, and the rest of the join scheduled
+   * from there. Inside a cut (the outgoing song's last bars before the
+   * jump) the outgoing song plays from there and the cut comes when it
+   * should.
+   */
+  async function playFrom(sec) {
+    const seq = ++runSeq;
+    let plan = layout();
+    if (!plan.items.length) return false;
+    const at = Math.max(0, Math.min(plan.total - 0.05, Number(sec) || 0));
+    const j = joinAt(plan, at);
+    const inGlide = j >= 0 && plan.joins[j].glide;
+    const first = inGlide ? j : Math.max(0, songAt(plan, at));
+    const outTr = dj.set[first];
+    const nextTr = dj.set[first + 1] || null;
+    cancelAuto();
+    queue.setAuto(false);
+    for (const d of [decks.A, decks.B]) {
+      unlockFrom(d.letter);
+      d.engine?.pause();
+      if (d.loop) { d.loop = null; d.engine?.setLoop(null); }
     }
-    into.pct = (rate - 1) * 100;
-    into.engine.setRate(rate);
-    a.inReach = inReach;
-    a.phase = "ready";
+    // The song already on a deck stays there; else deck A.
+    const has = (d, tr) => d.track?.id === tr.id && ready(d);
+    const O = has(decks.B, outTr) && !has(decks.A, outTr) ? decks.B : decks.A;
+    const I = decks[other(O.letter)];
+    const loads = [];
+    if (!has(O, outTr)) loads.push(loadTrack(O, outTr));
+    if (nextTr && !has(I, nextTr)) loads.push(loadTrack(I, nextTr));
+    await Promise.all(loads);
+    if (seq !== runSeq || !ready(O)) return false;
+    // The grids the decks loaded are the plan's: read it again.
+    plan = layout();
+    const mixer = getMixer();
+    mix.x = O.letter === "A" ? -1 : 1;
+    mixer.setCrossfader(mix.x);
+    ui.paintXf();
+    for (const d of [O, I]) { d.styleOff = []; d.engine?.clearStyle(); }
+    queue.setAuto(true);
+    if (inGlide && nextTr && ready(I)) {
+      const pj = plan.joins[j];
+      const t0 = Math.max(0, at - pj.start);
+      const st = joinStateAt(pj, t0);
+      // Both decks heard from one context time, the later of their soonest.
+      const hs = Math.max(O.engine.earliest() + O.engine.playDelay(), I.engine.earliest() + I.engine.playDelay()) + START_MARGIN;
+      O.pct = (st.outRate - 1) * 100;
+      O.engine.setRate(st.outRate);
+      O.engine.play({ from: st.outPos, at: hs - O.engine.playDelay() });
+      mix.auto = { phase: "ready", from: O.letter, into: I.letter, track: nextTr, outMin: plan.items[j].solo };
+      arm(mix.auto, pj, hs - t0, t0);
+    } else {
+      const st = songTimeAt(plan, first, at);
+      O.pct = 0;
+      O.engine.setRate(1);
+      O.engine.play({ from: st ? st.pos : 0 });
+    }
+    if (!O.played) {
+      O.played = true;
+      notePlayed(O.track.id).then((ok) => { if (ok) link.refreshLists(); });
+    }
+    paintAll();
+    return true;
   }
 
-  function firstDownbeat(d) {
-    const beats = d.grid?.beats;
-    if (!beats?.length) return 0;
-    for (let i = 0; i < beats.length; i++) if (d.grid.down.has(i)) return beats[i];
-    return beats[0];
+  /** Stop the set: both decks and Auto-mix. */
+  function stopRun() {
+    runSeq++;
+    cancelAuto();
+    queue.setAuto(false);
+    for (const d of [decks.A, decks.B]) { unlockFrom(d.letter); d.engine?.pause(); }
+    paintAll();
   }
+  setSetPlayer({ play: playFrom, stop: stopRun });
 
   // ── Paint ──
 
@@ -1645,7 +1910,7 @@ export function createDecksView() {
     for (const p of PARTS) {
       const s = u.stemCards[p];
       const fxOn = d.fx.parts[p] === true;
-      s.card.classList.toggle("is-silent", !d.heard[p]);
+      s.card.classList.toggle("is-silent", !d.heard[p] || (d.styleOff || []).includes(p));
       s.mute.setAttribute("aria-pressed", String(!d.parts[p]));
       s.solo.setAttribute("aria-pressed", String(d.solo[p]));
       s.send.setAttribute("aria-pressed", String(fxOn));
@@ -1961,6 +2226,7 @@ export function createDecksView() {
     autoTick();
     fxTempoTick();
     setNow(heard());
+    setRun(queue.autoOn() && (isPlaying(decks.A) || isPlaying(decks.B) || mix.auto?.phase === "armed"));
     // A deck that stopped by itself (its song ended): repaint its button.
     const now = `${isPlaying(decks.A)}|${isPlaying(decks.B)}`;
     if (now !== playState) {
@@ -2038,6 +2304,7 @@ export function createDecksView() {
   onChange((what) => {
     if (what === "level") paintLevel();
     if (what === "cue" || what === "volume") paintAll();
+    if (what === "set" || what === "grid") rethinkArmed();
   });
   paintLevel();
 

@@ -403,12 +403,51 @@ export function createMixer() {
   }
   const ch = { A: channel(), B: channel() };
 
+  // Everything scheduled on `param` from now on is dropped and it stays at
+  // the value it has now, also part way through a ramp.
+  function holdNow(param) {
+    const now = ctx.currentTime;
+    const v = param.value;
+    if (typeof param.cancelAndHoldAtTime === "function") param.cancelAndHoldAtTime(now);
+    else param.cancelScheduledValues(now);
+    param.setValueAtTime(v, now);
+  }
+
   function paintCross() {
     const g = crossfadeGains(xf);
-    rampTo(ch.A.cross.gain, g.a, ctx);
-    rampTo(ch.B.cross.gain, g.b, ctx);
+    for (const [L, v] of [["A", g.a], ["B", g.b]]) {
+      // Part way through a scheduled crossfade the hand takes it from where it is.
+      const param = ch[L].cross.gain;
+      holdNow(param);
+      param.linearRampToValueAtTime(v, ctx.currentTime + RAMP);
+    }
   }
   paintCross();
+
+  /**
+   * A crossfade on the audio clock (Auto-mix's transition): `points` are
+   * [{at, x}] in context time, x from -1 (all A) to 1 (all B), ramped
+   * linearly between, each point equal power (djModel.crossfadeGains). The
+   * gains hold where they are until the first point. A hand on the
+   * crossfader (setCrossfader) takes over from wherever it has got to.
+   */
+  function scheduleCross(points) {
+    const list = (points || []).filter((p) => Number.isFinite(p?.at)).sort((a, b) => a.at - b.at);
+    if (!list.length) return;
+    const now = ctx.currentTime;
+    for (const L of ["A", "B"]) {
+      const param = ch[L].cross.gain;
+      holdNow(param);
+      list.forEach((p, i) => {
+        const g = crossfadeGains(p.x);
+        const v = L === "A" ? g.a : g.b;
+        const at = Math.max(now, p.at);
+        if (i === 0) param.setValueAtTime(v, at);
+        else param.linearRampToValueAtTime(v, at);
+      });
+    }
+    xf = Math.max(-1, Math.min(1, Number(list[list.length - 1].x) || 0));
+  }
 
   // The cue's second output: the phones bus as a stream, played by an
   // <audio> element on the chosen device.
@@ -463,6 +502,8 @@ export function createMixer() {
     setVolume(L, v) { ch[L].vol = v; rampTo(ch[L].fader.gain, faderGain(v), ctx); },
     setEq(L, band, v) { ch[L].eq.set(band, v); },
     setCrossfader(x) { xf = Math.max(-1, Math.min(1, Number(x) || 0)); paintCross(); },
+    /** Auto-mix's crossfade, scheduled ahead: [{at, x}] in context time (see scheduleCross). */
+    scheduleCrossfade: scheduleCross,
     getCrossfader: () => xf,
     /** Deck `L`'s effect: any of {effect, settings, beats, on, bpm} (bpm: its playing tempo). */
     setFx(L, next) { ch[L].fx.set(next); },

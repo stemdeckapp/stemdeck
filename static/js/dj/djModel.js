@@ -390,67 +390,8 @@ export function barsToSec(bars, bpm, beatsPerBar = BEATS_PER_BAR) {
 // The tempo a song without one is laid out at.
 export const FALLBACK_BPM = 120;
 
-/**
- * Seconds two songs overlap at a join on the Timeline: `bars` bars at the
- * outgoing song's tempo, never more than half of either song, so a short
- * song is not swallowed by its neighbours. Auto-mix blends over the bars
- * alone (barsToSec): the two agree for any song longer than twice its
- * blend (over 64 s for 16 bars at 120 BPM).
- */
-export function blendSec(bars, bpm, outLen, inLen) {
-  const want = barsToSec(bars, bpm > 0 ? bpm : FALLBACK_BPM);
-  return Math.max(0, Math.min(want, (Number(outLen) || 0) / 2, (Number(inLen) || 0) / 2));
-}
-
-/**
- * Where each song plays in the set, each at its own tempo and length. The
- * next song starts the join's overlap (blendSec: its bars at the outgoing
- * song's tempo) before this one ends. `joins[i]` is the join between song i
- * and song i + 1 ({bars}); a missing one is DEFAULT_JOIN.
- *
- * @returns {{items: Array<{start:number,end:number,bpm:number|null,overlapIn:number,overlapOut:number}>, total:number}}
- */
-export function layoutSet(tracks, joins = []) {
-  const items = [];
-  let start = 0;
-  for (let i = 0; i < tracks.length; i++) {
-    const tr = tracks[i];
-    const len = Math.max(0, Number(tr.duration) || 0);
-    const bpm = tr.bpm > 0 ? tr.bpm : null;
-    const item = { start, end: start + len, bpm, overlapIn: items.length ? items[items.length - 1].overlapOut : 0, overlapOut: 0 };
-    items.push(item);
-    if (i < tracks.length - 1) {
-      const overlap = blendSec(cleanJoin(joins[i]).bars, bpm, len, Number(tracks[i + 1].duration) || 0);
-      item.overlapOut = overlap;
-      start = item.end - overlap;
-    }
-  }
-  return { items, total: items.length ? items[items.length - 1].end : 0 };
-}
-
-/** The place in the set (seconds from its start) of `sec` into song `index`, or null. */
-export function setPosition(layout, index, sec) {
-  const it = layout?.items?.[index];
-  if (!it) return null;
-  return Math.max(it.start, Math.min(it.end, it.start + (Number(sec) || 0)));
-}
-
-/** The song at `sec` in the set (the later one where two overlap), or -1. */
-export function songAt(layout, sec) {
-  const items = layout?.items || [];
-  for (let i = items.length - 1; i >= 0; i--) if (sec >= items[i].start && sec < items[i].end) return i;
-  if (items.length && sec >= items[items.length - 1].end && sec <= items[items.length - 1].end + 1e-6) return items.length - 1;
-  return -1;
-}
-
-/** The whole bar of song `index` nearest `sec` (bars counted from the song's start, at its tempo). */
-export function snapToBar(layout, index, sec) {
-  const it = layout?.items?.[index];
-  if (!it) return sec;
-  const bar = barsToSec(1, it.bpm || FALLBACK_BPM);
-  const k = Math.round((sec - it.start) / bar);
-  return Math.max(it.start, Math.min(it.end, it.start + k * bar));
-}
+// Where each song sits in the set, its tempo over time and each join's
+// times are the set's plan: djPlan.js.
 
 // ── Transitions ──
 //
@@ -463,11 +404,48 @@ export const JOIN_BARS = Object.freeze([4, 8, 16, 32]);
 export const JOIN_STYLES = Object.freeze(["blend", "bassSwap", "vocalsOut", "drumsOut", "cut"]);
 export const DEFAULT_JOIN = Object.freeze({ bars: 16, style: "blend" });
 
-/** A join with only what the decks can play: an unknown length or style is the default's. */
+// The longest a song can be, in seconds, for a join's outAt and inFrom
+// (app/api/dj.py JOIN_POINT_MAX): a day.
+export const JOIN_POINT_MAX = 86400;
+
+const point = (v) => (typeof v === "number" && Number.isFinite(v) && v >= 0 && v <= JOIN_POINT_MAX ? Math.round(v * 1000) / 1000 : null);
+
+/**
+ * A join with only what the decks can play: an unknown length or style is
+ * the default's. Its preparation is kept when it is usable:
+ *   - outAt: where in the outgoing song the transition starts (seconds),
+ *     with outFor, the outgoing song it was set for: a song moved or taken
+ *     out puts another song before this one, and an outAt set for the old
+ *     one means nothing in the new (djPlan.planJoin uses it only when
+ *     outFor is the song before).
+ *   - inFrom: where in this song it starts (seconds).
+ * A missing or unusable one is left out (djPlan puts the default there).
+ */
 export function cleanJoin(j) {
   const bars = JOIN_BARS.includes(j?.bars) ? j.bars : DEFAULT_JOIN.bars;
   const style = JOIN_STYLES.includes(j?.style) ? j.style : DEFAULT_JOIN.style;
-  return { bars, style };
+  const out = { bars, style };
+  const outAt = point(j?.outAt);
+  if (outAt !== null && typeof j?.outFor === "string" && j.outFor) {
+    out.outAt = outAt;
+    out.outFor = j.outFor;
+  }
+  const inFrom = point(j?.inFrom);
+  if (inFrom !== null) out.inFrom = inFrom;
+  return out;
+}
+
+/** Whether a join is the default one with nothing prepared (not stored). */
+export function isDefaultJoin(j) {
+  const c = cleanJoin(j);
+  return c.bars === DEFAULT_JOIN.bars && c.style === DEFAULT_JOIN.style && c.outAt === undefined && c.inFrom === undefined;
+}
+
+/** Whether two joins are the same, as cleanJoin reads them. */
+export function sameJoin(a, b) {
+  const x = cleanJoin(a);
+  const y = cleanJoin(b);
+  return x.bars === y.bars && x.style === y.style && x.outAt === y.outAt && x.outFor === y.outFor && x.inFrom === y.inFrom;
 }
 
 /** How song `id` comes in: its join, from the set's joins by song id. */
@@ -573,7 +551,7 @@ export function setJoin(state, id, join) {
   const joins = { ...joinsMap(state) };
   if (!songs.includes(id)) return { songs: [...songs], joins };
   const j = cleanJoin(join);
-  if (j.bars === DEFAULT_JOIN.bars && j.style === DEFAULT_JOIN.style) delete joins[id];
+  if (isDefaultJoin(j)) delete joins[id];
   else joins[id] = j;
   return { songs: [...songs], joins };
 }

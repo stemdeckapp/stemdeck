@@ -6,6 +6,7 @@
 // Mode cannot read is left out, and a waveform it cannot read is drawn flat.
 
 import { fetchJobs } from "../shared/jobs.js";
+import { fetchBeats } from "./djApi.js";
 
 // How many points a waveform keeps: the library's peaks.json resolution, so
 // the Decks view's zoomed waveforms keep every point it has.
@@ -143,4 +144,33 @@ function flatPeaks() {
   const out = {};
   for (const lane of [...Object.keys(FEEDS), "all"]) out[lane] = new Float32Array(PEAK_POINTS);
   return out;
+}
+
+// ── Beat grids ──
+
+const grids = new Map();
+const gridReads = new Map();
+
+/**
+ * A song's beat grid ({beats, bars, bpm}, GET /api/jobs/{id}/beats), read
+ * once and kept: the set's plan (djPlan.js) and the decks read the same
+ * one, so the Timeline lays out the beats Auto-mix plays on. Null when the
+ * song has none.
+ */
+export function loadGrid(id) {
+  if (grids.has(id)) return Promise.resolve(grids.get(id));
+  if (!gridReads.has(id)) {
+    gridReads.set(id, fetchBeats(id).then((g) => {
+      gridReads.delete(id);
+      const grid = g?.beats?.length >= 2 ? g : null;
+      grids.set(id, grid);
+      return grid;
+    }));
+  }
+  return gridReads.get(id);
+}
+
+/** A grid read already: the grid, null when the song has none, undefined until read. */
+export function gridOf(id) {
+  return grids.get(id);
 }
