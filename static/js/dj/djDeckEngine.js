@@ -156,7 +156,7 @@ export function createDeckEngine(ctx, { output, fxOutput = null, onEnded, onErro
     const to = {};
     for (const b of busNames) {
       const g = ctx.createGain();
-      g.gain.value = b === (fxOutput ? "fx" : "dry") ? 1 : 0;
+      g.gain.value = b === "dry" ? 1 : 0;
       parts[p].connect(g).connect(buses[b].input);
       to[b] = g;
     }
@@ -164,7 +164,7 @@ export function createDeckEngine(ctx, { output, fxOutput = null, onEnded, onErro
   }));
   const partOn = Object.fromEntries(PARTS.map((p) => [p, true]));
   // The bus each part plays into.
-  const partBus = Object.fromEntries(PARTS.map((p) => [p, fxOutput ? "fx" : "dry"]));
+  const partBus = Object.fromEntries(PARTS.map((p) => [p, "dry"]));
   const nodesOf = () => busNames.map((b) => buses[b].node).filter(Boolean);
 
   let stNode = null; // the dry bus's worklet: its messages speak for both
@@ -1054,14 +1054,14 @@ export function createDeckEngine(ctx, { output, fxOutput = null, onEnded, onErro
 
   /**
    * The parts the deck's effect is on (`on`: {vocals: true, ...}, a part
-   * missing counts as on): they play into the fx bus, the rest into the dry
+   * missing counts as off; a new deck has every part dry): they play into the fx bus, the rest into the dry
    * one, each moved over PART_FADE so it does not click. Both buses keep the
    * same clock, so the move is heard one latency later, in time.
    */
   function setFxParts(on) {
     if (!buses.fx) return;
     for (const p of PARTS) {
-      const bus = on?.[p] === false ? "dry" : "fx";
+      const bus = on?.[p] === true ? "fx" : "dry";
       if (partBus[p] === bus) continue;
       partBus[p] = bus;
       for (const b of busNames) route[p][b].gain.setTargetAtTime(b === bus ? 1 : 0, ctx.currentTime, PART_FADE);

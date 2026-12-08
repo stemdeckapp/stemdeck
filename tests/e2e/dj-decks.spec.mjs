@@ -211,8 +211,9 @@ test.describe("DJ Mode decks", () => {
     expect(v0 - v2).toBeGreaterThan(5);
     expect(Math.abs(o0 - o2)).toBeLessThan(1);
     await dj(page, '.dj-mx-col.dj-side-a .dj-eq-ctl[data-band="bass"]').press("0");
-    // Drums off: their 440 Hz tone goes.
-    await dj(page, ".dj-deck.dj-side-a .dj-stem-drums").click();
+    // Drums muted (M on their stem card): their 440 Hz tone goes.
+    await dj(page, '.dj-deck.dj-side-a .dj-stem-mute[data-part="drums"]').click();
+    await expect(dj(page, '.dj-deck.dj-side-a .dj-stem-mute[data-part="drums"]')).toHaveAttribute("aria-pressed", "true");
     await seekDeck(page, "A", 0.5);
     const [, d2] = await levelsAt(page, [220, 440]);
     expect(d0 - d2).toBeGreaterThan(30);
@@ -225,6 +226,67 @@ test.describe("DJ Mode decks", () => {
     await seekDeck(page, "A", 0.5);
     const [v3] = await levelsAt(page, [220]);
     expect(v0 - v3).toBeGreaterThan(40);
+  });
+
+  test("S solos stems on its own deck: only soloed stems play, a muted one stays silent, and clearing the solos brings the mutes back", async ({ page }) => {
+    // The rule (djModel.partsHeard): while any stem of a deck is soloed, that
+    // deck plays only its soloed stems; a muted stem stays silent even when
+    // soloed; the other deck is not touched.
+    const PARTS = ["vocals", "drums", "bass", "other"];
+    const HZ = [220, 440, 660, 880];
+    const card = (sel, p) => dj(page, `.dj-deck.dj-side-a .${sel}[data-part="${p}"]`);
+    const partOn = (L) => ev(page, ([deck, parts]) => {
+      const d = window.__dj.decksDebug().decks[deck];
+      return parts.map((p) => d.engine.partOn(p));
+    }, [L, PARTS]);
+    const levels = async () => {
+      await seekDeck(page, "A", 0.5);
+      return levelsAt(page, HZ);
+    };
+    await openDj(page);
+    await load(page, "A", JOB_ID);
+    await load(page, "B", JOB_ID);
+    await dj(page, ".dj-level-pro").click();
+    await ev(page, () => {
+      const x = document.querySelector("#djMode .dj-xf-input");
+      x.value = "-100";
+      x.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await dj(page, ".dj-deck.dj-side-a .dj-pad-play").click();
+    const all = await levels();
+
+    // Drums soloed: the 440 Hz tone alone.
+    await card("dj-stem-solo", "drums").click();
+    await expect(card("dj-stem-solo", "drums")).toHaveAttribute("aria-pressed", "true");
+    expect(await partOn("A")).toEqual([false, true, false, false]);
+    expect(await partOn("B")).toEqual([true, true, true, true]);
+    await expect(dj(page, ".dj-deck.dj-side-a .dj-stem-card.is-silent")).toHaveCount(3);
+    let now = await levels();
+    expect(Math.abs(now[1] - all[1])).toBeLessThan(1);
+    for (const i of [0, 2, 3]) expect(all[i] - now[i]).toBeGreaterThan(30);
+
+    // Drums soloed and muted: nothing of deck A plays.
+    await card("dj-stem-mute", "drums").click();
+    expect(await partOn("A")).toEqual([false, false, false, false]);
+    now = await levels();
+    for (const i of [0, 1, 2, 3]) expect(all[i] - now[i]).toBeGreaterThan(30);
+
+    // Bass soloed as well: the bass plays, the muted drums still do not.
+    await card("dj-stem-solo", "bass").click();
+    expect(await partOn("A")).toEqual([false, false, true, false]);
+    now = await levels();
+    expect(Math.abs(now[2] - all[2])).toBeLessThan(1);
+    for (const i of [0, 1, 3]) expect(all[i] - now[i]).toBeGreaterThan(30);
+
+    // Both solos cleared: every stem but the muted drums is back.
+    await card("dj-stem-solo", "drums").click();
+    await card("dj-stem-solo", "bass").click();
+    expect(await partOn("A")).toEqual([true, false, true, true]);
+    expect(await partOn("B")).toEqual([true, true, true, true]);
+    now = await levels();
+    for (const i of [0, 2, 3]) expect(Math.abs(now[i] - all[i])).toBeLessThan(1);
+    expect(all[1] - now[1]).toBeGreaterThan(30);
+    await expect(dj(page, ".dj-deck.dj-side-a .dj-stem-card.is-silent")).toHaveCount(1);
   });
 
   test("each deck strip draws one waveform per part in its Studio colour, and a part switched off faint", async ({ page }) => {
@@ -1089,13 +1151,14 @@ test.describe("DJ Mode decks", () => {
     await expect(page.locator("#djMode")).toBeVisible();
   });
 
-  test("Simple keeps a loop, an effect and an EQ kill set in Pro, says Pro active, and the badge stops them all", async ({ page }) => {
+  test("Simple keeps a loop, an effect, a solo and an EQ kill set in Pro, says Pro active, and the badge stops them all", async ({ page }) => {
     // Switching to Simple hid Pro's controls while what they had set went on
     // playing, with nothing on screen to say so or to stop it.
     const proState = () => ev(page, () => {
       const { decks } = window.__dj.decksDebug();
       const a = decks.A;
-      return { loop: !!a.loop, engineLoop: !!a.engine.getLoop(), fxOn: a.fx.on, eq: { ...a.eq }, filter: a.filter };
+      const solo = Object.keys(a.solo).filter((p) => a.solo[p]);
+      return { loop: !!a.loop, engineLoop: !!a.engine.getLoop(), fxOn: a.fx.on, solo, drumsOn: a.engine.partOn("drums"), eq: { ...a.eq }, filter: a.filter };
     });
     const badge = dj(page, ".dj-mixer .dj-pro-badge");
     await openDj(page);
@@ -1106,24 +1169,27 @@ test.describe("DJ Mode decks", () => {
     await dj(page, ".dj-deck.dj-side-a .dj-pad-play").click();
     await dj(page, '.dj-deck.dj-side-a .dj-chip[data-beats="4"]').click();
     await dj(page, ".dj-deck.dj-side-a .dj-fx-on").click();
+    await dj(page, '.dj-deck.dj-side-a .dj-stem-solo[data-part="vocals"]').click();
     for (let i = 0; i < 5; i++) await dj(page, '.dj-mx-col.dj-side-a .dj-eq-ctl[data-band="bass"]').press("PageDown");
     // In Pro its own controls show it: no badge.
     await expect(badge).toBeHidden();
     await dj(page, ".dj-level-simple").click();
     await expect(dj(page, ".dj-decks")).not.toHaveClass(/is-pro/);
     // The switch changed nothing that is heard.
-    expect(await proState()).toEqual({ loop: true, engineLoop: true, fxOn: true, eq: { bass: -1, mid: 0, treble: 0 }, filter: 0 });
+    expect(await proState()).toEqual({ loop: true, engineLoop: true, fxOn: true, solo: ["vocals"], drumsOn: false, eq: { bass: -1, mid: 0, treble: 0 }, filter: 0 });
     await expect(badge).toBeVisible();
     await expect(badge).toHaveText("Pro active");
-    const [killed] = await levelsAt(page, [220]);
+    const [killed, soloedOut] = await levelsAt(page, [220, 440]);
     await badge.click();
-    expect(await proState()).toEqual({ loop: false, engineLoop: false, fxOn: false, eq: { bass: 0, mid: 0, treble: 0 }, filter: 0 });
+    expect(await proState()).toEqual({ loop: false, engineLoop: false, fxOn: false, solo: [], drumsOn: true, eq: { bass: 0, mid: 0, treble: 0 }, filter: 0 });
     await expect(badge).toBeHidden();
     await expect(dj(page, ".dj-level-simple")).toBeFocused();
-    // The bass kill is gone from the sound: the 220 Hz tone is back.
+    // The bass kill is gone from the sound: the 220 Hz tone is back; and the
+    // solo: the drums' 440 Hz tone is back.
     await seekDeck(page, "A", 0.5);
-    const [back] = await levelsAt(page, [220]);
+    const [back, drumsBack] = await levelsAt(page, [220, 440]);
     expect(back - killed).toBeGreaterThan(5);
+    expect(drumsBack - soloedOut).toBeGreaterThan(30);
     // Pro and back to Simple with nothing set: still no badge.
     await dj(page, ".dj-level-pro").click();
     await dj(page, ".dj-level-simple").click();
@@ -1142,6 +1208,10 @@ test("every DJ Mode Guide entry points at a control that is there", async ({ pag
   await load(page, "A", JOB_ID);
   await load(page, "B", MP3_JOB_ID);
   await dj(page, ".dj-level-pro").click();
+  // The second effect control is Feedback or Decay by the effect chosen:
+  // deck A keeps the echo (Feedback), deck B takes the reverb (Decay).
+  await dj(page, '.dj-deck.dj-side-b .dj-fx-pick[data-fx="reverb"]').click();
+  await expect(dj(page, ".dj-deck.dj-side-b .dj-fx-second")).toHaveAttribute("data-second", "decay");
   await dj(page, ".dj-deck.dj-side-a .dj-pad-play").click();
   await dj(page, ".dj-deck.dj-side-a .dj-jump.is-add").click();
   await expect.poll(async () => (await (await request.get(`/api/dj/cues/${JOB_ID}`)).json()).cues.length).toBe(1);

@@ -12,8 +12,57 @@ export const FX_EFFECTS = Object.freeze(["echo", "reverb", "flanger"]);
 export const FX_BEATS = Object.freeze([0.25, 0.5, 1, 2]);
 /** The parts an effect can be put on: the deck's parts (djDeckEngine.PARTS). */
 export const FX_PARTS = Object.freeze(["vocals", "drums", "bass", "other"]);
-/** A new deck's strip: echo at half a beat, half amount, off, on every part. */
-export const FX_DEFAULTS = Object.freeze({ effect: "echo", amount: 0.5, beats: 0.5, on: false });
+/** A new deck's strip: echo at half a beat, off, on every part. */
+export const FX_DEFAULTS = Object.freeze({ effect: "echo", beats: 0.5, on: false });
+
+/**
+ * The second control of each effect, beside Dry/wet: how many repeats the
+ * echo has and how resonant the flanger is (both its feedback, `fb`), and
+ * how long the reverb's tail is (`decay`).
+ */
+export const FX_SECOND = Object.freeze({ echo: "fb", reverb: "decay", flanger: "fb" });
+
+/**
+ * Each effect's own Dry/wet (`wet`, the pedal's mix, 0 to 1) and second
+ * control, as a new deck has them. They are what one Amount knob at its
+ * default of half gave before it was split in two (#1220): echo mix 0.425
+ * and feedback 0.45, reverb mix 0.4 and a tail of four times the beats,
+ * flanger mix 0.45 and feedback 0.5. So a deck nobody touches sounds as it
+ * did. Each effect keeps its own, since the second control is a different
+ * thing on each and a Dry/wet set for a reverb is rarely right for an echo.
+ */
+export const FX_SETTINGS = Object.freeze({
+  echo: Object.freeze({ wet: 0.425, fb: 0.45 }),
+  reverb: Object.freeze({ wet: 0.4, decay: 0.5 }),
+  flanger: Object.freeze({ wet: 0.45, fb: 0.5 }),
+});
+
+/**
+ * The most feedback the echo and the flanger take. Each pass round the loop
+ * keeps this much of the last, so at 0.8 a repeat is 1.9 dB under the one
+ * before it: the echo's tail falls 60 dB in 31 repeats (under 8 s at half a
+ * beat at 120 BPM), and a steady note fed into the loop builds up to at most
+ * 1 / (1 - 0.8) = 5 times (+14 dB) its own level. That is where the repeats
+ * stop dying away in musical time: at 0.9 the build-up is 10 times (+20 dB),
+ * the delay's loop shaper (delayPedal.js) flattens it into a wash that
+ * outlasts the phrase, and the flanger's comb peaks start to whistle; the
+ * pedals' own tops (0.98 and 0.9) are for a guitarist's self-oscillation,
+ * not a deck in a mix. The old Amount knob reached 0.7 (echo) and 0.8
+ * (flanger) at its top, so the top stays where the flanger already was.
+ */
+export const FX_FEEDBACK_MAX = 0.8;
+
+// The reverb's Decay control, 0 to 1, is the tail as a multiple of the
+// chosen beats, from 1 to 16 times on a doubling scale: 1x, 2x, 4x (the
+// middle, a bar at 1 beat, as before), 8x, 16x.
+const REVERB_TIMES_MIN = 1;
+const REVERB_TIMES_MAX = 16;
+
+/** How many times the chosen beats the reverb rings (RT60) at Decay `d`, 0 to 1. */
+export function reverbTimes(d) {
+  const x = Math.max(0, Math.min(1, Number(d) || 0));
+  return REVERB_TIMES_MIN * (REVERB_TIMES_MAX / REVERB_TIMES_MIN) ** x;
+}
 
 // ── The filter knob ──
 
@@ -69,45 +118,68 @@ const REVERB_MAX_SEC = 10;
 const FLANGER_MIN_HZ = 0.05;
 const FLANGER_MAX_HZ = 10;
 const clamp = (x, lo, hi) => Math.max(lo, Math.min(hi, x));
+// A control's value held to [lo, hi], or `def` when it has none.
+const valueOr = (x, def, lo, hi) => (x == null || !Number.isFinite(Number(x)) ? def : clamp(Number(x), lo, hi));
 
 /**
- * The pedal settings for an effect at `amount` (0 to 1), `beats` and the
- * deck's playing tempo `bpm`:
- *   - echo: a repeat every `beats` beats; the amount raises the repeats'
- *     level and how many there are (mix and feedback)
- *   - reverb: rings for four times `beats` beats (RT60), so 1 is a bar; the
- *     amount is how much of it is heard
- *   - flanger: one sweep every four times `beats` beats; the amount is how
- *     deep and how resonant it is
- * The echo follows the tempo as it changes (the delay glides); the reverb's
- * length is set when the effect or its beats change.
+ * The pedal settings for an effect, from its Dry/wet `wet` (0 to 1), its
+ * second control (`fb` for the echo and the flanger, 0 to FX_FEEDBACK_MAX;
+ * `decay` for the reverb, 0 to 1), `beats` and the deck's playing tempo
+ * `bpm`. A control left out takes the effect's default (FX_SETTINGS).
+ *   - echo: a repeat every `beats` beats; `fb` is how much of each repeat
+ *     comes round again, so how many there are
+ *   - reverb: rings for reverbTimes(decay) times `beats` beats (RT60): four
+ *     times at the default, so 1 beat is a bar
+ *   - flanger: one sweep every four times `beats` beats; `fb` is how
+ *     resonant it is
+ * Dry/wet is the pedal's mix, as it reads. The echo follows the tempo as it
+ * changes (the delay glides); the reverb's length is set when the effect,
+ * its beats or its Decay change.
  * @returns {object} the pedal's `p` values to set
  */
-export function fxParams({ effect, amount, beats, bpm }) {
-  const a = clamp(Number(amount) || 0, 0, 1);
+export function fxParams({ effect, wet, fb, decay, beats, bpm }) {
+  const def = FX_SETTINGS[effect];
+  if (!def) return {};
+  const mix = valueOr(wet, def.wet, 0, 1);
   const beat = beatSeconds(beats, bpm);
   if (effect === "echo") {
-    return { sync: "off", time: clamp(beat, ECHO_MIN_SEC, ECHO_MAX_SEC), fb: 0.2 + 0.5 * a, mix: 0.15 + 0.55 * a };
+    return { sync: "off", time: clamp(beat, ECHO_MIN_SEC, ECHO_MAX_SEC), fb: valueOr(fb, def.fb, 0, FX_FEEDBACK_MAX), mix };
   }
   if (effect === "reverb") {
-    return { decay: clamp(4 * beat, REVERB_MIN_SEC, REVERB_MAX_SEC), mix: 0.1 + 0.6 * a };
+    return { decay: clamp(reverbTimes(valueOr(decay, def.decay, 0, 1)) * beat, REVERB_MIN_SEC, REVERB_MAX_SEC), mix };
   }
-  if (effect === "flanger") {
-    return { rate: clamp(1 / (4 * beat), FLANGER_MIN_HZ, FLANGER_MAX_HZ), depth: 0.8, fb: 0.2 + 0.6 * a, mix: 0.2 + 0.5 * a };
+  return { rate: clamp(1 / (4 * beat), FLANGER_MIN_HZ, FLANGER_MAX_HZ), depth: 0.8, fb: valueOr(fb, def.fb, 0, FX_FEEDBACK_MAX), mix };
+}
+
+/**
+ * A copy of every effect's settings, `from` (as a deck keeps them) over the
+ * defaults, each value held to its range.
+ * @returns {{echo: {wet, fb}, reverb: {wet, decay}, flanger: {wet, fb}}}
+ */
+export function fxSettings(from) {
+  const out = {};
+  for (const f of FX_EFFECTS) {
+    const def = FX_SETTINGS[f];
+    const s = from?.[f];
+    const second = FX_SECOND[f];
+    out[f] = {
+      wet: valueOr(s?.wet, def.wet, 0, 1),
+      [second]: valueOr(s?.[second], def[second], 0, second === "fb" ? FX_FEEDBACK_MAX : 1),
+    };
   }
-  return {};
+  return out;
 }
 
 /**
  * Which parts go through the effect and which go round it: `on` is the
  * strip's stem choice ({vocals: true, ...}); a part missing from it counts
- * as chosen, as a new deck has every part chosen.
+ * as not chosen, as a new deck has no part chosen.
  * @returns {{fx: string[], dry: string[]}}
  */
 export function fxRoute(on) {
   const fx = [];
   const dry = [];
-  for (const p of FX_PARTS) (on?.[p] === false ? dry : fx).push(p);
+  for (const p of FX_PARTS) (on?.[p] === true ? fx : dry).push(p);
   return { fx, dry };
 }
 

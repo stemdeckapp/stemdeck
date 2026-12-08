@@ -11,7 +11,7 @@ import {
   suggestNext, moveItem, barsToSec, layoutSet, envValue, envMove, envAdd, envRemove,
   fmtClock, fmtPct, cueTime, cueSheet, trackList,
   playingBpm, matchPct, beatStatus, beatMatch, LINE_ON_MS, LINE_OFF_MS, crossfadeGains, eqDb, eqGain, tempoGap, tempoAligned, ALIGN_ON_BPM, ALIGN_OFF_BPM,
-  jogSeconds, platterAngle, fadeCountdown, fmtTenths, fmtRecClock, spinStep, SPIN_START_SEC, SPIN_STOP_SEC,
+  jogSeconds, platterAngle, fadeCountdown, fmtTenths, fmtRecClock, spinStep, SPIN_START_SEC, SPIN_STOP_SEC, partsHeard,
 } from '../../static/js/dj/djModel.js';
 import { PHASE_LINED_MS } from '../../static/js/dj/djDeckClock.js';
 
@@ -309,6 +309,28 @@ check('fmtRecClock counts minutes and seconds', fmtRecClock(0) === '00:00' && fm
   check('stopped, a drag turns it with the hand', near(((dragged.angle - stopped.s.angle) + 360) % 360, 20, 1e-6));
   check('the angle stays between 0 and 360', [one, fast, stopped].every((x) => x.s.angle >= 0 && x.s.angle < 360));
   check('a long frame (a hidden tab) counts as at most 0.1 s', spinStep(rest, { dt: 30, pos: 0, playing: true, rate: 1 }).ease < 0.5);
+}
+
+// ── A deck's stems: mute and solo (#1219) ──
+{
+  const P = ['vocals', 'drums', 'bass', 'other'];
+  const all = (v) => Object.fromEntries(P.map((p) => [p, v]));
+  const heard = (on, solo) => P.filter((p) => partsHeard(P, on, solo)[p]).join();
+  check('nothing muted or soloed: every stem heard', heard(all(true), all(false)) === 'vocals,drums,bass,other');
+  check('missing maps count as on and not soloed', heard(undefined, undefined) === 'vocals,drums,bass,other' && heard({}, {}) === 'vocals,drums,bass,other');
+  check('a muted stem is not heard', heard({ ...all(true), other: false }, all(false)) === 'vocals,drums,bass');
+  check('one solo: only that stem', heard(all(true), { ...all(false), vocals: true }) === 'vocals');
+  check('several solos: those stems together', heard(all(true), { ...all(false), vocals: true, drums: true }) === 'vocals,drums');
+  check('a solo leaves the mutes as they were: clearing it restores them', (() => {
+    const on = { ...all(true), bass: false };
+    const during = heard(on, { ...all(false), vocals: true });
+    const after = heard(on, all(false));
+    return during === 'vocals' && after === 'vocals,drums,other';
+  })());
+  check('muted and soloed: still silent (mute is the last word)', heard({ ...all(true), vocals: false }, { ...all(false), vocals: true, drums: true }) === 'drums');
+  check('every soloed stem muted: nothing heard, not everything', heard({ ...all(true), vocals: false }, { ...all(false), vocals: true }) === '');
+  check('only true counts as soloed', heard(all(true), { vocals: 1, drums: 'yes' }) === 'vocals,drums,bass,other');
+  check('one result per stem, nothing else', Object.keys(partsHeard(P, {}, { guitar: true })).join() === P.join() && heard({}, { guitar: true }) === 'vocals,drums,bass,other');
 }
 
 console.log(`\n${passed}/${passed + failed} checks passed`);

@@ -277,6 +277,24 @@ export function eqGain(v) {
   return db === -Infinity ? 0 : 10 ** (db / 20);
 }
 
+// ── A deck's stems: mute and solo ──
+
+/**
+ * Which of a deck's stems are heard, as a mixing desk decides it. `parts` is
+ * the deck's stem names; `on` each one's mute switch the other way round
+ * (true: not muted, as the Parts chips keep it); `solo` each one's S. While
+ * any stem is soloed, only the soloed stems are heard; with none soloed,
+ * every stem that is not muted. A muted stem stays silent when it is soloed
+ * too: mute is the last word, so clearing a solo never brings back a stem
+ * that was switched off on purpose. A stem missing from `on` counts as on,
+ * one missing from `solo` as not soloed.
+ * @returns {Record<string, boolean>} true for each stem heard
+ */
+export function partsHeard(parts, on, solo) {
+  const soloing = parts.some((p) => solo?.[p] === true);
+  return Object.fromEntries(parts.map((p) => [p, on?.[p] !== false && (!soloing || solo?.[p] === true)]));
+}
+
 // A platter turns at 33 1/3 RPM: one turn is 1.8 seconds of song.
 export const PLATTER_TURN_SEC = 1.8;
 

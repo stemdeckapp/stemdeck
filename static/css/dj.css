@@ -254,12 +254,12 @@
 .dj-stem-bass { --stem: var(--bass); }
 .dj-stem-vocals { --stem: var(--vocals); }
 .dj-stem-other { --stem: var(--other); }
-/* The effect's "Applies to" chips: the same colours, by their own attribute,
-   so a .dj-stem-* locator still finds the deck's one Parts chip of each. */
-.dj-fx-part[data-fx-part="drums"] { --stem: var(--drums); }
-.dj-fx-part[data-fx-part="bass"] { --stem: var(--bass); }
-.dj-fx-part[data-fx-part="vocals"] { --stem: var(--vocals); }
-.dj-fx-part[data-fx-part="other"] { --stem: var(--other); }
+/* Pro's stem cards: the same colours, by their own attribute, so a
+   .dj-stem-* locator still finds the deck's one Parts chip of each. */
+.dj-stem-card[data-part="drums"] { --stem: var(--drums); }
+.dj-stem-card[data-part="bass"] { --stem: var(--bass); }
+.dj-stem-card[data-part="vocals"] { --stem: var(--vocals); }
+.dj-stem-card[data-part="other"] { --stem: var(--other); }
 .dj-stem-chip { flex: none; width: 8px; height: 8px; border-radius: 2px; background: var(--stem); }
 .dj-stem-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--stem); }
 .dj-stem-dot.is-off { background: none; box-shadow: inset 0 0 0 1px var(--dj-strong); }
@@ -1005,36 +1005,205 @@
 .dj-part[aria-pressed="true"] .dj-part-mark { background: var(--stem); }
 .dj-deck-foot { display: flex; gap: 16px; }
 .dj-deck-parts { flex: 3; }
-/* The effect strip, under the parts: which effect, its amount, its beats,
-   On, and the parts it applies to. Wraps on a narrow deck. */
-.dj-fx-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
-.dj-fx-picks { flex: 3 1 190px; }
-.dj-fx-beats { flex: 2 1 150px; }
-.dj-fx-parts { flex: 4 1 240px; }
-.dj-fx-on { flex: 0 0 64px; }
-.dj-fx-amount .dj-eq-name { font-size: 10px; }
-.dj-fx-cap { flex: none; align-self: center; color: var(--muted); font: 600 10px/1 var(--font-sans); letter-spacing: 0.06em; text-transform: uppercase; }
-/* The effect's "Applies to" chips: the parts the effect is applied to, not
-   the parts that play. So they are drawn unlike the Parts chips above them:
-   smaller, round-ended, outlined and never filled, with a round stem mark.
-   Text on the deck's --panel: --muted 5.6:1, the stems' colours from 4.67:1
-   (vocals). A chosen chip keeps the panel under it on hover too, since
-   vocals on --panel-2 is 4.38:1. */
-.dj-fx-part {
-  height: 26px;
-  gap: 5px;
+/* Simple's Parts row and Pro's stem cards set the same switches: each shows
+   in its own level only. */
+.dj-decks.is-pro .dj-simple-only { display: none; }
+
+/* Pro: a section's caption on the left, a line about it on the right
+   (STEMS and its key, EFFECT and what it is on). Both wrap on a narrow
+   deck rather than push it wider. Text on the deck's --panel: --muted
+   5.6:1, the accent 9.8:1. */
+.dj-sec-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 12px; min-width: 0; }
+.dj-sec-hint { min-width: 0; color: var(--muted); font: 400 12px/1.3 var(--font-sans); text-align: right; overflow-wrap: anywhere; }
+.dj-fx-summary { min-width: 0; color: var(--accent); font: 500 12px/1.3 var(--font-sans); text-align: right; overflow-wrap: anywhere; }
+
+/* Pro's stem cards, four across (two by two on a narrow deck): the stem's
+   colour and name, M and S, and under them whether the effect is on it.
+   On --panel-2: the name --fg 13.9:1, M and S --fg-2 9.2:1 on --panel-3,
+   FX off --muted 5.3:1, FX on the accent 6.9:1 on its tint. */
+.dj-stem-cards { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+.dj-stem-card {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 9px 9px 10px;
+  border-radius: var(--radius);
+  background: var(--panel-2);
+  box-shadow: inset 0 0 0 1px var(--border);
+  transition: background var(--t-fast) var(--easing);
+}
+.dj-stem-card-top { display: flex; align-items: center; gap: 4px; min-width: 0; }
+.dj-stem-card-name { flex: 1; min-width: 0; display: flex; align-items: center; gap: 7px; color: var(--fg); font: 600 13px/1.2 var(--font-sans); }
+.dj-stem-card-label { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dj-stem-card-dot { flex: none; width: 8px; height: 8px; border-radius: 2px; background: var(--stem); }
+/* M and S: 22 px, 4 px apart, so a 24 px target round each never overlaps
+   the next (WCAG 2.5.8's spacing rule). */
+.dj-stem-btn {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: var(--panel-3);
+  box-shadow: inset 0 0 0 1px var(--border-strong);
+  color: var(--fg-2);
+  font: 600 11px/1 var(--font-sans);
+  cursor: pointer;
+  transition: background var(--t-fast) var(--easing), color var(--t-fast) var(--easing);
+}
+.dj-stem-btn:hover { color: var(--fg); box-shadow: inset 0 0 0 1px var(--muted-2); }
+/* Muted: a light key, dark letter (11.5:1). Soloed: the accent (10.3:1). */
+.dj-stem-mute[aria-pressed="true"] { background: var(--fg-2); box-shadow: none; color: var(--bg); }
+.dj-stem-solo[aria-pressed="true"] { background: var(--accent); box-shadow: none; color: var(--dj-on-accent); }
+.dj-stem-fx {
+  min-width: 0;
+  height: 28px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
   padding: 0 8px;
-  border-radius: 13px;
+  border: 0;
+  border-radius: var(--radius-xs);
   background: transparent;
   box-shadow: inset 0 0 0 1px var(--border-strong);
   color: var(--muted);
-  font-size: 11px;
+  font: 500 12px/1 var(--font-sans);
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background var(--t-fast) var(--easing), color var(--t-fast) var(--easing);
 }
-.dj-fx-part > span:last-child { overflow: hidden; text-overflow: ellipsis; }
-.dj-fx-part .dj-part-mark { border-radius: 50%; }
-.dj-fx-part:hover { background: var(--panel-2); }
-.dj-fx-part[aria-pressed="true"] { background: transparent; box-shadow: inset 0 0 0 1px var(--stem); color: var(--stem); }
-.dj-fx-part[aria-pressed="true"] .dj-part-mark { background: var(--stem); }
+.dj-stem-fx-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.dj-stem-fx:hover { color: var(--fg-2); }
+.dj-stem-fx-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; box-shadow: inset 0 0 0 1.5px currentColor; }
+.dj-stem-fx[aria-pressed="true"] { background: color-mix(in srgb, var(--accent) 14%, transparent); box-shadow: inset 0 0 0 1px var(--accent); color: var(--accent); }
+.dj-stem-fx[aria-pressed="true"] .dj-stem-fx-dot { background: currentColor; box-shadow: none; }
+/* A stem not heard (muted, or left out by a solo): the card sinks into the
+   deck and its name greys. The grey is --muted (5.6:1 on --panel), not the
+   reference design's darker grey: --muted-2 is 3.0:1, under the 4.5:1 that
+   text needs. M and S keep their own colours, so the way back reads. */
+.dj-stem-card.is-silent { background: var(--panel); }
+.dj-stem-card.is-silent .dj-stem-card-name { color: var(--muted); }
+.dj-stem-card.is-silent .dj-stem-card-dot { background: color-mix(in srgb, var(--stem) 35%, var(--panel)); }
+.dj-stem-card.is-silent .dj-stem-fx { box-shadow: inset 0 0 0 1px var(--border); }
+.dj-stem-card.is-silent .dj-stem-fx[aria-pressed="true"] { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 45%, transparent); }
+
+/* Pro's effect panel: the effect list, Dry/wet, a rule, the beats and the
+   second control (Feedback or Decay), and On. On a narrow deck the beats
+   and the slider take a row of their own under the rest. */
+.dj-fx-panel {
+  display: flex;
+  align-items: stretch;
+  gap: 14px;
+  padding: 12px;
+  border-radius: 12px;
+  background: var(--panel-2);
+  box-shadow: inset 0 0 0 1px var(--border);
+}
+.dj-fx-picks {
+  flex: none;
+  min-width: 108px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 4px;
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+  box-shadow: inset 0 0 0 1px var(--border);
+}
+.dj-fx-pick {
+  height: 30px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--muted);
+  font: 500 13px/1 var(--font-sans);
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background var(--t-fast) var(--easing), color var(--t-fast) var(--easing);
+}
+.dj-fx-pick:hover { color: var(--fg); }
+.dj-fx-pick::after { content: ""; flex: none; width: 6px; height: 6px; border-radius: 50%; }
+.dj-fx-pick[aria-pressed="true"] { background: var(--panel-3); color: var(--fg); }
+.dj-fx-pick[aria-pressed="true"]::after { background: var(--accent); }
+/* Dry/wet: a larger knob, its value in its middle, its arc in the accent. */
+.dj-fx-wet { flex: none; align-self: center; gap: 8px; }
+.dj-fx-wet .dj-eq-ctl { position: relative; width: 58px; height: 58px; }
+.dj-fx-wet .dj-eq-ctl svg { width: 58px; height: 58px; }
+.dj-fx-wet .dj-eq-cap { fill: none; }
+.dj-fx-wet .dj-eq-val { stroke: var(--accent); }
+.dj-eq-num { position: absolute; inset: 0; display: grid; place-items: center; color: var(--fg); font: 600 13px/1 var(--font-sans); font-variant-numeric: tabular-nums; pointer-events: none; }
+.dj-fx-rule { flex: none; width: 1px; align-self: stretch; background: var(--border); }
+.dj-fx-timing { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; justify-content: center; gap: 7px; }
+.dj-fx-beats { display: flex; gap: 2px; padding: 3px; border-radius: var(--radius-sm); background: var(--bg); box-shadow: inset 0 0 0 1px var(--border); }
+.dj-fx-beat {
+  flex: 1;
+  min-width: 0;
+  height: 28px;
+  padding: 0 4px;
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--fg-2);
+  font: 500 12px/1 var(--font-sans);
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  transition: background var(--t-fast) var(--easing), color var(--t-fast) var(--easing);
+}
+.dj-fx-beat:hover { color: var(--fg); }
+.dj-fx-beat[aria-pressed="true"] { background: var(--panel-3); box-shadow: inset 0 0 0 1px var(--border-strong); color: var(--fg); }
+.dj-fx-second-cap { margin-top: 3px; }
+/* The second control's slider: a 4 px line filled in the accent, a light
+   round thumb, as the header's sliders but wider and easier to hold. */
+.dj-fx-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  flex: 1;
+  min-width: 0;
+  height: 20px;
+  margin: 0;
+  background: transparent;
+  cursor: pointer;
+  --fill: 50%;
+}
+.dj-fx-slider::-webkit-slider-runnable-track { height: 4px; border-radius: 2px; background: linear-gradient(90deg, var(--accent) var(--fill), var(--panel-3) var(--fill)); }
+.dj-fx-slider::-moz-range-track { height: 4px; border-radius: 2px; background: linear-gradient(90deg, var(--accent) var(--fill), var(--panel-3) var(--fill)); }
+.dj-fx-slider::-webkit-slider-thumb { -webkit-appearance: none; width: 16px; height: 16px; margin-top: -6px; border: 2px solid var(--accent); border-radius: 50%; background: var(--fg); box-shadow: 0 1px 3px rgba(0, 0, 0, 0.5); }
+.dj-fx-slider::-moz-range-thumb { width: 12px; height: 12px; border: 2px solid var(--accent); border-radius: 50%; background: var(--fg); box-shadow: 0 1px 3px rgba(0, 0, 0, 0.5); }
+.dj-fx-second-row { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.dj-fx-second-val { flex: none; min-width: 5ch; color: var(--fg); font: 500 12px/1 var(--font-sans); font-variant-numeric: tabular-nums; text-align: right; }
+/* On: a large key, the word over "hold or tap". Pressed, it lights in the
+   accent (6.9:1 on its tint). */
+.dj-fx-on {
+  flex: 0 0 96px;
+  min-height: 76px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 8px;
+  border: 0;
+  border-radius: var(--radius);
+  background: transparent;
+  box-shadow: inset 0 0 0 1px var(--border-strong);
+  color: var(--fg);
+  cursor: pointer;
+  transition: background var(--t-fast) var(--easing), color var(--t-fast) var(--easing);
+}
+.dj-fx-on:hover { background: var(--panel-3); }
+.dj-fx-on-word { font: 600 17px/1 var(--font-sans); }
+.dj-fx-on-sub { color: var(--muted); font: 400 11px/1.2 var(--font-sans); text-align: center; }
+.dj-fx-on[aria-pressed="true"] { background: color-mix(in srgb, var(--accent) 14%, transparent); box-shadow: inset 0 0 0 1px var(--accent); color: var(--accent); }
+.dj-fx-on[aria-pressed="true"] .dj-fx-on-sub { color: var(--accent); }
 
 /* Speed and volume faders: a 4 px groove filled in the deck's colour from
    the bottom, a light cap. Native range inputs, styled. */
@@ -1239,6 +1408,15 @@
    then the controls under the platter and speed fader. */
 @container deck (max-width: 520px) {
   .dj-deck-stage { --plat: 172px; gap: 14px; }
+  /* Four stem cards would leave a name about 50 px: two by two instead. */
+  .dj-stem-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+/* The effect panel in two rows: the list, Dry/wet and On, then the beats
+   and the second control across the whole panel. */
+@container deck (max-width: 470px) {
+  .dj-fx-panel { flex-wrap: wrap; justify-content: space-between; row-gap: 12px; }
+  .dj-fx-rule { display: none; }
+  .dj-fx-timing { flex: 1 1 100%; order: 3; }
 }
 @container deck (max-width: 430px) {
   .dj-deck-stage { flex-wrap: wrap; justify-content: center; }
