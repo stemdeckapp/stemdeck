@@ -55,3 +55,22 @@ def skip_without_vorbis() -> None:
     skip_without_ffmpeg()
     if not vorbis_available():
         pytest.skip("ffmpeg has no libvorbis encoder, so OGG export is unavailable here (#824)")
+
+
+def opus_available() -> bool:
+    """Whether the ffmpeg the app runs has libopus, asked the way the app asks
+    it (app/pipeline/audio_encoders.py)."""
+    from app.pipeline.audio_encoders import ffmpeg_encoders
+
+    names = ffmpeg_encoders()
+    return names is not None and "libopus" in names
+
+
+def skip_without_opus() -> None:
+    """For a test that encodes real Opus. libopus is optional (#1178): without
+    it songs are stored as MP3 and Opus export is refused by design, which
+    tests/test_opus_stems.py and tests/test_audio_encoders.py cover on every
+    machine."""
+    skip_without_ffmpeg()
+    if not opus_available():
+        pytest.skip("ffmpeg has no libopus encoder, so Opus is unavailable here (#1178)")

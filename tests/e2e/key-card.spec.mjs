@@ -9,6 +9,7 @@ import { test, expect } from "@playwright/test";
 import {
   JOB_ID, SIBLING_JOB_ID, TRACK_TITLE, SIBLING_TITLE,
   fixtureTrack, seedCatalogState, stubExportEndpoints, stubUpdateCheck,
+  fulfillFromServer,
 } from "./helpers.mjs";
 
 async function openWithKey(page, { language }) {
@@ -25,27 +26,21 @@ async function openWithKey(page, { language }) {
   });
   // The server's own record wins over the store once the page syncs, and the
   // fixture job says "C maj", so the answer is rewritten on the way in.
-  await page.route(`**/api/jobs**`, async (route) => {
-    const response = await route.fetch();
-    let body = await response.text();
+  await page.route(`**/api/jobs**`, (route) => fulfillFromServer(route, (text, response) => {
+    let body = text;
     if ((response.headers()["content-type"] || "").includes("json")) {
       body = body.replaceAll('"key":"C maj"', '"key":"F# min"')
         .replaceAll('"key": "C maj"', '"key": "F# min"')
         .replaceAll('"scale":"Major"', '"scale":"Harmonic Minor"')
         .replaceAll('"scale": "Major"', '"scale": "Harmonic Minor"');
     }
-    await route.fulfill({ response, body });
-  });
+    return { response, body };
+  }, { read: "text" }));
   await stubExportEndpoints(page);
   await stubUpdateCheck(page, { available: false });
   await page.goto("/", { waitUntil: "domcontentloaded" });
   await page.locator(`.cat-item[data-id="${JOB_ID}"]`).first().click();
 }
-
-// Background syncs are still in flight through the rewriter when a test ends.
-test.afterEach(async ({ page }) => {
-  await page.unrouteAll({ behavior: "ignoreErrors" });
-});
 
 const EXPECTED = { en: "F# harmonic minor", de: "F# harmonisches Moll", fr: "F# mineur harmonique" };
 

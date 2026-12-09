@@ -7,7 +7,7 @@
 // left on disk but the user did not extract are not in it.
 
 import { test, expect } from "@playwright/test";
-import { openStudio, exportUi, resetVersions, JOB_ID } from "./helpers.mjs";
+import { openStudio, exportUi, resetVersions, JOB_ID, fulfillFromServer } from "./helpers.mjs";
 
 // The fixture song's stems (seed.py): it has no lead/backing split.
 const STEMS = ["bass", "drums", "other", "vocals"];
@@ -18,23 +18,23 @@ const JOB_URL = new RegExp(`/api/jobs/${JOB_ID}$`);
 async function describeJob(page, { selected, split }) {
   await page.route(JOB_URL, async (route) => {
     if (route.request().method() !== "GET") return route.continue();
-    const res = await route.fetch();
-    const job = await res.json();
-    const extra = split
-      ? ["lead_vocals", "backing_vocals"].map((name) => ({
-          name,
-          url: `/api/jobs/${JOB_ID}/stems/vocals.wav`,
-        }))
-      : [];
-    await route.fulfill({
-      response: res,
-      json: {
-        ...job,
-        selected_stems: selected,
-        versions: [{ id: "main", name: null, stems: selected, created_at: 0 }],
-        vocal_split: split ? "done" : "none",
-        stems: [...job.stems, ...extra],
-      },
+    return fulfillFromServer(route, (job, res) => {
+      const extra = split
+        ? ["lead_vocals", "backing_vocals"].map((name) => ({
+            name,
+            url: `/api/jobs/${JOB_ID}/stems/vocals.wav`,
+          }))
+        : [];
+      return {
+        response: res,
+        json: {
+          ...job,
+          selected_stems: selected,
+          versions: [{ id: "main", name: null, stems: selected, created_at: 0 }],
+          vocal_split: split ? "done" : "none",
+          stems: [...job.stems, ...extra],
+        },
+      };
     });
   });
 }

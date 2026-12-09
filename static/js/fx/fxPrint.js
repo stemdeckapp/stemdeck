@@ -21,6 +21,7 @@
 import { createSeries } from "./pedals.js";
 import { canonicalChain, chainLatencyFrames, chainTailSec } from "./chainModel.js";
 import { loopOverheadFrames, shaperLatencyFrames } from "./dspBlocks.js";
+import { stemFetchUrl } from "../stemDecode.js";
 
 export const PEAK_TARGET = 10 ** (-1 / 20);
 const GAIN_MIN = 1e-6;
@@ -134,7 +135,9 @@ export async function ensurePrint(jobId, item, { signal } = {}) {
     signal,
   }));
   if (!info.done) {
-    const audio = await (await fetch(item.url, { signal })).arrayBuffer();
+    // An Opus stem's WAV rendition where this browser cannot decode Opus
+    // exactly (stemDecode.js, #1178).
+    const audio = await (await fetch(await stemFetchUrl(item.url), { signal })).arrayBuffer();
     const Ctx = OAC();
     const decoded = await new Ctx(2, 1, info.rate).decodeAudioData(audio);
     const { channels } = await renderChain({

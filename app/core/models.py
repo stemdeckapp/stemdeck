@@ -7,7 +7,8 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
-from app.core.config import AUDIO_TAG_LYRICS_MAX_CHARS, AUDIO_TAG_MAX_CHARS
+from app.core import midi_engines
+from app.core.config import AUDIO_TAG_LYRICS_MAX_CHARS, AUDIO_TAG_MAX_CHARS, MIDI_STEMS
 from app.core.versions import VERSION_ID_RE, active_of, clean_versions, versions_of
 from app.core.vocal_split_outcome import INTERRUPTED, message_for
 
@@ -237,6 +238,81 @@ LOUDNESS_VERSION = 2
 LOUDNESS_BASES = ("source", "stems")
 
 
+def public_stem_undo(undo: object) -> dict[str, dict[str, Any]]:
+    """Which stems have an undo copy, as the page sees it: {stem: {"model",
+    "saved_at"}}. The file names and gains stay on the server."""
+    if not isinstance(undo, dict):
+        return {}
+    out: dict[str, dict[str, Any]] = {}
+    for stem, entry in undo.items():
+        if isinstance(stem, str) and isinstance(entry, dict):
+            out[stem] = {"model": entry.get("model"), "saved_at": entry.get("saved_at")}
+    return out
+
+
+# MIDI from a stem (app/pipeline/midi.py): the stems it is made from, what
+# a run can be in, and what the page is told about each.
+MIDI_STEM_NAMES = MIDI_STEMS
+MIDI_RUN_STATES = ("running", "done", "error", "cancelled")
+# "download": the engine's model downloads; "prepare": its weights are made
+# from what was downloaded (YourMT3+, once); "transcribe": the run itself.
+MIDI_RUN_PHASES = ("download", "prepare", "transcribe")
+_MIDI_CODE_RE = re.compile(r"^[a-z_]{1,32}\Z")
+_MIDI_DETAIL_RE = re.compile(r"^[a-z]{1,16}\Z")
+_MIDI_AT_MAX = 40
+
+
+def clean_midi(value: Any) -> dict[str, dict[str, Any]] | None:
+    """A job's MIDI runs, {stem: entry}, in the one shape the page reads, or
+    None when there are none. For everything written and everything read back
+    from disk, so a damaged record never reaches the page in another shape.
+
+    An entry is {"state", "pct", "phase", "notes", "engine", "detail",
+    "tempo_source", "at", "error_code", "has_file"}. The state, pct, phase
+    (what a running run does: "download" its model, "prepare" its weights, or "transcribe"; None
+    otherwise), engine, detail, at and error_code describe the latest run;
+    notes, tempo_source and has_file describe the file on disk, which a
+    failed or cancelled run leaves as it was. An entry saved before there
+    was a second engine reads as Basic Pitch's, the only one there was.
+    A stem's name is one of config.MIDI_STEMS: an entry saved when only the
+    piano and bass had MIDI reads as it did."""
+    if not isinstance(value, dict):
+        return None
+    out: dict[str, dict[str, Any]] = {}
+    for stem in MIDI_STEM_NAMES:
+        entry = value.get(stem)
+        if not isinstance(entry, dict) or entry.get("state") not in MIDI_RUN_STATES:
+            continue
+        pct = entry.get("pct")
+        if isinstance(pct, bool) or not isinstance(pct, (int, float)) or not math.isfinite(pct):
+            pct = 0
+        notes = entry.get("notes")
+        if isinstance(notes, bool) or not isinstance(notes, int) or notes < 0:
+            notes = None
+        detail = entry.get("detail")
+        code = entry.get("error_code")
+        at = entry.get("at")
+        tempo = entry.get("tempo_source")
+        engine = entry.get("engine")
+        phase = entry.get("phase")
+        running = entry["state"] == "running"
+        out[stem] = {
+            "state": entry["state"],
+            "pct": int(max(0, min(100, pct))),
+            "phase": phase if running and phase in MIDI_RUN_PHASES else None,
+            "notes": notes,
+            # One of the engines registered (app/core/midi_engines.py); an
+            # entry saved before there was a second engine has none.
+            "engine": engine if midi_engines.get(engine) is not None else "basic_pitch",
+            "detail": detail if isinstance(detail, str) and _MIDI_DETAIL_RE.match(detail) else None,
+            "tempo_source": tempo if tempo in ("song", "default") else None,
+            "at": at if isinstance(at, str) and len(at) <= _MIDI_AT_MAX else None,
+            "error_code": code if isinstance(code, str) and _MIDI_CODE_RE.match(code) else None,
+            "has_file": entry.get("has_file") is True,
+        }
+    return out or None
+
+
 @dataclass
 class Job:
     id: str
@@ -268,6 +344,11 @@ class Job:
     loudness_remeasured: str | None = None
     tempo_stability: int | None = None  # 0-100, beat interval consistency
     stem_presence: dict[str, int] | None = None  # per-stem RMS 0-100
+    # Each stem's RMS with the file it was measured on, {name: {"rms",
+    # "file", "size", "mtime_ns"}} (app/pipeline/stem_level.py): the level a
+    # lane's MIDI is played at. None for a song separated before it was kept;
+    # a stem is then measured the first time its lane asks.
+    stem_rms: dict[str, dict[str, Any]] | None = None
     sections: list[dict] | None = None  # [{id, name, kind?, start, end, color}]
     # Whether this job should run the automatic song-structure pass, captured
     # from the setting when the job is created rather than read when the stage
@@ -363,9 +444,10 @@ class Job:
     # Wall-clock seconds per pipeline stage ({"download": 12.3, ...}); written
     # to metadata.json and the one-line completion summary in the log.
     stage_timings: dict[str, float] | None = None
-    # How this song's stems are kept on disk (#783): "wav" or "mp3", set when
-    # the job finishes from the Stem storage format setting of that moment,
-    # with the MP3 bitrate (kbps) or None. None for a song finished before the
+    # How this song's stems are kept on disk (#783, #1178): "wav", "mp3" or
+    # "opus", set when the job finishes from the Stem storage format setting
+    # of that moment, with the MP3 bitrate (kbps) for "mp3", else None (an
+    # Opus song's bitrate is STEM_OPUS_KBPS). None for a song finished before the
     # setting existed, whose stems are WAV. Readers do not branch on it: they
     # resolve each file through app.core.stem_files, which looks at the disk.
     stem_format: str | None = None
@@ -397,10 +479,48 @@ class Job:
     # they add up to the song. None for a song separated before this existed.
     separation_model: str | None = None
     separation_quality: str | None = None
+    # The model each selectable stem was separated with ({stem: model id},
+    # app/core/stem_models.py), recorded when separation starts, so a later
+    # Extract runs the same plan. separation_model stays the base Demucs model.
+    # None for a song separated before this existed: every stem was
+    # htdemucs_6s's.
+    stem_models: dict[str, str] | None = None
+    # The stems a model the person added was meant to separate and could not
+    # (it failed to load or run), so HT Demucs 6 stems separated them instead,
+    # on the same device: {stem: {"model": "<user id>", "name": "<its name
+    # then>", "code": "<reason code>"}}. stem_models holds what really ran.
+    # None when nothing stood in. Kept in metadata.json like stem_models.
+    stem_model_fallbacks: dict[str, dict] | None = None
     # Separating the stems a song does not have yet (POST .../fill-stems), a
     # post-hoc action on a "done" job like vocal_split. "error" leaves every
     # stem the song had as it was.
     stem_fill: Literal["none", "running", "done", "error"] = "none"
+    # Re-extract one stem (POST .../reextract, app/pipeline/stem_reextract.py):
+    # the last run or undo on this song, {"stem", "model", "action", "state",
+    # "phase", "progress", "code", "used_model", "fallback", "gain_db",
+    # "started_at", "finished_at"}, or None when none ever ran. A post-hoc
+    # action on a "done" job like stem_fill: "error" and "cancelled" leave
+    # every stem as it was.
+    stem_reextract: dict[str, Any] | None = None
+    # The undo copy of each re-extracted stem, by stem: {"model", "fallback",
+    # "dir", "file", "gain", "saved_at", "extras", "vocal_split"}. The files
+    # live in <job>/stem-undo/<dir>/. None when there is none.
+    stem_undo: dict[str, dict[str, Any]] | None = None
+    # How many times each stem file was replaced in place by a re-extract or an
+    # undo ({name: n}). Its URL carries "?v=<n>", so a browser never plays a
+    # cached copy of the file it replaced, and the export caches miss. None
+    # until the first replacement: every file is as the separation wrote it.
+    stem_revisions: dict[str, int] | None = None
+    # The level every stem was turned down by since the separation, so that a
+    # re-extracted stem and the rebuilt "other" fit without clipping (the
+    # shared-scale rule, app/pipeline/stem_plan.py). None is 1.0.
+    stem_gain: float | None = None
+    # MIDI made from the stems (POST .../midi,
+    # app/pipeline/midi.py): clean_midi's {stem: entry}, or None when none
+    # was ever asked for. The files are <job>/midi/<stem>.mid and what made
+    # each is in <job>/midi.json. A post-hoc action on a "done" job like
+    # stem_fill: a run that fails or is cancelled leaves the file it had.
+    midi: dict[str, dict[str, Any]] | None = None
     # When the user put this job in the Trash, or None if they have not.
     #
     # Server-side on purpose. The Trash used to live only in the browser's
@@ -504,15 +624,40 @@ class Job:
             "versions": versions_of(self),
             "active_version": active_of(self),
             "stem_fill": self.stem_fill,
+            "stem_models": self.stem_models,
+            "stem_model_fallbacks": self.stem_model_fallbacks,
+            "stem_reextract": self.stem_reextract,
+            "stem_undo": public_stem_undo(self.stem_undo),
+            "midi": clean_midi(self.midi) or {},
             "trashed_at": self.trashed_at,
             "favorite": self.favorite,
             "created_at": self.created_at,
         }
 
     def post_hoc_running(self) -> bool:
-        """A stem fill or a vocal split is writing into this song's folder.
-        The queue statuses do not show it: the song stays "done" meanwhile."""
-        return self.stem_fill == "running" or self.vocal_split == "running"
+        """A stem fill, a vocal split, a re-extract or a MIDI run is writing
+        into this song's folder. The queue statuses do not show it: the song
+        stays "done" meanwhile."""
+        return (
+            self.stem_fill == "running"
+            or self.vocal_split == "running"
+            or self.stem_reextract_running()
+            or self.midi_running()
+        )
+
+    def midi_running(self, stem: str | None = None) -> bool:
+        """A MIDI run is writing into this song's midi/ folder: for ``stem``,
+        or for any stem when it is None."""
+        runs = self.midi if isinstance(self.midi, dict) else {}
+        stems = (stem,) if stem is not None else MIDI_STEM_NAMES
+        return any(
+            isinstance(runs.get(s), dict) and runs[s].get("state") == "running" for s in stems
+        )
+
+    def stem_reextract_running(self) -> bool:
+        """A re-extract or its undo is writing into this song's folder."""
+        run = self.stem_reextract
+        return isinstance(run, dict) and run.get("state") == "running"
 
     def to_queue_state(self) -> dict[str, Any]:
         """The compact record the queue view needs. Deliberately not to_state():
@@ -562,6 +707,22 @@ class Job:
             job.active_version = None
         if job.stem_fill == "running":
             job.stem_fill = "error"
+        # Saved while a re-extract ran: its files were never swapped in (the
+        # swap is the run's last step, one rename per file), so the song is
+        # as it was, and says why the run did not finish.
+        if job.stem_reextract_running():
+            job.stem_reextract = {
+                **job.stem_reextract,
+                "state": "error",
+                "phase": None,
+                "code": "interrupted",
+            }
+        # Saved while a MIDI run was writing: its file was written to a temp
+        # name and never renamed, so the file the song had is still there.
+        job.midi = clean_midi(job.midi)
+        for entry in (job.midi or {}).values():
+            if entry["state"] == "running":
+                entry.update(state="error", pct=0, error_code="interrupted")
         return job
 
 

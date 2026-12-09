@@ -1,4 +1,5 @@
-// Why the NVIDIA GPU is not used, under the Compute device picker (#247).
+// Why the NVIDIA GPU is not used, under the Compute device picker (#247),
+// in Settings > Separation.
 //
 // Settings used to say only "currently: cpu", so a CPU-only PyTorch, a CUDA
 // that cannot start and a failed CUDA install all looked the same. The server
@@ -8,7 +9,7 @@
 // tests/test_device_reason.py.
 
 import { test, expect } from "@playwright/test";
-import { seedLibrary } from "./helpers.mjs";
+import { seedLibrary, fulfillFromServer } from "./helpers.mjs";
 
 const DIAGNOSTICS =
   "gpu=NVIDIA GeForce RTX 3080, driver=616.64, driver_cuda=13.4, torch=2.6.0+cu124, " +
@@ -17,15 +18,16 @@ const DIAGNOSTICS =
 async function openSettings(page, why) {
   await page.route("**/api/settings", async (route) => {
     if (route.request().method() !== "GET") return route.continue();
-    const real = await (await route.fetch()).json();
-    return route.fulfill({
+    return fulfillFromServer(route, (real) => ({
       json: { ...real, demucs_device_why: why, device_diagnostics: DIAGNOSTICS },
-    });
+    }));
   });
   await seedLibrary(page);
   await page.goto("/", { waitUntil: "domcontentloaded" });
   await page.locator("#settingsBtn").click();
   await expect(page.locator(".library-editor")).toBeVisible();
+  await page.locator('.settings-tab[data-tab="separation"]').click();
+  await expect(page.locator('.settings-pane[data-pane="separation"]')).toBeVisible();
 }
 
 test("the reason the GPU is not used shows under the Compute device picker", async ({ page }) => {

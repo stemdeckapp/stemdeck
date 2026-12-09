@@ -271,15 +271,61 @@ export async function stubUpdateCheck(page, { available = false } = {}) {
     }));
 }
 
+// What Playwright throws at a route handler still running when the test's
+// browser context closes. A test ends as soon as its last assertion passes,
+// while the page may still have a request out (a background sync, the read a
+// reload started), and the handler for it keeps running through teardown.
+// BrowserContext.close() disposes the context's request context first and
+// closes the pages after, so each step of the handler fails in its own way:
+//
+//   route.fetch()                  "Test ended." / "Target page, context or browser has been closed"
+//   response.json() / .text()      "Response has been disposed" (the body is gone, the page is not yet)
+//   route.fulfill()                "Test ended." / "Target page, context or browser has been closed"
+//
+// A page reload does not dispose anything: a body fetched before it can still
+// be read after it. Nothing in this suite disposes a response or a request
+// context itself, so here these mean the context is closing, and nothing is
+// waiting for the answer any more. Every other error (a body that is not JSON,
+// a refused connection, an edit that throws) is a real failure.
+const CONTEXT_CLOSING = /Test ended|Target page, context or browser has been closed|Response has been disposed/;
+
+/** Whether `err` is Playwright saying the test's browser context is closing. */
+export function contextClosing(err) {
+  return CONTEXT_CLOSING.test(String(err?.message ?? err));
+}
+
+/**
+ * Answer a routed request with the real backend's answer, changed by `edit`.
+ *
+ * Fetches the real answer, reads its body (`read`: "json" or "text"), and
+ * fulfills with what `edit(body, response)` returns: the options route.fulfill
+ * takes, so `response` is passed on only when the caller puts it there.
+ * `fetch` is how the real answer is got, route.fetch() unless a handler needs
+ * another request (a POST answered with what a GET would say).
+ *
+ * Every route handler that fetches the real answer goes through this rather
+ * than reading the body itself. When the test ends while the request is still
+ * out, the context closing ends that request here instead of throwing into the
+ * finished test (see CONTEXT_CLOSING). Any other error still throws.
+ */
+export async function fulfillFromServer(route, edit, { read = "json", fetch = () => route.fetch() } = {}) {
+  try {
+    const response = await fetch();
+    const body = read === "text" ? await response.text() : await response.json();
+    await route.fulfill(await edit(body, response));
+  } catch (err) {
+    if (contextClosing(err)) return;
+    throw err;
+  }
+}
+
 /**
  * Serve the real donateLinks.js with these links (and, if given, templates) in
  * place of the ones it holds, so a test decides which Donate ways are set
  * whatever the shipped file says. Only the two frozen objects are replaced.
  */
 export async function serveDonateLinks(page, links, templates = null, qr = null, social = null) {
-  await page.route("**/js/donateLinks.js", async (route) => {
-    const res = await route.fetch();
-    const source = await res.text();
+  await page.route("**/js/donateLinks.js", (route) => fulfillFromServer(route, (source, res) => {
     const swap = (text, name, value) => {
       const out = text.replace(new RegExp(`(export const ${name} = Object\\.freeze\\()\\{[^}]*\\}`), (_, head) => head + JSON.stringify(value));
       if (out === text) throw new Error(`donateLinks.js has no ${name} block to fill`);
@@ -289,8 +335,8 @@ export async function serveDonateLinks(page, links, templates = null, qr = null,
     if (templates) body = swap(body, "DONATE_LINK_TEMPLATES", templates);
     if (qr) body = swap(body, "DONATE_QR", qr);
     if (social) body = swap(body, "SOCIAL_LINKS", social);
-    await route.fulfill({ response: res, body });
-  });
+    return { response: res, body };
+  }, { read: "text" }));
 }
 
 /** Open the fixture track in the studio and wait until the transport is live. */
@@ -314,22 +360,32 @@ export async function stubFavorites(page, serverFavorites = {}) {
   });
   await page.route(/\/api\/jobs(\?.*)?$/, async (route) => {
     if (route.request().method() !== "GET") return route.continue();
-    let res;
-    try {
-      res = await route.fetch();
-    } catch (err) {
-      // The test ended with this library read still out (a short test, a
-      // background sync): nothing is waiting for the answer any more.
-      if (/Test ended|Target page, context or browser has been closed/.test(String(err))) return;
-      throw err;
-    }
-    const jobs = await res.json();
-    for (const j of jobs) j.favorite = serverFavorites[j.job_id] ?? null;
-    await route.fulfill({ response: res, json: jobs }).catch((err) => {
-      if (!/Test ended|Target page, context or browser has been closed/.test(String(err))) throw err;
+    return fulfillFromServer(route, (jobs, res) => {
+      for (const j of jobs) j.favorite = serverFavorites[j.job_id] ?? null;
+      return { response: res, json: jobs };
     });
   });
   return writes;
+}
+
+/**
+ * Online search and link import are off until the user accepts the text in
+ * Settings, Experimental (#1089), and the page offers them only once
+ * GET /api/settings says online_sources is true. A spec that drives the search
+ * box or a link import, with those endpoints stubbed, calls this before the
+ * page loads: the page then reads the setting as on.
+ *
+ * Only the page's view of it changes. The backend's setting is left as it is,
+ * because the backend is shared by the whole suite and a spec that turned it
+ * on for real would leave it on for every spec after it. A request that does
+ * reach the real backend with a link still gets the 403 (covered by pytest,
+ * tests/test_online_sources.py).
+ */
+export async function allowOnlineSources(page) {
+  await page.route("**/api/settings", async (route) => {
+    if (route.request().method() !== "GET") return route.fallback();
+    return fulfillFromServer(route, (json, response) => ({ response, json: { ...json, online_sources: true } }));
+  });
 }
 
 export async function openStudio(page, { tauri = false, updateAvailable = false, serverFavorites = {} } = {}) {
@@ -396,11 +452,8 @@ export async function openClickOptions(page) {
  * runs the suite, so a spec that cares must fix it. Call before page.goto.
  */
 export async function stubExportFormats(page, formats) {
-  await page.route("**/api/health", async (route) => {
-    const response = await route.fetch();
-    const body = await response.json();
-    await route.fulfill({ response, json: { ...body, export_formats: formats } });
-  });
+  await page.route("**/api/health", (route) =>
+    fulfillFromServer(route, (body, response) => ({ response, json: { ...body, export_formats: formats } })));
 }
 
 /**
@@ -410,11 +463,8 @@ export async function stubExportFormats(page, formats) {
  * runs the suite, so a spec that cares must fix it. Call before page.goto.
  */
 export async function stubTransposeExport(page, value) {
-  await page.route("**/api/health", async (route) => {
-    const response = await route.fetch();
-    const body = await response.json();
-    await route.fulfill({ response, json: { ...body, transpose_export: value } });
-  });
+  await page.route("**/api/health", (route) =>
+    fulfillFromServer(route, (body, response) => ({ response, json: { ...body, transpose_export: value } })));
 }
 
 /**
@@ -424,11 +474,8 @@ export async function stubTransposeExport(page, value) {
  * running the suite. Call before page.goto.
  */
 export async function stubVocalSplitHealth(page, capability) {
-  await page.route("**/api/health", async (route) => {
-    const response = await route.fetch();
-    const body = await response.json();
-    await route.fulfill({ response, json: { ...body, vocal_split: capability } });
-  });
+  await page.route("**/api/health", (route) =>
+    fulfillFromServer(route, (body, response) => ({ response, json: { ...body, vocal_split: capability } })));
 }
 
 export const exportUi = (page) => ({
@@ -582,4 +629,170 @@ export async function resetVersions(request, jobId = JOB_ID) {
   for (const v of versions) {
     if (v.id !== "main") await request.delete(`/api/jobs/${jobId}/versions/${v.id}`);
   }
+}
+
+/**
+ * A fake Web MIDI for MIDI controller specs (#1152). Replaces
+ * navigator.requestMIDIAccess and the "midi" permission, so the real
+ * static/js/controller/sources/webMidiSource.js runs against it with no test
+ * hook in shipped code.
+ *
+ * `devices`: [{ id, name, manufacturer?, output? }] connected at load, where
+ * `output` is the id of a paired output port of the same name.
+ * `permission`: "granted" (default), "prompt" or "denied".
+ * `secure`: false to fake a plain http LAN address.
+ *
+ * In the page, window.__midi:
+ *   send(id, bytes)     the device sends a message; returns how many handlers got it
+ *   connect(dev) / disconnect(id)   hot-plug, with statechange
+ *   sent(outId)         bytes the app sent to an output
+ *   requests            requestMIDIAccess calls
+ *   handlers(id)        handlers on an input (onmidimessage plus listeners)
+ */
+export async function stubWebMidi(page, { devices = [], permission = "granted", secure = true } = {}) {
+  await page.addInitScript(({ devices, permission, secure }) => {
+    if (!secure) Object.defineProperty(window, "isSecureContext", { value: false, configurable: true });
+    const inputs = new Map();
+    const outputs = new Map();
+    let access = null;
+    const state = { requests: 0, permission };
+    function makePort(id, name, manufacturer, type) {
+      const listeners = new Set();
+      const port = {
+        id, name, manufacturer: manufacturer || "", type, version: "1",
+        state: "connected", connection: "closed", onmidimessage: null, onstatechange: null,
+        sent: [],
+        addEventListener(t, fn) { if (t === "midimessage") listeners.add(fn); },
+        removeEventListener(t, fn) { listeners.delete(fn); },
+        async open() { this.connection = "open"; return this; },
+        async close() { this.connection = "closed"; return this; },
+        send(bytes) { this.sent.push(Array.from(bytes)); },
+        deliver(bytes) {
+          const ev = { data: Uint8Array.from(bytes), timeStamp: performance.now(), target: port };
+          let n = 0;
+          if (typeof this.onmidimessage === "function") { this.onmidimessage(ev); n += 1; }
+          for (const fn of listeners) { fn(ev); n += 1; }
+          return n;
+        },
+        handlerCount() { return (typeof this.onmidimessage === "function" ? 1 : 0) + listeners.size; },
+      };
+      return port;
+    }
+    function add(dev) {
+      inputs.set(dev.id, inputs.get(dev.id) || makePort(dev.id, dev.name, dev.manufacturer, "input"));
+      inputs.get(dev.id).state = "connected";
+      if (dev.output) {
+        outputs.set(dev.output, outputs.get(dev.output) || makePort(dev.output, dev.name, dev.manufacturer, "output"));
+        outputs.get(dev.output).state = "connected";
+      }
+    }
+    for (const d of devices) add(d);
+    const changed = (port) => { access?.onstatechange?.({ port }); };
+    window.__midi = {
+      get requests() { return state.requests; },
+      send: (id, bytes) => (inputs.get(id)?.state === "connected" ? inputs.get(id).deliver(bytes) : 0),
+      connect(dev) { add(dev); changed(inputs.get(dev.id)); if (dev.output) changed(outputs.get(dev.output)); },
+      disconnect(id) {
+        const p = inputs.get(id) || outputs.get(id);
+        if (!p) return;
+        p.state = "disconnected";
+        changed(p);
+      },
+      sent: (id) => (outputs.get(id)?.sent || []).map((b) => b.slice()),
+      clearSent: (id) => { if (outputs.get(id)) outputs.get(id).sent = []; },
+      handlers: (id) => inputs.get(id)?.handlerCount() ?? 0,
+      grant() { state.permission = "granted"; },
+    };
+    navigator.requestMIDIAccess = async (opts = {}) => {
+      state.requests += 1;
+      if (state.permission === "denied") throw new DOMException("denied", "NotAllowedError");
+      state.permission = "granted";
+      access = access || { inputs, outputs, onstatechange: null, sysexEnabled: Boolean(opts.sysex) };
+      return access;
+    };
+    const query = navigator.permissions?.query?.bind(navigator.permissions);
+    if (navigator.permissions) {
+      navigator.permissions.query = async (desc) => {
+        if (desc?.name === "midi") return { state: state.permission, onchange: null };
+        return query(desc);
+      };
+    }
+  }, { devices, permission, secure });
+}
+
+/**
+ * The desktop bridge for MIDI controller specs (#1151, #1152), on top of
+ * stubTauri: a fake core.Channel and the midi_io_* commands, so the real
+ * tauriMidiSource.js runs and the spec pushes batches. Call after stubTauri.
+ *
+ * In the page, window.__tmidi:
+ *   push(batch)           a batch from Rust ({k:"ports"|"m"|"closed"|"dropped", ...})
+ *   ports(inputs, outputs) shorthand for a ports batch
+ *   message(port, bytes)  shorthand for one message
+ *   sessions              midi_io_subscribe calls so far
+ *   opened, sent          what the page asked the bridge to do
+ *   status                what midi_io_status answers (settable)
+ */
+export async function stubTauriMidi(page, { status = { available: true, backend: "winmm", error: null } } = {}) {
+  await page.addInitScript((initial) => {
+    let channel = null;
+    let seq = 0;
+    const tm = {
+      status: initial,
+      sessions: 0,
+      session: 0,
+      opened: new Set(),
+      sent: [],
+      calls: [],
+      push(batch) { channel?.onmessage?.(batch); },
+      ports(inputs, outputs = []) {
+        this.lastPorts = { k: "ports", inputs, outputs };
+        this.push(this.lastPorts);
+      },
+      message(p, bytes, t = performance.now()) {
+        const b = bytes.length === 2 ? [...bytes, -1] : bytes;
+        this.push({ k: "m", p, d: [t, ...b] });
+      },
+      lastPorts: { k: "ports", inputs: [], outputs: [] },
+    };
+    window.__tmidi = tm;
+    class Channel {
+      constructor() { seq += 1; this.id = seq; this.onmessage = null; }
+      toJSON() { return `__CHANNEL__:${this.id}`; }
+    }
+    const base = window.__TAURI__.core.invoke;
+    window.__TAURI__.core.Channel = Channel;
+    window.__TAURI__.core.invoke = (cmd, args) => {
+      if (!cmd.startsWith("midi_io_")) return base(cmd, args);
+      tm.calls.push({ cmd, args });
+      const stale = () => args?.session !== tm.session;
+      switch (cmd) {
+        case "midi_io_status":
+          return Promise.resolve(tm.status);
+        case "midi_io_subscribe":
+          tm.sessions += 1;
+          tm.session = tm.sessions;
+          tm.opened.clear();
+          channel = args.channel;
+          setTimeout(() => tm.push(tm.lastPorts), 0);
+          return Promise.resolve(tm.session);
+        case "midi_io_open_input":
+        case "midi_io_open_output":
+          if (stale()) return Promise.reject("stale-session");
+          tm.opened.add(args.portId);
+          return Promise.resolve(null);
+        case "midi_io_close_input":
+        case "midi_io_close_output":
+          if (stale()) return Promise.reject("stale-session");
+          tm.opened.delete(args.portId);
+          return Promise.resolve(null);
+        case "midi_io_send":
+          if (stale()) return Promise.reject("stale-session");
+          for (const m of args.messages) tm.sent.push({ port: args.portId, bytes: m });
+          return Promise.resolve(null);
+        default:
+          return Promise.reject(`unknown ${cmd}`);
+      }
+    };
+  }, status);
 }

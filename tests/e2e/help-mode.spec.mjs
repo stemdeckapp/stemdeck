@@ -5,7 +5,8 @@
 
 import { test, expect } from "@playwright/test";
 
-import { JOB_ID, chooseMode, openStudio, seedLibrary, serveDonateLinks, stubAudioTags, stubUpdateCheck } from "./helpers.mjs";
+import { allowOnlineSources, JOB_ID, chooseMode, openStudio, seedLibrary, serveDonateLinks, stubAudioTags, stubUpdateCheck, stubWebMidi, fulfillFromServer } from "./helpers.mjs";
+import { DEVICE, button, deviceDoc, resetControllers, seedControllers, send, waitConnected } from "./controller-helpers.mjs";
 
 const tip = (page) => page.locator("#helpTip");
 
@@ -29,6 +30,9 @@ function unexplained(page) {
     const out = [];
     for (const el of document.querySelectorAll(CONTROLS)) {
       if (el.closest("#helpTip, .help-pill, [hidden], .hidden")) continue;
+      // Under DJ Mode, Karaoke or Performance the studio is inert: covered,
+      // and out of a real pointer's reach. The Guide explains none of it.
+      if (el.closest("[inert]")) continue;
       const r = el.getBoundingClientRect();
       if (!r.width || !r.height || getComputedStyle(el).visibility === "hidden") continue;
       el.dispatchEvent(new PointerEvent("pointerover", { bubbles: true }));
@@ -75,11 +79,12 @@ test.describe("help mode", () => {
   test("pointing at a control explains it, under its own label", async ({ page }) => {
     await openStudio(page);
     await helpOn(page);
-    await page.locator("#t-speed-075").hover();
+    // The fader and the box are one control, with one entry for both.
+    await page.locator("#t-speed-slider").hover();
     await expect(tip(page)).toBeVisible();
-    await expect(tip(page).locator("b")).toHaveText("0.75x");
-    await expect(tip(page)).toContainText("three-quarter speed");
-    await expect(page.locator("#t-speed-075")).toHaveClass(/help-current/);
+    await expect(tip(page).locator("b")).toHaveText("Speed");
+    await expect(tip(page)).toContainText("without changing its pitch");
+    await expect(page.locator("#t-speed-wrap")).toHaveClass(/help-current/);
   });
 
   test("a lane's control names its instrument", async ({ page }) => {
@@ -170,6 +175,43 @@ test.describe("help mode", () => {
     await expect(page.locator("#t-fmt-mp3")).toHaveAttribute("aria-checked", "false");
   });
 
+  // The MIDI chip on the Bass lane and Include MIDI in the Export menu
+  // (laneMidiRows.js), with the transcription routes answered here so the
+  // song has a MIDI file and the engine can run.
+  test("the MIDI chip, its row and Include MIDI explain themselves", async ({ page }) => {
+    await page.route("**/api/transcribe/status", (route) => route.fulfill({ json: {
+      available: true, reason: null, max_seconds: 1200, details: ["balanced", "detailed", "clean"],
+      stems: ["vocals", "drums", "bass", "guitar", "piano", "other"],
+      engines: [
+        { id: "basic_pitch", label: "Basic Pitch", version: "0.4.0", licence: "Apache-2.0", available: true, model: "built_in" },
+        { id: "ymt3", label: "YourMT3+", version: "5e66c1e", licence: "Apache-2.0", available: true, model: "downloaded",
+          download_bytes: 561_544_628, disk_bytes: 188_412_704, device: "cuda", seconds_per_minute: { cuda: 12, cpu: 69 }, uses_detail: false },
+      ],
+      stem_engines: { vocals: ["basic_pitch"], drums: ["ymt3"], bass: ["basic_pitch", "ymt3"], guitar: ["basic_pitch", "ymt3"], piano: ["basic_pitch", "ymt3"], other: ["basic_pitch", "ymt3"] },
+      default_engines: { vocals: "basic_pitch", drums: "ymt3", bass: "ymt3", guitar: "basic_pitch", piano: "ymt3", other: "ymt3" },
+    } }));
+    await page.route(new RegExp(`/api/jobs/${JOB_ID}$`), async (route) => {
+      if (route.request().method() !== "GET") return route.continue();
+      const midi = { bass: { state: "done", pct: 100, notes: 12, engine: "basic_pitch", detail: "balanced", tempo_source: "song", at: "2026-11-25T10:00:00Z", error_code: null, has_file: true } };
+      return fulfillFromServer(route, (json, res) => ({ response: res, json: { ...json, midi } }));
+    });
+    await openStudio(page);
+    const chip = page.locator('.mixer-column .lane-header[data-stem="bass"] > .mx-model-slot > .midi-tab');
+    await chip.click();
+    await expect(page.locator('.midi-panel-lane[data-midi-lane="bass"]')).toBeVisible();
+    await helpOn(page);
+    await chip.hover();
+    await expect(tip(page)).toContainText("the notes icon under the microchip");
+    await page.locator('.midi-panel-lane[data-midi-lane="bass"] .midi-download').hover();
+    await expect(tip(page)).toContainText("as a .mid file");
+    await page.locator("#t-export-btn").click();
+    await expect(page.locator("#t-export-panel")).toBeVisible();
+    await page.locator("#t-export-midi-wrap").hover();
+    await expect(tip(page)).toContainText("adds the MIDI files of its lanes");
+    // Every MIDI control on screen, the row's buttons included.
+    expect((await unexplained(page)).filter((c) => /midi/i.test(c))).toEqual([]);
+  });
+
   test("a click explains instead of acting", async ({ page }) => {
     await openStudio(page);
     await helpOn(page);
@@ -189,8 +231,39 @@ test.describe("help mode", () => {
     await openStudio(page);
     await helpOn(page);
     await page.locator("#settingsBtn").hover();
-    for (const text of ["General", "Library", "Song details", "Network", "Export", "Recording", "Logs", "Registry", "Port", "Compute device", "Make StemDeck available on your network", "Video encoder", "Microphone", "Which REAPER Open in REAPER launches"]) {
+    for (const text of ["General", "Separation", "Transcription", "Each lane", "For each lane: Auto shows its MIDI button in Advanced mode, Off hides it.", "Engine", "For each lane: the engine that writes its MIDI notes.", "How many notes a transcription keeps", "Library", "Song details", "Network", "Export", "Recording", "Experimental", "Privacy", "Send crash reports", "Example report", "Last report", "Logs", "Registry", "Port", "Online search and link import", "YouTube cookies", "Compute device", "Make StemDeck available on your network", "Video encoder", "Microphone", "Which REAPER Open in REAPER launches", "Use recommended", "Picks the model that separates the vocals.", "Run benchmark", "Apply recommendation", "Stops a running benchmark.", "Show all devices", "Shows the times for every device this computer has, not only the recommended one.", "Advanced: My models", "Option 1: a Hugging Face link", "Adds the model. StemDeck checks it with a short test run before it can be used.", "Check again", "Removes a model and its files. A stem that used it goes back to the recommended model.", "Models", "Built-in models", "Lists the models StemDeck comes with, grouped by what they do, with whether each one is downloaded, the space it takes and what it is used for now.", "Add or remove models in Models", "See the transcription models in Models"]) {
       await expect(tip(page)).toContainText(text);
+    }
+  });
+
+  // MIDI controllers (#1147): the footer indicator, MIDI Learn's pill, ringed
+  // controls, badges and conflict choice, and the Controllers pane's rows.
+  test("the controller indicator, MIDI Learn and Settings, Controllers explain themselves", async ({ page, request }) => {
+    await seedControllers(request, deviceDoc([button("studio.lane.drums.mute", 36)]));
+    try {
+      await stubWebMidi(page, { devices: [DEVICE] });
+      await openStudio(page);
+      await waitConnected(page);
+      await expect(page.locator("#ctl-indicator")).toBeVisible();
+      await helpOn(page);
+      await page.locator("#settingsBtn").hover();
+      for (const text of ["Controllers", "Use this controller", "Lights", "Pickup waits", "Start MIDI Learn", "Remove all bindings", "Identify"]) {
+        await expect(tip(page)).toContainText(text);
+      }
+      expect((await unexplained(page)).filter((c) => /ctl/.test(c))).toEqual([]);
+      await page.keyboard.press("Escape");
+      await page.locator("#ctl-indicator").click();
+      await expect(page.locator(".ctl-learn-pill")).toBeVisible();
+      await page.locator('.mx-row[data-stem="vocals"] .mx-btn.mute').click();
+      await send(page, [0x90, 36, 127]);
+      await send(page, [0x80, 36, 0]);
+      await expect(page.locator(".ctl-conflict-move")).toBeVisible();
+      await helpOn(page);
+      expect((await unexplained(page)).filter((c) => /ctl/.test(c))).toEqual([]);
+      await page.locator(".ctl-learn-target").first().hover({ force: true });
+      await expect(tip(page)).toContainText("In MIDI Learn");
+    } finally {
+      await resetControllers(request);
     }
   });
 
@@ -273,6 +346,10 @@ test.describe("help mode leaves no control unexplained", () => {
     await page.locator("#streamer .sm-marker").last().hover();
     await expect(tip(page).locator("b")).toHaveText("Chorus");
     await expect(tip(page)).toContainText("move the playhead there");
+    // The speed in the clock's card: its steps and box share one entry.
+    await page.locator("#streamer .sm-speed-up").hover();
+    await expect(tip(page).locator("b")).toHaveText("Speed");
+    await expect(tip(page)).toContainText("minus and plus buttons");
     // The Effects tab: its controls are explained too (the Guide takes
     // clicks, so it goes off to switch tabs).
     await page.keyboard.press("Escape");
@@ -351,6 +428,7 @@ test.describe("help mode leaves no control unexplained", () => {
       { title: "Result two", url: "https://www.youtube.com/watch?v=bbbbbbbbbbb", duration: 9000, uploader: "Channel", too_long: true },
     ] } }));
     await page.route("**/api/search/preview**", (route) => route.fulfill({ status: 200, contentType: "audio/mpeg", body: Buffer.alloc(0) }));
+    await allowOnlineSources(page);
     await openStudio(page);
     await page.locator("#url").fill("some song ");
     await page.locator("#search-panel .search-preview-btn").first().click();

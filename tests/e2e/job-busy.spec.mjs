@@ -17,6 +17,7 @@ import {
   readCatalogState,
   seedCatalogState,
   seedLibrary,
+  stubTauri,
   stubUpdateCheck,
 } from "./helpers.mjs";
 
@@ -111,11 +112,23 @@ test("a library move refused while a song is being separated says why", async ({
           },
         })
       : route.fulfill(BUSY));
+  // Only the desktop shell moves the library (#1167 review): its picker and
+  // its move are stubbed, the move answering what the backend did.
+  await stubTauri(page);
+  await page.addInitScript((busy) => {
+    const invoke = window.__TAURI__.core.invoke;
+    window.__TAURI__.core.invoke = (cmd, args) => {
+      if (cmd === "pick_stems_folder") return Promise.resolve("D:\\Elsewhere");
+      if (cmd === "move_stems_location") {
+        return Promise.resolve({ status: busy.status, body: busy.json, heldError: null });
+      }
+      return invoke(cmd, args);
+    };
+  }, BUSY);
   await seedLibrary(page);
   await page.goto("/", { waitUntil: "domcontentloaded" });
   await page.locator("#settingsBtn").click();
   await page.locator('.settings-tab[data-tab="library"]').click();
-  page.once("dialog", (d) => d.accept("D:\\Elsewhere"));
   await page.locator(".set-stems-location").click();
 
   const msg = page.locator(".stems-location-msg");

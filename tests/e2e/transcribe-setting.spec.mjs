@@ -6,7 +6,7 @@
 // ever say the choice was lost.
 
 import { test, expect } from "@playwright/test";
-import { seedLibrary } from "./helpers.mjs";
+import { seedLibrary, fulfillFromServer } from "./helpers.mjs";
 
 async function openSettings(page) {
   await seedLibrary(page);
@@ -20,9 +20,7 @@ async function openSettings(page) {
 async function stubGpuBackend(page, backend) {
   await page.route("**/api/settings", async (route) => {
     if (route.request().method() !== "GET") return route.continue();
-    const response = await route.fetch();
-    const json = await response.json();
-    return route.fulfill({
+    return fulfillFromServer(route, (json, response) => ({
       response,
       json: {
         ...json,
@@ -30,7 +28,7 @@ async function stubGpuBackend(page, backend) {
         demucs_device_resolved: "cuda",
         demucs_devices_available: ["cuda", "cpu"],
       },
-    });
+    }));
   });
 }
 
@@ -62,7 +60,7 @@ test.describe("transcribe lyrics", () => {
     await expect(page.locator(".set-transcribe-lyrics option").first()).toHaveText("Auto (NVIDIA/AMD GPU only)");
     await expect(page.locator(".set-transcribe-desc")).toContainText("only on an NVIDIA/AMD GPU");
 
-    await page.locator('.settings-tab[data-tab="general"]').click();
+    await page.locator('.settings-tab[data-tab="separation"]').click();
     await expect(page.locator('.set-demucs-device option[value="cuda"]')).toHaveText("ROCm (AMD)");
     await expect(page.locator(".set-demucs-desc")).toContainText("(currently: cuda, ROCm)");
   });
@@ -81,7 +79,7 @@ test.describe("transcribe lyrics", () => {
     await expect(page.locator(".set-transcribe-lyrics option").first()).toHaveText("Auto (NVIDIA GPU only)");
     await expect(page.locator(".set-transcribe-desc")).toContainText("only on an NVIDIA GPU");
 
-    await page.locator('.settings-tab[data-tab="general"]').click();
+    await page.locator('.settings-tab[data-tab="separation"]').click();
     await expect(page.locator('.set-demucs-device option[value="cuda"]')).toHaveText("CUDA (NVIDIA)");
     await expect(page.locator(".set-demucs-desc")).toContainText("(currently: cuda)");
   });

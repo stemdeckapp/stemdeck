@@ -6,8 +6,8 @@
 //     ChannelSplitter -> one AnalyserNode per channel, made on first use
 //        (the meters: the device's loudest channel, an armed track's own)
 //     ChannelSplitter -> one route per armed track's channels (a mono
-//        channel in the centre) -> [the track's live chain host] ->
-//        monitorGain (0 by default) -> destination
+//        channel in the centre) -> direct, or send -> [the track's live
+//        chain host] -> return -> monitorGain (0 by default) -> destination
 //     inputNode -> ChannelSplitter -> ChannelMerger (1 or 2 channels) ->
 //        recorder ("capture-recorder" worklet) -> 0-gain sink -> destination
 //
@@ -24,6 +24,9 @@
 // recorders tap the splitter, before any route, so a take is always the
 // clean input: what is heard is wet, what is recorded is dry.
 //
+// A chain goes in or out of a route at one context time, not when a timer
+// fires: see switchTime and setRouteSpec (#1211).
+//
 // Echo cancellation, noise suppression and auto gain are always off: the first
 // removes the backing track from the take and pumps the instrument, the last
 // rides the level of a dynamic performance.
@@ -31,16 +34,18 @@
 import { requestMedia } from "./capturePermission.js";
 import { createChainHost, laterIn } from "../fx/chainHost.js";
 import { estimateRoundTripSec } from "./takeMath.js";
-import { loadCalibration } from "./latencyCalibration.js";
+import { loadCalibration, followStoredLatency } from "./latencyCalibration.js";
+import { latencySourceOf } from "./latencyMath.js";
+import { scheduleDip } from "../laneDip.js";
 
 const WORKLET_URL = "/js/capture/recorder-worklet.js";
 const _loaded = new WeakMap(); // AudioContext -> Promise of addModule
 // How long Stop waits for the worklet's last batch. A running one answers in
 // a few milliseconds; a suspended context (a background tab) can take longer.
 const STOP_ANSWER_MS = 3000;
-// A monitor route's dip while its chain host goes in or out (as a lane's).
-const ROUTE_FADE = 0.006;
-const ROUTE_HOLD = 0.02;
+// One render quantum, in frames: what a context has surely rendered past a
+// time once its clock reads that much later.
+const QUANTUM = 128;
 
 function loadWorklet(ctx) {
   let p = _loaded.get(ctx);
@@ -127,6 +132,7 @@ export async function openSilentCapture(engine) {
     },
     estimatedSec: roundTrip,
     roundTripSeconds: roundTrip,
+    latencySource: "estimated",
     calibrated: false,
     calibration: null,
     createRecorder() {
@@ -267,7 +273,7 @@ export async function openCapture(engine, { deviceId = "", channelCount = 2 } = 
   monitorGain.channelCountMode = "explicit";
   monitorGain.channelInterpretation = "speakers";
   monitorGain.connect(ctx.destination);
-  // key -> { chans, merger, node, host }: one per armed track's channels.
+  // key -> a route (makeRoute): one per armed track's channels.
   const routes = new Map();
   let wholeDevice = false;
   let monitorOn = false;
@@ -286,20 +292,46 @@ export async function openCapture(engine, { deviceId = "", channelCount = 2 } = 
     return m || null;
   }
 
-  // A dip on a route while its node is rewired at the bottom: connect() and
-  // disconnect() take no time, so a rewire under signal clicks (the lanes'
-  // chain hosts do the same, fx/chainHost.js duck). Silent monitoring needs
-  // none.
-  function duckRoute(r, fn) {
-    if (!monitorOn) { fn(); return; }
-    const g = r.node.gain;
-    const at = ctx.currentTime;
-    g.cancelScheduledValues(at);
-    g.setValueAtTime(g.value, at);
-    g.linearRampToValueAtTime(0, at + ROUTE_FADE);
-    g.setValueAtTime(0, at + ROUTE_FADE + ROUTE_HOLD);
-    g.linearRampToValueAtTime(1, at + ROUTE_FADE + ROUTE_HOLD + ROUTE_FADE);
-    laterIn(ctx, ROUTE_FADE + ROUTE_HOLD / 2, fn);
+  // A route's paths. Each is a gain that is open (1) or shut (0), and the
+  // route node (its dip) feeds them all:
+  //
+  //   node -+- direct -------------------------------------+- monitorGain
+  //         +- send - host.input ... host.output - return -+   (one per host)
+  //
+  // A chain goes in or out by switching these gains at one context time
+  // (switchTime): the new path opens on the same sample the old one shuts,
+  // in the middle of a dip while monitoring plays, whenever the page's own
+  // timers happen to run. It used to be a disconnect() and connect() from a
+  // timer meant for the dip's middle: a busy main thread fired that timer
+  // after the dip, so the rewire was heard, and a chain taken out and put in
+  // again (two timers) left the route connected to nothing between them:
+  // the dropout of 33 render quanta, after the dip, on a chain with every
+  // pedal off, that the bypass e2e test once caught (#1211). A timer now
+  // only takes away a path that is already shut (afterClock), never one
+  // that sounds.
+
+  // `param` is `v` from context time `t` on, whatever was scheduled after.
+  function setFrom(param, v, t) {
+    param.cancelScheduledValues(t);
+    param.setValueAtTime(v, t);
+  }
+
+  // When a change of route r's paths takes effect: the middle of a dip on
+  // the route while monitoring plays (laneDip.js, as a lane's rewire), at
+  // once while monitoring is silent.
+  function switchTime(r) {
+    const now = ctx.currentTime;
+    return monitorOn ? now + scheduleDip(r.node.gain, now) : now;
+  }
+
+  // Run `fn` once the context has rendered past time `t`. The timer only
+  // says when to look again: a context whose clock lags the page's (a
+  // stalled audio thread) is waited for. One that is not running renders
+  // nothing, so nothing `fn` does can be heard, and it runs now.
+  function afterClock(t, fn) {
+    const past = t + QUANTUM / ctx.sampleRate;
+    if (ctx.state !== "running" || ctx.currentTime >= past) { fn(); return; }
+    laterIn(ctx, past - ctx.currentTime, () => afterClock(t, fn));
   }
 
   function makeRoute(chans) {
@@ -315,42 +347,85 @@ export async function openCapture(engine, { deviceId = "", channelCount = 2 } = 
     node.channelCountMode = "explicit";
     node.channelInterpretation = "speakers";
     merger.connect(node);
-    node.connect(monitorGain);
-    return { chans, merger, node, host: null };
+    // Open while the route has no chain: the route as it was before chains.
+    const direct = ctx.createGain();
+    direct.gain.value = 1;
+    node.connect(direct);
+    direct.connect(monitorGain);
+    // link: the chain host in the route and its two gains, or null.
+    // retiring: links taken out, shut, waiting to be taken away.
+    return { chans, merger, node, direct, link: null, retiring: new Set() };
+  }
+
+  // A chain host on route r, wired in with its paths shut.
+  function makeLink(r, host) {
+    const send = ctx.createGain();
+    send.gain.value = 0;
+    const ret = ctx.createGain();
+    ret.gain.value = 0;
+    r.node.connect(send);
+    send.connect(host.input);
+    host.output.connect(ret);
+    ret.connect(monitorGain);
+    return { from: r.node, host, send, ret, gone: false };
+  }
+
+  function disposeLink(link) {
+    if (link.gone) return;
+    link.gone = true;
+    try { link.from.disconnect(link.send); } catch { /* not connected */ }
+    for (const n of [link.send, link.ret]) {
+      try { n.disconnect(); } catch { /* not connected */ }
+    }
+    link.host.dispose();
   }
 
   function dropRoute(r) {
-    for (const n of [r.merger, r.node]) {
+    for (const n of [r.merger, r.node, r.direct]) {
       try { n.disconnect(); } catch { /* not connected */ }
     }
-    r.host?.dispose();
-    r.host = null;
+    if (r.link) disposeLink(r.link);
+    r.link = null;
+    for (const link of r.retiring) disposeLink(link);
+    r.retiring.clear();
   }
 
   const hostTiming = () => ({ songTime: ctx.currentTime, when: ctx.currentTime });
 
-  // A route's chain: a spec for fx/chainHost.js, or null for none (the route
-  // goes straight to monitorGain, as before chains existed).
+  // A route's chain: a spec for fx/chainHost.js, or null for none (the
+  // direct path, as before chains existed).
   function setRouteSpec(r, spec) {
-    if (spec && !r.host) {
+    if (spec && r.link) {
+      r.link.host.apply(spec, hostTiming());
+      return;
+    }
+    if (!spec && !r.link) return;
+    const t = switchTime(r);
+    // A host taken out earlier may be due to shut later than t (its dip was
+    // scheduled, then monitoring went silent): from t on, only the path
+    // chosen now is open.
+    for (const old of r.retiring) {
+      setFrom(old.send.gain, 0, t);
+      setFrom(old.ret.gain, 0, t);
+    }
+    if (spec) {
       const host = createChainHost(ctx);
       host.apply(spec, hostTiming(), { immediate: true });
-      host.output.connect(monitorGain);
-      r.host = host;
-      duckRoute(r, () => {
-        if (r.host !== host) return;
-        try { r.node.disconnect(monitorGain); } catch { /* not connected */ }
-        r.node.connect(host.input);
-      });
-    } else if (spec && r.host) {
-      r.host.apply(spec, hostTiming());
-    } else if (!spec && r.host) {
-      const host = r.host;
-      r.host = null;
-      duckRoute(r, () => {
-        try { r.node.disconnect(host.input); } catch { /* not connected */ }
-        if (!r.host) r.node.connect(monitorGain);
-        host.dispose();
+      const link = makeLink(r, host);
+      r.link = link;
+      setFrom(link.send.gain, 1, t);
+      setFrom(link.ret.gain, 1, t);
+      setFrom(r.direct.gain, 0, t);
+    } else {
+      const link = r.link;
+      r.link = null;
+      setFrom(link.send.gain, 0, t);
+      setFrom(link.ret.gain, 0, t);
+      setFrom(r.direct.gain, 1, t);
+      r.retiring.add(link);
+      afterClock(t, () => {
+        r.retiring.delete(link);
+        disposeLink(link);
       });
     }
   }
@@ -495,6 +570,7 @@ export async function openCapture(engine, { deviceId = "", channelCount = 2 } = 
   track.addEventListener("ended", onEnded);
 
   let closed = false;
+  let unfollow = null;
   const capture = {
     ctx,
     engine,
@@ -514,19 +590,24 @@ export async function openCapture(engine, { deviceId = "", channelCount = 2 } = 
     estimate,
     estimatedSec,
     roundTripSeconds: estimatedSec,
+    // Where roundTripSeconds came from: "measured" (the latency test),
+    // "manual" (set by hand in Settings) or "estimated" (the browser's own
+    // figures). `calibrated` is true for "measured" only.
+    latencySource: "estimated",
     calibrated: false,
     calibration: null,
     createRecorder,
 
-    /** Use a stored or fresh calibration for this device and rate. */
+    /** Use a stored figure (measured or set by hand) for this device and rate, or the estimate. */
     applyCalibration(cal) {
-      if (cal && Number.isFinite(cal.roundTripMs)) {
+      const source = latencySourceOf(cal);
+      capture.latencySource = source;
+      capture.calibrated = source === "measured";
+      if (source !== "estimated") {
         capture.calibration = cal;
-        capture.calibrated = true;
         capture.roundTripSeconds = cal.roundTripMs / 1000;
       } else {
         capture.calibration = null;
-        capture.calibrated = false;
         capture.roundTripSeconds = estimatedSec;
       }
     },
@@ -571,11 +652,11 @@ export async function openCapture(engine, { deviceId = "", channelCount = 2 } = 
     /** What monitoring sends to the output (a tap for a meter or a test). */
     monitorNode: monitorGain,
     /** Chain hosts in the monitor path now (0 with monitoring off or no chain). */
-    chainHostCount: () => [...routes.values()].filter((r) => r.host).length,
+    chainHostCount: () => [...routes.values()].filter((r) => r.link).length,
     /** A route's chain latency in frames, as built (0 without a host). */
-    routeLatencyFrames: (key) => routes.get(key)?.host?.latencyFrames() || 0,
+    routeLatencyFrames: (key) => routes.get(key)?.link?.host.latencyFrames() || 0,
     /** Chains alive in a route's host: the active one plus those ringing out. */
-    routeChainCount: (key) => routes.get(key)?.host?.chainCount() || 0,
+    routeChainCount: (key) => routes.get(key)?.link?.host.chainCount() || 0,
     setTrim(gain) {
       inputNode.gain.setTargetAtTime(Math.max(0, gain), ctx.currentTime, 0.01);
     },
@@ -587,6 +668,7 @@ export async function openCapture(engine, { deviceId = "", channelCount = 2 } = 
     close() {
       if (closed) return;
       closed = true;
+      unfollow?.();
       track.removeEventListener("ended", onEnded);
       lostCbs.clear();
       for (const r of [...recorders]) r.dispose();
@@ -602,5 +684,8 @@ export async function openCapture(engine, { deviceId = "", channelCount = 2 } = 
   // test uses it.
   capture.recorder = createRecorder(capture.channels === 2 ? [0, 1] : [0]);
   capture.applyCalibration(loadCalibration(deviceIdUsed, ctx.sampleRate));
+  // A figure measured or set in Settings later reaches this input too
+  // (latencyCalibration.followStoredLatency), until it closes.
+  unfollow = followStoredLatency(capture);
   return { capture, reason: null };
 }

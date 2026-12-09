@@ -11,15 +11,26 @@ at startup), so the Settings UI can change them without a restart:
 - `export_sample_rate` — sample rate for exported mixes/regions (WAV/FLAC/MP3).
 - `demucs_device`     — compute device for separation: auto | cuda | mps | cpu.
 - `separation_quality` — demucs shift-averaging: standard | best (2x slower).
+- `stem_models`       - the model per stem: {stem: "auto" | a model id}.
+- `speed_test`        - the last hardware speed test's result (saved by the test).
 - `idle_unload_minutes` - idle minutes before the separation models unload (0 never).
 - `cookies_file`      — optional cookies.txt handed to yt-dlp for YouTube.
+- `online_sources`    - whether search and link import (yt-dlp) may run (off).
 - `auto_delete_jobs`  — whether finished jobs are deleted after a while (off).
 - `auto_delete_days`  — how long they are kept when that is on.
 - `acoustid_api_key`  - the user's AcoustID key, for fingerprint identification.
 - `discogs_token`     - the user's Discogs token, for band profiles.
 - `transcribe_lyrics` - Whisper lyrics when none are found: auto | on | off.
+- `transcribe_<stem>`  - MIDI from that stem may be made: auto | off, for each of
+                        vocals, drums, bass, guitar, piano and other.
+- `transcribe_detail` - how much detail MIDI keeps: balanced | detailed | clean.
+- `transcribe_<stem>_engine` - the engine that makes that stem's MIDI: one of
+                        midi_engines.for_stem(stem) (transcribe_piano_engine
+                        predates the others and keeps its name and values).
+- `muscriptor_dir`    - the folder holding the MuScriptor weights the person brings.
+- `muscriptor_terms`  - whether the person accepted those weights' terms.
 - `video_encoder`     - H.264 encoder of the take render: auto | cpu | an encoder.
-- `stem_format`       - how new songs' stems are stored: wav | mp3 (#783).
+- `stem_format`       - how new songs' stems are stored: wav | mp3 | opus (#783, #1178).
 - `stem_mp3_kbps`     - the MP3 bitrate when stem_format is mp3: 128 | 192 | 256.
 
 Defaults fall back to the config.py constants (which honor their env vars), so
@@ -37,12 +48,16 @@ import time
 import uuid
 from pathlib import Path
 
+from app.core import device_reason, speed_test, stem_models
 from app.core.config import (
     DATA_DIR,
     DEFAULT_STEM_STORAGE,
     IDLE_UNLOAD_MINUTES,
     IDLE_UNLOAD_MINUTES_MAX,
     MAX_DURATION_SEC,
+    MIDI_DEFAULT_DETAIL,
+    MIDI_DETAILS,
+    MIDI_STEMS,
     PLAYLIST_MAX_ITEMS,
     STEM_FORMAT_CHOICES,
     STEM_MP3_KBPS_CHOICES,
@@ -466,6 +481,79 @@ def set_cookies_file(value: str | None) -> str | None:
         return str(resolved)
 
 
+# ── muscriptor_dir, muscriptor_terms ──
+# The folder that holds the MuScriptor weights the person downloaded
+# (app/core/muscriptor_weights.py says what it must hold), and whether they
+# accepted the weights' terms in Settings, Models: CC BY-NC 4.0,
+# non-commercial, provided primarily for research by Kyutai and Mirelo, and
+# the rights to the music they transcribe are theirs to have. The folder is
+# only ever named here: nothing is copied out of it or written into it.
+#
+# The engine runs only with both (app/pipeline/midi.py): a folder set by
+# hand in settings.json without the terms is not enough. The folder is
+# checked again before every run, since its files may have moved since.
+# Only a stored JSON true is an acceptance, as for online_sources.
+def get_muscriptor_dir() -> str | None:
+    with _LOCK:
+        value = _ensure().get("muscriptor_dir")
+        return value if isinstance(value, str) and value.strip() else None
+
+
+def set_muscriptor_dir(value: str | None, *, root: Path | None) -> str | None:
+    """Keep the folder ``value`` names, or forget it when given empty/None.
+    ``root``: the folder it must be inside (muscriptor_weights.check), None
+    for any local folder. Raises muscriptor_weights.WeightsError, whose
+    message never names the path. Returns the resolved folder kept."""
+    from app.core import muscriptor_weights
+
+    if value is None or not str(value).strip():
+        with _LOCK:
+            _ensure().pop("muscriptor_dir", None)
+            _save()
+        return None
+    # Checked outside the lock: it reads files, which may be slow.
+    weights = muscriptor_weights.check(value, root=root)
+    with _LOCK:
+        _ensure()["muscriptor_dir"] = str(weights.folder)
+        _save()
+    return str(weights.folder)
+
+
+def get_muscriptor_terms() -> bool:
+    with _LOCK:
+        return _ensure().get("muscriptor_terms") is True
+
+
+def set_muscriptor_terms(value: bool) -> bool:
+    with _LOCK:
+        _ensure()["muscriptor_terms"] = value is True
+        _save()
+        return value is True
+
+
+# ── online_sources ──
+# Whether StemDeck may reach YouTube and SoundCloud through yt-dlp at all:
+# the search in the top box, its previews, importing a link and expanding a
+# playlist (#1089). Off until the user turns it on in Settings, Experimental,
+# after accepting that what they search for and import is their own
+# responsibility.
+#
+# Off for an install that has a settings file from before this key existed,
+# too. A missing key is off, never migrated to on: the user has not accepted
+# anything yet, so nothing may assume they did. No environment variable turns
+# it on for the same reason. Only a stored JSON true counts.
+def get_online_sources() -> bool:
+    with _LOCK:
+        return _ensure().get("online_sources") is True
+
+
+def set_online_sources(value: bool) -> bool:
+    with _LOCK:
+        _ensure()["online_sources"] = bool(value)
+        _save()
+        return bool(value)
+
+
 # ── playlist_max_items ──
 # How many tracks one playlist import may queue. A waiting link costs a registry
 # record, so the ceiling is generous; the real reason to keep this adjustable is
@@ -623,6 +711,193 @@ def set_separation_quality(value: str) -> str:
         return choice
 
 
+# ── stem_models ──
+# Which model separates each selectable stem (app/core/stem_models.py): a dict
+# of stem to "auto" or a model id. "auto" (and a missing key, so an install
+# from before this reads as all "auto") resolves per job to the recommendation
+# for the device that job runs on. Read when separation starts
+# (app/pipeline/separate.py), so a change applies to the next separation and a
+# running one keeps the plan it started with.
+def _saved_stem_models() -> dict:
+    v = _ensure().get("stem_models")
+    return v if isinstance(v, dict) else {}
+
+
+def get_stem_model_choices() -> dict[str, str]:
+    """The saved choice per stem, all five SELECTABLE_STEMS keys. A value that
+    is not one of the stem's choices reads as "auto". A choice that is not
+    available on this install is kept as saved: it resolves to the
+    recommendation, and Settings marks it. A model the person added is one of
+    the choices only while it is usable (stem_models.choices_for); removing
+    it scrubs it from here (scrub_stem_model).
+
+    Lock order: this module's _LOCK, then the user-model store's. The store
+    never calls back into settings while it holds its own."""
+    with _LOCK:
+        saved = _saved_stem_models()
+        out: dict[str, str] = {}
+        for stem in stem_models.SELECTABLE_STEMS:
+            v = saved.get(stem)
+            ok = isinstance(v, str) and v in stem_models.choices_for(stem)
+            out[stem] = v if ok else "auto"
+        return out
+
+
+def check_stem_model_choices(value: object) -> dict[str, str]:
+    """``value`` as a whitelisted partial choice, or ValueError with a fixed
+    message that never echoes it. Writes nothing; an empty object is valid."""
+    if not isinstance(value, dict):
+        raise ValueError("stem_models must be an object of stem to model")
+    out: dict[str, str] = {}
+    for key, raw in value.items():
+        if key not in stem_models.SELECTABLE_STEMS:
+            raise ValueError(
+                "stem_models: unknown stem; choose from " + ", ".join(stem_models.SELECTABLE_STEMS)
+            )
+        # The whitelist's own strings from here on, never the request's.
+        stem = stem_models.SELECTABLE_STEMS[stem_models.SELECTABLE_STEMS.index(key)]
+        allowed = ("auto", *stem_models.choices_for(stem))
+        choice = raw.strip().lower() if isinstance(raw, str) else None
+        if choice not in allowed:
+            raise ValueError(f"stem_models.{stem} must be one of: " + ", ".join(allowed))
+        choice = allowed[allowed.index(choice)]
+        if choice != "auto" and not stem_models.model_available(choice):
+            raise ValueError(f"stem_models.{stem}: {choice} is not available on this install")
+        out[stem] = choice
+    return out
+
+
+def set_stem_model_choices(patch: object) -> dict[str, str]:
+    """Merge ``patch`` into the saved choices and persist them, after the whole
+    patch is checked: one bad value changes nothing. Returns every choice."""
+    checked = check_stem_model_choices(patch)
+    with _LOCK:
+        if checked:
+            _ensure()["stem_models"] = {**get_stem_model_choices(), **checked}
+            _save()
+        return get_stem_model_choices()
+
+
+def stem_model_vram_mb(device: str) -> int | None:
+    """The GPU memory the recommendation weighs on ``device``, in MiB: the
+    first NVIDIA GPU's total, from nvidia-smi, on "cuda"; None elsewhere and
+    when it is not known (an AMD GPU under ROCm, no nvidia-smi)."""
+    if device != "cuda":
+        return None
+    gpu = device_reason.nvidia_gpu()
+    memory = gpu.get("memory_mb") if gpu else None
+    return memory if isinstance(memory, int) and not isinstance(memory, bool) else None
+
+
+def resolve_stem_models(device: str) -> dict[str, str]:
+    """The model each selectable stem is separated with by a job that starts
+    now on ``device`` (the job's real device, not the "auto" choice).
+
+    A stem left on "auto" (or on a choice this install cannot run) takes the
+    speed test's plan for ``device`` when a test result is saved and still
+    describes this machine; otherwise the static recommendation."""
+    choices = get_stem_model_choices()
+    plan = stem_models.resolve(choices, device, stem_model_vram_mb(device))
+    measured = measured_stem_models(device)
+    if measured is None:
+        return plan
+    for stem in stem_models.SELECTABLE_STEMS:
+        choice = choices[stem]
+        # A usable model the person added is a valid choice, so a benchmark
+        # never overrides it.
+        if not (choice in stem_models.choices_for(stem) and stem_models.model_available(choice)):
+            plan[stem] = measured[stem]
+    return plan
+
+
+def scrub_stem_model(model_id: str) -> list[str]:
+    """Set every stem whose saved choice is ``model_id`` back to "auto" and
+    persist it: a model the person removed is never left as a choice.
+    Returns the stems that changed. The caller must not hold the user-model
+    store's lock (lock order: this module's _LOCK first)."""
+    with _LOCK:
+        saved = _saved_stem_models()
+        changed = [s for s in stem_models.SELECTABLE_STEMS if saved.get(s) == model_id]
+        if changed:
+            _ensure()["stem_models"] = {
+                **saved,
+                **{stem: "auto" for stem in changed},
+            }
+            _save()
+        return changed
+
+
+def recommended_stem_models(device: str) -> dict[str, str]:
+    """What "auto" picks per stem on ``device``: the speed test's plan when a
+    fresh result is saved, else the static recommendation."""
+    vram_mb = stem_model_vram_mb(device)
+    static = {
+        stem: stem_models.recommended(stem, device, vram_mb)
+        for stem in stem_models.SELECTABLE_STEMS
+    }
+    return measured_stem_models(device) or static
+
+
+def stem_models_reason(device: str) -> str:
+    """Why "auto" picks what it picks on ``device``: the static reason
+    (stem_models.recommendation_reason), or "over-budget" when a fresh speed
+    test moved the vocals from Kim, which the static rule picks there, to
+    htdemucs_6s."""
+    vram_mb = stem_model_vram_mb(device)
+    reason = stem_models.recommendation_reason(device, vram_mb)
+    if reason == "gpu":
+        measured = measured_stem_models(device)
+        if measured is not None and measured["vocals"] == speed_test.MEASURED_MODEL:
+            return "over-budget"
+    return reason
+
+
+def measured_stem_models(device: str) -> dict[str, str] | None:
+    """The saved speed test's plan for a job on ``device``, or None when there
+    is none, it is stale, the deployment pins its own model, or a model in it
+    cannot run here. Kim is allowed only where the static rule allows it."""
+    if stem_models.deployment_pinned():
+        return None
+    vram_mb = stem_model_vram_mb(device)
+    kim_ok = stem_models.recommended("vocals", device, vram_mb) == speed_test.KIM
+    plan = speed_test.measured_plan(get_speed_test_public(), device, kim_ok)
+    if plan is None:
+        return None
+    if not all(stem_models.model_available(model_id) for model_id in plan.values()):
+        return None
+    return plan
+
+
+# ── speed_test ──
+# The last hardware speed test (app/core/speed_test.py, Settings, Separation):
+# what it measured and recommended, and the hardware it ran on. Replaced by
+# every finished run. Read through speed_test.sanitize, so a hand-edited or
+# older value reads as "never run" rather than steering a job.
+def get_speed_test() -> dict | None:
+    """The saved result, checked, or None when there is none."""
+    with _LOCK:
+        return speed_test.sanitize(_ensure().get("speed_test"))
+
+
+def get_speed_test_public() -> dict | None:
+    """The saved result as the API serves it, with "stale" set against this
+    machine's fingerprint; None when there is none."""
+    saved = get_speed_test()
+    return speed_test.public(saved) if saved is not None else None
+
+
+def set_speed_test(result: object) -> dict:
+    """Save a finished run's result, replacing the last one. ValueError when it
+    does not check, and nothing is written."""
+    clean = speed_test.sanitize(result)
+    if clean is None:
+        raise ValueError("speed_test result does not check")
+    with _LOCK:
+        _ensure()["speed_test"] = clean
+        _save()
+        return clean
+
+
 # ── idle_unload_minutes ──
 # Minutes with no separation or analysis running before the separation worker
 # and the beat model are unloaded (#975), 0 for never. Read on every check of the idle timer
@@ -645,10 +920,12 @@ def set_idle_unload_minutes(value: int) -> int:
 
 
 # ── stem_format / stem_mp3_kbps ──
-# How a song's stems are stored once it finishes (#783): "wav" or "mp3" at a
-# CBR bitrate. Read when a job finishes (app/pipeline/stem_storage.py), so a
-# change applies to the next song without a restart; songs already in the
-# library keep whatever they were stored as. STEMDECK_STEM_FORMAT and
+# How a song's stems are stored once it finishes (#783, #1178): "wav", "mp3"
+# at a CBR bitrate (the default, at 128 kbps), or "opus" at STEM_OPUS_KBPS.
+# Read when a job finishes (app/pipeline/stem_storage.py), so a change applies
+# to the next song without a restart; songs already in the library keep
+# whatever they were stored as. An install with no saved choice stores MP3;
+# one that saved "opus" keeps Opus. STEMDECK_STEM_FORMAT and
 # STEMDECK_STEM_MP3_KBPS seed the defaults for Docker and Unraid; a choice
 # saved in Settings wins over them, as for separation_quality.
 def _default_stem_format() -> str:
@@ -780,6 +1057,101 @@ def transcribe_lyrics_enabled(device: str | None) -> bool:
     if choice == "auto":
         return device == "cuda"
     return choice == "on"
+
+
+# -- transcribe_<stem>, transcribe_detail, transcribe_<stem>_engine
+# MIDI from a song's stems (app/pipeline/midi.py). Per stem, "auto" (default)
+# lets the studio offer and make it, "off" refuses it for that stem (POST
+# .../midi answers 403 "disabled"). transcribe_detail is the preset a run uses
+# when the request names none (config.MIDI_DETAIL_PRESETS).
+# transcribe_<stem>_engine picks the stem's engine among those that can
+# transcribe it (app/core/midi_engines.py); unset, it is the stem's default
+# (config.MIDI_DEFAULT_ENGINES). A stored engine that cannot take the stem
+# (one no longer registered) reads as the default too. Read per request, so
+# a change applies to the next one. Before there were six stems only
+# transcribe_piano, transcribe_bass and transcribe_piano_engine existed; they
+# keep their names and values.
+MIDI_STEM_CHOICES = ("auto", "off")
+MIDI_ENABLE_KEYS = {stem: f"transcribe_{stem}" for stem in MIDI_STEMS}
+MIDI_ENGINE_KEYS = {stem: f"transcribe_{stem}_engine" for stem in MIDI_STEMS}
+MIDI_DETAIL_KEY = "transcribe_detail"
+# Every key the Transcription tab owns, in the order GET /api/settings lists them.
+MIDI_SETTING_KEYS = (
+    *MIDI_ENABLE_KEYS.values(),
+    MIDI_DETAIL_KEY,
+    *MIDI_ENGINE_KEYS.values(),
+)
+
+
+def _midi_choices(key: str) -> tuple[str, ...]:
+    from app.core import midi_engines
+
+    if key == MIDI_DETAIL_KEY:
+        return MIDI_DETAILS
+    for stem, engine_key in MIDI_ENGINE_KEYS.items():
+        if key == engine_key:
+            return midi_engines.for_stem(stem)
+    if key in MIDI_ENABLE_KEYS.values():
+        return MIDI_STEM_CHOICES
+    raise ValueError("not a transcription setting")
+
+
+def _midi_default(key: str) -> str:
+    from app.core import midi_engines
+
+    if key == MIDI_DETAIL_KEY:
+        return MIDI_DEFAULT_DETAIL
+    for stem, engine_key in MIDI_ENGINE_KEYS.items():
+        if key == engine_key:
+            return midi_engines.default_for(stem)
+    return "auto"
+
+
+def get_midi_setting(key: str) -> str:
+    """The value in force for a transcribe_* key: the stored one when it is
+    still a valid choice, else the key's default."""
+    choices = _midi_choices(key)
+    with _LOCK:
+        v = _ensure().get(key)
+    return v if isinstance(v, str) and v in choices else _midi_default(key)
+
+
+def check_midi_setting(key: str, value: object) -> str:
+    """The stored form of a transcribe_* value, or ValueError with a fixed
+    message that lists the whitelist and never echoes the value."""
+    choices = _midi_choices(key)
+    choice = value.strip().lower() if isinstance(value, str) else None
+    if choice not in choices:
+        raise ValueError(f"{key} must be one of: " + ", ".join(choices))
+    return choices[choices.index(choice)]
+
+
+def set_midi_setting(key: str, value: object) -> str:
+    choice = check_midi_setting(key, value)
+    with _LOCK:
+        _ensure()[key] = choice
+        _save()
+        return choice
+
+
+def midi_settings() -> dict[str, str]:
+    """Every transcribe_* MIDI setting in force (GET /api/settings)."""
+    return {key: get_midi_setting(key) for key in MIDI_SETTING_KEYS}
+
+
+def get_transcribe_detail() -> str:
+    return get_midi_setting(MIDI_DETAIL_KEY)
+
+
+def get_transcribe_engine(stem: str) -> str:
+    """The engine that makes ``stem``'s MIDI (app/core/midi_engines.py)."""
+    return get_midi_setting(MIDI_ENGINE_KEYS[stem])
+
+
+def midi_stem_enabled(stem: str) -> bool:
+    """Whether MIDI may be made from ``stem`` (one of config.MIDI_STEMS)."""
+    key = MIDI_ENABLE_KEYS.get(stem)
+    return key is not None and get_midi_setting(key) != "off"
 
 
 def lyrics_mending_enabled() -> bool:

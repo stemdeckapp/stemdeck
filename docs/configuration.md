@@ -18,8 +18,9 @@
 | `STEMDECK_FPCALC` | `fpcalc` | Path to Chromaprint's fpcalc, used for song fingerprinting when FFmpeg has no chromaprint muxer. |
 | `STEMDECK_MAX_DURATION_SEC` | `1200` | Reject audio longer than this (seconds). |
 | `STEMDECK_JOB_TTL_SECONDS` | `86400` | How long to keep job dirs on disk. |
-| `STEMDECK_MAX_PENDING_JOBS` | `3` | Max queued jobs before returning 503. |
-| `STEMDECK_STEM_FORMAT` | `mp3` | How new songs' stems are stored: `mp3` or `wav`. Songs already in the library keep their format. A choice saved in Settings > Library wins over this. |
+| `STEMDECK_MAX_PENDING_JOBS` | `20` | Max queued uploads before returning 503 (1 to 200). A queued upload holds its file on disk while it waits. |
+| `STEMDECK_MAX_PENDING_URL_JOBS` | `200` | Max queued URL imports before returning 503 (1 to 500). A queued URL holds nothing until its turn, so the limit is higher. |
+| `STEMDECK_STEM_FORMAT` | `mp3` | How new songs' stems are stored: `mp3`, `opus` (Ogg Opus at 96 kbps) or `wav`. With an FFmpeg that has no libopus, `opus` stores MP3 at 128 kbps instead. Songs already in the library keep their format. A choice saved in Settings > Library wins over this. |
 | `STEMDECK_STEM_MP3_KBPS` | `128` | MP3 stem bitrate: `128`, `192` or `256` (constant bitrate). Used only with `mp3`. |
 | `STEMDECK_VIDEO_ENCODER` | (none) | H.264 encoder for video renders: `auto`, `cpu` or one encoder (`h264_nvenc`, `h264_qsv`, `h264_amf`, `h264_vaapi`, `h264_videotoolbox`). Wins over Settings > Export > Video encoder; `cpu` turns the GPU encoders off. |
 | `STEMDECK_VAAPI_DEVICE` | (none) | Linux, `h264_vaapi` only: use this DRM render node (`renderD129` or `/dev/dri/renderD129`) and no other. Unset, every `/dev/dri/renderD*` node is tested in number order and the first that passes its test encode is used, so a hybrid-GPU machine needs this only to prefer one working GPU over another. |
@@ -30,12 +31,122 @@
 | `STEMDECK_MODEL_DOWNLOAD_ATTEMPTS` | `3` | Tries for the separation model's download, 2 s then 5 s apart, before the Split fails and names the file and the folder to put it in by hand. |
 | `STEMDECK_MODEL_MIRROR` | `https://files.stemdeck.app` | Where the default separation model (`htdemucs_6s`) is downloaded from first, under the same path as on `dl.fbaipublicfiles.com`. The file is used only if its size and full SHA-256 match the ones StemDeck ships with; on any failure the original host is used. `https` only; an empty value turns the mirror off. Other models are always downloaded from their own host. |
 | `STEMDECK_TIMEOUT_MODEL_STALL` | `120` | Stop the separation worker if it is silent this many seconds while it downloads its model. Everything else, separating included, uses the Demucs stall limit above. |
+| `STEMDECK_TIMEOUT_SPEED_TEST_DEVICE` | `180` | Settings > Separation > Run benchmark: stop one device's measurement after this many seconds in all (30 or more). The 6s timing is kept if it was taken. |
+| `STEMDECK_TIMEOUT_SPEED_TEST_STALL` | `90` | Stop one device's measurement after this many seconds with no output from it (10 or more). |
+| `STEMDECK_SPEED_TEST_KILL_WAIT_SEC` | `5` | Seconds a stopped benchmark process gets to exit before it, and every process it started, is killed. |
+| `STEMDECK_SPEED_TEST_DISK_MIB` | `128` | Size of the benchmark's write test file in the songs folder, in MiB (1 to 1024). It is removed when the benchmark ends, and at the next start if a crash left it. |
+| `STEMDECK_TIMEOUT_SPEED_TEST_DISK` | `60` | Give up on the write test after this many seconds and report it as `timeout` (a network share that stopped answering). |
+| `STEMDECK_SPEED_TEST_DISK_MIN_FREE_MIB` | `512` | Skip the write test when the songs folder has less free space than this, in MiB. |
+| `STEMDECK_SPEED_TEST_DISK_SLOW_MB_S` | `40` | Flag the songs folder as slow under this write speed, in MiB/s. |
+| `STEMDECK_SPEED_TEST_REAL_MEASURE_MAX_SEC` | `40` | Time an already downloaded `htdemucs_ft` for real only when that is expected to take at most this many seconds; otherwise it is estimated. |
 | `STEMDECK_IDLE_UNLOAD_MINUTES` | `10` | Minutes with no separation or analysis running before the separation worker and the beat model are unloaded from memory; `0` keeps them loaded. The next track loads them again and starts a few seconds later. Unloading frees the graphics card's memory, and another program may take it meanwhile, so the next separation on the GPU can fall back to the CPU (its progress line says so). A value saved in Settings > General wins over this. |
+| `STEMDECK_TRANSCRIBE_MAX_SECONDS` | `1200` | MIDI from a stem: refuse a song or stem longer than this (seconds, 30 or more), read from the file's header before anything is decoded. Basic Pitch decodes the whole file, about 0.9 MB of memory per second of audio. |
+| `STEMDECK_TIMEOUT_MIDI` | `600` | Stop a MIDI run after this many seconds in all (60 or more). |
+| `STEMDECK_TIMEOUT_MIDI_STALL` | `120` | Stop a MIDI run after this many seconds with no output from its worker (30 or more). |
+| `STEMDECK_TIMEOUT_MIDI_PIANO_HR` | `6000` | Stop a piano run with ByteDance Piano Transcription after this many seconds in all (60 or more). On a CPU it takes about half a minute per minute of audio. |
+| `STEMDECK_TIMEOUT_MIDI_MODEL_DOWNLOAD` | `3600` | Stop the first-use download of an engine's checkpoint (ByteDance Piano Transcription 172 MB, YourMT3+ 562 MB) after this many seconds in all (60 or more). |
+| `STEMDECK_TIMEOUT_MIDI_YMT3` | `14400` | Stop a YourMT3+ run after this many seconds in all (60 or more). On a 24-thread CPU it took 53 s per minute of audio on a bass stem, 114 s on a dense piano. |
+| `STEMDECK_TIMEOUT_MIDI_MODEL_PREPARE` | `3600` | Stop the one-time making of YourMT3+'s weights from its checkpoint after this many seconds in all (60 or more). |
+| `STEMDECK_YMT3_GPU_MIN_FREE_MB` | `3584` | Free GPU memory a YourMT3+ run needs to start on the GPU; with less it runs on the CPU. |
+| `STEMDECK_TIMEOUT_MIDI_MUSCRIPTOR` | `28800` | Stop a MuScriptor run after this many seconds in all (60 or more). Not measured: the weights are the person's own. |
+| `STEMDECK_TIMEOUT_MIDI_MUSCRIPTOR_STALL` | `900` | Stop a MuScriptor run that says nothing for this many seconds (30 or more): one 5 s chunk of the large model on a slow CPU. |
+| `STEMDECK_MUSCRIPTOR_SMALL_GPU_MIN_FREE_MB`, `..._MEDIUM_...`, `..._LARGE_...` | `1536`, `2688`, `8192` | Free GPU memory a MuScriptor run of that size needs to start on the GPU; with less it runs on the CPU. Worked out from the model's size, not measured. |
+| `STEMDECK_PIANO_HR_GPU_MIN_FREE_MB` | `2048` | Free GPU memory (MB) a ByteDance Piano Transcription run needs to start on the GPU; with less it runs on the CPU. |
 | `STEMDECK_SSL_CERT` | (none) | PEM certificate; set with the key below to serve https directly. |
 | `STEMDECK_SSL_KEY` | (none) | PEM private key for the certificate above. |
 | `STEMDECK_HTTPS_PORT` | (none) | Serve https on this port *in addition* to the main listener. Set by the desktop app; see below. |
 
 `run.sh` also reads: `HOST` (default `0.0.0.0`, every network interface), `PORT` (default `8000`), `RELOAD=1` (enable uvicorn auto-reload for development), `FOREGROUND=1` (run in foreground instead of backgrounding).
+
+### Separation settings
+
+Settings > Separation holds how a song is separated. These are saved in
+`settings.json` in the data folder, not read from environment variables
+(`STEMDECK_DEMUCS_DEVICE` and `STEMDECK_DEMUCS_MODEL` above still apply).
+
+- **`stem_models`**: the model for each of `vocals`, `drums`, `bass`, `guitar`
+  and `piano`. Each value is `"auto"` or a model id (`htdemucs_6s`,
+  `htdemucs_ft`, `kim_mel_roformer`, or a model you added; see [Models](models.md)). A missing key,
+  or a missing stem, means `"auto"`, so a `settings.json` from an earlier
+  release changes nothing until you choose. Other is always what is left over,
+  and lead and backing are always the Karaoke 2 split.
+- **Best quality** (`separation_quality`) applies to the Demucs passes only. The
+  Kim pass is not affected.
+- **`speed_test`**: the result of the last **Run benchmark**: the machine it
+  ran on (CPU, cores, GPU, torch version, devices), the measured and estimated
+  speed of each model per device, the write speed of the songs folder, and the
+  recommendation. "Auto" uses it only while it matches this machine; otherwise
+  it is marked stale and the built-in rule applies. A new run replaces it.
+  Settings shows each time for a typical 4-minute song in words ("about 16
+  seconds", "about 2 minutes") with a rating: **Fast** under 30 seconds, **OK**
+  up to 3 minutes, **Slow** over that. Only the recommended device's rows show
+  until **Show all devices**; a time the test did not measure is marked
+  **estimate**.
+- A choice applies to the **next song**. A song that is already separating
+  keeps the models it started with, and Fill stems reuses the models a song was
+  separated with.
+- A deployment that sets `STEMDECK_DEMUCS_MODEL` to a model outside the three
+  above separates every stem with that model, and Settings shows the stems as
+  set by the deployment.
+
+### MIDI settings
+
+MIDI from the stems (see [Models](models.md#midi-from-a-stem)). Saved in
+`settings.json` like the separation settings, and read on each request, so a
+change applies to the next run. `<stem>` is each of `vocals`, `drums`, `bass`,
+`guitar`, `piano` and `other`.
+
+- **`transcribe_<stem>`**: `"auto"` (default) or `"off"`. `"off"` refuses MIDI
+  from that stem (`403 disabled`).
+- **`transcribe_<stem>_engine`**: the engine that makes that stem's MIDI, one
+  of those that can take it (`GET /api/transcribe/status`, `stem_engines`):
+  `basic_pitch`, `piano_hr` (the piano only), `ymt3` (every stem but the
+  vocals) or `muscriptor` (every stem, once its weights are set up in
+  Settings, Models). Default: `ymt3` for the drums, bass, piano and other, `basic_pitch`
+  for the vocals and the guitar. A stored engine the stem cannot take reads
+  as its default. `transcribe_piano_engine` keeps the name and values it had
+  when it was the only one.
+- **`transcribe_detail`**: the preset a run uses when the request names none:
+  `"balanced"` (default), `"detailed"` (quiet and short notes too) or
+  `"clean"` (only clear notes). The thresholds per stem and engine are
+  `MIDI_DETAIL_PRESETS` and `MIDI_PIANO_HR_PRESETS` in `app/core/config.py`.
+  YourMT3+ and MuScriptor have no thresholds: Detail does not change their
+  notes.
+- **`muscriptor_dir`**, **`muscriptor_terms`**: the folder of the MuScriptor
+  weights the person downloaded, and whether they accepted those weights'
+  terms. Set through `POST /api/transcribe/muscriptor` (docs/api.md), never
+  through `POST /api/settings`.
+
+Any other value is refused with a 422 that lists the allowed ones, and a
+request with one bad value changes nothing.
+
+### My models
+
+A model you add in Settings > Separation > My models (see
+[Models](models.md#my-models-bring-your-own)) is stored under the models folder
+(`STEMDECK_MODELS_DIR`, by default `models` in the data folder):
+
+```
+<models>/user/models.json          the list, written atomically
+<models>/user/<id>/model.safetensors or model.ckpt
+<models>/user/<id>/config.yaml
+```
+
+The file names are fixed; the name of the file you picked is only shown. A
+Docker or Unraid install must keep the models folder on a volume, or the models
+are gone after an update. A list that cannot be read is moved aside and started
+again, and the model folders are kept, never deleted on their own.
+
+`stem_models` may hold the id of a model you added (`user_` and 12 hex
+digits). Removing the model sets those stems back to `"auto"`.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `STEMDECK_TIMEOUT_USER_MODEL_CHECK` | `180` | Seconds the test run of a model you add may take (at least 30). |
+| `STEMDECK_TIMEOUT_USER_MODEL_CHECK_STALL` | `60` | Seconds the test run may go without progress (at least 10). |
+
+The size, count and parameter limits (2 GiB, 12 models, 500 million
+parameters) are fixed.
 
 ### Who can reach StemDeck
 
@@ -120,6 +231,24 @@ Because it is signed by nobody, **your phone will show a "your connection is
 not private" warning the first time**. Tap Advanced, then Continue. Once per
 device, per computer. Settings says so, in red, next to the toggle.
 
+### Crash reports (desktop app only)
+
+Off on every install. They are sent only after the person turns on **Settings,
+Privacy, Send crash reports** in the desktop app, and turning it off stops them
+at once. The Docker image, the Unraid template, a server and a source run in a
+browser never send crash reports: the code that sends them lives only in the
+desktop shell. No environment variable turns them on or points them elsewhere:
+the shell does not read `SENTRY_DSN`, `SENTRY_RELEASE` or `SENTRY_ENVIRONMENT`.
+The report address is compiled in from `STEMDECK_SENTRY_DSN`, which only the
+release workflows set; a desktop app built from source has none, so its Privacy
+tab says crash reports are not available and it never sends anything.
+A report goes out through the same HTTP client, and so the same proxy settings,
+as StemDeck's other downloads, and never follows a redirect.
+
+What a report holds, where it goes and how to have it deleted:
+[privacy notice](privacy.md). The duties that sit outside the code:
+[maintainer's checklist](privacy-checklist-maintainer.md).
+
 ## Environment variables for the desktop app
 
 These are for development and testing. Release builds only recognize the variables marked "release".
@@ -156,6 +285,8 @@ FFmpeg 5.1 or newer, the encoders exports need, and an ffprobe that runs.
   does not exist is passed over, and setup finds or downloads an FFmpeg as it
   would without it.
 - An FFmpeg without libvorbis passes; OGG export is then unavailable.
+- An FFmpeg without libopus passes; Opus export is then unavailable, and songs
+  set to Opus are stored as MP3 at 128 kbps.
 
 StemDeck reads the variable when it starts, so quit it fully and open it again
 after any change. How to set it so the app sees it:

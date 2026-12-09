@@ -6,10 +6,12 @@
 //
 // Every import here is stubbed: nothing reaches YouTube, and the e2e backend
 // never separates. A restore that succeeds is answered with the seeded fixture
-// job, whose stems are real files.
+// job, whose stems are real files. A link import is refused on the page while
+// online sources are off (#1089, online-sources.spec covers that sentence), so
+// the page is told they are on: the failures under test are the import's own.
 
 import { test, expect } from "@playwright/test";
-import { JOB_ID, SIBLING_JOB_ID, SIBLING_TITLE, fixtureTrack, readCatalogState, seedCatalogState, stubImportQueue, stubUpdateCheck } from "./helpers.mjs";
+import { JOB_ID, SIBLING_JOB_ID, SIBLING_TITLE, allowOnlineSources, fixtureTrack, readCatalogState, seedCatalogState, stubImportQueue, stubUpdateCheck } from "./helpers.mjs";
 import { TRANSLATIONS } from "../../static/js/i18n.js";
 
 const en = TRANSLATIONS.en;
@@ -78,6 +80,7 @@ async function openApp(page, tracks) {
     tracks,
   });
   await stubUpdateCheck(page);
+  await allowOnlineSources(page);
   await page.goto("/", { waitUntil: "domcontentloaded" });
   await page.locator(".cat-item").first().waitFor({ timeout: 20000 });
 }

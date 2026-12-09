@@ -57,7 +57,7 @@
 
   <Config Name="Max concurrent jobs" Target="STEMDECK_MAX_PENDING_JOBS" Default="3" Description="How many separations may be queued/running at once (1-50)." Type="Variable" Display="advanced" Required="false" Mask="false">3</Config>
 
-  <Config Name="Stem storage format" Target="STEMDECK_STEM_FORMAT" Default="" Description="How new songs' stems are stored: mp3 (smaller, lossy, the default when empty) or wav (lossless, about ten times larger). Songs already in the library keep their format. A choice saved in Settings wins over this." Type="Variable" Display="advanced" Required="false" Mask="false"></Config>
+  <Config Name="Stem storage format" Target="STEMDECK_STEM_FORMAT" Default="" Description="How new songs' stems are stored: mp3 (small, lossy, the default when empty), opus (about a quarter smaller than mp3, lossy) or wav (lossless, about ten times larger than mp3). Songs already in the library keep their format. A choice saved in Settings wins over this." Type="Variable" Display="advanced" Required="false" Mask="false"></Config>
 
   <Config Name="Stem MP3 bitrate (kbps)" Target="STEMDECK_STEM_MP3_KBPS" Default="" Description="Bitrate of MP3 stems: 128 (the default when empty), 192 or 256. Only used when the storage format is mp3." Type="Variable" Display="advanced" Required="false" Mask="false"></Config>
 

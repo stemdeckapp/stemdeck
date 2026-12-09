@@ -54,15 +54,14 @@
 .vid-download:focus-visible,
 .vid-step:focus-visible,
 .vid-select:focus-visible,
-.vid-offset:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
+.vid-sync-range:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
 .vid-step { width: 28px; padding: 0; justify-content: center; }
 .vid-make { color: var(--fg); }
 .vid-download[hidden],
 .vid-stop[hidden],
 .vid-progress[hidden] { display: none; }
 
-.vid-select,
-.vid-offset {
+.vid-select {
   height: 28px;
   max-width: 220px;
   background: var(--panel);
@@ -72,7 +71,6 @@
   font: inherit;
   padding: 0 6px;
 }
-.vid-offset { width: 72px; font-family: var(--font-mono); text-align: right; }
 
 /* 16:9 tile at most 320 px wide: enough to check framing, small enough to
    keep the lanes in view while playing. */
@@ -119,12 +117,39 @@
   border-radius: var(--radius-sm);
 }
 .vid-take-name { color: var(--fg); min-width: 80px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 200px; }
-.vid-nudge { display: inline-flex; align-items: center; gap: 4px; }
 .vid-span { display: inline-flex; align-items: center; gap: 4px; }
-.vid-nudge-label,
-.vid-span-label,
-.vid-unit { color: var(--muted); }
+.vid-span-label { color: var(--muted); }
 .vid-select:disabled { opacity: 0.5; }
 .vid-progress { width: 120px; accent-color: var(--accent); }
 .vid-state { color: var(--muted); }
 .vid-note { margin: 0; color: var(--muted-2); font-size: 11px; }
+
+/* Sound and picture sync of a camera take (static/js/video/syncControl.js,
+   prefix "vid"): the same control as Performance's export step, on its own
+   line under the take's buttons. */
+.vid-sync {
+  flex: 1 1 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border);
+}
+.vid-sync[hidden] { display: none; }
+.vid-sync p { margin: 0; overflow-wrap: break-word; }
+.vid-sync-title { color: var(--fg); font-weight: 600; }
+.vid-sync-state,
+.vid-sync-offset,
+.vid-sync-status { color: var(--fg-2); line-height: 1.4; }
+.vid-sync-status[hidden] { display: none; }
+.vid-sync-warn { color: var(--accent); line-height: 1.4; }
+.vid-sync-warn[hidden] { display: none; }
+.vid-sync-label { margin-top: 2px; color: var(--muted); }
+.vid-sync-row { display: flex; align-items: center; gap: 6px; max-width: 420px; }
+.vid-sync-range { flex: 1 1 auto; min-width: 0; accent-color: var(--accent); }
+.vid-sync-value { flex: none; min-width: 56px; text-align: right; font-family: var(--font-mono); color: var(--fg-2); }
+.vid-sync-hint { color: var(--muted-2); font-size: 11px; line-height: 1.4; }
+.vid-sync-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.vid-sync-actions .vid-step { width: auto; padding: 0 10px; }
+.vid-sync-actions [hidden],
+.vid-sync-actions:not(:has(:not([hidden]))) { display: none; }

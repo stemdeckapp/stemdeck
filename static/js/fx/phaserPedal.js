@@ -29,8 +29,11 @@ export function phaserRate(p, bpm) {
   return p.sync === "bar" && bpm > 0 ? bpm / 240 : p.rate;
 }
 
+// env.scale: as the delay pedal's (delayPedal.js). Absent, 1. The sweep's
+// depth is in cents, a ratio, and stays.
 export function createPhaserPedal(ctx, pedal, env) {
   const p = pedal.p;
+  const sc = env.scale ?? 1;
   const nodes = [];
   const g = (v = 1) => { const n = ctx.createGain(); n.gain.value = v; nodes.push(n); return n; };
   const mix = pedalMix(pedal, env.inst);
@@ -46,7 +49,7 @@ export function createPhaserPedal(ctx, pedal, env) {
   let xover = null;
   let hi = feed;
   if (xoverOn) {
-    xover = createCrossover(ctx, p.xover, rampTo);
+    xover = createCrossover(ctx, p.xover * sc, rampTo);
     nodes.push(...xover.nodes);
     feed.connect(xover.input);
     xover.low.connect(output);
@@ -65,7 +68,7 @@ export function createPhaserPedal(ctx, pedal, env) {
     for (let i = 0; i < stages / 2; i++) {
       const ap = ctx.createBiquadFilter();
       ap.type = "allpass";
-      ap.frequency.value = p.centre;
+      ap.frequency.value = p.centre * sc;
       ap.Q.value = 0.5;
       nodes.push(ap);
       prev.connect(ap);
@@ -78,7 +81,7 @@ export function createPhaserPedal(ctx, pedal, env) {
 
   const lfo = createLfo(ctx, {
     rate: phaserRate(p, env.bpm), depth: (p.depth / 2) * 1200, songTime: env.songTime || 0, shape: p.shape,
-    when: env.when ?? ctx.currentTime,
+    when: env.when ?? ctx.currentTime, scale: sc,
   });
   const all = [];
   if (p.stereo === "wide") {
@@ -115,8 +118,8 @@ export function createPhaserPedal(ctx, pedal, env) {
     const np = next.p;
     const m = pedalMix(next, nextEnv.inst);
     rampTo(lfo.output.gain, (np.depth / 2) * 1200, ctx, immediate);
-    for (const ap of all) rampTo(ap.frequency, np.centre, ctx, immediate);
-    if (xover) xover.setFreq(np.xover, immediate);
+    for (const ap of all) rampTo(ap.frequency, np.centre * sc, ctx, immediate);
+    if (xover) xover.setFreq(np.xover * sc, immediate);
     rampTo(wet.gain, m.wet, ctx, immediate);
     rampTo(hiDry.gain, m.dry, ctx, immediate);
     setOn(next.on, immediate);

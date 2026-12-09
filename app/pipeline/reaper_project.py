@@ -10,7 +10,9 @@ Kept to what REAPER needs to load the project as intended: the sample rate
 in REAPER follow the song), one track per stem, and one item per track with
 its length. Everything else is REAPER's own default.
 
-The tempo is one value, the beat grid's median BPM. Bar 1 is not moved onto
+The tempo is one value, the beat grid's `bpm`: the detected grid's median, or
+the tempo fitted to the beats of a grid the user edited or made
+(app/core/beat_grid.py). Bar 1 is not moved onto
 the song's first downbeat: that would need a tempo map from the beat grid.
 """
 
@@ -19,7 +21,8 @@ from __future__ import annotations
 import time
 
 # REAPER's source block type for each export format.
-_SOURCE_TYPES = {"wav": "WAVE", "flac": "FLAC", "mp3": "MP3", "ogg": "VORBIS"}
+# Ogg Opus (.opus) is "OPUS", the type REAPER itself saves for one.
+_SOURCE_TYPES = {"wav": "WAVE", "flac": "FLAC", "mp3": "MP3", "ogg": "VORBIS", "opus": "OPUS"}
 
 DEFAULT_BPM = 120.0
 _MIN_BPM = 1.0

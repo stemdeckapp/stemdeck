@@ -28,6 +28,7 @@ wordTimings in static/js/lyricsLookup.js).
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import math
@@ -38,7 +39,7 @@ import sys
 import threading
 import time
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -62,7 +63,7 @@ from app.core.config import (
 from app.core.models import Job, JobCancelled, _set
 from app.core.registry import set_proc
 from app.core.settings import lyrics_mending_enabled, transcribe_lyrics_enabled
-from app.core.stem_files import stem_exists, stem_path
+from app.core.stem_files import decoded_wav, stem_exists, stem_path
 from app.pipeline.lyrics_lookup import lyrics_path, read_lyrics, write_lyrics
 from app.pipeline.lyrics_repair import looks_stripped, mend_from_transcript, words_of
 from app.pipeline.lyrics_retime import save_transcript
@@ -100,6 +101,23 @@ def whisper_models_dir() -> Path:
         cache = os.environ.get("XDG_CACHE_HOME", "").strip()
         base = (Path(cache).expanduser() if cache else Path.home() / ".cache") / "torch"
     return base / "whisper"
+
+
+@contextlib.contextmanager
+def worker_audio(vocals: Path) -> Iterator[Path | None]:
+    """The vocals as the worker can read them: the stem itself when it is a
+    WAV, else a WAV decoded from it in the stem's own samples, removed
+    afterwards. The worker reads with soundfile, which reads an Opus stem
+    only at Opus's 48 kHz, not in the stem's own samples (#1178). None when
+    it cannot be decoded: the run then fails the way a worker that could not
+    read it would."""
+    with contextlib.ExitStack() as stack:
+        try:
+            audio: Path | None = stack.enter_context(decoded_wav(vocals))
+        except RuntimeError as exc:
+            logger.warning("the vocals could not be decoded for the worker: %s", exc)
+            audio = None
+        yield audio
 
 
 def _spawn_worker_cmd(vocals: Path, device: str) -> list[str]:
@@ -485,7 +503,8 @@ def transcribe_lyrics(job: Job, job_dir: Path) -> bool:
             return False
         _set(job, stage=_STAGE)
         vocals = stem_path(job_dir / "stems", "vocals")
-        result = _run_worker(job, _spawn_worker_cmd(vocals, _device(job)))
+        with worker_audio(vocals) as audio:
+            result = _run_worker(job, _spawn_worker_cmd(audio, _device(job))) if audio else None
         if result is None:
             return False
         entry = build_lyrics(result, job)
@@ -573,7 +592,12 @@ def mend_lyrics(job: Job, job_dir: Path) -> bool:
     started = time.monotonic()
     _set(job, stage=_STAGE)
     vocals = stem_path(job_dir / "stems", "vocals")
-    result = _run_worker(job, _spawn_worker_cmd(vocals, _device(job)) + _language_gate())
+    with worker_audio(vocals) as audio:
+        result = (
+            _run_worker(job, _spawn_worker_cmd(audio, _device(job)) + _language_gate())
+            if audio
+            else None
+        )
     if result is None:
         return False
     if not result.get("skipped"):

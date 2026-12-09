@@ -4,20 +4,22 @@ import math
 from pathlib import Path
 
 import numpy as np
-import soundfile as sf
+
+from app.core.stem_files import stem_blocks, stem_info
 
 
 def scan_stem(path: Path, buckets: int = 1500) -> tuple[list[list[float]], float]:
-    """One streamed pass over the WAV at `path`: per-bucket [min, max] over
+    """One streamed pass over the stem at `path` (any stem format, read in its
+    own samples: app/core/stem_files.py): per-bucket [min, max] over
     channel 0 (for the waveform display) and RMS over channel 0 (for stem
     presence) -- both derived from the same blocks, so a stem is only
     decoded once instead of twice.
 
-    Constant memory via sf.blocks() -- a block is
+    Constant memory via stem_blocks() -- a block is
     ~frames/buckets * channels * 4 bytes, a few MB even for a 20-minute
     stereo stem -- instead of sf.read()'s full-file load (#286, ~420 MB for
     the same file)."""
-    info = sf.info(str(path))
+    info = stem_info(path)
     frames = info.frames
     if frames == 0:
         return [], 0.0
@@ -31,7 +33,7 @@ def scan_stem(path: Path, buckets: int = 1500) -> tuple[list[list[float]], float
     result: list[list[float]] = []
     sumsq = 0.0
     n = 0
-    for block in sf.blocks(str(path), blocksize=blocksize, dtype="float32", always_2d=True):
+    for block in stem_blocks(path, blocksize, dtype="float32", always_2d=True):
         ch = block[:, 0]
         if ch.size == 0:
             continue
@@ -60,7 +62,7 @@ def vocal_envelope(path: Path, hop_sec: float = 0.04) -> tuple[float, list[int]]
 
     One streamed pass in blocks of whole hops, so memory stays constant
     whatever the track's length, the same way scan_stem does (#286)."""
-    info = sf.info(str(path))
+    info = stem_info(path)
     if info.frames == 0 or info.samplerate <= 0:
         return hop_sec, []
     hop = max(1, round(info.samplerate * hop_sec))
@@ -68,7 +70,7 @@ def vocal_envelope(path: Path, hop_sec: float = 0.04) -> tuple[float, list[int]]
     # nothing, small enough to stay a few MB for any track.
     blocksize = hop * 128
     levels: list[int] = []
-    for block in sf.blocks(str(path), blocksize=blocksize, dtype="float32", always_2d=True):
+    for block in stem_blocks(path, blocksize, dtype="float32", always_2d=True):
         if block.size == 0:
             continue
         whole = (len(block) // hop) * hop

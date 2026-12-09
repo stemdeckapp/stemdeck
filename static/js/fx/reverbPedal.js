@@ -21,8 +21,14 @@ import { BUTTERWORTH_Q_DB } from "./dspBlocks.js";
 import { generateIr } from "./irGen.js";
 import { pedalMix } from "./chainModel.js";
 
+// env.scale: as the delay pedal's (delayPedal.js). Absent, 1. The IR is the
+// song's IR time-compressed by it: generated as if at sampleRate / scale and
+// played at sampleRate, so its decay, its build and a spring's round trips
+// all take 1 / scale of the time and its colour sits scale times higher, as
+// everything else in the song through this pedal does.
 export function createReverbPedal(ctx, pedal, env) {
   const p = pedal.p;
+  const sc = env.scale ?? 1;
   const nodes = [];
   const g = (v = 1) => { const n = ctx.createGain(); n.gain.value = v; nodes.push(n); return n; };
   const mix = pedalMix(pedal, env.inst);
@@ -36,27 +42,27 @@ export function createReverbPedal(ctx, pedal, env) {
 
   const lowcut = ctx.createBiquadFilter();
   lowcut.type = "highpass";
-  lowcut.frequency.value = p.lowcut > 30 ? p.lowcut : 10;
+  lowcut.frequency.value = (p.lowcut > 30 ? p.lowcut : 10) * sc;
   lowcut.Q.value = BUTTERWORTH_Q_DB;
   const pre = ctx.createDelay(0.25);
   // Explicit, as every delay line of the pedals (delayPedal.js says why).
   pre.channelCount = 2;
   pre.channelCountMode = "explicit";
-  pre.delayTime.value = p.predelay / 1000;
+  pre.delayTime.value = p.predelay / 1000 / sc;
   const conv = ctx.createConvolver();
   conv.normalize = false;
-  const [l, r] = generateIr({ type: p.type, decay: p.decay, drip: p.drip, rate: ctx.sampleRate });
+  const [l, r] = generateIr({ type: p.type, decay: p.decay, drip: p.drip, rate: ctx.sampleRate / sc });
   const ir = ctx.createBuffer(2, l.length, ctx.sampleRate);
   ir.copyToChannel(l, 0);
   ir.copyToChannel(r, 1);
   conv.buffer = ir;
   const damp = ctx.createBiquadFilter();
   damp.type = "lowpass";
-  damp.frequency.value = p.highdamp;
+  damp.frequency.value = p.highdamp * sc;
   damp.Q.value = BUTTERWORTH_Q_DB;
   const deess = ctx.createBiquadFilter();
   deess.type = "highshelf";
-  deess.frequency.value = 6000;
+  deess.frequency.value = 6000 * sc;
   deess.gain.value = env.inst === "voice" && p.deess === "on" ? -6 : 0;
   const wet = g(mix.wet);
   nodes.push(lowcut, pre, conv, damp, deess);
@@ -74,8 +80,8 @@ export function createReverbPedal(ctx, pedal, env) {
   function update(next, nextEnv, immediate = false) {
     const np = next.p;
     const m = pedalMix(next, nextEnv.inst);
-    rampTo(lowcut.frequency, np.lowcut > 30 ? np.lowcut : 10, ctx, immediate);
-    rampTo(damp.frequency, np.highdamp, ctx, immediate);
+    rampTo(lowcut.frequency, (np.lowcut > 30 ? np.lowcut : 10) * sc, ctx, immediate);
+    rampTo(damp.frequency, np.highdamp * sc, ctx, immediate);
     rampTo(deess.gain, nextEnv.inst === "voice" && np.deess === "on" ? -6 : 0, ctx, immediate);
     rampTo(wet.gain, m.wet, ctx, immediate);
     cur = { ...np };

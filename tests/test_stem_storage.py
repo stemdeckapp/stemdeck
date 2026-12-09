@@ -1,6 +1,7 @@
 """Stem storage format (#783): WAV or MP3 stems, one resolver, sample accuracy.
 
-- The setting: MP3 128 by default, env seeds it, a saved choice wins, a
+- The setting: MP3 128 by default (Opus, a choice since #1178, has its own
+  tests in tests/test_opus_stems.py), env seeds it, a saved choice wins, a
   whitelist guards both values, a non-object body changes nothing.
 - The storage stage: MP3 stems replace the WAVs only after every one decoded
   to the WAV's exact length and lined up; every failure keeps the WAVs and
@@ -124,7 +125,7 @@ def _store(job: Job, jobs_dir: Path, fmt: str = "mp3", kbps: int = 128) -> Path:
 # ── The setting ──
 
 
-def test_default_is_mp3_128_with_nothing_saved(jobs_dir):
+def test_default_is_mp3_at_128_with_nothing_saved(jobs_dir):
     assert settings.get_stem_format() == "mp3"
     assert settings.get_stem_mp3_kbps() == 128
 

@@ -35,15 +35,15 @@ const FLUTTER_SEC = 0.0001;
 // pitch bend of a real analog or tape delay (proposal).
 const GLIDE_TAU = 0.06;
 
-function makeSide(ctx, p) {
+function makeSide(ctx, p, sc) {
   const s = ctx.createGain();
   const hp = ctx.createBiquadFilter();
   hp.type = "highpass";
-  hp.frequency.value = p.lowcut;
+  hp.frequency.value = p.lowcut * sc;
   hp.Q.value = BUTTERWORTH_Q_DB;
   const lp = ctx.createBiquadFilter();
   lp.type = "lowpass";
-  lp.frequency.value = p.highcut;
+  lp.frequency.value = p.highcut * sc;
   lp.Q.value = BUTTERWORTH_Q_DB;
   const pre = ctx.createGain();
   pre.gain.value = 0.5;
@@ -58,11 +58,16 @@ function makeSide(ctx, p) {
 
 /**
  * pedal: a normalised delay pedal ({iid, type, on, p}).
- * env: {inst, bpm, loopExtra: {mono, pingpong} (frames), songTime, when}.
+ * env: {inst, bpm, loopExtra: {mono, pingpong} (frames), songTime, when,
+ * scale}. `scale`: the song runs that many times faster than it sounds
+ * through the pedal (a Studio lane above 1x, fxChain.setSourceScale), so
+ * every time of the song is divided by it and every frequency multiplied;
+ * the browser's own loop overhead is real time and is not. Absent, 1.
  */
 export function createDelayPedal(ctx, pedal, env) {
   const p = pedal.p;
   const sr = ctx.sampleRate;
+  const sc = env.scale ?? 1;
   const nodes = [];
   const g = (v = 1) => { const n = ctx.createGain(); n.gain.value = v; nodes.push(n); return n; };
   const input = g();
@@ -77,7 +82,7 @@ export function createDelayPedal(ctx, pedal, env) {
   wet.connect(output);
 
   const ping = p.stereo === "pingpong";
-  const time = delaySeconds(p, env.bpm);
+  const time = delaySeconds(p, env.bpm) / sc;
   const extra = env.loopExtra?.mono || 0;
   // A line `k` repeats long; the one in the cycle is short by the overhead.
   const lineTime = (t, loop, k) => Math.max(0, k * t - (loop ? extra / sr : 0));
@@ -107,7 +112,7 @@ export function createDelayPedal(ctx, pedal, env) {
   };
   const sides = [];
   if (!ping) {
-    const a = makeSide(ctx, p);
+    const a = makeSide(ctx, p, sc);
     sides.push(a);
     const d1 = line(time, false);
     const d2 = line(time, true);
@@ -137,9 +142,9 @@ export function createDelayPedal(ctx, pedal, env) {
     mono.channelCount = 1;
     mono.channelCountMode = "explicit";
     mono.channelInterpretation = "speakers";
-    const left = makeSide(ctx, p);
-    const back = makeSide(ctx, p);
-    const right = makeSide(ctx, p);
+    const left = makeSide(ctx, p, sc);
+    const back = makeSide(ctx, p, sc);
+    const right = makeSide(ctx, p, sc);
     sides.push(left, back, right);
     const d1 = line(time, false);
     const loop2 = line(time, true, 2);
@@ -174,13 +179,13 @@ export function createDelayPedal(ctx, pedal, env) {
   let modDepth = null;
   const targets = (p.mod > 0 || p.char === "tape") ? lines.map(modTarget) : [];
   if (p.mod > 0) {
-    const lfo = createLfo(ctx, { rate: p.rate, depth: p.mod / 1000, songTime, when });
+    const lfo = createLfo(ctx, { rate: p.rate, depth: p.mod / 1000 / sc, songTime, when, scale: sc });
     lfos.push(lfo);
     modDepth = lfo.output;
     for (const tgt of targets) lfo.output.connect(tgt);
   }
   if (p.char === "tape") {
-    const fl = createLfo(ctx, { rate: FLUTTER_HZ, depth: FLUTTER_SEC, songTime, when });
+    const fl = createLfo(ctx, { rate: FLUTTER_HZ, depth: FLUTTER_SEC / sc, songTime, when, scale: sc });
     lfos.push(fl);
     for (const tgt of targets) fl.output.connect(tgt);
   }
@@ -190,7 +195,7 @@ export function createDelayPedal(ctx, pedal, env) {
   let duckAmt = null;
   const duckGain = (pp, m) => -m.wet * (1 - 10 ** (-(pp.duck || 0) / 20));
   if (env.inst === "voice" && p.duck > 0) {
-    follower = createDuckFollower(ctx);
+    follower = createDuckFollower(ctx, sc);
     duckAmt = g(duckGain(p, mix));
     input.connect(follower.input);
     follower.output.connect(duckAmt);
@@ -200,27 +205,29 @@ export function createDelayPedal(ctx, pedal, env) {
   let on = pedal.on;
   let cur = { ...p };
 
+  // A knob turn keeps the scale the pedal was built for: a change of scale
+  // rebuilds the chain (chainHost.js setScale).
   function update(next, nextEnv, immediate = false) {
     const np = next.p;
     const m = pedalMix(next, nextEnv.inst);
     for (const fb of fbGains) rampTo(fb.gain, np.fb, ctx, immediate);
     for (const s of sides) {
-      rampTo(s.hp.frequency, np.lowcut, ctx, immediate);
-      rampTo(s.lp.frequency, np.highcut, ctx, immediate);
+      rampTo(s.hp.frequency, np.lowcut * sc, ctx, immediate);
+      rampTo(s.lp.frequency, np.highcut * sc, ctx, immediate);
     }
     rampTo(wet.gain, m.wet, ctx, immediate);
     if (duckAmt) rampTo(duckAmt.gain, duckGain(np, m), ctx, immediate);
-    if (modDepth) rampTo(modDepth.gain, np.mod / 1000, ctx, immediate);
+    if (modDepth) rampTo(modDepth.gain, np.mod / 1000 / sc, ctx, immediate);
     // Analog and tape: a time change glides. Digital: a time change is a
     // new structure (chainModel.pedalStructureKey), so it never gets here.
-    const t = delaySeconds(np, nextEnv.bpm);
-    if (np.char !== "digital" && Math.abs(t - delaySeconds(cur, nextEnv.bpm)) > 1e-9) {
+    const t = delaySeconds(np, nextEnv.bpm) / sc;
+    if (np.char !== "digital" && Math.abs(t - delaySeconds(cur, nextEnv.bpm) / sc) > 1e-9) {
       for (const l of lines) {
         const target = lineTime(t, l.loop, l.k);
         if (immediate) { l.node.delayTime.cancelScheduledValues(0); l.node.delayTime.value = target; }
         else {
           l.node.delayTime.cancelScheduledValues(ctx.currentTime);
-          l.node.delayTime.setTargetAtTime(target, ctx.currentTime, GLIDE_TAU);
+          l.node.delayTime.setTargetAtTime(target, ctx.currentTime, GLIDE_TAU / sc);
         }
       }
     }

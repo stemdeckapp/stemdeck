@@ -22,11 +22,13 @@ from app.core.config import (
     EXTRA_STEM_NAMES,
     JOB_ID_RE,
     LYRICS_FILE,
+    STEM_FORMAT_CHOICES,
     STEM_NAMES,
     TAKE_ID_RE,
     TAKES_DIRNAME,
     TRACK_ID_RE,
     UPLOAD_EXTS,
+    USER_MODEL_ID_RE,
 )
 from app.core.models import (
     FINISHED_STATUSES,
@@ -38,6 +40,7 @@ from app.core.models import (
 )
 from app.core.settings import fsync_dir, quarantine_corrupt
 from app.core.stem_files import stem_exists, stem_names_on_disk, stem_path, stem_url
+from app.core.stem_models import SELECTABLE_STEMS
 from app.core.takes import reconcile_tracks, recover_takes
 from app.core.versions import clean_stems
 
@@ -45,7 +48,7 @@ logger = logging.getLogger("stemdeck.registry")
 
 REGISTRY_VERSION = 2
 
-Operation = Literal["pipeline", "fill", "split", "retime"]
+Operation = Literal["pipeline", "fill", "split", "retime", "reextract", "midi"]
 
 _jobs: dict[str, Job] = {}
 # Active subprocesses keyed by job id and operation. Lets POST /cancel
@@ -108,6 +111,17 @@ SAVED_FIELDS = (
     "source_format",
     "separation_model",
     "separation_quality",
+    "stem_models",
+    "stem_model_fallbacks",
+    # A re-extracted stem (#reextract): its undo copy, the level every stem
+    # was turned down by, and the revision its URL carries. The files are on
+    # disk, but nothing there says which model made them or what to undo to.
+    "stem_undo",
+    "stem_revisions",
+    "stem_gain",
+    # The MIDI made from its stems: the files are in midi/, but the state of
+    # the last run of each (and why one failed) is not.
+    "midi",
     "auto_lyrics",
     "created_at",
 )
@@ -115,6 +129,45 @@ SAVED_FIELDS = (
 
 def saved_fields(job: Job) -> dict[str, Any]:
     return {name: getattr(job, name) for name in SAVED_FIELDS}
+
+
+def stem_revision(job: Job, name: str) -> int:
+    """How many times stem file ``name`` was replaced in place (re-extract,
+    undo), 0 when never. A damaged record reads as 0."""
+    revisions = job.stem_revisions
+    value = revisions.get(name) if isinstance(revisions, dict) else None
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        return 0
+    return value
+
+
+def versioned_stem_url(job: Job, stems_dir: Path, name: str) -> str:
+    """stem_url, with "?v=<revision>" once the file was replaced in place, so
+    the page never plays a copy its browser cached of the file before (the
+    stem routes let a browser keep a stem for a year). ``name`` must already
+    be whitelisted."""
+    url = stem_url(job.id, stems_dir, name)
+    revision = stem_revision(job, name)
+    return f"{url}?v={revision}" if revision else url
+
+
+def refresh_stem_urls(job: Job, stems_dir: Path) -> None:
+    """Point every stem entry, and the mix link when it is a stem file, at
+    the file on disk with its revision."""
+    prefix = f"/api/jobs/{job.id}/stems/"
+    stems = []
+    for entry in job.stems:
+        name = entry.get("name") if isinstance(entry, dict) else None
+        if isinstance(name, str) and stem_exists(stems_dir, name):
+            stems.append({**entry, "url": versioned_stem_url(job, stems_dir, name)})
+        else:
+            stems.append(entry)
+    job.stems = stems
+    mix_url = job.mix_url
+    if isinstance(mix_url, str) and mix_url.startswith(prefix):
+        name = Path(mix_url[len(prefix) :].split("?", 1)[0]).stem
+        if name in (*STEM_NAMES, "mix") and stem_exists(stems_dir, name):
+            job.mix_url = versioned_stem_url(job, stems_dir, name)
 
 
 # Held by the requests that change a song's metadata.json (app/api/jobs.py)
@@ -448,6 +501,55 @@ def _annotation_types(annotation: object) -> tuple[type, ...] | None:
     return tuple(allowed)
 
 
+# A recorded plan's keys and model ids. Unknown ids are kept (a model removed
+# in a later version must still be refused by name when a fill asks for it),
+# and so are extra stems (a newer version's), but only in a plain shape.
+_PLAN_STEM_RE = re.compile(r"^[a-z_]{1,32}\Z")
+_PLAN_MODEL_RE = re.compile(r"^[A-Za-z0-9_.-]{1,64}\Z")
+
+
+def _stem_models_ok(value: object) -> bool:
+    """Whether ``value`` is a recorded separation plan: every selectable stem
+    named, each to a model id of plain characters."""
+    if not isinstance(value, dict) or len(value) > 32:
+        return False
+    if not all(stem in value for stem in SELECTABLE_STEMS):
+        return False
+    return all(
+        isinstance(k, str)
+        and _PLAN_STEM_RE.match(k)
+        and isinstance(v, str)
+        and _PLAN_MODEL_RE.match(v)
+        for k, v in value.items()
+    )
+
+
+# A recorded stand-in (Job.stem_model_fallbacks): the id of a model the person
+# added, the name it had then, and a reason code.
+_FALLBACK_CODE_RE = re.compile(r"^[a-z_]{1,32}\Z")
+_FALLBACK_NAME_MAX = 200
+
+
+def _stem_model_fallbacks_ok(value: object) -> bool:
+    """Whether ``value`` is a recorded set of stand-ins: at most the five
+    selectable stems, each to {"model", "name", "code"} of plain values."""
+    if not isinstance(value, dict) or len(value) > len(SELECTABLE_STEMS):
+        return False
+    for stem, entry in value.items():
+        if stem not in SELECTABLE_STEMS or not isinstance(entry, dict):
+            return False
+        if set(entry) != {"model", "name", "code"}:
+            return False
+        model, name, code = entry["model"], entry["name"], entry["code"]
+        if not (isinstance(model, str) and USER_MODEL_ID_RE.match(model)):
+            return False
+        if not (isinstance(code, str) and _FALLBACK_CODE_RE.match(code)):
+            return False
+        if name is not None and not (isinstance(name, str) and len(name) <= _FALLBACK_NAME_MAX):
+            return False
+    return True
+
+
 def _repair_field_types(job: Job) -> list[str]:
     """Reset every field whose value is the wrong JSON type to its default.
 
@@ -478,6 +580,10 @@ def _repair_field_types(job: Job) -> list[str]:
             # The same check the rebuild from a folder applies, so a record
             # and a metadata.json read back after a downgrade agree with it.
             ok = _clean_timeline_tags(value) is not None
+        elif ok and f.name == "stem_models" and value is not None:
+            ok = _stem_models_ok(value)
+        elif ok and f.name == "stem_model_fallbacks" and value is not None:
+            ok = _stem_model_fallbacks_ok(value)
         elif ok and f.name in _ENTRY_IDS:
             ok = all(
                 isinstance(entry, dict) and _ENTRY_IDS[f.name].match(str(entry.get("id")))
@@ -978,6 +1084,7 @@ def _rebuild_from_folder(job_dir: Path) -> tuple[Job, bool] | None:
         loudness_version=meta.get("loudness_version"),
         tempo_stability=meta.get("tempo_stability"),
         stem_presence=meta.get("stem_presence"),
+        stem_rms=meta.get("stem_rms") if isinstance(meta.get("stem_rms"), dict) else None,
         sections=meta.get("sections"),
         sections_source=meta.get("sections_source"),
         # Through _clean_timeline_tags, the one check _repair_field_types also
@@ -993,7 +1100,9 @@ def _rebuild_from_folder(job_dir: Path) -> tuple[Job, bool] | None:
         # The file is the record: metadata.json predates it for most jobs.
         has_lyrics=(job_dir / LYRICS_FILE).is_file(),
         vocal_split=vocal_split,
-        stem_format=meta.get("stem_format") if meta.get("stem_format") in ("wav", "mp3") else None,
+        stem_format=meta.get("stem_format")
+        if meta.get("stem_format") in STEM_FORMAT_CHOICES
+        else None,
         stem_mp3_kbps=meta.get("stem_mp3_kbps")
         if isinstance(meta.get("stem_mp3_kbps"), int)
         else None,
@@ -1007,6 +1116,10 @@ def _rebuild_from_folder(job_dir: Path) -> tuple[Job, bool] | None:
         job, meta, (*SAVED_FIELDS, "has_video", "video_status", "loudness_remeasured")
     )
     job.selected_stems = clean_stems(job.selected_stems) or selected
+    if job.stem_revisions:
+        # A stem replaced in place keeps the URL it had, never the plain one a
+        # browser may still hold the file before under.
+        refresh_stem_urls(job, stems_dir)
     # The add time is there from the start: it says nothing of the rest.
     return job, any(name in meta for name in SAVED_FIELDS if name != "created_at")
 
@@ -1101,9 +1214,16 @@ def quarantine_dirs(jobs_dir: Path) -> list[Path]:
 
 # The files reset removes beside the job folders: the registry, its temp and
 # set-aside copies (_write_atomic, quarantine_corrupt, _keep_bad_records), and
-# the desktop shell's store (#403).
+# the desktop shell's store (#403) with the copies its save keeps (#1023): the
+# previous file, a save that stopped partway, damaged files it set aside, and a
+# first-run copy from the older location that stopped before its rename
+# (#1169). Any of them left behind would bring the old library back on a later
+# start that found the store damaged.
 _OWN_FILE_RE = re.compile(
-    r"(registry\.json(\.(corrupt|bad)-[0-9a-f-]+)?|\.registry\.json\.[\w.-]+\.tmp|user-data\.json)\Z"
+    r"(registry\.json(\.(corrupt|bad)-[0-9a-f-]+)?|\.registry\.json\.[\w.-]+\.tmp"
+    r"|user-data\.json(\.(bak|tmp|copying|corrupt-[0-9]+))?"
+    # A stale copy of the store a stems move set aside (stems_location, #1167).
+    r"|\.user-data\.json(\.[a-z0-9-]+)?\.stale-[0-9]+)\Z"
 )
 
 

@@ -189,6 +189,17 @@ export function computeCountIn(
 }
 
 /**
+ * Whether `engine` can play a click at all, whatever the grid: the check
+ * createMetronome makes before it looks at the beats. The grid editor asks it
+ * on a song with no grid yet, where there is no metronome to ask (#1095).
+ */
+export function canScheduleClicks(engine) {
+  return Boolean(engine?.audioContext && engine.getMasterNode?.()
+    && typeof engine.sourceTimeToCtxTime === "function"
+    && typeof engine.ctxTimeToSourceTime === "function");
+}
+
+/**
  * @param {object} engine        Audio engine exposing sourceTimeToCtxTime,
  *                               ctxTimeToSourceTime, getScheduleEpoch,
  *                               isClockReady, getMasterNode, audioContext.
@@ -200,14 +211,12 @@ export function createMetronome(
   beats,
   { volume = 0.6, beatsPerBar = 0, sound = DEFAULT_CLICK_SOUND } = {},
 ) {
-  const ctx = engine?.audioContext;
-  const master = engine?.getMasterNode?.();
-  if (!ctx || !master
-      || typeof engine.sourceTimeToCtxTime !== "function"
-      || typeof engine.ctxTimeToSourceTime !== "function") {
+  if (!canScheduleClicks(engine)) {
     console.warn("[metronome] engine does not support click scheduling");
     return null;
   }
+  const ctx = engine.audioContext;
+  const master = engine.getMasterNode();
 
   let base = Array.isArray(beats) ? beats.filter((b) => Number.isFinite(b)) : [];
   if (!base.length) {
@@ -311,11 +320,24 @@ export function createMetronome(
     countInQueued = [];
   }
 
+  // The click joins the lanes ahead of the stretch, where above 1x the song
+  // runs `scale` times faster than it sounds (the engine reads its sources at
+  // the rate, tempoStage.sourceRate). So it is rendered as if at sampleRate /
+  // scale: played at sampleRate it is the click sped up by `scale`, exactly
+  // as the stems are, and comes out at its own pitch and length, as it does
+  // at 1x and below. A speed change starts a new epoch, so every click
+  // queued after it takes the new voice. 1 at 1x and below: the voice as it
+  // always was.
+  let _voiceScale = 1;
   function _voice(level) {
-    const key = `${_sound}|${level}`;
+    const scale = engine.sourceScale?.() || 1;
+    // Only the voices of the current speed are kept: clicks already queued
+    // hold their own buffers.
+    if (scale !== _voiceScale) { _voices.clear(); _voiceScale = scale; }
+    const key = `${_sound}|${level}|${scale}`;
     let buf = _voices.get(key);
     if (!buf) {
-      const samples = Float32Array.from(renderVoice(_sound, level, ctx.sampleRate));
+      const samples = Float32Array.from(renderVoice(_sound, level, ctx.sampleRate / scale));
       buf = ctx.createBuffer(1, samples.length, ctx.sampleRate);
       buf.copyToChannel(samples, 0);
       _voices.set(key, buf);

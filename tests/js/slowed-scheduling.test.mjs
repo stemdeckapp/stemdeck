@@ -105,7 +105,7 @@ class FakeContext {
 class FakeWorkletNode extends FakeNode {
   constructor(ctx) {
     super(ctx, 'worklet');
-    this.parameters = new Map([['tempo', new FakeParam(1)]]);
+    this.parameters = new Map([['tempo', new FakeParam(1)], ['feed', new FakeParam(1)]]);
     this.port = { postMessage() {} };
     queueMicrotask(() => this.port.onmessage?.({ data: { type: 'latency', frames: 6541 } }));
   }

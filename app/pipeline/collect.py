@@ -604,7 +604,7 @@ def sweep_failed_jobs(jobs_dir: Path) -> None:
 # Nothing a song keeps has one of these names.
 _JOB_TEMP_DIR_RE = re.compile(r"\.fill-[0-9a-f]{8}\Z")
 _STEMS_TEMP_DIR_RE = re.compile(r"\.decode-\w{8}\Z|\..+\.tmp\Z")
-_STEMS_TEMP_FILE_RE = re.compile(r"\..+\.tmp(\.mp3)?\Z")
+_STEMS_TEMP_FILE_RE = re.compile(r"\..+\.tmp(\.mp3|\.opus)?\Z")
 # The same in the export caches: a render or a click written beside its cache
 # entry (stems._render_to_file, stems._stream_ffmpeg, click_render), a stems
 # zip and the folder its stems are transcoded in (stems.get_all_stems_zip).

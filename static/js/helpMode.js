@@ -25,15 +25,34 @@ function pedalHelpEntries() {
 /** Lane controls name their instrument in the text ("Silences the Drums"). */
 const laneName = (el) => el.closest(".mx-row, .lane-header")?.querySelector(".mx-name")?.textContent.trim() || "";
 const chipName = (el) => el.textContent.trim();
+/** DJ Mode's stem card buttons (M, S, FX) name the stem they are on. */
+const stemPartName = (el) => t(`stem.${el.dataset.part}`);
 /** The instrument a presence card measures, by its own name ("Drums"), not
  *  the card's heading ("Drum intensity"), so the sentence reads naturally. */
 const presenceName = (el) => t(`stem.${el.dataset.stem}`);
 /** A row of the Stems popover names its instrument ("Drums"). */
 const stemsRowName = (el) => el.closest(".stems-pop-row")?.querySelector(".stems-pop-name")?.textContent.trim() || "";
+/** The featured artist's controls name the artist in their sentence. */
+const featuredName = (el) => el.closest(".featured-artist")?.querySelector(".featured-name")?.textContent.trim() || "";
+/** A partner card in the We Recommend grid, and its links, name the partner. */
+const friendName = (el) => el.closest(".lib-friend")?.dataset.friend || "";
 
 // Order matters only where selectors overlap: the first match wins.
 const HELP = [
   ["#helpModeBtn", "help.helpMode"],
+  // MIDI Learn (controller/learn.js): its pill, the ringed controls, their
+  // badges, the conflict choice and the toast's Undo. First, so a ringed
+  // control explains Learn while Learn is on.
+  [".ctl-learn-pill .ctl-learn-done", "help.ctl.done"],
+  [".ctl-learn-pill .ctl-learn-skip", "help.ctl.skip"],
+  [".ctl-learn-pill .ctl-conflict-move", "help.ctl.move"],
+  [".ctl-learn-pill .ctl-conflict-both", "help.ctl.both"],
+  [".ctl-learn-pill .ctl-conflict-cancel", "help.ctl.cancel"],
+  [".ctl-learn-pill .ctl-learn-chip", "help.ctl.chip"],
+  [".ctl-learn-pill", "help.ctl.pill"],
+  [".ctl-badge-remove", "help.ctl.badgeRemove"],
+  [".ctl-toast-undo", "help.ctl.undo"],
+  [".ctl-learn-target", "help.ctl.ringed"],
   [".daw-brand a", "help.website"],
   ["#uploadFileBtn", "help.upload"],
   ["#fileClear", "help.fileClear"],
@@ -55,6 +74,7 @@ const HELP = [
   ['.mode-item[data-mode="daw"]', "help.modeAdvanced"],
   ['.mode-item[data-mode="karaoke"]', "help.karaoke"],
   ['.mode-item[data-mode="streamer"]', "help.streamer"],
+  ['.mode-item[data-mode="dj"]', "help.modeDj"],
   ["#modeBtn", "help.mode"],
   ["#autoSectionsBtn", "help.detectStructure"],
   ["#autoLyricsBtn", "help.detectLyrics"],
@@ -67,6 +87,18 @@ const HELP = [
   // Try again on the box a failed link import shows (#175), before the box's
   // plain Try again, whose class it also has.
   [".import-retry-btn", "help.importRetry"],
+  // Try again on the stop shown when the desktop library list cannot be
+  // opened (storeStop.js, #1023). Its own overlay, not the #error box.
+  [".store-retry-btn", "help.storeRetry"],
+  // The notice shown when the desktop library list came back from its backup
+  // or started empty (storeNotice.js, #1169): its OK, then the notice itself.
+  ["#store-notice .store-notice-ok", "help.storeNoticeOk"],
+  ["#store-notice", "help.storeNotice"],
+  // The question a second close asks while the stems folder moves
+  // (stemsMoveClose.js, #1167 review), and the waiting notice before it.
+  ["#stems-move-close-confirm .stems-close-now", "help.stemsCloseNow"],
+  ["#stems-move-close-confirm .stems-keep-moving", "help.stemsKeepMoving"],
+  ["#stems-move-wait", "help.stemsMoveWait"],
   ["#error .retry-btn", "help.errorRetry"],
   ["#error .error-close", "help.errorClose"],
   ["#fav-btn", "help.favorite"],
@@ -85,6 +117,18 @@ const HELP = [
   ["#notifClearAll", "help.notifClear"],
   [".daw-notif-close", "help.notifClose"],
   ["#notifBtn", "help.notifications"],
+  // The We Recommend dialog (catalog.js), which opens in the Guide. The
+  // featured artist card at its top (#1092), then the partner grid. The
+  // card's pills also carry .lib-friend-pill, so they come first; a pill
+  // comes before the card it sits in.
+  ["#friendsClose", "help.friendsClose"],
+  [".friends-playlist a", "help.friendsPlaylist"],
+  [".featured-track", "help.featuredTrack", featuredName],
+  [".featured-pill", "help.featuredLink", featuredName],
+  [".featured-prev-btn", "help.featuredPrevious", (el) => el.dataset.name || ""],
+  [".lib-friend-pill", "help.friendPill", friendName],
+  ["a.lib-friend", "help.friendCard", friendName],
+  [".lib-friend-multi", "help.friendCardMulti", friendName],
   ["#friendsBtn", "help.recommend"],
   ["#settingsBtn", "settings"],
   ["#aboutBtn", "help.about"],
@@ -112,6 +156,17 @@ const HELP = [
   [".net-restart-cancel", "help.netRestartCancel"],
   [".net-restart-retry", "help.netRestartRetry"],
   ["#catalogSearch, #catalogToggle", "help.searchLibrary"],
+  // The library as DJ Mode's crate (catalog.js, dj/djLibrary.js): these
+  // exist only while DJ Mode shows its decks, so they come before the
+  // library's own rows and folders they sit on.
+  ["#catalogDeckSort", "help.djSort", null, "library.deck.sort"],
+  ["#catalogList .cat-deck-load", "help.djLoad"],
+  ["#catalogList .cat-deck-queue", "help.djLibQueue"],
+  ["#catalogList .cat-ondeck", "help.djOnDeck"],
+  ["#catalogList .cat-fits", "help.djFits", null, "library.deck.fits"],
+  ['#catalogList .deck-collection[data-collection="recent"] .folder-head', "help.djRecent"],
+  ['#catalogList .deck-collection[data-collection="list"] .folder-head', "help.djList"],
+  ["#catalogList .cat-item.deck-row", "help.djSong"],
   ["#newFolderBtn", "help.newFolder"],
   ["#clearBinBtn", "help.emptyTrash"],
   ["#catalogList .folder-head .f-subfolder", "help.folderSub"],
@@ -155,6 +210,8 @@ const HELP = [
   ["#lyricsPanel .lyrics-align-toggle", "help.lyricsAlign"],
   ["#lyricsPanel .lyrics-sync-toggle", "help.lyricsSync"],
   ["#lyricsPanel .lyrics-version", "help.lyricsVersion"],
+  // Import .lrc, and Replace lyrics once the song has some.
+  ["#lyricsPanel .lyrics-import", "help.lyricsImport"],
   ["#lyricsPanel .lyrics-link[aria-expanded]", "help.lyricsVersions"],
   ["#lyricsPanel .lyrics-link", "help.lyricsLookUp"],
   // The sections bar (sections.js): the lock and the cross sit inside a block.
@@ -188,6 +245,7 @@ const HELP = [
   [".stems-pop-vdelete", "help.versionDelete"],
   ["#t-rec", "help.record"],
   ["#t-rec-opts", "help.recOptions"],
+  ["#ctl-indicator", "help.ctl.indicator"],
   // The recording panel opened by the arrow beside Record (recordUi.js), and
   // its video part (video/videoTake.js).
   ["#recSettingsLink", "help.recSettingsLink"],
@@ -199,7 +257,12 @@ const HELP = [
   ["#recKeep", "help.recKeep"],
   ["#recDiscard", "help.recDiscard"],
   [".vid-toggle", "help.vidCamera"],
-  [".vid-nudge", "help.vidDelay"],
+  // Each camera take's sound and picture sync: the same control as
+  // Performance's (video/syncControl.js), its buttons and nudge first.
+  [".vid-sync-reset", "help.avSyncReset", null, "avsync.reset"],
+  [".vid-sync-measure", "help.avSyncMeasure", null, "avsync.measureAgain"],
+  [".vid-sync-step, .vid-sync-range, .vid-sync-label, .vid-sync-value", "help.avSyncNudge", null, "avsync.nudge"],
+  [".vid-sync", "help.vidSync", null, "avsync.title"],
   [".vid-span", "help.vidSpan"],
   [".vid-make", "help.vidMake"],
   [".vid-stop", "help.vidStop"],
@@ -223,6 +286,25 @@ const HELP = [
   [".lane-key-value", "help.laneKey", laneName, "help.laneKeyTitle"],
   [".mx-btn.mute", "help.mute", laneName],
   [".mx-btn.solo", "help.solo", laneName],
+  // The MIDI chip under the Model chip on every lane, and the
+  // MIDI row it opens (laneMidiRows.js, Advanced mode). Its Download link is
+  // an a.lane-dl and the chip an .eq-tab, so these come before both entries.
+  [".midi-tab", "help.midiTab"],
+  [".midi-transcribe", "help.midiTranscribe"],
+  [".midi-rerun", "help.midiRerun"],
+  [".midi-retry", "help.midiRetry"],
+  [".midi-cancel", "help.midiCancel"],
+  [".midi-download", "help.midiDownload"],
+  [".midi-remove", "help.midiRemove"],
+  [".midi-source-btn", "help.midiSource", null, "laneMidi.source.label"],
+  // The piano roll over a lane's waveform: pointable only while the Guide
+  // is on (waves.css), so it is matched before the waves column.
+  [".midi-roll", "help.midiRoll", null, "help.midiRollTitle"],
+  // A lane's download button while the lane has a MIDI file, and its menu.
+  [".lane-dl-opt[data-choice=\"audio\"]", "help.dlAudio"],
+  [".lane-dl-opt[data-choice=\"midi\"]", "help.dlMidi"],
+  [".lane-dl-opt[data-choice=\"both\"]", "help.dlBoth"],
+  [".lane-dl[aria-haspopup]", "help.downloadMidi", laneName],
   [".lane-dl", "help.download", laneName],
   ['.daw-meta-card[data-meta="key"]', "help.meta.key"],
   ['.daw-meta-card[data-meta="bpm"]', "help.meta.bpm"],
@@ -233,6 +315,10 @@ const HELP = [
   ['.daw-meta-card[data-meta="dr"]', "help.meta.dr"],
   ['.daw-meta-card[data-meta="stability"]', "help.meta.stability"],
   [".stem-presence-panel .stem-card[data-stem]", "help.presence", presenceName],
+  // The timeline's zoom control, floating over the ruler's right end (#1164).
+  ["#waveZoomOut", "help.timelineZoomOut", null, "timeline.zoomOut"],
+  ["#waveZoomIn", "help.timelineZoomIn", null, "timeline.zoomIn"],
+  ["#waveZoomFit", "help.timelineFit", null, "timeline.fit"],
   ["#ruler-time", "help.waves", null, "help.wavesTitle"],
   // The Master drawer (masterPanel.js). Its power button and its EQ reuse
   // the EQ panels' classes, so these come before the EQ entries.
@@ -303,6 +389,15 @@ const HELP = [
   // control cannot exist without its Guide sentence (each spec control names
   // its help.* key; the knob or select carries its pedal's type).
   ...pedalHelpEntries(),
+  // The Model chip, a column of its own in a lane's header beside the key,
+  // and the model row it opens (laneModelRows.js, Advanced mode). The chip
+  // and the buttons reuse the EQ's classes, so these come before the EQ entries.
+  [".model-tab", "help.modelTab"],
+  [".model-select", "help.modelSelect"],
+  [".model-reextract", "help.modelReextract"],
+  [".model-undo", "help.modelUndo"],
+  [".model-keep", "help.modelKeep"],
+  [".model-cancel", "help.modelCancel"],
   // EQ tab and panels. Inside .waves-column and the mixer rows, so before them.
   [".eq-tab", "help.eqTab"],
   [".eq-power", "help.eqPower"],
@@ -332,6 +427,8 @@ const HELP = [
   [".bg-check:has(#bg-ripple)", "help.bgRipple"],
   [".bg-check:has(#bg-snap)", "help.bgSnap"],
   [".bg-meter", "help.bgBarLen", null, "beatgrid.barAria"],
+  [".bg-tempo", "help.bgTempo", null, "beatgrid.tempoAria"],
+  [".bg-check:has(#bg-lock)", "help.bgLock"],
   ["#bg-undo, #bg-redo", "help.bgUndo", null, "help.eqUndoTitle"],
   ["#bg-reset", "help.bgReset"],
   ["#bg-done", "help.bgDone"],
@@ -340,9 +437,7 @@ const HELP = [
   ["#t-loop", "help.loop"],
   ["#t-loop-start", "help.loopStart"],
   ["#t-loop-end", "help.loopEnd"],
-  ["#t-speed-05", "help.speedHalf"],
-  ["#t-speed-075", "help.speedSlow"],
-  ["#t-speed-1", "help.speedNormal"],
+  ["#t-speed-wrap", "help.speed", null, "speed.group"],
   ["#t-pitch-down", "help.keyDown"],
   ["#t-pitch-up", "help.keyUp"],
   ["#t-pitch-reset", "help.keyReset"],
@@ -361,9 +456,14 @@ const HELP = [
   ["#t-master-btn", "help.masterChip", null, "master.title"],
   ["#t-export-btn", "help.export"],
   // The Export menu's parts.
+  // Opus (#1178): before the toggle, so the button explains itself.
+  ["#t-fmt-opus", "help.exportOpus"],
   [".export-format-toggle", "help.exportFormat", null, "export.formatAria"],
+  // Shown when StemDeck's FFmpeg has no libopus (#1178).
+  [".export-opus-unavailable", "help.exportOpusUnavailable"],
   ["#t-export-click-wrap", "help.exportClick"],
   ["#t-export-count-in-wrap", "help.exportCountIn"],
+  ["#t-export-midi-wrap", "help.exportMidi"],
   ["#t-export-master", "help.masterExportRow", null, "master.title"],
   ["#t-export-mix", "help.exportMix"],
   ["#t-export-stems", "help.exportStems"],
@@ -385,6 +485,8 @@ const HELP = [
   ["#streamer .sm-stop", "help.smStop"],
   ["#streamer .sm-play", "help.play"],
   ["#streamer .sm-history", "help.smUndo", null, "help.eqUndoTitle"],
+  // The speed's own card after the clock: its steps and box (the footer's one value).
+  ["#streamer .sm-speed", "help.smSpeed", null, "speed.group"],
   ["#streamer .sm-tl-ruler", "help.smRuler", null, "streamer.position"],
   // A section's marker over the timeline, named by its section.
   ["#streamer .sm-marker", "help.smMarker"],
@@ -403,9 +505,21 @@ const HELP = [
   ['#streamer .sm-switch-row[data-setting="autoStopAtEnd"]', "help.smAutoStop"],
   ["#streamer .sm-export-cancel", "help.smExportCancel"],
   ["#streamer .sm-export-raw", "help.smSaveRaw"],
-  // Its text changes with the take (Try again), so the name is fixed.
-  ["#streamer .sm-export-go", "help.smExport", null, "streamer.export.go"],
+  // The Export menu (streamer.js buildExportMenu): its format
+  // tabs, the DaVinci Resolve options, the action row (titled by its own
+  // text: Export MP4, Export for DaVinci Resolve or Try again), the button.
+  ["#streamer .sm-export-fmts", "help.smExportFormat", null, "export.formatAria"],
+  ['#streamer .sm-export-opt[data-opt="stems"]', "help.smExportStems", null, "streamer.export.stems"],
+  ['#streamer .sm-export-opt[data-opt="click"]', "help.smExportClick", null, "export.includeClick"],
+  ["#streamer .sm-export-run", "help.smExportRun"],
+  ["#streamer .sm-export-go", "help.smExport", null, "streamer.export.menu"],
   ["#streamer .sm-export-reveal", "help.smReveal", null, "streamer.export.reveal"],
+  // Sound and picture sync under the export (syncControl.js): its buttons
+  // and the nudge first, then the group around them.
+  ["#streamer .sm-sync-reset", "help.avSyncReset", null, "avsync.reset"],
+  ["#streamer .sm-sync-measure", "help.avSyncMeasure", null, "avsync.measureAgain"],
+  ["#streamer .sm-sync-step, #streamer .sm-sync-range, #streamer .sm-sync-label, #streamer .sm-sync-value", "help.avSyncNudge", null, "avsync.nudge"],
+  ["#streamer .sm-sync", "help.avSync", null, "avsync.title"],
   ["#streamer .sm-part", "help.smPart", null, "streamer.part.label"],
   // The timeline's take lanes (streamer.js paintTakeRows): a row per take of
   // the Performance track, its label (a button, named "Take 2") and its wave
@@ -430,6 +544,123 @@ const HELP = [
   ["#karaoke .kk-side, #karaoke .kk-side-strip", "help.kkQueue", null, "karaoke.tabQueue"],
   ["#karaoke .kk-voice", "help.kkVoice", null, "karaoke.voiceForm"],
   ["#karaoke .kk-transport", "help.kkTransport", null, "karaoke.transport"],
+  // DJ Mode (dj/dj.js): its header, the decks, the mixer, the library and
+  // Auto-mix, then the Playlist and Timeline (the Queue's set), the join
+  // editor they share, and the Export preview. The layer covers the studio,
+  // so every selector starts at #djMode.
+  ['#djMode .dj-rec', "help.djRecord"],
+  ['#djMode .dj-rec-toggle', "help.djRecordToggle"],
+  ['#djMode .dj-rec-save', "help.djRecordSave"],
+  ['#djMode .dj-rec-export', "help.djExport"],
+  ['#djMode .dj-tab[data-view="decks"]', "help.djTabDecks"],
+  ['#djMode .dj-tab[data-view="playlist"]', "help.djTabPlaylist"],
+  ['#djMode .dj-tab[data-view="timeline"]', "help.djTabTimeline"],
+  ['#djMode .dj-hslider[data-vol="phones"]', "help.djPhonesVolume", null, "dj.head.phonesAria"],
+  ['#djMode .dj-head-select', "help.djCueOutput", null, "dj.cue.outputAria"],
+  ['#djMode .dj-hslider[data-vol="master"]', "help.djMasterVolume", null, "dj.head.masterAria"],
+  ['#djMode .dj-level-simple', "help.djSimple"],
+  ['#djMode .dj-level-pro', "help.djPro"],
+  ['#djMode .dj-pro-badge', "help.djProActive"],
+  ['#djMode .dj-ov-strip', "help.djWaveform"],
+  ['#djMode .dj-ov-status', "help.djBeatStatus"],
+  ['#djMode .dj-phase', "help.djPhase"],
+  ['#djMode .dj-deck-tempo', "help.djBpm"],
+  ['#djMode .dj-deck-title', "help.djDeckSong"],
+  ['#djMode .dj-deck-missing', "help.djMissingStems"],
+  ['#djMode .dj-fit', "help.djKeyFit"],
+  // While the decks' tempos are aligned the platter also says what its golden ring means.
+  ['#djMode .dj-platter.is-aligned', "help.djPlatterAligned"],
+  ['#djMode .dj-platter', "help.djPlatter"],
+  ['#djMode .dj-pad-play', "help.djPlay"],
+  ['#djMode .dj-pad-cue', "help.djCue"],
+  ['#djMode .dj-pad-sync', "help.djMatch"],
+  ['#djMode .dj-chip[data-beats]', "help.djLoop"],
+  ['#djMode .dj-jump-section', "help.djJumpSection"],
+  ['#djMode .dj-jump-cue', "help.djJumpCue"],
+  ['#djMode .dj-jump.is-add', "help.djAddCue"],
+  ['#djMode .dj-fader-tall', "help.djSpeed"],
+  // Pro's stem cards: each stem's M, S and FX, named by their stem; then
+  // Simple's Parts chips (the same switch as M).
+  ['#djMode .dj-stem-mute', "help.djStemMute", stemPartName],
+  ['#djMode .dj-stem-solo', "help.djStemSolo", stemPartName],
+  ['#djMode .dj-stem-fx', "help.djStemFx", stemPartName],
+  ['#djMode .dj-part', "help.djPart", chipName],
+  ['#djMode .dj-fx-pick[data-fx="echo"]', "help.djFxEcho"],
+  ['#djMode .dj-fx-pick[data-fx="reverb"]', "help.djFxReverb"],
+  ['#djMode .dj-fx-pick[data-fx="flanger"]', "help.djFxFlanger"],
+  // Titled by its caption: the knob's first visible line is its value ("43%").
+  ['#djMode .dj-eq-ctl[data-fx-wet]', "help.djFxWet", null, "dj.dk.fxWet"],
+  // The effect's second control: Feedback (echo, flanger) or Decay (reverb).
+  ['#djMode .dj-fx-second[data-second="fb"]', "help.djFxFeedback"],
+  ['#djMode .dj-fx-second[data-second="decay"]', "help.djFxDecay"],
+  ['#djMode .dj-fx-beat', "help.djFxBeats"],
+  ['#djMode .dj-fx-on', "help.djFxOn"],
+  ['#djMode .dj-eq-ctl[data-filter]', "help.djFxFilter"],
+  ['#djMode .dj-eq-ctl[data-band="treble"]', "help.djEqTreble"],
+  ['#djMode .dj-eq-ctl[data-band="mid"]', "help.djEqMid"],
+  ['#djMode .dj-eq-ctl[data-band="bass"]', "help.djEqBass"],
+  ['#djMode .dj-phones', "help.djPhones"],
+  ['#djMode .dj-led', "help.djMeter"],
+  ['#djMode .dj-mx-strip .dj-fader', "help.djVolume"],
+  ['#djMode .dj-xf-input', "help.djCrossfader"],
+  // The Queue under the decks (dj/djQueue.js) and Auto-mix in its header.
+  ['#djMode .dj-auto-switch', "help.djAuto"],
+  ['#djMode .dj-qbox-next', "help.djAutoNext"],
+  ['#djMode .dj-qbox-leftwrap', "help.djQueueLeft"],
+  ['#djMode .dj-qbox-remove', "help.djQueueRemove"],
+  ['#djMode .dj-goes', "help.djGoesWith"],
+  ['#djMode .dj-load-btn[data-deck]', "help.djLoad"],
+  ['#djMode .dj-qbox-table tbody tr', "help.djQueueRow"],
+  ['#djMode .dj-qbox', "help.djQueue", null, "karaoke.tabQueue"],
+  // The join editor (dj/djJoin.js), opened from a Playlist row or a Timeline transition.
+  ['#djMode .dj-join-bars', "help.djJoinBars"],
+  ['#djMode .dj-join-free', "help.djJoinFree"],
+  ['#djMode .dj-join-style[data-style="blend"]', "help.djJoinBlend"],
+  ['#djMode .dj-join-style[data-style="bassSwap"]', "help.djJoinBassSwap"],
+  ['#djMode .dj-join-style[data-style="vocalsOut"]', "help.djJoinVocalsOut"],
+  ['#djMode .dj-join-style[data-style="drumsOut"]', "help.djJoinDrumsOut"],
+  ['#djMode .dj-join-style[data-style="cut"]', "help.djJoinCut"],
+  ['#djMode .dj-join-out-earlier, #djMode .dj-join-out-later', "help.djJoinOut"],
+  ['#djMode .dj-join-out-reset', "help.djJoinOutReset"],
+  ['#djMode .dj-join-in-earlier, #djMode .dj-join-in-later', "help.djJoinIn"],
+  ['#djMode .dj-join-in-reset', "help.djJoinInReset"],
+  ['#djMode .dj-join-curve', "help.djJoinCurve"],
+  ['#djMode .dj-join-fade-reset', "help.djJoinFadeReset"],
+  ['#djMode .dj-join-audition, #djMode .dj-tl-audition', "help.djAudition"],
+  ['#djMode .dj-join-close', "help.djJoinClose"],
+  ['#djMode .dj-pl-join-edit', "help.djPlJoin"],
+  ['#djMode .dj-pl-grip', "help.djPlGrip"],
+  ['#djMode .dj-pl-up', "help.djPlUp"],
+  ['#djMode .dj-pl-down', "help.djPlDown"],
+  ['#djMode .dj-pl-remove', "help.djPlRemove"],
+  ['#djMode .dj-add', "help.djPlAdd"],
+  ['#djMode .dj-pl-row', "help.djPlRow"],
+  ['#djMode .dj-tl-play', "help.djTlPlay"],
+  ['#djMode .dj-tl-undo, #djMode .dj-pl-undo', "help.djUndo"],
+  ['#djMode .dj-tl-redo, #djMode .dj-pl-redo', "help.djRedo"],
+  ['#djMode .dj-tl-zoomout', "help.djTlZoomOut"],
+  ['#djMode .dj-tl-zoomin', "help.djTlZoomIn"],
+  ['#djMode .dj-tl-zoom', "help.djTlZoom"],
+  ['#djMode .dj-tl-fit', "help.djTlFit"],
+  ['#djMode .dj-tl-snap', "help.djTlSnap"],
+  ['#djMode .dj-tl-ruler', "help.djTlRuler"],
+  ['#djMode .dj-tl-block', "help.djTlBlock"],
+  ['#djMode .dj-tl-region', "help.djTlRegion"],
+  ['#djMode .dj-tl-fadeh-out', "help.djTlFadeOut"],
+  ['#djMode .dj-tl-fadeh-in', "help.djTlFadeIn"],
+  ['#djMode .dj-tl-edge', "help.djTlEdge"],
+  // The Timeline's rows and its empty message take a song dropped from the library.
+  ['#djMode .dj-tl-rows, #djMode .dj-tl-empty', "help.djTlDrop"],
+  ['#djMode .dj-ex-name', "help.djExName"],
+  ['#djMode .dj-ex-format', "help.djExFormat"],
+  ['#djMode .dj-ex-rate', "help.djExRate"],
+  ['#djMode .dj-ex-match', "help.djExMatch"],
+  ['#djMode .dj-ex-normalise', "help.djExNormalise"],
+  ['#djMode .dj-ex-stems', "help.djExStems"],
+  ['#djMode .dj-ex-go', "help.djExRender"],
+  ['#djMode .dj-ex-kind', "help.djExKind"],
+  ['#djMode .dj-ex-copy', "help.djExCopy"],
+  ['#djMode .dj-ex-download', "help.djExDownload"],
 ];
 
 // Every option in Settings, by section, in the order of the dialog's own
@@ -438,16 +669,71 @@ const HELP = [
 const SETTINGS = [
   ["settings.tab.general", [
     ["settings.language.title", "help.set.language"],
+    ["settings.maxDuration.title", "help.set.maxDuration"],
+    ["settings.playlistLimit.title", "help.set.playlistLimit"],
+  ]],
+  // The device, the quality and the idle unload, then the model for each
+  // stem (separationSettings.js), in the pane's own row order.
+  ["settings.tab.separation", [
     ["settings.device.title", "help.set.device"],
     ["settings.device.copyDetails", "help.set.deviceCopy"],
     ["settings.quality.title", "help.set.quality"],
     ["settings.idleUnload.title", "help.set.idleUnload"],
-    ["settings.maxDuration.title", "help.set.maxDuration"],
-    ["settings.playlistLimit.title", "help.set.playlistLimit"],
-    ["settings.cookies.title", "help.set.cookies"],
+    ["stem.vocals", "help.set.stemVocals"],
+    ["vocalMode.split", "help.set.stemLeadBacking"],
+    ["stem.drums", "help.set.stemDrums"],
+    ["stem.bass", "help.set.stemBass"],
+    ["stem.guitar", "help.set.stemGuitar"],
+    ["stem.piano", "help.set.stemPiano"],
+    ["stem.other", "help.set.stemOther"],
+    ["settings.stemModels.reset", "help.set.stemModelsReset"],
+    ["settings.speedTest.run", "help.set.speedTestRun"],
+    ["settings.speedTest.cancel", "help.set.speedTestCancel"],
+    ["settings.speedTest.showAll", "help.set.speedTestDevices"],
+    ["settings.speedTest.apply", "help.set.speedTestApply"],
+    ["settings.models.open", "help.set.modelsOpen"],
+  ]],
+  // MIDI from every lane (transcriptionSettings.js): each lane's Auto or
+  // Off, then its engine.
+  ["settings.tab.transcription", [
+    ["settings.midi.laneTitle", "help.set.midiLane"],
+    ["settings.midi.engineTitle", "help.set.midiEngine"],
+    ["settings.midi.detail.title", "help.set.midiDetail"],
+    ["settings.models.openTranscription", "help.set.modelsOpenTranscription"],
+  ]],
+  // Every model in one place: the built-in ones by purpose (modelsSettings.js),
+  // then My models (myModels.js): the section, its form, and each model's
+  // buttons. "Add a model..." in a stem's list is in the stem sentences.
+  ["settings.tab.models", [
+    ["settings.models.builtIn.title", "help.set.modelsBuiltIn"],
+    // Each row's "Source" line, built-in and added alike, and its link.
+    ["settings.models.sourceName", "help.set.modelsSource"],
+    // A built-in model's Download, and its Cancel while it runs.
+    ["settings.models.download", "help.set.modelsDownload"],
+    ["settings.models.downloadCancel", "help.set.modelsDownloadCancel"],
+    // MuScriptor's row (muscriptorSetup.js): the folder of the weights the
+    // person downloaded, the system's folder picker (desktop app), the
+    // terms box, and keeping or forgetting the folder.
+    ["settings.models.muscriptor.folder.label", "help.set.muscriptorFolder"],
+    ["settings.models.muscriptor.folder.choose", "help.set.muscriptorChoose"],
+    ["settings.models.muscriptor.accept", "help.set.muscriptorAccept"],
+    ["settings.models.muscriptor.use", "help.set.muscriptorUse"],
+    ["settings.models.muscriptor.forget", "help.set.muscriptorForget"],
+    ["settings.myModels.title", "help.set.myModels"],
+    ["settings.myModels.link.label", "help.set.myModelsLink"],
+    ["settings.myModels.file.choose", "help.set.myModelsFile"],
+    ["settings.myModels.config.choose", "help.set.myModelsConfig"],
+    ["settings.myModels.stems.legend", "help.set.myModelsStems"],
+    ["settings.myModels.licence", "help.set.myModelsLicence"],
+    ["settings.myModels.add", "help.set.myModelsAdd"],
+    ["settings.myModels.cancel", "help.set.myModelsCancel"],
+    ["settings.myModels.check", "help.set.myModelsCheck"],
+    ["settings.myModels.remove", "help.set.myModelsRemove"],
   ]],
   ["settings.tab.library", [
     ["settings.stemsLocation.title", "help.set.stemsLocation"],
+    // Shown only while a move waits to be finished (#1167 review).
+    ["settings.stemsLocation.cancelMove", "help.set.stemsCancelMove"],
     ["settings.exportsLocation.title", "help.set.exportsLocation"],
     ["settings.reaper.title", "help.set.reaper"],
     ["settings.stemFormat.title", "help.set.stemFormat"],
@@ -470,11 +756,43 @@ const SETTINGS = [
     ["settings.rec.mic.title", "help.set.recMic"],
     ["settings.rec.iface.title", "help.set.recIface"],
     ["settings.rec.latency.title", "help.set.recLatency"],
+    ["settings.rec.latency.manual.title", "help.set.recLatencyManual"],
     ["settings.rec.camera.title", "help.set.recCamera"],
+  ]],
+  // MIDI controllers (controller/controllersSettings.js, #1153), in the
+  // pane's own order: status, the device card, its bindings, the actions.
+  ["settings.tab.controllers", [
+    ["controllers.status.title", "help.set.ctlStatus"],
+    ["controllers.allow.title", "help.set.ctlAllow"],
+    ["controllers.device.use", "help.set.ctlUse"],
+    ["controllers.identify.title", "help.set.ctlIdentify"],
+    ["controllers.device.lights", "help.set.ctlLights"],
+    ["controllers.device.activity", "help.set.ctlActivity"],
+    ["controllers.bindings.title", "help.set.ctlBindings"],
+    ["controllers.takeover.title", "help.set.ctlTakeover"],
+    ["controllers.encoding.title", "help.set.ctlEncoder"],
+    ["controllers.actions.learn", "help.set.ctlLearn"],
+    ["controllers.actions.exportTitle", "help.set.ctlExport"],
+    ["controllers.actions.importTitle", "help.set.ctlImport"],
+    ["controllers.actions.removeAllTitle", "help.set.ctlRemoveAll"],
   ]],
   ["settings.tab.network", [
     ["settings.network.allowTitle", "help.set.network"],
     ["settings.network.port.title", "help.set.port"],
+  ]],
+  // Online sources (#1089): the box that accepts the responsibility text, the
+  // switch it unlocks, and the cookies that only matter while it is on.
+  ["settings.tab.experimental", [
+    ["settings.onlineSources.termsTitle", "help.set.onlineSourcesAccept"],
+    ["settings.onlineSources.title", "help.set.onlineSources"],
+    ["settings.cookies.title", "help.set.cookies"],
+  ]],
+  // Crash reports (desktop only, off by default): the switch, and the view
+  // of the last report with its Refresh.
+  ["settings.tab.privacy", [
+    ["settings.crashReports.title", "help.set.crashReports"],
+    ["settings.crashReports.exampleTitle", "help.set.crashReportsExample"],
+    ["settings.crashReports.lastTitle", "help.set.crashReportsLast"],
   ]],
   ["settings.tab.logs", [
     ["settings.exportLogs.title", "help.set.exportLogs"],
@@ -505,6 +823,10 @@ function findEntry(target) {
 }
 
 function isVisible(el) {
+  // A screen laid over the studio (DJ Mode, Karaoke, the streamer) makes
+  // what it covers inert: still laid out, so it has a box, but out of reach
+  // and out of sight. The Guide explains only what can be used now.
+  if (el.closest("[inert]")) return false;
   const r = el.getBoundingClientRect();
   if (r.width > 0 && r.height > 0) return true;
   // display: contents draws no box of its own (a lane's key value in the
@@ -677,10 +999,11 @@ function onPointerOver(e) {
 // it. Those buttons still open what they open (choosing in it is taken like
 // any press), so the parts inside explain themselves too: the Mode menu, the
 // Stems popover, the Export menu, the click volume and options, and the
-// notifications, and the Donate dialog. The Record arrow is not among them:
+// notifications, the Donate dialog and the We Recommend dialog, and
+// Performance's Export menu. The Record arrow is not among them:
 // its panel opens the microphone. A click shows that control's box, which is also how help mode
 // works on a touch screen.
-const PASS = "#helpModeBtn, #modeBtn, #laneStemsBtn, #t-export-btn, #t-metro-vol-btn, #t-metro-more, #notifBtn, #donateBtn";
+const PASS = "#helpModeBtn, #modeBtn, #laneStemsBtn, #t-export-btn, #streamer .sm-export-go, #t-metro-vol-btn, #t-metro-more, #notifBtn, #donateBtn, #friendsBtn";
 
 function swallow(e) {
   if (e.target instanceof Element && e.target.closest(PASS)) {

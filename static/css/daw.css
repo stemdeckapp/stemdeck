@@ -1195,7 +1195,9 @@ input, textarea { font-family: inherit; }
    everything, with its own close button (showError in job.js). */
 #error {
   position: fixed;
-  top: 16px; right: 16px;
+  /* Below the library list notice while it shows (storeNotice.js sets the
+     space it takes), so neither covers the other at any width. */
+  top: calc(16px + var(--store-notice-space, 0px)); right: 16px;
   width: min(440px, calc(100vw - 32px));
   z-index: 1000;
   display: flex; align-items: flex-start; gap: 12px;
@@ -1246,6 +1248,132 @@ input, textarea { font-family: inherit; }
   to { opacity: 1; transform: none; }
 }
 @media (prefers-reduced-motion: reduce) { #error { animation: none; } }
+
+/* The stop shown when the desktop library list cannot be opened
+   (storeStop.js, #1023). Its own overlay, above everything and with no close
+   control: the page beneath has stopped, so it is dimmed and inert, and the
+   one way on is Try again. */
+#store-stop {
+  position: fixed; inset: 0;
+  z-index: 10000;
+  display: grid; place-items: center;
+  padding: 16px;
+  background: rgba(0,0,0,0.6);
+}
+#store-stop .store-stop-card {
+  width: min(460px, 100%);
+  display: flex; flex-direction: column; align-items: flex-start; gap: 14px;
+  padding: 18px 18px 16px;
+  background: var(--panel-2);
+  border: 1px solid rgba(214,90,74,0.45);
+  border-left: 4px solid var(--danger);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-panel);
+  color: var(--fg);
+  font-size: 14px; line-height: 1.5;
+}
+#store-stop .store-stop-msg { margin: 0; overflow-wrap: anywhere; }
+#store-stop .store-retry-btn {
+  height: 30px; padding: 0 14px;
+  background: transparent;
+  border: 1px solid rgba(214,90,74,0.6); border-radius: var(--radius-sm);
+  color: var(--fg); font: inherit; font-size: 13px;
+  cursor: pointer;
+  transition: background var(--t-fast);
+}
+#store-stop .store-retry-btn:hover { background: rgba(214,90,74,0.18); }
+#store-stop .store-retry-btn:focus-visible { outline: 2px solid var(--danger); outline-offset: 1px; }
+#store-stop .store-retry-btn:disabled { opacity: 0.6; cursor: default; }
+
+/* A close asked for while the stems folder moves (stemsMoveClose.js, #1167
+   review): the notice that it waits, bottom left, clear of the #error box and
+   the library list notice; and the question a second close asks, a modal
+   card, below the stop. */
+#stems-move-wait {
+  position: fixed; left: 16px; bottom: 16px;
+  z-index: 1000;
+  width: min(380px, calc(100vw - 32px));
+  padding: 12px 14px;
+  background: var(--panel-2);
+  border: 1px solid rgba(244,183,64,0.45);
+  border-left: 4px solid var(--accent);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-panel);
+  color: var(--fg);
+  font-size: 13px; line-height: 1.45;
+}
+#stems-move-wait p { margin: 0; overflow-wrap: anywhere; }
+#stems-move-wait .stems-move-wait-progress { margin-top: 4px; color: var(--muted); font-variant-numeric: tabular-nums; }
+#stems-move-close-confirm {
+  position: fixed; inset: 0;
+  z-index: 9500;
+  display: grid; place-items: center;
+  padding: 16px;
+  background: rgba(0,0,0,0.6);
+}
+#stems-move-close-confirm .stems-move-close-card {
+  width: min(480px, 100%);
+  display: flex; flex-direction: column; gap: 12px;
+  padding: 18px 18px 16px;
+  background: var(--panel-2);
+  border: 1px solid rgba(244,183,64,0.45);
+  border-left: 4px solid var(--accent);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-panel);
+  color: var(--fg);
+  font-size: 14px; line-height: 1.5;
+}
+#stems-move-close-confirm .stems-move-close-title { margin: 0; font-size: 15px; font-weight: 600; }
+#stems-move-close-confirm .stems-move-close-msg { margin: 0; overflow-wrap: anywhere; }
+#stems-move-close-confirm .stems-move-close-actions { display: flex; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }
+#stems-move-close-confirm button {
+  height: 30px; padding: 0 14px;
+  background: transparent;
+  border: 1px solid rgba(244,183,64,0.6); border-radius: var(--radius-sm);
+  color: var(--fg); font: inherit; font-size: 13px;
+  cursor: pointer;
+}
+#stems-move-close-confirm button:hover { background: rgba(244,183,64,0.18); }
+#stems-move-close-confirm button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+#stems-move-close-confirm button:disabled { opacity: 0.6; cursor: default; }
+
+/* The notice shown when the desktop library list came back from its backup or
+   started empty (storeNotice.js, #1169). The page works on beneath it, so it
+   is a card, not an overlay, and stays until OK. It takes the #error box's
+   place, top right at the same width and layer, and the box moves down by
+   its height (--store-notice-space), so neither hides the other. Below the
+   stop. */
+#store-notice {
+  position: fixed; top: 16px; right: 16px;
+  z-index: 1000;
+  width: min(440px, calc(100vw - 32px));
+  display: flex; flex-direction: column; align-items: flex-start; gap: 10px;
+  padding: 16px 18px 14px;
+  background: var(--panel-2);
+  border: 1px solid rgba(244,183,64,0.45);
+  border-left: 4px solid var(--accent);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-panel);
+  color: var(--fg);
+  font-size: 14px; line-height: 1.5;
+}
+#store-notice .store-notice-title { margin: 0; font-size: 15px; font-weight: 600; }
+#store-notice .store-notice-msg,
+#store-notice .store-notice-kept { margin: 0; overflow-wrap: anywhere; }
+#store-notice .store-notice-files { margin: 0; padding-left: 18px; max-width: 100%; }
+#store-notice .store-notice-files code {
+  font-size: 12.5px; overflow-wrap: anywhere; user-select: all;
+}
+#store-notice .store-notice-ok {
+  height: 30px; padding: 0 14px;
+  background: transparent;
+  border: 1px solid rgba(244,183,64,0.6); border-radius: var(--radius-sm);
+  color: var(--fg); font: inherit; font-size: 13px;
+  cursor: pointer;
+  transition: background var(--t-fast);
+}
+#store-notice .store-notice-ok:hover { background: rgba(244,183,64,0.18); }
+#store-notice .store-notice-ok:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 
 /* ── Track header ── */
 .daw-track-header {
@@ -1567,8 +1695,15 @@ input, textarea { font-family: inherit; }
   flex-shrink: 0;
   border-bottom: 1px solid var(--border);
 }
+/* The label cell of the section ribbon, the markers ribbon and the lyrics
+   lane. As wide as the studio's left column (--daw-col-w, variables.css), like
+   .daw-wave-label over the ruler, so the strip beside it starts at the
+   waveform's x and has its width. A fixed 300 px left these strips 34 px left
+   of the waveform in Advanced mode, where the column is wider, and every
+   boundary, marker and lyric line drifted from its audio as the timeline
+   zoomed. */
 .daw-mixer-label {
-  width: 300px;
+  width: var(--daw-col-w);
   flex-shrink: 0;
   background: var(--bg-2);
   border-right: 1px solid var(--border);
@@ -1584,7 +1719,8 @@ input, textarea { font-family: inherit; }
 /* Clear, Add and Hide belong together. The header is space-between, so without
    this group each control drifts to its own corner and Clear ends up marooned.
    It may shrink, and only the save indicator inside it gives way: the column
-   is a fixed 300px, and in German the buttons alone nearly fill it. */
+   is 300px outside Advanced mode, and in German the buttons alone nearly fill
+   it. */
 .sections-header-actions { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
 .daw-sections-area {
   flex: 1;
@@ -2051,6 +2187,8 @@ input, textarea { font-family: inherit; }
 }
 .daw-ruler-area {
   flex: 1;
+  /* The positioning box of the zoom control (.wave-zoom) that floats over it. */
+  position: relative;
   background: var(--bg-2);
   min-height: 32px;
   /* Clip the horizontally-scrolled ruler spill. overflow-x: clip (not hidden)
@@ -2073,6 +2211,47 @@ input, textarea { font-family: inherit; }
   right: auto;
   width: calc(100% * var(--zoom, 1));
 }
+/* Timeline zoom: minus, plus and Fit (#1164), the Performance timeline's
+   .sm-zoom pattern at the studio's size. It floats over the ruler's right end
+   rather than taking a column of its own, because the ruler has to stay
+   exactly as wide as the lanes under it. Positioned against .daw-ruler-area,
+   which does not scroll, so the control stays put while the ruler slides. */
+.wave-zoom {
+  position: absolute;
+  right: 8px;
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 2px 2px 8px;
+  /* A fade into the ruler, so a tick label running under it reads as going
+     behind the control rather than being cut. */
+  background: linear-gradient(to right, transparent, var(--bg-2) 8px);
+}
+.wave-zoom-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 20px;
+  padding: 0;
+  box-sizing: border-box;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-xs);
+  background: var(--panel);
+  color: var(--muted);
+  font: inherit;
+  font-size: 10px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: color var(--t-fast), border-color var(--t-fast), background var(--t-fast);
+}
+.wave-zoom-btn.wave-zoom-fit { width: auto; padding: 0 7px; }
+.wave-zoom-btn:hover:not(:disabled) { background: var(--panel-2); color: var(--fg); border-color: var(--muted-2); }
+.wave-zoom-btn:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
+.wave-zoom-btn:disabled { opacity: 0.4; cursor: default; }
 .playhead-marker {
   position: absolute;
   top: -1px;
@@ -2531,6 +2710,145 @@ input, textarea { font-family: inherit; }
 /* Drums: the control stays whole, dimmed, explaining itself on hover. */
 .mx-keyrail .lane-key.locked { opacity: 0.45; }
 
+/* The Model chip's column (laneModelRows.js, Advanced mode): between the key
+   and the rail, one cell the full height of the row, the microchip centred
+   in it, with a small gold dot under it while the song's model for the stem
+   is not the one Settings uses for new songs. The EQ tab's face and states
+   as the rail draws it (no box, no chevron, the open tint from eq.css). The
+   column is there on every lane, empty where there is no model to choose, so
+   the rail sits at the same x on every row; --daw-col-w (variables.css) grows
+   by its width and the row's gap in Advanced mode. */
+.mx-model-slot {
+  width: 24px;
+  flex-shrink: 0;
+  display: flex;
+  border-left: 1px solid var(--border);
+}
+.mx-model-slot > .model-tab {
+  height: 100%;
+  width: 100%;
+  padding: 0;
+  flex-direction: column;
+  gap: 3px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+.mx-model-slot > .model-tab:hover { background: var(--panel-2); }
+.mx-model-slot > .model-tab::after { display: none; }
+.model-tab .model-tab-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.model-tab .model-tab-icon svg {
+  width: 18px;
+  height: 18px;
+}
+.model-tab-dot {
+  display: none;
+  width: 6px;
+  height: 6px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 5px color-mix(in srgb, var(--accent) 70%, transparent);
+}
+.model-tab.differs .model-tab-dot { display: block; }
+
+/* The MIDI chip (laneMidiRows.js, Advanced mode), on the Piano and Bass lanes
+   only: the Model column splits into two cells of the row's height, the Model
+   chip above and MIDI below, so the column keeps its 24 px and the row its
+   height. "MIDI" in the key label's small capitals, with the percent under it
+   while a transcription runs, a gold dot once a file is there, a red one
+   after a failed run. Dimmed, with the reason in its tooltip, when the engine
+   cannot run on this computer. */
+.mx-model-slot.has-midi { flex-direction: column; }
+.mx-model-slot.has-midi > .model-tab {
+  order: 1;
+  flex: 1 1 0;
+  height: auto;
+  min-height: 0;
+}
+.mx-model-slot > .midi-tab {
+  order: 2;
+  flex: 1 1 0;
+  min-height: 0;
+  width: 100%;
+  height: auto;
+  padding: 0;
+  flex-direction: column;
+  gap: 3px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+.mx-model-slot.has-midi > .model-tab + .midi-tab,
+.mx-model-slot.has-midi > .midi-tab:not(:first-child) { border-top: 1px solid var(--border); }
+.mx-model-slot > .midi-tab:hover { background: var(--panel-2); }
+.mx-model-slot > .midi-tab::after { display: none; }
+.midi-tab-face {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.midi-tab-face svg {
+  width: 16px;
+  height: 16px;
+}
+/* Gold while the lane's MIDI view (the piano roll) is on. */
+.mx-model-slot > .midi-tab.viewing { color: var(--accent); }
+.midi-tab-mark {
+  display: none;
+  font-size: 8px;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+.midi-tab[data-mark="run"] .midi-tab-mark { display: block; color: var(--accent); }
+.midi-tab[data-mark="done"] .midi-tab-mark,
+.midi-tab[data-mark="error"] .midi-tab-mark {
+  display: block;
+  width: 6px;
+  height: 6px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 5px color-mix(in srgb, var(--accent) 70%, transparent);
+}
+.midi-tab[data-mark="error"] .midi-tab-mark {
+  background: var(--danger);
+  box-shadow: 0 0 5px color-mix(in srgb, var(--danger) 70%, transparent);
+}
+.mx-model-slot > .midi-tab.off { opacity: 0.45; cursor: default; }
+
+/* The choices of a lane's download button while the lane has a MIDI file
+   (laneMidiPlay.js): Audio, MIDI, Audio and MIDI, under the button. */
+.lane-dl-menu {
+  position: fixed;
+  z-index: 1000;
+  display: flex;
+  flex-direction: column;
+  min-width: 150px;
+  padding: 4px;
+  background: var(--panel-2);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-xs);
+  box-shadow: var(--shadow-panel);
+}
+.lane-dl-opt {
+  padding: 6px 10px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--fg-2);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+.lane-dl-opt:hover,
+.lane-dl-opt:focus-visible { background: var(--panel-3); color: var(--fg); outline: none; }
+.mx-model-slot > .midi-tab.off:hover { background: transparent; color: var(--fg-2); }
+
 /* The rail: four equal cells the full height of the row. */
 .mx-rail {
   display: flex;
@@ -2673,7 +2991,11 @@ input, textarea { font-family: inherit; }
   height: auto !important;
   border-radius: 0 !important;
   border: none !important;
-  overflow-y: auto;
+  /* No overflow-y here: waves.css's `.app:not(.is-import) .wave-scroll`
+     clips the lanes vertically, and it has to: a vertical
+     scrollbar would narrow the lanes against the ruler and the ribbons above,
+     which share this box's width. The mixer column scrolls, the lanes mirror
+     it, and a wheel over the lanes is moved by transport.js (#1201). */
   /* waves.css sets scroll-behavior: smooth. In the studio the mixer column and
      the wave lanes mirror each other's scrollTop (wireLaneScrollSync), and a
      smooth programmatic scroll turns that mirror into a feedback loop: each
@@ -3143,10 +3465,89 @@ input, textarea { font-family: inherit; }
 }
 .footer-seg > button:hover { background: var(--panel-3); color: var(--fg); }
 .footer-seg > button + button { border-left: 1px solid var(--border); }
-.speed-btn.active,
-.speed-btn.active:hover {
-  background: rgba(232,200,64,0.16); color: var(--accent);
+/* Speed: a fader and the exact value beside it. Held at the 147px of the
+   three buttons it replaced, so the footer's fit (#586) is unchanged: the
+   fader takes what the box leaves. The thumb travels (width - thumb), so the
+   filled part and the marks at 0.5x, 0.75x and 1x use that same span and land
+   under the thumb's centre. */
+.speed-group { flex: none; width: 147px; }
+.speed-fader {
+  --thumb: 12px;
+  --span: calc(100% - var(--thumb));
+  position: relative;
+  display: flex; align-items: center;
+  flex: 1 1 auto; min-width: 0; padding: 0 10px 0 11px;
 }
+.speed-fader::before {
+  content: ""; position: absolute; pointer-events: none;
+  left: 11px; right: 10px; top: calc(50% + 6px); height: 4px;
+  background:
+    linear-gradient(rgba(148,163,184,0.45), rgba(148,163,184,0.45)) calc(var(--thumb) / 2) 0 / 1px 100% no-repeat,
+    linear-gradient(rgba(148,163,184,0.45), rgba(148,163,184,0.45)) calc(var(--thumb) / 2 + (100% - var(--thumb)) / 2) 0 / 1px 100% no-repeat,
+    linear-gradient(rgba(148,163,184,0.45), rgba(148,163,184,0.45)) calc(100% - var(--thumb) / 2) 0 / 1px 100% no-repeat;
+}
+.speed-slider {
+  position: relative;
+  width: 100%; height: 18px; margin: 0;
+  appearance: none; -webkit-appearance: none;
+  background: transparent; cursor: pointer;
+}
+.speed-slider:focus-visible { outline: none; }
+.speed-slider::-webkit-slider-runnable-track {
+  height: 3px; border-radius: 999px; border: 0;
+  background: linear-gradient(90deg,
+    var(--accent) calc(var(--thumb) / 2 + var(--speed-frac, 1) * (100% - var(--thumb))),
+    rgba(148,163,184,0.22) calc(var(--thumb) / 2 + var(--speed-frac, 1) * (100% - var(--thumb))));
+}
+.speed-slider::-moz-range-track {
+  height: 3px; border-radius: 999px; border: 0;
+  background: linear-gradient(90deg,
+    var(--accent) calc(var(--thumb) / 2 + var(--speed-frac, 1) * (100% - var(--thumb))),
+    rgba(148,163,184,0.22) calc(var(--thumb) / 2 + var(--speed-frac, 1) * (100% - var(--thumb))));
+}
+.speed-slider::-webkit-slider-thumb {
+  -webkit-appearance: none; appearance: none;
+  width: var(--thumb); height: var(--thumb); margin-top: -4.5px;
+  border-radius: 50%; border: 0; box-sizing: border-box;
+  background: var(--accent);
+  box-shadow: 0 0 0 3px rgba(232,200,64,0.16), 0 1px 3px rgba(0,0,0,0.5);
+  transition: box-shadow var(--t-fast);
+}
+.speed-slider::-moz-range-thumb {
+  width: var(--thumb); height: var(--thumb);
+  border-radius: 50%; border: 0; box-sizing: border-box;
+  background: var(--accent);
+  box-shadow: 0 0 0 3px rgba(232,200,64,0.16), 0 1px 3px rgba(0,0,0,0.5);
+  transition: box-shadow var(--t-fast);
+}
+.speed-slider:hover::-webkit-slider-thumb,
+.speed-slider:active::-webkit-slider-thumb { box-shadow: 0 0 0 5px rgba(232,200,64,0.22), 0 1px 3px rgba(0,0,0,0.5); }
+.speed-slider:hover::-moz-range-thumb,
+.speed-slider:active::-moz-range-thumb { box-shadow: 0 0 0 5px rgba(232,200,64,0.22), 0 1px 3px rgba(0,0,0,0.5); }
+.speed-slider:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 2px var(--panel), 0 0 0 4px var(--accent); }
+.speed-slider:focus-visible::-moz-range-thumb { box-shadow: 0 0 0 2px var(--panel), 0 0 0 4px var(--accent); }
+
+.speed-value {
+  display: flex; align-items: baseline; justify-content: center; flex: none;
+  padding: 0 8px 0 6px;
+  border-left: 1px solid var(--border);
+  color: var(--muted);
+  font-family: var(--font-mono); font-size: 11px; font-weight: 500; line-height: 1;
+  cursor: text;
+  transition: background var(--t-fast), color var(--t-fast);
+}
+.speed-input {
+  /* "0.75" or "1.25" and no more: hundredths are as fine as the control goes. */
+  width: 4ch; box-sizing: content-box; padding: 3px 0;
+  background: transparent; border: 1px solid transparent; border-radius: 4px; outline: none;
+  color: inherit; font: inherit; font-weight: 600;
+  font-variant-numeric: tabular-nums; text-align: right;
+  cursor: ns-resize;
+}
+.speed-input:focus { cursor: text; border-color: var(--accent); color: var(--fg); }
+.speed-value-unit { margin-left: 0; opacity: 0.8; }
+/* Lit only when not at 1x, like the transpose readout beside it. */
+.speed-value.active { background: rgba(232,200,64,0.16); color: var(--accent); }
 /* Transpose stepper (#245). Sits in a .footer-seg so it inherits the frame and
    hover behaviour of the speed and click controls beside it; only the readout
    between the two buttons is new. */
@@ -3258,7 +3659,8 @@ input, textarea { font-family: inherit; }
   font-size: 11px; font-weight: 600; color: var(--fg-2); cursor: pointer; user-select: none;
 }
 .bg-check input[type="checkbox"] { accent-color: var(--accent); cursor: pointer; }
-.bg-meter input[type="number"] {
+.bg-meter input[type="number"],
+.bg-tempo input[type="number"] {
   /* Wide enough for two digits (1-32) beside the native spin button, which
      keeps ~15px of the box even while it is not hovered (#803). */
   width: 44px; padding: 2px 2px;
@@ -3266,8 +3668,22 @@ input, textarea { font-family: inherit; }
   border-radius: 4px; color: var(--fg);
   font-family: inherit; font-size: 11px; font-weight: 600; text-align: center;
 }
+/* The tempo box holds up to 300.00: six characters beside the spin button. */
+.bg-tempo input[type="number"] { width: 68px; font-variant-numeric: tabular-nums; }
+/* Waiting for the second Enter that replaces hand-placed beats (#1095). */
+.bg-tempo input.armed { border-color: var(--accent); }
+.bg-tempo input.invalid { border-color: var(--danger); }
 .bg-spacer { flex: 1; min-width: 8px; }
-.bg-hint { font-size: 10.5px; color: var(--muted); flex-basis: 100%; }
+/* Its own line under the tools: what to do now, and what the editor answered. */
+.bg-foot {
+  flex-basis: 100%;
+  display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap;
+}
+.bg-hint { font-size: 10.5px; color: var(--muted); flex: 1 1 auto; }
+.bg-status { font-size: 10.5px; font-weight: 600; color: var(--fg-2); }
+.bg-status:empty { display: none; }
+.bg-status.warn { color: var(--accent); }
+.bg-status.error { color: var(--danger); }
 
 /* Click track options: inline in the Click track cluster, always visible once
    a track has a beat grid (#269 follow-up -- no popover, no click to reveal
@@ -3652,12 +4068,15 @@ input, textarea { font-family: inherit; }
 }
 .export-fmt:hover { color: var(--fg-2); }
 .export-fmt.active { background: var(--panel-3); color: var(--accent); }
-/* OGG without libvorbis in the FFmpeg StemDeck uses (#824): still shown, so
-   the format is not a mystery, but disabled with its reason below. */
+/* OGG without libvorbis, or Opus without libopus, in the FFmpeg StemDeck
+   uses (#824, #1178): still shown, so the format is not a mystery, but
+   disabled with its reason below. */
 .export-fmt[aria-disabled="true"] { opacity: 0.4; cursor: not-allowed; }
 .export-fmt[aria-disabled="true"]:hover { color: var(--muted); }
-.export-ogg-unavailable { display: none; }
-#t-export-panel.ogg-unavailable .export-ogg-unavailable {
+.export-ogg-unavailable,
+.export-opus-unavailable { display: none; }
+#t-export-panel.ogg-unavailable .export-ogg-unavailable,
+#t-export-panel.opus-unavailable .export-opus-unavailable {
   display: block;
   margin: 2px 4px 4px; padding: 5px 6px;
   font-size: 11px; line-height: 1.4; color: var(--muted);
@@ -3731,6 +4150,10 @@ input, textarea { font-family: inherit; }
 .search-tab.active { background: var(--panel-3); color: var(--accent); }
 .search-status { padding: 12px 12px; font-size: 11.5px; color: var(--muted); }
 .search-status.hidden { display: none; }
+/* Online sources off (#1089): no source tabs, and the line that says where
+   to turn them on reads as a sentence, not as a muted footnote. */
+.search-tabs.hidden { display: none; }
+.search-panel.search-off .search-status { font-size: 12.5px; line-height: 1.45; color: var(--fg-2); }
 .search-list {
   list-style: none; margin: 0; padding: 4px;
   max-height: 340px; overflow-y: auto; overscroll-behavior: contain;
@@ -3831,7 +4254,11 @@ input, textarea { font-family: inherit; }
 #t-export-panel.fmt-mp4 #t-export-stems,
 #t-export-panel.fmt-mp4 #t-export-reaper,
 #t-export-panel.fmt-mp4 #t-export-open-reaper,
-#t-export-panel.fmt-mp4 #t-export-region { display: none; }
+#t-export-panel.fmt-mp4 #t-export-region,
+/* Include MIDI (laneMidiRows.js): only while the open song has a MIDI file,
+   and only for the stems zips, which MP4 hides. */
+#t-export-midi-wrap[hidden],
+#t-export-panel.fmt-mp4 #t-export-midi-wrap { display: none; }
 
 /* ── About dialog ── */
 .about-backdrop {
@@ -4248,6 +4675,7 @@ input, textarea { font-family: inherit; }
 .release-inapp-progress-text { margin: 0; font-size: 11px; color: var(--muted); }
 .release-inapp-error { margin: 0; font-size: 12px; color: #e54e4e; }
 .release-full-download { margin: 0 0 12px; font-size: 13px; line-height: 1.45; text-align: left; color: var(--fg); }
+.release-needs-library { margin: 0 0 12px; font-size: 13px; line-height: 1.45; text-align: left; color: var(--fg); }
 
 /* The release dialog lives outside `.daw`, so the scoped `.daw .hidden` rule
    does not reach its inner elements and there is no global `.hidden` rule.
@@ -4259,6 +4687,7 @@ input, textarea { font-family: inherit; }
 .release-inapp-progress.hidden,
 .release-inapp-error.hidden,
 .release-full-download.hidden,
+.release-needs-library.hidden,
 .release-card .about-link.hidden {
   display: none !important;
 }
@@ -4382,6 +4811,241 @@ input, textarea { font-family: inherit; }
    what was pushing the list past the dialog and putting a scrollbar on it. */
 .friends-card { width: min(1020px, calc(100vw - 32px)); }
 .friends-card .lib-friends-grid { width: 100%; margin-top: 4px; }
+/* With the featured artist above the grid (#1092), the grid scrolling on its
+   own would leave it a sliver on a normal window. Everything under the close
+   button scrolls instead, once it is taller than the window, and the grid
+   takes its height. The card itself does not scroll, so the close button,
+   positioned on the card, stays in view. The padding moves to the scroller so
+   its scroll bar sits at the card's edge. */
+.friends-card {
+  max-height: calc(100vh - 32px);
+  max-height: calc(100dvh - 32px);
+  padding: 0;
+  overflow: hidden;
+}
+.friends-scroll {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  flex: 1 1 auto;
+  width: 100%;
+  min-height: 0;
+  padding: 28px 24px 24px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+/* Over the scrolled content, so it needs a face of its own. */
+.friends-card .about-close { z-index: 1; background: var(--panel-2); }
+.friends-card .about-close:hover { background: var(--panel-3); }
+.friends-card .lib-friends-grid { max-height: none; overflow: visible; flex: 0 0 auto; }
+.friends-card .friends-intro { max-width: 720px; margin-bottom: 6px; }
+.friends-card .friends-ask { max-width: 720px; color: var(--fg-2); }
+.friends-ask strong { font-weight: 600; }
+/* The playlist link under the ask: a quiet pill, like the cards' own links,
+   so it reads as one more place to listen rather than a call to action. */
+.friends-card .friends-playlist { margin: 2px 0 14px; text-align: center; }
+.friends-playlist a {
+  display: inline-flex; align-items: center;
+  padding: 5px 12px; border-radius: 999px;
+  border: 1px solid var(--border-strong); background: var(--panel-2);
+  color: var(--fg-2); font-size: 12px; font-weight: 600; text-decoration: none;
+  transition: color var(--t-fast), border-color var(--t-fast);
+}
+.friends-playlist a:hover { color: var(--fg); border-color: var(--accent); }
+.friends-playlist a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* The featured artist: a large square photo with a thin accent edge on the
+   left, the text on the right. Stacks once the window is too narrow for both. */
+.featured-artist {
+  display: grid;
+  grid-template-columns: minmax(160px, 240px) 1fr;
+  gap: 22px;
+  align-items: start;
+  width: 100%;
+  margin: 4px 0 16px;
+  padding: 18px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  text-align: left;
+}
+.featured-photo {
+  display: block;
+  width: 100%;
+  aspect-ratio: 1 / 1;
+  object-fit: cover;
+  border-radius: var(--radius);
+  border: 1px solid var(--accent);
+  -webkit-user-drag: none;
+  user-select: none;
+}
+/* A wordmark, not a photo: shown whole on a padded panel, never cropped. */
+.featured-photo.featured-photo-logo {
+  object-fit: contain;
+  padding: 18%;
+  background: var(--panel-3);
+}
+/* Centred beside the photo when it is the shorter of the two, as with an
+   entry that has no track or quote, so no empty band is left under the
+   links. When it is the taller one, it sets the row height and this does
+   nothing. */
+.featured-body { display: flex; flex-direction: column; min-width: 0; align-self: center; }
+/* No photo (or it failed to load): the text takes the whole width. */
+.featured-artist.featured-no-photo { grid-template-columns: 1fr; }
+.featured-label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 0 6px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  color: var(--accent);
+}
+.featured-star { width: 12px; height: 12px; flex: 0 0 auto; fill: currentColor; }
+/* Two classes deep, as .artist-name, to outrank .about-card h2. */
+.featured-artist .featured-name {
+  margin: 0;
+  font-family: var(--font-sans);
+  font-size: 28px;
+  font-weight: 700;
+  line-height: 1.15;
+  color: var(--fg);
+  overflow-wrap: anywhere;
+}
+.featured-role { margin: 4px 0 0; font-size: 12.5px; line-height: 1.4; color: var(--muted); }
+.featured-quote {
+  position: relative;
+  margin: 14px 0 0;
+  padding: 0 0 0 30px;
+}
+.featured-quote::before {
+  content: "\201C";
+  position: absolute;
+  left: 0;
+  top: -6px;
+  font-family: var(--font-sans);
+  font-size: 44px;
+  line-height: 1;
+  color: var(--accent);
+}
+.featured-quote-text { margin: 0; font-size: 14px; font-style: italic; line-height: 1.5; color: var(--fg-2); }
+.featured-start {
+  margin: 16px 0 6px;
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.featured-track {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 14px 10px 10px;
+  background: var(--panel-2);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  color: var(--fg-2);
+  text-decoration: none;
+  transition: background var(--t-fast), border-color var(--t-fast), color var(--t-fast);
+}
+.featured-track:hover { background: var(--panel-3); border-color: var(--accent); color: var(--fg); }
+.featured-track:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.featured-track-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: 38px;
+  height: 38px;
+  border-radius: 50%;
+  background: var(--accent);
+  color: var(--bg);
+}
+.featured-icon {
+  width: 16px;
+  height: 16px;
+  flex: 0 0 auto;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.featured-track-text { display: flex; flex-direction: column; flex: 1 1 auto; min-width: 0; }
+.featured-track-title { font-size: 14px; font-weight: 700; color: var(--fg); overflow-wrap: anywhere; }
+.featured-track-meta { margin-top: 2px; font-size: 11.5px; color: var(--muted); }
+.featured-track-listen {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--accent);
+}
+.featured-track-listen .featured-icon { width: 13px; height: 13px; }
+.featured-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 12px 18px;
+  margin-top: 14px;
+}
+.featured-links { display: flex; flex-wrap: wrap; gap: 6px; }
+/* The grid's pills, a size up: these are the card's main links. */
+/* One class deeper than the .lib-friend-pill rules further down, which
+   would otherwise win on order. */
+.featured-links .featured-pill { padding: 4px 11px; font-size: 11px; }
+.featured-links .featured-pill .lib-friend-link,
+.featured-links .featured-pill .lib-friend-ig { width: 12px; height: 12px; }
+.featured-links .featured-pill:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.featured-prev { display: flex; align-items: center; gap: 8px; margin-left: auto; }
+.featured-prev-label {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.featured-prev-faces { display: flex; gap: 4px; }
+.featured-prev-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  overflow: hidden;
+  border-radius: 50%;
+  border: 1px solid var(--border-strong);
+  background: var(--panel-3);
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color var(--t-fast);
+}
+.featured-prev-btn:hover { border-color: var(--accent); }
+.featured-prev-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.featured-prev-btn img { width: 100%; height: 100%; object-fit: cover; pointer-events: none; }
+/* A wordmark in the small circle: whole, inset from the round edge. */
+.featured-prev-btn img.featured-prev-logo { object-fit: contain; padding: 4px; }
+/* A grid card reached from a "Previously featured" avatar. */
+.lib-friend:focus-visible,
+.lib-friend.lib-friend-located { outline: 2px solid var(--accent); outline-offset: 2px; }
+@media (max-width: 640px) {
+  .featured-artist { grid-template-columns: 1fr; gap: 14px; padding: 14px; }
+  .featured-photo { width: min(240px, 100%); }
+  .featured-artist .featured-name { font-size: 22px; }
+  .featured-prev { margin-left: 0; }
+}
 
 /* ── Lyrics tab (#699) ──
    A view of the sidebar, like Favorites and Trash, but not a list: while it is
@@ -4418,9 +5082,15 @@ input, textarea { font-family: inherit; }
 }
 .lyrics-link:hover { text-decoration: underline; }
 /* Align, for lyrics with no timing to move: still focusable, so its tooltip
-   says why (lyrics.js). */
-.lyrics-link[aria-disabled="true"] { color: var(--muted); cursor: default; }
-.lyrics-link[aria-disabled="true"]:hover { text-decoration: none; }
+   says why (lyrics.js). Disabled outright only while an import replaces the
+   lyrics (lyrics.js pauseEdits). */
+.lyrics-link[aria-disabled="true"],
+.lyrics-link:disabled { color: var(--muted); cursor: default; }
+.lyrics-link[aria-disabled="true"]:hover,
+.lyrics-link:disabled:hover { text-decoration: none; }
+/* Replace lyrics, armed: the first press said what goes with the old lyrics,
+   the second picks the file (lyrics.js importButton). */
+.lyrics-link.armed { color: var(--danger); text-align: start; }
 
 /* The Align panel: under the tools row, the sidebar's width, every control a
    button so the keys reach them all. The nudges sit either side of the
@@ -4907,6 +5577,17 @@ input, textarea { font-family: inherit; }
   text-decoration: none;
   text-align: center;
   transition: background var(--t-fast), color var(--t-fast), border-color var(--t-fast);
+}
+/* A recently added entry: gold edge, and a squared "New" tag at the bottom
+   right. */
+.lib-friend-new { position: relative; padding-bottom: 25px; border-color: var(--accent); box-shadow: 0 0 0 1px rgba(232,200,64,0.35); }
+.lib-friend-new:hover { border-color: var(--accent); }
+.lib-friend-new-tag {
+  position: absolute; right: 6px; bottom: 6px;
+  padding: 2px 5px; border-radius: 2px;
+  background: var(--accent); color: #11161a;
+  font-size: 9px; font-weight: 700; line-height: 1; letter-spacing: 0.06em; text-transform: uppercase;
+  pointer-events: none;
 }
 .lib-friend:hover {
   background: var(--panel-2);
@@ -5805,6 +6486,18 @@ input, textarea { font-family: inherit; }
   opacity: 0.4;
   pointer-events: none;
 }
+/* Except Grid, while it works: on a song with no beat grid it is the way to
+ * make one (#1095). Inline the panel has no box of its own (display:
+ * contents above), so its opacity reaches nothing and the inherited
+ * pointer-events is all that has to be undone. Wrapped, it has a box again,
+ * and the fade moves onto the controls other than Grid. */
+.footer-metro-panel.unavailable > #t-metro-edit:enabled {
+  pointer-events: auto;
+}
+.footer-clusters.collapse-wrap .footer-metro-panel.unavailable { opacity: 1; }
+.footer-clusters.collapse-wrap .footer-metro-panel.unavailable > :not(#t-metro-edit:enabled) {
+  opacity: 0.4;
+}
 /* Except when the panel is the popover (#697). There it has a box of its own,
  * and fading that box with its contents left a 40% ghost of a panel floating
  * over the lanes, their lines showing through it and no edge to tie it to the
@@ -5818,6 +6511,10 @@ input, textarea { font-family: inherit; }
 .footer-clusters.collapse-click .footer-metro-panel.unavailable > * {
   opacity: 0.4;
   pointer-events: none;
+}
+.footer-clusters.collapse-click .footer-metro-panel.unavailable > #t-metro-edit:enabled {
+  opacity: 1;
+  pointer-events: auto;
 }
 
 /* Vocals and its two mode buttons, as one thing.
@@ -6027,6 +6724,7 @@ html:not(.mode-daw) #recPanel,
 html:not(.mode-daw) .add-track-row,
 html:not(.mode-daw) .add-track-spacer,
 html:not(.mode-daw) .mx-rail > .mx-eq-slot,
+html:not(.mode-daw) .mx-model-slot,
 html:not(.mode-daw) .track-lane .mx-actions,
 html:not(.mode-daw) #t-master-btn,
 html:not(.mode-daw) #t-export-master,

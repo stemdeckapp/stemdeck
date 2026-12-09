@@ -2,7 +2,7 @@
 // the live and review windows go at each size, what the review shows, and
 // the sync of its video to the transport (the same placement as the export).
 import {
-  MIN_WINDOW_W, MIN_SMALL_W, STACK_MAX_SHARE, STILL_SEC, JUMP_SEC, NUDGE_MAX, SEEK_LEAD, SIDE_PANEL_AT,
+  MIN_WINDOW_W, MIN_SMALL_W, STACK_MAX_SHARE, STILL_SEC, JUMP_SEC, NUDGE_MAX, SEEK_LEAD, SIDE_PANEL_AT, STRIP_ONE_LINE_W,
   reviewTier, foldsLibrary, reviewView, reviewNote, showsTake, takeVideoTime, syncStep, compactShows, fitRatio,
 } from "../../static/js/streamer/reviewModel.js";
 
@@ -128,6 +128,34 @@ for (let h = 440; h <= 1400; h += 20) {
 }
 check("two of 288 fit across: never stacked", across);
 
+// -- The strip's line count follows the tier's own column (#1196) --
+// The strip wraps to two lines under STRIP_ONE_LINE_W (streamer.css). The
+// tier is placed for the line count its own column gives the strip, never for
+// the strip as the tier before left it, or a window near the edge switches
+// between one window and two on every placement.
+const strip = { stripWrapW: STRIP_ONE_LINE_W, stripRowH: 40, stripRowGap: 8 };
+check("the strip wraps under 660 px", STRIP_ONE_LINE_W === 660);
+r = reviewTier({ ...base, ...strip, width: 1500, height: 670 });
+check("a column of 660 or more: placed for one line", r.tier === "a" && r.win === Math.floor(byH), JSON.stringify(r));
+let same = true;
+for (const [w, h] of [[1500, 670], [992, 420], [857, 378], [640, 900], [1300, 520], [760, 700]]) {
+  const one = reviewTier({ ...base, ...strip, width: w, height: h, stripH: 40 });
+  const two = reviewTier({ ...base, ...strip, width: w, height: h, stripH: 88 });
+  if (JSON.stringify(one) !== JSON.stringify(two)) same = false;
+}
+check("the strip as measured changes nothing: the same room, the same tier", same);
+// A pair of 314 (a 640 px column): the strip takes two lines, so the windows
+// are placed for 88 px of strip.
+r = reviewTier({ ...base, ...strip, width: 640, height: 900 });
+check("a column under 660: placed for two lines", JSON.stringify(r) === JSON.stringify(reviewTier({ ...base, width: 640, height: 900, stripH: 88 })), JSON.stringify(r));
+// The short windows of the report, with the stylesheet's values under 600 px
+// of height (--sm-col-gap 8, --sm-strip-h 32, --sm-gap 5, --sm-tl-min 180).
+const short = { pairGap: 12, colGap: 8, gap: 5, tlMin: 180, stripWrapW: STRIP_ONE_LINE_W, stripRowH: 32, stripRowGap: 8 };
+r = reviewTier({ ...short, width: 992, height: 420 });
+check("1400 x 600: two windows of 346 on a one-line strip", r.tier === "b" && r.win === 346, JSON.stringify(r));
+r = reviewTier({ ...short, width: 857, height: 378 });
+check("1280 x 560: one window, too short for two", r.tier === "c", JSON.stringify(r));
+
 // -- The library folds for Performance --
 // The sidebar is 390 px open and 66 folded (daw.css); the centre column has
 // 18 px of padding across.
@@ -136,6 +164,9 @@ const lib = { sidebarOpenW: 390, padX: 18 };
 // the report: 634 px of layer, two of 360 do not fit).
 check("1024 wide, library open: folds", foldsLibrary({ ...lib, layerW: 1024 - 390, sidebarW: 390 }));
 check("800 wide, library open: folds", foldsLibrary({ ...lib, layerW: 800 - 390, sidebarW: 390 }));
+// A phone's width: the open library fills the window and leaves the layer
+// nothing at all, which must fold it, not read as "no size yet".
+check("375 wide, library filling it: folds", foldsLibrary({ ...lib, layerW: 0, sidebarW: 375 }));
 check("1240 wide, library open: stays open", !foldsLibrary({ ...lib, layerW: 1240 - 390, sidebarW: 390 }));
 check("1280 wide, library open: stays open", !foldsLibrary({ ...lib, layerW: 1280 - 390, sidebarW: 390 }));
 check("1366 wide, library open: stays open", !foldsLibrary({ ...lib, layerW: 1366 - 390, sidebarW: 390 }));
@@ -152,7 +183,8 @@ const edgeLayer = 2 * MIN_WINDOW_W + 12 + 18;
 check("exactly two of 360 beside the open library: stays open", !foldsLibrary({ ...lib, layerW: edgeLayer, sidebarW: 390 }));
 check("one pixel less: folds", foldsLibrary({ ...lib, layerW: edgeLayer - 1, sidebarW: 390 }));
 check("from SIDE_PANEL_AT the output panel's 300 px count", SIDE_PANEL_AT === 1200 && !foldsLibrary({ ...lib, layerW: 1200, sidebarW: 390 }));
-check("no size yet: no fold", !foldsLibrary({ ...lib, layerW: 0, sidebarW: 390 }) && !foldsLibrary({ layerW: 500, sidebarW: 390, sidebarOpenW: NaN }));
+// A layer with no box yet (hidden) comes as NaN: no answer, whatever the sidebar.
+check("no size yet: no fold", !foldsLibrary({ ...lib, layerW: NaN, sidebarW: 390 }) && !foldsLibrary({ layerW: 500, sidebarW: 390, sidebarOpenW: NaN }));
 
 // ── What the review shows ──
 const v = (o) => reviewView({ hasTake: true, hasVideo: true, recording: false, playing: false, engaged: false, ...o });

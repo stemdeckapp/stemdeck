@@ -12,6 +12,8 @@
 //      saved from the artist box and the song's name cleaned out of the
 //      title. Kept straight away only when a version is the same length as
 //      the track; otherwise the versions are offered to pick from.
+// A .lrc or .txt the user imports (Import .lrc, Replace lyrics) replaces
+// whatever the track had, on the server, as the file's own lyrics.
 // There is no search box: what is looked up is what the track says it is.
 // What was kept belongs to the track and comes back whenever it is open.
 //
@@ -37,7 +39,7 @@
 // textContent, never as HTML: anyone can edit LRCLIB or a tag, and this page
 // can reach the desktop app's native commands.
 
-import { t, getLanguage } from "./i18n.js";
+import { t, plural, getLanguage } from "./i18n.js";
 import { storeGet, storeSet } from "./utils.js";
 import { getCurrentTrackInfo, getCurrentTrackArtist } from "./catalog.js";
 import { transport, setPlayheadTime } from "./transport.js";
@@ -55,6 +57,12 @@ import {
   offsetToStart,
   alignedFrom,
 } from "./lyricsLookup.js";
+import {
+  LYRICS_FILE_MAX_BYTES,
+  LYRICS_TEXT_MAX_CHARS,
+  lyricsFileText,
+  importErrorKey,
+} from "./lyricsFile.js";
 import {
   timingOf,
   serializeLrc,
@@ -294,6 +302,7 @@ function show(entry, others = [], from = "store") {
   // Words to align, or to say why they cannot be: not for an instrumental.
   // The panel goes under the tools row, above the versions list.
   if (entry.synced || entry.plain) tools.append(syncToggle(), alignToggle());
+  tools.append(importButton(true));
   if (baseLines.length && alignOpen && !syncOpen) tools.after(alignPanel());
   const remove = el("button", "lyrics-link", t("lyrics.remove"));
   remove.type = "button";
@@ -1261,7 +1270,7 @@ function versionList(matches, all) {
 function offer(matches) {
   clearLyrics();
   setStatus(t("lyrics.pickVersion"), "muted");
-  versionsEl.append(versionList(matches, matches));
+  versionsEl.append(versionList(matches, matches), importButton());
 }
 
 /** Save `match` on the open track and show it, with `others` still offered. */
@@ -1296,7 +1305,7 @@ async function removeLyrics() {
 function showRemoved() {
   clearLyrics();
   setStatus(t("lyrics.removed"), "muted");
-  versionsEl.append(lookAgainButton());
+  versionsEl.append(lookAgainButton(), importButton());
   announceChange();
 }
 
@@ -1311,6 +1320,239 @@ function lookAgainButton() {
     loadForCurrentTrack();
   });
   return again;
+}
+
+// ── Import a .lrc ──
+//
+// The page can read the file it is handed, never the folder around it, so a
+// .lrc sitting beside the MP3 is not found on its own: this is a file the user
+// picks. Its text goes to the server, which keeps it as lyrics.json, source
+// "file" (the shape an upload's own lyrics tag makes), so it survives a
+// reload, reaches the other devices, and Align and Sync treat it like any
+// other lyrics. Timed lines keep their stamps; text without any is kept as
+// plain lyrics, which, like plain lyrics from anywhere, cannot be aligned or
+// synced line by line; the server drops what the page could not show (a
+// NetEase export's JSON credit lines). Reading the bytes and the limits are
+// lyricsFile.js's.
+
+// One file input for the page, made on the first press: the track it is for
+// is the one open when its button was pressed (importFor), not whichever is
+// open when the dialog closes.
+let importInput = null;
+let importFor = null;
+let importing = false; // one import at a time from this page
+// How long Replace stays armed: a sentence naming what goes to read, where
+// a version's delete says one word for 4 s.
+const REPLACE_ARMED_MS = 10_000;
+// An import that has not answered by then (the saves before it, or the POST)
+// is given up, and the user told to try again: a .lrc is a few KB.
+const IMPORT_TIMEOUT_MS = 30_000;
+
+/** The work on the lyrics shown that an import would lose: the keys of the
+ * sentences naming it, [] for none. Their own timing and the Align offset
+ * belong to these lines and go with them. */
+function workLostByReplace() {
+  if (!shownEntry) return [];
+  return [
+    shownEntry.userSynced ? "lyrics.lostUserSynced" : "",
+    shownEntry.aligned ? "lyrics.lostAligned" : "",
+    offset || shownEntry.offsetSec ? "lyrics.lostOffset" : "",
+  ].filter(Boolean);
+}
+
+/** "a, b and c" in the app's language. */
+function listOf(items) {
+  try {
+    return new Intl.ListFormat(getLanguage(), { type: "conjunction" }).format(items);
+  } catch (err) {
+    console.warn("list format failed", err);
+    return items.join(", ");
+  }
+}
+
+function pickLyricsFile(trackId) {
+  if (!importInput) {
+    importInput = document.createElement("input");
+    importInput.type = "file";
+    importInput.accept = ".lrc,.txt,text/plain";
+    importInput.hidden = true;
+    importInput.addEventListener("change", () => {
+      const file = importInput.files?.[0] ?? null;
+      importInput.value = "";
+      if (file && importFor) importLyricsFile(file, importFor);
+    });
+    document.body.append(importInput);
+  }
+  importFor = trackId;
+  importInput.click();
+}
+
+/**
+ * "Import .lrc…", or "Replace lyrics…" when the track already has some.
+ * Replacing lyrics the user timed or aligned takes two presses, as deleting
+ * a version does: the first says what goes with them, the second picks the
+ * file. Lyrics nobody worked on are replaced at once.
+ */
+function importButton(replace = false) {
+  const label = t(replace ? "lyrics.replace" : "lyrics.import");
+  const button = el("button", "lyrics-link lyrics-import", label);
+  button.type = "button";
+  button.title = t("lyrics.importTitle");
+  let armTimer = 0;
+  let before = null; // the status line the armed sentence took the place of
+  const disarm = () => {
+    clearTimeout(armTimer);
+    armTimer = 0;
+    if (!button.classList.contains("armed")) return;
+    button.classList.remove("armed");
+    button.textContent = label;
+    // Put back what the status said, unless something else has said more.
+    if (before && statusEl.textContent === before.armedText) setStatus(before.text, before.kind);
+    before = null;
+  };
+  button.addEventListener("click", () => {
+    const trackId = getCurrentTrackInfo()?.id;
+    if (!trackId) return;
+    if (importing) {
+      importStatus(trackId, "lyrics.importBusy", "loading");
+      return;
+    }
+    const lost = replace ? workLostByReplace() : [];
+    if (lost.length && !button.classList.contains("armed")) {
+      const sentence = t("lyrics.replaceConfirm", { lost: listOf(lost.map((key) => t(key))) });
+      button.classList.add("armed");
+      button.textContent = sentence;
+      // Said again in the status line, a polite live region: a screen reader
+      // does not read a button's new text while focus stays on it.
+      before = { text: statusEl.textContent, kind: statusEl.className.replace(/^lyrics-status\s*/, ""), armedText: sentence };
+      setStatus(sentence, "error");
+      armTimer = setTimeout(disarm, REPLACE_ARMED_MS);
+      return;
+    }
+    disarm();
+    pickLyricsFile(trackId);
+  });
+  button.addEventListener("blur", disarm);
+  return button;
+}
+
+/** Forget the offset and timing waiting to be saved, unsent: they were for
+ * lyrics an import has just replaced, and sent now they would land on the
+ * new ones. */
+function dropPendingSaves() {
+  clearTimeout(saveTimer);
+  saveTimer = 0;
+  pendingSave = null;
+  clearTimeout(userSaveTimer);
+  userSaveTimer = 0;
+  userSave = null;
+}
+
+/** Say `key` in the Lyrics tab, if it still shows `trackId`. */
+function importStatus(trackId, key, kind) {
+  if (getCurrentTrackInfo()?.id !== trackId) return;
+  setStatus(t(key, { max: new Intl.NumberFormat(getLanguage()).format(LYRICS_TEXT_MAX_CHARS) }), kind);
+}
+
+/**
+ * While an import is on its way: Align and Sync lines closed, and their links
+ * disabled, so nothing edits the lyrics being replaced (an offset nudged now
+ * would be saved after the new lyrics). Answers what to put back.
+ */
+function pauseEdits() {
+  const paused = { align: Boolean(align), sync: Boolean(sync), toggles: [alignToggleEl, syncToggleEl] };
+  if (sync) closeSync(false, { keepOpen: true });
+  if (align) {
+    closeAlign(false);
+    alignOpen = true; // reopened with these lyrics, or the new ones (show)
+  }
+  for (const toggle of paused.toggles) if (toggle) toggle.disabled = true;
+  return paused;
+}
+
+/** Undo pauseEdits. When the lyrics were not replaced (the import failed),
+ * the panel that was open opens again; replaced, show() drew new links. */
+function resumeEdits(paused, trackId) {
+  for (const toggle of paused.toggles) if (toggle) toggle.disabled = false;
+  const same = shownTrackId === trackId && alignToggleEl === paused.toggles[0] && syncToggleEl === paused.toggles[1];
+  if (!same) return;
+  if (paused.sync) openSync();
+  else if (paused.align) openAlign();
+}
+
+/** `promise`, or a rejection after `ms`. */
+function withTimeout(promise, ms) {
+  let timer = 0;
+  const late = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`timed out after ${ms} ms`)), ms);
+  });
+  return Promise.race([promise, late]).finally(() => clearTimeout(timer));
+}
+
+async function importLyricsFile(file, trackId) {
+  if (importing) return;
+  // Not read at all past the size no lyrics reach.
+  if (file.size > LYRICS_FILE_MAX_BYTES) {
+    importStatus(trackId, "lyrics.importTooLong", "error");
+    return;
+  }
+  importing = true;
+  importStatus(trackId, "lyrics.importing", "loading");
+  let paused = null;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), IMPORT_TIMEOUT_MS);
+  try {
+    const read = lyricsFileText(new Uint8Array(await file.arrayBuffer()));
+    if (read.error) {
+      const keys = { tooLong: "lyrics.importTooLong", notText: "lyrics.importNotText", empty: "lyrics.importEmpty" };
+      importStatus(trackId, keys[read.error], "error");
+      return;
+    }
+    if (shownTrackId === trackId) paused = pauseEdits();
+    // Saved first, so nothing meant for the old lyrics reaches the server
+    // after the new ones. Saves that do not finish in time stop the import:
+    // sent late, they could still land after it.
+    await withTimeout(flushSave(), IMPORT_TIMEOUT_MS);
+    const res = await fetch(`/api/jobs/${encodeURIComponent(trackId)}/lyrics/import`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text: read.text }),
+      signal: controller.signal,
+    });
+    if (!res.ok) {
+      console.warn(`lyrics import -> ${res.status}`);
+      importStatus(trackId, importErrorKey(res.status), "error");
+      return;
+    }
+    const data = await res.json().catch(() => null);
+    const found = fromServerLyrics(data);
+    if (!found?.entry) throw new Error("no lyrics kept");
+    // The tab shows what this browser kept for a track before the server's
+    // answer, so a version picked earlier (or a removal) would hide this.
+    await storeSet(storeKey(trackId), null);
+    answered.delete(trackId);
+    if (getCurrentTrackInfo()?.id !== trackId) return;
+    if (shownTrackId === trackId) dropPendingSaves();
+    // A lookup or a load still on its way would draw over these.
+    searchController?.abort();
+    searchController = null;
+    loadToken++;
+    show(found.entry, found.others, "server");
+    const dropped = Number(data?.dropped_lines) || 0;
+    if (!found.entry.synced) setStatus(t("lyrics.importNoTiming"), "muted");
+    else if (dropped > 0) setStatus(plural("lyrics.importDropped", dropped), "muted");
+    // show() drew the tools row again, and focus went with the old button.
+    if (!document.activeElement || document.activeElement === document.body) {
+      versionsEl.querySelector(".lyrics-import")?.focus();
+    }
+  } catch (err) {
+    console.warn("lyrics import failed", err);
+    importStatus(trackId, "lyrics.importFailed", "error");
+  } finally {
+    clearTimeout(timer);
+    if (paused) resumeEdits(paused, trackId);
+    importing = false;
+  }
 }
 
 /**
@@ -1347,6 +1589,7 @@ async function lookUp(info, { song }) {
     if (res.status === 404 && data?.nothing_known) {
       setStatus(t("lyrics.nothingKnown"), "muted");
       nothingKnownFor = info.id;
+      versionsEl.append(importButton());
       return;
     }
     const found = fromServerLyrics(data);
@@ -1362,7 +1605,7 @@ async function lookUp(info, { song }) {
     console.warn("lyrics lookup failed", err);
     setStatus(t("lyrics.offline"), "error");
     // There is no search box to press again, so the retry is offered here.
-    versionsEl.replaceChildren(lookAgainButton());
+    versionsEl.replaceChildren(lookAgainButton(), importButton());
   } finally {
     if (searchController === controller) searchController = null;
   }
@@ -1371,7 +1614,10 @@ async function lookUp(info, { song }) {
 /** A lookup's answer that kept nothing: versions to pick from, or none. */
 function showAnswer({ song, matches }) {
   if (matches.length) offer(matches);
-  else setStatus(t("lyrics.notFound", { song }), "muted");
+  else {
+    setStatus(t("lyrics.notFound", { song }), "muted");
+    versionsEl.append(importButton());
+  }
 }
 
 /**
@@ -1539,13 +1785,14 @@ async function loadForCurrentTrack() {
       lookUpAsked.add(info.id);
       loadForCurrentTrack();
     });
-    versionsEl.replaceChildren(now);
+    versionsEl.replaceChildren(now, importButton());
     return;
   }
   if (token !== loadToken) return;
   if (!song) {
     setStatus(t("lyrics.nothingKnown"), "muted");
     nothingKnownFor = info.id;
+    versionsEl.append(importButton());
     return;
   }
   if (answered.has(info.id)) {

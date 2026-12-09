@@ -3,7 +3,8 @@ import { MIN_LOOP_SEC, loopDragResult } from "./loopRegion.js";
 import { tickStepAt } from "./rulerTicks.js";
 import {
   playBtn, stopBtn, loopBtn,
-  speedBtns,
+  speedSlider,
+  speedInput,
   pitchDownBtn,
   pitchUpBtn,
   pitchValueEl,
@@ -17,7 +18,7 @@ import {
   footerTimeElapsed, footerTimeTotal,
   loopStartInput, loopEndInput,
   metroBtn, metroPanel, metroMoreBtn, metroVolEl, metroVolBtn, metroVolPanel, metroVolLabel, metroBarEl, metroBarCustomEl, metroGroupEl, metroNoteEl,
-  metroHalfBtn, metroOneBtn, metroDoubleBtn, metroCountInEl, metroSoundEl,
+  metroHalfBtn, metroOneBtn, metroDoubleBtn, metroCountInEl, metroSoundEl, metroEditBtn,
   metronomeSound, setMetronomeSound,
   metronome, metronomeEnabled, metronomeVolume, metronomeBeatsPerBar, metronomeHasBars,
   metronomeCountInBars, setMetronomeCountInBars,
@@ -34,7 +35,9 @@ import { CLICK_SOUNDS } from "./clickSounds.js";
 import { t, onLanguageChange } from "./i18n.js";
 import { pitchBlockedKey } from "./pitchBus.js";
 import { refitFooter } from "./footerFit.js";
+import { SPEED_MIN, SPEED_MAX, FADER_MAX, SPEED_NOTCH, clampSpeed, parseSpeed, nextNotch } from "./speedParse.js";
 import { initRecordUi } from "./capture/recordUi.js";
+import { wheelIntent, gestureFactor, NOTCH_FACTOR } from "./wheelIntent.js";
 
 // Zoom range. 1 is the whole track fitted to the panel; there is nothing below
 // it to show, so it is the floor rather than a soft default.
@@ -55,7 +58,9 @@ const WAVE_ZOOM_MIN = 1;
 export const WAVE_ZOOM_MAX = 10;
 // One wheel notch. Multiplicative, so a notch covers the same proportion of the
 // range at 1x as at 4x; linear steps feel fast at the bottom and stuck at the top.
-const WAVE_ZOOM_STEP = 1.18;
+// wheelIntent.js owns the number, because its proportional zoom is scaled so
+// that one notch of a mouse wheel is exactly this step.
+const WAVE_ZOOM_STEP = NOTCH_FACTOR;
 
 // The handles that drag audio out to the OS. Both run an HTML5 drag, and any
 // pointer handler that calls preventDefault on their pointerdown stops that
@@ -542,8 +547,8 @@ function wireLoopInputs() {
       "wheel",
       (e) => {
         if (input.disabled || totalDuration <= 0) return;
-        // The lanes zoom on wheel (#493) and the page scrolls; neither is what
-        // a wheel over a numeric field is asking for.
+        // The lanes scroll or zoom on wheel (#493, #1164) and the page
+        // scrolls; none of that is what a wheel over a numeric field asks for.
         e.preventDefault();
         e.stopPropagation();
         nudgeLoopInput(which, e.deltaY < 0 ? 1 : -1, loopWheelUnit(input, e.clientX));
@@ -1027,6 +1032,7 @@ export function setWaveZoomLevel(next, anchorClientX = null) {
   const beforeWidth = waveCanvas?.getBoundingClientRect().width || 0;
 
   setWaveZoom(clamped);
+  syncZoomControl();
   applyWaveZoom();
   const afterWidth = waveCanvas?.getBoundingClientRect().width || beforeWidth;
   const growth = beforeWidth > 0 ? afterWidth / beforeWidth : 1;
@@ -1080,34 +1086,137 @@ function wireZoomButtons() {
     ro.observe(waveScroll);
   }
   if (waveScroll) {
+    // Which gesture asks for what is decided in wheelIntent.js (#1164): a swipe
+    // scrolls natively, a vertical wheel scrolls the lanes down when they
+    // overflow and pans when they fit, and only a pinch or Ctrl/Cmd zooms.
+    // This only applies it.
     waveScroll.addEventListener("wheel", (e) => {
-      if (totalDuration <= 0) return;
-      // Shift is the pan gesture, and a trackpad's horizontal axis reports as
-      // deltaX with no modifier. Both mean "move along the track", so neither
-      // should change the zoom.
-      if (e.shiftKey || Math.abs(e.deltaX) > Math.abs(e.deltaY)) {
-        if (waveScroll.scrollWidth <= waveScroll.clientWidth) return;
+      // During a WebKit pinch the gesture events below do the zooming. WebKit
+      // may send ctrl-wheel for the same pinch as well (not verified on a real
+      // Mac), and taking both would zoom twice as far. Timed rather than
+      // trusted to gestureend, which a pinch interrupted by a window switch
+      // may never send.
+      if ((e.ctrlKey || e.metaKey) && performance.now() - _pinchAt < PINCH_WHEEL_QUIET_MS) {
         e.preventDefault();
-        // Whichever axis the gesture actually carried. Shift-wheel puts it on
-        // deltaY, a trackpad swipe on deltaX, and shift plus a swipe on deltaX
-        // with deltaY at zero.
-        waveScroll.scrollLeft += Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
+        return;
+      }
+      // The lanes overflow when they are taller than the box the lane layout
+      // sized them for (player.js _applyLaneHeight, the whole panel). Zooming
+      // adds a horizontal scrollbar that takes a strip off clientHeight, and
+      // against clientHeight that strip alone would read as overflow and turn
+      // the vertical wheel from a pan into a few pixels of vertical scroll.
+      const laneBoxH = waveScroll.offsetHeight - 2 * waveScroll.clientTop;
+      const intent = wheelIntent(e, {
+        canScrollX: waveScroll.scrollWidth > waveScroll.clientWidth,
+        canScrollY: waveScroll.scrollHeight > laneBoxH,
+        pageHeight: window.innerHeight,
+      });
+      if (intent.kind === "native") return;
+      // A zoom gesture is always taken, even at either end of the range or
+      // before a track is open: left alone, Ctrl + wheel zooms the whole page.
+      e.preventDefault();
+      if (intent.kind === "scroll") {
+        // The lanes' box clips vertically, so the browser would not move it:
+        // move it here, and the mixer column follows (wireLaneScrollSync).
+        waveScroll.scrollTop += intent.dy;
+        return;
+      }
+      if (totalDuration <= 0) return;
+      if (intent.kind === "pan") {
+        waveScroll.scrollLeft += intent.dx;
+        // Now, not on the scroll event a frame later, so the ruler and the
+        // lanes never show a frame apart.
         syncRulerScroll();
         return;
       }
-      if (!e.deltaY) return;
-      // deltaMode 1 is lines and 2 is pages; both deliver far smaller numbers
-      // than pixels, so normalise to notches rather than scaling by deltaY.
-      const notches = Math.max(1, Math.min(3, Math.round(Math.abs(e.deltaY) / 100) || 1));
-      const factor = WAVE_ZOOM_STEP ** (e.deltaY < 0 ? notches : -notches);
-      const changed = setWaveZoomLevel(waveZoom * factor, e.clientX);
-      // Only swallow the event when it did something. At either end of the
-      // range the page should still get its scroll rather than feel dead.
-      if (changed) e.preventDefault();
+      queueZoom(intent.factor, intent.clientX);
     }, { passive: false });
+    // Safari and the macOS app's WKWebView report a trackpad pinch as their own
+    // gesture events, with a scale that is cumulative from gesturestart.
+    // Cancelling them is also what stops the page itself zooming there.
+    waveScroll.addEventListener("gesturestart", (e) => {
+      e.preventDefault();
+      _pinchScale = 1;
+      _pinchAt = performance.now();
+    });
+    waveScroll.addEventListener("gesturechange", (e) => {
+      e.preventDefault();
+      _pinchAt = performance.now();
+      if (_pinchScale === null || totalDuration <= 0) return;
+      const factor = gestureFactor(_pinchScale, e.scale);
+      if (e.scale > 0) _pinchScale = e.scale;
+      queueZoom(factor, typeof e.clientX === "number" ? e.clientX : null);
+    });
+    waveScroll.addEventListener("gestureend", (e) => {
+      e.preventDefault();
+      _pinchScale = null;
+    });
     waveScroll.addEventListener("scroll", syncRulerScroll, { passive: true });
   }
+  wireZoomControl();
   applyWaveZoom();
+}
+
+// A WebKit pinch in progress: the last GestureEvent.scale seen, or null.
+let _pinchScale = null;
+// When the last gesture event arrived. Ctrl-wheel this soon after one belongs
+// to the same pinch and is not zoomed a second time. 150 ms is about nine
+// frames at 60 Hz; how far apart WebKit spaces the two is not measured.
+let _pinchAt = -Infinity;
+const PINCH_WHEEL_QUIET_MS = 150;
+// Zoom asked for since the last frame. A trackpad sends more wheel events than
+// the screen draws frames, and each setWaveZoomLevel lays out the lanes and
+// rebuilds the ruler, so the steps are multiplied together and applied once a
+// frame, around the most recent pointer position.
+let _zoomPending = 1;
+let _zoomAnchorX = null;
+let _zoomRaf = 0;
+
+function queueZoom(factor, anchorClientX) {
+  if (!(factor > 0) || factor === 1) return;
+  _zoomPending *= factor;
+  _zoomAnchorX = anchorClientX;
+  if (_zoomRaf) return;
+  _zoomRaf = requestAnimationFrame(() => {
+    _zoomRaf = 0;
+    const f = _zoomPending;
+    const x = _zoomAnchorX;
+    _zoomPending = 1;
+    _zoomAnchorX = null;
+    setWaveZoomLevel(waveZoom * f, x);
+  });
+}
+
+// The zoom control beside the ruler: minus, plus and Fit, for anyone who does
+// not know the gesture or has no trackpad. A button step is two wheel notches,
+// so 1x to 10x is seven presses.
+const WAVE_ZOOM_BUTTON_STEP = WAVE_ZOOM_STEP ** 2;
+
+function wireZoomControl() {
+  // Centred on the visible part of the lanes (no anchor), since a button press
+  // has no pointer over the lanes to keep still.
+  document.getElementById("waveZoomOut")?.addEventListener("click", () => {
+    if (totalDuration > 0) setWaveZoomLevel(waveZoom / WAVE_ZOOM_BUTTON_STEP);
+  });
+  document.getElementById("waveZoomIn")?.addEventListener("click", () => {
+    if (totalDuration > 0) setWaveZoomLevel(waveZoom * WAVE_ZOOM_BUTTON_STEP);
+  });
+  document.getElementById("waveZoomFit")?.addEventListener("click", () => {
+    if (totalDuration > 0) resetWaveZoom();
+  });
+  syncZoomControl();
+}
+
+/** Grey out the buttons that would do nothing at the current zoom. */
+function syncZoomControl() {
+  const atMin = waveZoom <= WAVE_ZOOM_MIN + 1e-4;
+  const atMax = waveZoom >= WAVE_ZOOM_MAX - 1e-4;
+  const out = document.getElementById("waveZoomOut");
+  const inn = document.getElementById("waveZoomIn");
+  const fit = document.getElementById("waveZoomFit");
+  if (out) out.disabled = atMin;
+  if (inn) inn.disabled = atMax;
+  if (fit) fit.disabled = atMin;
 }
 
 // Keep the mixer column and the waveform area scrolled in lockstep so stem
@@ -1149,107 +1258,116 @@ export function wireTransportButtons() {
   initRecordUi();
 }
 
-// Three buttons rather than a dial -- practice speeds for slowing a part
-// down, not a general-purpose tempo control (#269 follow-up): half speed,
-// a slow speed the player sets, and normal.
+// A stepped fader and a box to type into -- practice speeds for slowing a
+// part down, not a general-purpose tempo control (#269 follow-up).
 //
-// The slow one is set by the player (#701): scroll over it, or press the up
-// and down arrow keys on it, to move it a hundredth at a time between
-// SLOW_MIN and SLOW_MAX. Some fills want 0.75x, some only a nudge to 0.9x.
-// It was fixed at 0.75x when the stretch was WSOLA, whose artefacts made
-// anything slower hard to follow (#433); Signalsmith Stretch (#729) holds up
-// further down, so the floor is 0.5x. Kept between sessions, and the footer
-// keeps its width: the button only ever reads "0.xxx".
-const SLOW_MIN = 0.5;
-const SLOW_MAX = 0.99;
-const SLOW_DEFAULT = 0.75;
-const _SLOW_SPEED_KEY = "stemdeck:slow-speed";
-// A turn of the wheel fires many events; the rate itself is applied once
-// they stop, since every change of rate flushes the tempo stage.
-const SLOW_APPLY_DELAY_MS = 150;
+// Both go to the hundredth: some fills want 0.75x, some only a nudge to 0.93x
+// (#701). The fader runs from SPEED_MIN to FADER_MAX and is notched every
+// SPEED_NOTCH; scrolling over it jumps notch to notch, and dragging it or its
+// arrow keys move a hundredth. The box takes the whole SPEED_MIN..SPEED_MAX
+// range Karaoke Mode's presets reach, so it always reads the speed that is
+// playing; above 1x the fader sits pinned at its end (speedParse.js).
+//
+// This was three buttons (0.5x, a slow speed, 1x). The limit came from WSOLA,
+// whose artefacts made slow speeds hard to follow (#433), and from a scheduler
+// stutter on every change of rate (#722, fixed). The stretch is Signalsmith
+// Stretch now (#729), which holds up down to 0.5x, so any hundredth is
+// playable. There is one value and it is not kept between sessions: a track
+// opens at 1x, and the open mode's record of the song brings its own speed
+// back (restoreGlobals).
+export { SPEED_MIN, SPEED_MAX };
+// A drag or a turn of the wheel fires many events; the rate itself is applied
+// once they stop, since every change of rate flushes the tempo stage.
+const SPEED_APPLY_DELAY_MS = 150;
 
-const clampSlow = (rate) => Math.round(Math.min(SLOW_MAX, Math.max(SLOW_MIN, rate)) * 100) / 100;
-let _slowRate = SLOW_DEFAULT;
-let _slowApplyTimer = 0;
-const halfBtn = () => document.getElementById("t-speed-05");
-const slowBtn = () => document.getElementById("t-speed-075");
-const normalBtn = () => document.getElementById("t-speed-1");
+// The speed the control shows. It runs ahead of playbackSpeed (the one
+// playing) only while a deferred change waits for SPEED_APPLY_DELAY_MS.
+let _speed = 1;
+let _speedApplyTimer = 0;
 
-function paintSlowButton() {
-  const btn = slowBtn();
-  if (!btn) return;
-  btn.dataset.speed = String(_slowRate);
-  btn.textContent = `${_slowRate.toFixed(2)}x`;
-  btn.title = t("speed.slowTitle");
-}
-
-/**
- * Play at the speed of `btn`, one of the three buttons: half, the slow speed,
- * or normal. Without one, anything under 1 is the slow button's. The button
- * pressed is the one lit, so half speed and a slow speed set to 0.50x never
- * light together.
- */
-function applySpeed(rate, btn = null, { record = true } = {}) {
-  const pressed = btn ?? (rate >= 1 ? normalBtn() : slowBtn());
-  const applied = pressed === halfBtn() ? 0.5 : pressed === slowBtn() ? _slowRate : 1;
-  applyRate(applied, pressed, { record });
-}
-
-// The range any speed may take (Karaoke's presets and its 5% steps reach
-// 1.5x; the transport's three buttons stay inside it).
-export const SPEED_MIN = 0.5;
-export const SPEED_MAX = 1.5;
-
-/**
- * Play at exactly `rate` (clamped to SPEED_MIN..SPEED_MAX, in hundredths), from
- * anywhere other than the three buttons: Karaoke Mode's presets and steps. The
- * button whose speed it is lights (half at 0.5, the slow button at its own
- * speed, normal at 1); any other speed lights none, so the transport never
- * claims a speed that is not playing.
- */
-export function setSpeed(rate) {
-  const r = Math.round(Math.min(SPEED_MAX, Math.max(SPEED_MIN, Number(rate) || 1)) * 100) / 100;
-  const pressed = r === 0.5 ? halfBtn() : r === 1 ? normalBtn() : Math.abs(r - _slowRate) < 1e-6 ? slowBtn() : null;
-  applyRate(r, pressed);
-  return r;
-}
-
-function applyRate(applied, pressed, { record = true } = {}) {
-  // The speed is part of the open mode's saved record of the song. Not when
-  // the speed is only being put back (a song loads, a mode is restored).
-  if (record) setMixGlobals({ speed: applied });
-  setPlaybackSpeed(applied);
-  for (const b of speedBtns) {
-    if (!b) continue;
-    const on = b === pressed;
-    b.classList.toggle("active", on);
-    b.setAttribute("aria-checked", on ? "true" : "false");
+/** Show `_speed` on the fader and in the box. Leaves the box alone while it is being typed in. */
+function paintSpeed() {
+  const label = `${_speed.toFixed(2)}x`;
+  if (speedSlider) {
+    const onFader = Math.min(FADER_MAX, _speed);
+    speedSlider.value = String(onFader);
+    speedSlider.style.setProperty("--speed-frac", String((onFader - SPEED_MIN) / (FADER_MAX - SPEED_MIN)));
+    // The speed that is playing, even when the fader is pinned at 1x.
+    speedSlider.setAttribute("aria-valuetext", label);
   }
-  audioEngine?.setPlaybackRate?.(applied);
+  if (speedInput) {
+    if (document.activeElement !== speedInput) speedInput.value = _speed.toFixed(2);
+    // Lit when not at 1x, so "this is not the song's own speed" reads at a glance.
+    speedInput.closest(".speed-value")?.classList.toggle("active", _speed !== 1);
+  }
+}
+
+/**
+ * Play at `rate`. `record` keeps it in the open mode's saved record of the
+ * song; not when the speed is only being put back (a song loads, a mode is
+ * restored). A rate already playing is not applied again, since applying
+ * restarts the sources, unless `force` says the engine may be a new one.
+ */
+function applyRate(rate, { record = true, force = false } = {}) {
+  clearTimeout(_speedApplyTimer);
+  if (record) setMixGlobals({ speed: rate });
+  if (!force && rate === playbackSpeed) return;
+  setPlaybackSpeed(rate);
+  audioEngine?.setPlaybackRate?.(rate);
   if (multitrack) {
     for (const a of (multitrack.audios ?? [])) {
-      try { a.playbackRate = applied; } catch { /* noop */ }
+      try { a.playbackRate = rate; } catch { /* noop */ }
     }
   }
 }
 
-/** Move the slow speed by `steps` hundredths, and play at it. */
-function nudgeSlowSpeed(steps) {
-  const next = clampSlow(_slowRate + steps / 100);
-  if (next === _slowRate) return;
-  _slowRate = next;
-  paintSlowButton();
-  storeSet(_SLOW_SPEED_KEY, _slowRate).catch((e) => console.warn("[transport] failed to save the slow speed:", e));
-  clearTimeout(_slowApplyTimer);
-  _slowApplyTimer = setTimeout(() => applySpeed(_slowRate, slowBtn()), SLOW_APPLY_DELAY_MS);
+/**
+ * Show `rate`, held to SPEED_MIN..`max` in hundredths, and play at it.
+ * `defer` shows it at once but applies it only once the changes stop coming.
+ * Returns the speed now shown; a rate that is not a number changes nothing.
+ */
+function changeSpeed(rate, { defer = false, record = true, force = false, max = SPEED_MAX } = {}) {
+  const r = clampSpeed(rate, SPEED_MIN, max);
+  if (!Number.isFinite(r)) return _speed;
+  _speed = r;
+  paintSpeed();
+  clearTimeout(_speedApplyTimer);
+  if (defer) _speedApplyTimer = setTimeout(() => applyRate(_speed, { record }), SPEED_APPLY_DELAY_MS);
+  else applyRate(r, { record, force });
+  return r;
+}
+
+/**
+ * Play at exactly `rate` (clamped to SPEED_MIN..SPEED_MAX, in hundredths), from
+ * outside the footer: Karaoke Mode's presets and steps. The fader and the box
+ * show it, the box with its real value even above 1x. Recorded in the open
+ * mode's record, like a speed set in the footer.
+ */
+export function setSpeed(rate) {
+  return changeSpeed(Number(rate) || 1);
+}
+
+/** The speed the controls show: the one playing, or the one about to be
+ * applied while a deferred change waits. Performance Mode paints from it. */
+export function getSpeed() {
+  return _speed;
+}
+
+/**
+ * One notch (SPEED_NOTCH) faster (`dir` > 0) or slower, landing on a notch
+ * from a speed between them (0.83x goes to 0.85x or 0.80x), held to
+ * SPEED_MIN..SPEED_MAX: Performance Mode's step buttons. Applied once the
+ * clicks stop coming, like the wheel. Returns the speed now shown.
+ */
+export function stepSpeed(dir) {
+  return changeSpeed(nextNotch(_speed, dir), { defer: true });
 }
 
 
 // ── Transpose (#245) ────────────────────────────────────────────────────────
 //
-// Semitones, not a continuous dial, for the same reason the speed control uses
-// presets: this is for moving a backing track into a singer's range, and every
-// useful destination is a whole semitone away.
+// Semitones, not a continuous dial: this is for moving a backing track into a
+// singer's range, and every useful destination is a whole semitone away.
 //
 // Capped at a fifth rather than an octave. The worklet stretches then resamples,
 // and past roughly five semitones that starts to be audible on sustained
@@ -1351,10 +1469,8 @@ export function resetAllKeys() {
 export function restoreGlobals() {
   _pitchSemitones = mixGlobals.pitch;
   renderPitch();
-  const r = Math.round(Math.min(SPEED_MAX, Math.max(SPEED_MIN, mixGlobals.speed)) * 100) / 100;
-  if (r === playbackSpeed) return;
-  const pressed = r === 0.5 ? halfBtn() : r === 1 ? normalBtn() : Math.abs(r - _slowRate) < 1e-6 ? slowBtn() : null;
-  applyRate(r, pressed, { record: false });
+  // Not recorded; and not applied when it is already playing (applyRate).
+  changeSpeed(mixGlobals.speed, { record: false });
 }
 
 export function updatePitchAvailability(available) {
@@ -1370,35 +1486,68 @@ function wirePitchControl() {
 }
 
 /** A song is being torn down or opened: back to 1x, and not remembered (the
- * song's own saved speed comes back with its mix: restoreGlobals). */
+ * song's own saved speed comes back with its mix: restoreGlobals). Applied
+ * even if 1x is already playing, since the engine may be a new one. */
 export function resetSpeed() {
-  applySpeed(1.0, null, { record: false });
+  changeSpeed(1, { record: false, force: true });
 }
 
 function wireSpeedControl() {
-  for (const btn of speedBtns) {
-    btn?.addEventListener("click", () => applySpeed(parseFloat(btn.dataset.speed), btn));
+  paintSpeed();
+  if (speedSlider) {
+    // The fader only reaches FADER_MAX; a faster speed set elsewhere stays
+    // until the fader is moved.
+    speedSlider.addEventListener("input", () => changeSpeed(parseFloat(speedSlider.value), { defer: true, max: FADER_MAX }));
+    speedSlider.addEventListener("change", () => changeSpeed(parseFloat(speedSlider.value), { max: FADER_MAX }));
+    speedSlider.addEventListener("dblclick", () => changeSpeed(1));
+    speedSlider.addEventListener("wheel", (e) => {
+      e.preventDefault();
+      if (!e.deltaY) return;
+      const dir = e.deltaY < 0 ? 1 : -1;
+      // Pinned at its end above 1x: up has nowhere to go on the fader, and
+      // down comes back onto its notches.
+      if (dir > 0 && _speed >= FADER_MAX) return;
+      changeSpeed(nextNotch(_speed, dir), { defer: true, max: FADER_MAX });
+    }, { passive: false });
   }
-  const slow = slowBtn();
-  if (!slow) return;
-  paintSlowButton();
-  onLanguageChange(paintSlowButton);
-  slow.addEventListener("wheel", (e) => {
-    e.preventDefault();
-    if (e.deltaY) nudgeSlowSpeed(e.deltaY < 0 ? 1 : -1);
-  }, { passive: false });
-  slow.addEventListener("keydown", (e) => {
+  if (speedInput) wireSpeedBox(speedInput);
+}
+
+/**
+ * Make `input` a box for the one speed: typing a speed and Enter (or leaving
+ * the box) plays at it, Escape puts the shown speed back, the arrow keys and
+ * the wheel move a hundredth (Shift and an arrow, a notch). The footer's box
+ * and Performance Mode's both go through here, so they read and set the same
+ * value the same way. The box is repainted by its owner (paintSpeed for the
+ * footer's), except where an edit here has just moved the speed.
+ */
+export function wireSpeedBox(input) {
+  const commit = () => {
+    const rate = clampSpeed(parseSpeed(input.value));
+    // Nonsense is ignored, and the box goes back to the speed shown.
+    if (Number.isFinite(rate) && rate !== _speed) changeSpeed(rate);
+    input.value = _speed.toFixed(2);
+  };
+  input.addEventListener("focus", () => input.select());
+  input.addEventListener("change", commit);
+  input.addEventListener("blur", commit);
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") { e.preventDefault(); commit(); input.blur(); return; }
+    if (e.key === "Escape") { e.preventDefault(); input.value = _speed.toFixed(2); input.blur(); return; }
     if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return;
     e.preventDefault();
-    nudgeSlowSpeed(e.key === "ArrowUp" ? 1 : -1);
+    const typed = clampSpeed(parseSpeed(input.value));
+    const step = (e.shiftKey ? SPEED_NOTCH : 0.01) * (e.key === "ArrowUp" ? 1 : -1);
+    changeSpeed((Number.isFinite(typed) ? typed : _speed) + step, { defer: true });
+    input.value = _speed.toFixed(2);
   });
-  storeGet(_SLOW_SPEED_KEY, null).then((saved) => {
-    if (typeof saved !== "number" || !Number.isFinite(saved)) return;
-    const wasSlow = slow.classList.contains("active");
-    _slowRate = clampSlow(saved);
-    paintSlowButton();
-    if (wasSlow) applySpeed(_slowRate, slow);
-  }).catch(() => {});
+  input.addEventListener("wheel", (e) => {
+    e.preventDefault();
+    // A disabled box (Performance's, during a take) changes nothing.
+    if (!e.deltaY || input.disabled) return;
+    changeSpeed(_speed + (e.deltaY < 0 ? 0.01 : -0.01), { defer: true });
+    input.value = _speed.toFixed(2);
+  }, { passive: false });
 }
 
 // ─── Click track ────────────────────────────────────────────
@@ -1699,6 +1848,10 @@ function _renderMetroNote(grid) {
  *
  * So the panel stays and its controls go inert, which is also what the
  * disabled attribute already tells a screen reader.
+ *
+ * Except Grid. A song with no grid is where the editor makes one (#1095), so
+ * whether Grid works is the editor's own question (setBeatGridAvailable in
+ * beatgridUi.js), not whether there is a grid to click to.
  */
 function setMetroOptionsAvailable(available) {
   if (!metroPanel) return;
@@ -1708,6 +1861,7 @@ function setMetroOptionsAvailable(available) {
   metroPanel.classList.remove("hidden");
   metroPanel.classList.toggle("unavailable", !available);
   for (const el of metroPanel.querySelectorAll("button, select, input")) {
+    if (el === metroEditBtn) continue;
     el.disabled = !available;
   }
 }

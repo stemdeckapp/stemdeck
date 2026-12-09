@@ -10,13 +10,13 @@ import { trackFormat, formatIconSvg, paintNowPlayingArt } from "./formatIcon.js"
 import { formatKey } from "./keyLabel.js";
 import { paintLoudnessNote, wireLoudnessNote } from "./loudnessNote.js";
 import { showError, importFromUrl, detachForegroundJob, reset, runVocalSplitIfWanted, followVocalSplit } from "./job.js";
-import { JOB_BUSY, RESTART_REQUIRED, codeMessage, importFailure, responseErrorMessage } from "./errorReason.js";
+import { JOB_BUSY, ONLINE_SOURCES_OFF_CAUSE, RESTART_REQUIRED, codeMessage, importFailure, responseErrorMessage, stoppedForOnlineSources } from "./errorReason.js";
 import {
   currentIds, getQueueSnapshot, isPaused, onJobSettled, onQueueChange,
   queueCount, queueRowStates, refreshQueue, reorderQueuedJob, runningLabel, startQueue,
   startQueueStream, stopQueuedJob,
 } from "./queue.js";
-import { fmtTime, isReimportableSource, storeGet, storeSet } from "./utils.js";
+import { fmtTime, isReimportableSource, storeGet, storeSet, storeIsUnavailable, noteStoreUnavailable, usesDesktopStore } from "./utils.js";
 import { addedAt, compareOldestFirst } from "./shared/jobs.js";
 import { showTrackNote, takeStemsFromJob } from "./capture/takeLanes.js";
 import { inLibraryList, libraryDeleteTrackId } from "./libraryDeleteKey.js";
@@ -24,10 +24,18 @@ import { notifyFailure, setReleasePending, dismissFailuresByJobId, dismissFailur
 // Aliased (not the bare "t") -- this file already uses "t"/"tr" as local
 // variable names for track objects and table rows in several scopes.
 import { wireVideoEncoderSetting } from "./videoEncoderSettings.js";
+import { SETTINGS_ANSWER_EVENT, SETTINGS_APPLIED_EVENT, wireSeparationSettings } from "./separationSettings.js";
+import { wireTranscriptionSettings } from "./transcriptionSettings.js";
+import { ENGINES, MIDI_LANES } from "./laneMidiView.js";
+import { wireModelsSettings } from "./modelsSettings.js";
 import { wireDonateDialog } from "./donate.js";
 import { isDevVersion, isNewerRelease } from "./releaseVersion.js";
 import { searchSettings, countBySection, highlightParts, nextTabIndex } from "./settingsNav.js";
-import { t as i18nT, plural as i18nPlural, LANGUAGES, getLanguage, setLanguage, onLanguageChange, applyTranslations } from "./i18n.js";
+import { isOnlineSourcesRefusal, onlineSourcesFrom, onlineSourcesOn, setOnlineSourcesState } from "./onlineSources.js";
+import { crashReportsAvailable, readCrashReportExample, readCrashReports, saveCrashReports } from "./crashReports.js";
+import { FEATURED_ARTISTS, findFriendCard, groupsWithout, imageShape, pickFeatured, previousFaces } from "./featuredArtist.js";
+import { keepTabInside } from "./dialogFocus.js";
+import { t as i18nT, hasKey as i18nHasKey, plural as i18nPlural, LANGUAGES, getLanguage, setLanguage, onLanguageChange, applyTranslations } from "./i18n.js";
 
 // Escape user-supplied strings before inserting into innerHTML.
 function esc(s) {
@@ -57,6 +65,9 @@ const DELETED_JOBS_KEY = "stemdeck.deleted_jobs";
 //
 // Links open externally via the document-level a[target="_blank"] handler in
 // main.js (click plus auxclick; Tauri open_url on desktop).
+//
+// The featured artist shown above the grid is chosen in featuredArtist.js
+// (FEATURED_ARTISTS), by the name of one of these members.
 const FRIEND_GROUPS = [
   {
     labelKey: "friends.cat.artists",
@@ -85,6 +96,33 @@ const FRIEND_GROUPS = [
         roleKey: "friends.role.deadRoses",
         url: "https://www.instagram.com/dead_rosesband",
         logo: "/img/friends/dead-roses.jpg",
+        avatar: true,
+      },
+      {
+        name: "GOATWOLF",
+        isNew: true,
+        roleKey: "friends.role.goatwolf",
+        url: "https://www.instagram.com/prodbygoatwolf/",
+        logo: "/img/friends/goatwolf.jpg",
+        avatar: true,
+      },
+      {
+        name: "The Designer of Things",
+        isNew: true,
+        roleKey: "friends.role.designerOfThings",
+        links: [
+          { label: "Website", url: "https://thedesignerofthings.com" },
+          { label: "Instagram", url: "https://www.instagram.com/thedesignerofthings/" },
+        ],
+        logo: "/img/friends/designer-of-things.jpg",
+        avatar: true,
+      },
+      {
+        name: "Sassy",
+        isNew: true,
+        roleKey: "friends.role.sassy",
+        url: "https://www.instagram.com/sassysingz/",
+        logo: "/img/friends/sassy.jpg",
         avatar: true,
       },
       {
@@ -118,6 +156,17 @@ const FRIEND_GROUPS = [
           { label: "Apple Music", url: "https://music.apple.com/us/album/happy/1592026727?i=1592026728" },
         ],
       },
+      {
+        name: "Tiziano Alimonti",
+        isNew: true,
+        roleKey: "friends.role.tizianoAlimonti",
+        links: [
+          { label: "Instagram", url: "https://www.instagram.com/lion_brutus/" },
+          { label: "Website", url: "https://www.tizianoalimonti.com/en/" },
+        ],
+        logo: "/img/friends/tiziano-alimonti.jpg",
+        avatar: true,
+      },
     ],
   },
   {
@@ -141,24 +190,6 @@ const FRIEND_GROUPS = [
         roleKey: "friends.role.krisLuthier",
         url: "https://www.instagram.com/krisluthier",
         logo: "/img/friends/kris-luthier.jpg",
-        avatar: true,
-      },
-    ],
-  },
-  {
-    labelKey: "friends.cat.gear",
-    members: [
-      {
-        name: "Empress Effects",
-        roleKey: "friends.role.empressEffects",
-        url: "https://empresseffects.com",
-        logo: "/img/friends/empress-effects.png",
-      },
-      {
-        name: "Thomann",
-        roleKey: "friends.role.thomann",
-        url: "https://www.instagram.com/thomann.music",
-        logo: "/img/friends/thomann.jpg",
         avatar: true,
       },
     ],
@@ -292,13 +323,13 @@ async function markJobsDeleted(ids) {
   // (#521). The backend keeps its own deletion record now, so this is a second
   // line of defence rather than the only one, but it still has to be written
   // before the tracks are dropped from the local index.
-  try {
-    await storeSet(DELETED_JOBS_KEY, [..._deletedJobIds]);
-    return true;
-  } catch (e) {
-    console.warn("[catalog] failed to persist deleted jobs", e);
-    return false;
-  }
+  // storeSet never throws; false is a write that failed (#1023). Only the
+  // desktop store's answer can stop the purge. In a browser the record is in
+  // localStorage, a copy beside the backend's own deletion record, and a full
+  // localStorage never stopped the Trash from being emptied: it still does
+  // not (the failed write is logged by storeSet).
+  const saved = await storeSet(DELETED_JOBS_KEY, [..._deletedJobIds]);
+  return saved || !usesDesktopStore();
 }
 
 function normalizeFolderColor(color) {
@@ -415,6 +446,25 @@ function unloadIfOpen(trackId) {
     if (sourceUrl && urlInput.value.trim() === sourceUrl) urlInput.value = "";
     urlInput.setAttribute("required", "");
   }
+}
+
+/**
+ * Sent on `document` when a song goes to the Trash, with `detail.id` its
+ * track id, at the moment the studio empties for it (trackTrashed). The
+ * studio is not the only player: DJ Mode's decks and Queue (djDecks.js)
+ * take the song off on it, and do not import catalog.js's state to do so.
+ */
+export const TRACK_TRASHED_EVENT = "tracktrashed";
+
+/**
+ * A song went to the Trash (it is in the Trash folder by now): the studio
+ * empties if it holds it, and every other player is told. One place, so
+ * the studio and DJ Mode react to the same moments, a song trashed on its
+ * own or with the folder it was in.
+ */
+function trackTrashed(trackId) {
+  unloadIfOpen(trackId);
+  document.dispatchEvent(new CustomEvent(TRACK_TRASHED_EVENT, { detail: { id: trackId } }));
 }
 
 /**
@@ -663,6 +713,24 @@ export function getTrackSummary(trackId) {
   };
 }
 
+/**
+ * The open track's models, in the job state's own words, for the lanes'
+ * Model tabs (laneModelRows.js): { job_id, stem_models, stem_undo,
+ * stem_reextract, vocal_split }, or null when none is open.
+ */
+export function getCurrentTrackModels() {
+  const track = tracks[_currentTrackId];
+  if (!track) return null;
+  return {
+    job_id: _currentTrackId,
+    stem_models: track.stemModels ?? null,
+    stem_undo: track.stemUndo ?? null,
+    stem_reextract: track.stemReextract ?? null,
+    // Whether the Lead + Backing pair exists: a Vocals re-extract sets it aside.
+    vocal_split: track.vocalSplit ?? null,
+  };
+}
+
 /** Open a library song in the studio, as a click on its row does. */
 export function openTrackInStudio(trackId) {
   return loadTrackIntoStudio(trackId);
@@ -887,6 +955,12 @@ function stateMetadataToTrack(state, fallbackTrack) {
     // Its versions (#804): the library shows them under the song.
     versions: Array.isArray(state.versions) ? state.versions : fallbackTrack.versions ?? null,
     activeVersion: state.active_version ?? fallbackTrack.activeVersion ?? null,
+    // The model each stem was made with, its undo copies and the song's last
+    // one-stem re-extract (laneModelRows.js, Advanced mode). Not `??`: a null
+    // from the server is newer than whatever the row last held.
+    stemModels: "stem_models" in state ? state.stem_models : fallbackTrack.stemModels ?? null,
+    stemUndo: "stem_undo" in state ? state.stem_undo : fallbackTrack.stemUndo ?? null,
+    stemReextract: "stem_reextract" in state ? state.stem_reextract : fallbackTrack.stemReextract ?? null,
     createdAt: state.created_at ?? fallbackTrack.createdAt,
     favorite: fallbackTrack.favorite ?? false,
     // The band (#699): the one saved on the track first, since a band chosen
@@ -1169,7 +1243,7 @@ function moveTrackToTrash(trackId) {
   removeTrackFromFolders(trackId);
   const trash = getTrashFolder();
   if (trash && !trash.items.includes(trackId)) trash.items.unshift(trackId);
-  unloadIfOpen(trackId);
+  trackTrashed(trackId);
   // The user is done with this track — clear any failure tied to it (#401).
   // purgeTrash() does the same on permanent delete, for a job that errors
   // after being trashed but before it's purged.
@@ -1464,7 +1538,7 @@ function deleteFolder(folderId) {
     }
     // After the Trash holds it, as in moveTrackToTrash: loadSuperseded reads
     // that membership to stop a load of this song still under way (#1072).
-    unloadIfOpen(trackId);
+    trackTrashed(trackId);
   }
   saveState();
   render();
@@ -1779,8 +1853,231 @@ function wireTrackDragAndLoad(el, trackId) {
   el.addEventListener("dragend", () => endDrag(el));
   el.addEventListener("click", (e) => {
     if (e.target.closest(".cat-del, .cat-extract")) return;
+    // DJ Mode: a row is a song for the decks, never the studio under them.
+    // A, B, Enter or a drag onto a deck loads it; the click only picks the
+    // row, so Enter then loads it.
+    if (_deckMode) {
+      if (el.tabIndex >= 0) el.focus({ preventScroll: true });
+      return;
+    }
     loadTrackIntoStudio(trackId);
   });
+}
+
+// ─── DJ Mode in the library ───
+//
+// While DJ Mode shows its decks the library is its crate. dj/djLibrary.js
+// hands in the hooks below when the decks show and takes them back when they
+// go; with no hooks, every function here returns at once and the library is
+// exactly what it is in Practice, Advanced and Karaoke.
+//
+// With them, each finished song's row gets an A and a B button that load it
+// on that deck and a Queue button that adds it to DJ Mode's Queue (queue),
+// Enter on the row loads it on the deck used last, a click never opens the
+// studio, a tag says when the song is on a deck ("On A", "On B", "On A and
+// B", from deckOf), a "Fits" tag marks the songs that fit what the decks
+// play (dj/djFit.js has the rule), a sort puts those first, and DJ Mode's
+// Recently played and the lists made in DJ Mode before it used the library
+// show as folders of their own above the library's.
+//
+//   load(letter, id)   put the song on deck "A" or "B"
+//   queue(id)          add it to the Queue
+//   lastDeck()         the deck Enter loads on
+//   deckOf(id)         "A", "B", "AB" or null: where the song is loaded
+//   fit(id)            { fits, rank } against the decks, or null (no deck loaded)
+//   collections()      [{ id, kind: "recent" | "list", name, ids }]
+//   changed()          the library is about to be drawn again: its songs changed
+let _deckMode = null;
+// "library" (the library's own order) or "fits" ("Fits the decks").
+let _deckSort = "library";
+// DJ Mode's own folders (Recently played, its earlier lists) open this visit.
+const _deckCollectionOpen = new Set();
+const DECK_COLLECTION_PREFIX = "dj-";
+// Sort ranks past the fit's own (dj/djFit.js GOES_RANK runs 0 to 4): a song
+// whose fit is not known, then a song already on a deck.
+const DECK_RANK_UNKNOWN = 50;
+
+/** DJ Mode takes the library as its crate (hooks), or gives it back (null). */
+export function setLibraryDeckMode(hooks) {
+  _deckMode = hooks || null;
+  if (!_deckMode) _deckSort = "library";
+  paintDeckSort();
+  render();
+}
+
+/**
+ * What the decks play changed (refresh the Fits tags), or DJ Mode's folders
+ * did (`rebuild`). A tag is patched in place; a sort by fit, or a folder,
+ * needs the list built again.
+ */
+export function refreshLibraryDecks({ rebuild = false } = {}) {
+  if (!_deckMode) return;
+  if (rebuild || _deckSort === "fits") {
+    render();
+    return;
+  }
+  paintDeckFits(document.getElementById("catalogList"));
+}
+
+/** `ids` in the order the library shows them: its own, or by fit while DJ Mode sorts by it. */
+function sortForDecks(ids) {
+  if (!_deckMode || _deckSort !== "fits") return ids;
+  // Only a finished song can fit; one still importing sorts with the unknown.
+  const rankOf = (id) => (tracks[id]?.status === "done" ? _deckMode.fit(id)?.rank : null) ?? DECK_RANK_UNKNOWN;
+  const rank = new Map(ids.map((id) => [id, rankOf(id)]));
+  // Array sort is stable: songs of the same rank keep the library's order.
+  return [...ids].sort((a, b) => rank.get(a) - rank.get(b));
+}
+
+function paintDeckFits(root) {
+  if (!_deckMode || !root) return;
+  for (const tag of root.querySelectorAll(".cat-fits")) {
+    const id = tag.closest(".cat-item")?.dataset.id;
+    tag.hidden = !(id && _deckMode.fit(id)?.fits);
+  }
+  for (const tag of root.querySelectorAll(".cat-ondeck")) paintOnDeck(tag, tag.closest(".cat-item")?.dataset.id);
+}
+
+/** "On A", "On B" or "On A and B" while the song is loaded; hidden otherwise. */
+function paintOnDeck(tag, id) {
+  const where = id ? _deckMode?.deckOf?.(id) : null;
+  tag.hidden = !where;
+  if (where) tag.textContent = i18nT(`dj.on.${where}`);
+}
+
+/**
+ * A finished song's row in DJ Mode: focusable, Enter loads it, A and B in
+ * its actions, and the Fits tag on its second line. Nothing outside DJ Mode.
+ */
+function decorateForDecks(el, trackId, track) {
+  if (!_deckMode || track?.status !== "done") return;
+  el.tabIndex = 0;
+  el.classList.add("deck-row");
+  const sub = el.querySelector(".cat-sub");
+  if (sub) {
+    const tag = document.createElement("span");
+    tag.className = "cat-fits";
+    tag.textContent = i18nT("library.deck.fits");
+    tag.title = i18nT("library.deck.fitsTitle");
+    tag.hidden = !_deckMode.fit(trackId)?.fits;
+    const on = document.createElement("span");
+    on.className = "cat-ondeck";
+    paintOnDeck(on, trackId);
+    sub.append(on, tag);
+  }
+  let actions = el.querySelector(".cat-actions");
+  if (!actions) {
+    actions = document.createElement("div");
+    actions.className = "cat-actions";
+    el.append(actions);
+  }
+  const title = displayTitle(track.title);
+  const loads = document.createDocumentFragment();
+  for (const letter of ["A", "B"]) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "cat-deck-load";
+    b.dataset.deck = letter;
+    b.textContent = letter;
+    const label = i18nT("dj.lib.loadTo", { title, letter });
+    b.title = label;
+    b.setAttribute("aria-label", label);
+    b.addEventListener("click", (e) => {
+      e.stopPropagation();
+      _deckMode?.load(letter, trackId);
+    });
+    loads.append(b);
+  }
+  const q = document.createElement("button");
+  q.type = "button";
+  q.className = "cat-deck-queue";
+  const qLabel = i18nT("library.deck.queueAdd", { title });
+  q.title = qLabel;
+  q.setAttribute("aria-label", qLabel);
+  q.innerHTML = '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 6h11M4 11h11M4 16h7M18 13v7M14.5 16.5h7"/></svg>';
+  q.addEventListener("click", (e) => {
+    e.stopPropagation();
+    _deckMode?.queue?.(trackId);
+  });
+  loads.append(q);
+  actions.prepend(loads);
+  el.addEventListener("keydown", (e) => {
+    if (e.target !== el || e.key !== "Enter" || !_deckMode) return;
+    e.preventDefault();
+    _deckMode.load(_deckMode.lastDeck(), trackId);
+  });
+}
+
+/** The sort under the search box, only while DJ Mode shows the library or Favorites. */
+function paintDeckSort() {
+  let wrap = document.getElementById("catalogDeckSort");
+  if (!_deckMode) {
+    if (wrap) wrap.hidden = true;
+    return;
+  }
+  if (!wrap) {
+    const anchor = document.getElementById("catalogToggle");
+    if (!anchor) return;
+    wrap = document.createElement("label");
+    wrap.id = "catalogDeckSort";
+    wrap.className = "cat-deck-sort";
+    wrap.innerHTML = `<span data-i18n="library.deck.sort">Sort</span>
+      <select id="catalogDeckSortSelect">
+        <option value="library" data-i18n="library.deck.sortLibrary">Library order</option>
+        <option value="fits" data-i18n="library.deck.sortFits">Fits the decks</option>
+      </select>`;
+    applyTranslations(wrap);
+    wrap.querySelector("select").addEventListener("change", (e) => {
+      _deckSort = e.target.value === "fits" ? "fits" : "library";
+      render();
+    });
+    anchor.after(wrap);
+  }
+  wrap.hidden = !(catalogView === "library" || catalogView === "favorites");
+  wrap.querySelector("select").value = _deckSort;
+}
+
+/** One of DJ Mode's own folders: Recently played, or a list made in DJ Mode. */
+function renderDeckCollection(c, trashIds) {
+  const id = DECK_COLLECTION_PREFIX + c.id;
+  const ids = c.ids.filter((x) => tracks[x]?.status === "done" && !trashIds.has(x));
+  const shown = sortForDecks(ids.filter((x) => trackMatchesSearch(tracks[x])));
+  if (catalogSearchQuery && !shown.length) return null;
+  // A list with nothing left in it says nothing; Recently played says what it is for.
+  if (c.kind !== "recent" && !ids.length) return null;
+  const open = _deckCollectionOpen.has(id);
+  const el = document.createElement("div");
+  el.className = `folder deck-collection${open ? "" : " collapsed"}`;
+  el.dataset.id = id;
+  el.dataset.collection = c.kind;
+  const head = document.createElement("div");
+  head.className = "folder-head system";
+  const icon = c.kind === "recent"
+    ? '<svg class="f-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M3.5 12a8.5 8.5 0 1 0 2.5-6"/><path d="M3.5 4v4h4"/><path d="M12 8v4l3 2"/></svg>'
+    : '<svg class="f-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 6.5h16M4 11.5h16M4 16.5h9"/></svg>';
+  head.innerHTML = `
+    <svg class="f-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="18 15 12 9 6 15"></polyline></svg>
+    ${icon}
+    <span class="f-name">${esc(c.name)}</span>
+    <span class="f-count">${ids.length}</span>`;
+  const body = document.createElement("div");
+  body.className = "folder-body";
+  if (!shown.length) {
+    body.innerHTML = `<span class="folder-empty">${esc(i18nT("library.deck.recentEmpty"))}</span>`;
+  } else {
+    for (const trackId of shown) {
+      const item = renderTrackItem(trackId);
+      if (item) body.appendChild(item);
+    }
+  }
+  head.addEventListener("click", () => {
+    const nowOpen = !_deckCollectionOpen.has(id);
+    if (nowOpen) _deckCollectionOpen.add(id);
+    else _deckCollectionOpen.delete(id);
+    el.classList.toggle("collapsed", !nowOpen);
+  });
+  el.append(head, body);
+  return el;
 }
 
 function wireMainPanelDrop() {
@@ -2112,6 +2409,7 @@ function renderRecentItem(trackId) {
     <div class="cat-status${PROCESSING_STATUSES.has(track.status) ? " processing" : isUnavailable ? " unavailable" : ""}"></div>
   `;
   wireTrackDragAndLoad(el, trackId);
+  decorateForDecks(el, trackId, track);
   return el;
 }
 
@@ -2208,8 +2506,13 @@ async function extractStoppedTrack(trackId) {
     const res = await fetch(`/api/jobs/${encodeURIComponent(trackId)}/extract`, { method: "POST" });
     if (!res.ok) {
       const body = await res.json().catch(() => ({}));
-      const message = body.code === RESTART_REQUIRED ? responseErrorMessage(res, body) : body.detail;
-      notifyFailure({ kind: "import", message: message || i18nT("job.audioProcessingFailed") });
+      // A stopped link starts again from its link, which waits for online
+      // sources (#1089): the page's copy follows the server.
+      if (isOnlineSourcesRefusal(body)) setOnlineSourcesState(false);
+      // A code the page knows (the restart, online sources) in the chosen
+      // language, else the server's words.
+      const message = codeMessage(body) || body.detail;
+      notifyFailure({ kind: "import", message: message || i18nT("job.audioProcessingFailed"), context: { jobId: trackId } });
       render();
       return;
     }
@@ -2266,6 +2569,7 @@ function renderTrackItem(trackId, { inTrash = false } = {}) {
     wireTrashRow(el, trackId);
   } else {
     wireTrackDragAndLoad(el, trackId);
+    decorateForDecks(el, trackId, track);
   }
 
   return el;
@@ -2280,6 +2584,8 @@ function renderVersionRows(trackId) {
   const track = tracks[trackId];
   const versions = Array.isArray(track?.versions) ? track.versions : [];
   if (track?.status !== "done" || versions.length < 2) return [];
+  // Each version row opens the song in the studio, which DJ Mode covers.
+  if (_deckMode) return [];
   const active = versions.some((v) => v.id === track.activeVersion) ? track.activeVersion : versions[0].id;
   return versions.map((v, i) => {
     const el = document.createElement("div");
@@ -2392,7 +2698,7 @@ function renderFolder(folder) {
   const body = document.createElement("div");
   body.className = "folder-body";
 
-  const visibleItems = oldestFirst(folder.items.filter((id) => trackMatchesSearch(tracks[id])));
+  const visibleItems = sortForDecks(oldestFirst(folder.items.filter((id) => trackMatchesSearch(tracks[id]))));
   const childFolders = folders.filter((f) => f.parentId === folder.id);
 
   if (catalogSearchQuery && visibleItems.length === 0 && childFolders.length === 0) {
@@ -2565,6 +2871,12 @@ function render() {
     renderAfterDrag = true;
     return;
   }
+  if (_deckMode) {
+    paintDeckSort();
+    // DJ Mode's Queue shows library songs too: one put in the Trash,
+    // restored, deleted or finished changes it as it changes this list.
+    _deckMode.changed?.();
+  }
 
   list.innerHTML = "";
   if (strip) strip.innerHTML = "";
@@ -2635,9 +2947,9 @@ function render() {
 
   // ── Favorites view ──
   if (isFavoritesView) {
-    const favIds = oldestFirst(Object.entries(tracks)
+    const favIds = sortForDecks(oldestFirst(Object.entries(tracks)
       .filter(([id, t]) => !trashIds.has(id) && t.favorite && trackMatchesSearch(t))
-      .map(([id]) => id));
+      .map(([id]) => id)));
     if (!favIds.length) {
       list.innerHTML = `<span class="folder-empty trash-empty">${esc(catalogSearchQuery ? i18nT("favorites.noSearchMatch") : i18nT("favorites.empty"))}</span>`;
     } else {
@@ -2657,6 +2969,20 @@ function render() {
   // listed (last, since #772). It showed the same track twice for no gain, and
   // with two imports of one song, four times in one panel (#656). Tracks still being
   // processed show that in their own row, which is the useful part of it.
+
+  // DJ Mode's own folders, only while it uses the library: Recently played
+  // and the lists made in DJ Mode, read from the server (app/api/dj.py).
+  let hasDeckCollections = false;
+  if (_deckMode) {
+    const deckSection = makeSectionEl(i18nT("library.deck.section"));
+    for (const c of _deckMode.collections?.() || []) {
+      const el = renderDeckCollection(c, trashIds);
+      if (!el) continue;
+      deckSection.appendChild(el);
+      hasDeckCollections = true;
+    }
+    if (hasDeckCollections) list.appendChild(deckSection);
+  }
 
   // Stem Collections section
   const collectionsSection = makeSectionEl(i18nT("library.stemCollections"));
@@ -2678,7 +3004,7 @@ function render() {
   if (hasCollections) list.appendChild(collectionsSection);
 
   // Empty state when search yields nothing
-  if (catalogSearchQuery && !hasCollections) {
+  if (catalogSearchQuery && !hasCollections && !hasDeckCollections) {
     list.innerHTML = `<span class="folder-empty trash-empty">${esc(i18nT("library.noSearchMatch"))}</span>`;
     return;
   }
@@ -2805,6 +3131,18 @@ async function completeSettledJob(jobId) {
           gpuFallback: state.gpu_fallback,
           timings: state.stage_timings ? JSON.stringify(state.stage_timings) : null,
         },
+      });
+    }
+    // A link whose turn came while online sources were off (#1089) waits as
+    // stopped, its folder kept, until Extract runs it. Said once, on its row's
+    // job, so the card goes when Extract is accepted.
+    if (stoppedForOnlineSources(state)) {
+      setOnlineSourcesState(false);
+      notifyFailure({
+        kind: "import",
+        message: importFailure(state).message,
+        cause: ONLINE_SOURCES_OFF_CAUSE,
+        context: { jobId },
       });
     }
 
@@ -3141,6 +3479,9 @@ function wireCatalogToggle() {
       toggle.querySelector("input")?.focus();
     });
     toggle.addEventListener("keydown", (e) => {
+      // Only a key pressed on the toggle itself: keys typed in the search box
+      // inside it bubble up here too, and a space there is a space (#1203).
+      if (e.target !== toggle) return;
       if (e.code === "Enter" || e.code === "Space") { e.preventDefault(); toggle.click(); }
     });
   }
@@ -3161,8 +3502,15 @@ function wireCatalogRailViews() {
       const toDelete = [...(trash?.items || [])];
       const binned = Object.fromEntries(toDelete.map((id) => [id, tracks[id]]));
       // Awaited: the tombstone has to be on disk before the tracks leave the
-      // local index, or a reload re-imports them (#521).
-      await markJobsDeleted(toDelete);
+      // local index, or a reload re-imports them (#521). On the desktop, not
+      // on disk means nothing is purged or deleted, and the songs stay in the
+      // Trash (#1023); a browser goes ahead as it always did (markJobsDeleted).
+      // A store out of reach has said so already, with its own Try again.
+      if (!(await markJobsDeleted(toDelete))) {
+        for (const id of toDelete) _deletedJobIds.delete(id);
+        if (!storeIsUnavailable()) showError(i18nT("library.trashNotEmptied"), null, { retry: false });
+        return;
+      }
       purgeTrash();
       saveState();
       render();
@@ -3524,9 +3872,42 @@ function updaterAssetNames(target) {
     return { app: "StemDeck-Windows-x64-app.zip", runtimeId: "StemDeck-Windows-x64-runtime-version.json" };
   }
   if (target.os === "linux") {
-    return { app: "StemDeck-Linux-x64-app.tar.gz", runtimeId: "StemDeck-Linux-x64-runtime-version.json" };
+    // requires: the shared libraries the release's executable links, so the
+    // shell can refuse an update this machine could not start (#1148).
+    return {
+      app: "StemDeck-Linux-x64-app.tar.gz",
+      runtimeId: "StemDeck-Linux-x64-runtime-version.json",
+      requires: "StemDeck-Linux-x64-requires.json",
+    };
   }
   return null;
+}
+
+// What to install for a library check_app_update reports missing. Package names
+// are the same in every language, so they are not translated. A library not
+// listed here is still named; README-LINUX.txt lists the runtime packages.
+const LINUX_LIBRARY_PACKAGES = {
+  "libasound.so.2": "libasound2 (Debian, Ubuntu), alsa-lib (Fedora, Arch)",
+};
+
+// Names what the update needs and this machine lacks. Shown instead of the
+// update button: the full download would not start either until it is
+// installed, so sending the person there would only move the failure (#1148).
+function showMissingLibraries(missing) {
+  const el = document.getElementById("releaseNeedsLibrary");
+  if (!el) return;
+  if (!missing.length) {
+    el.classList.add("hidden");
+    el.textContent = "";
+    return;
+  }
+  const packages = missing.map((lib) => LINUX_LIBRARY_PACKAGES[lib]).filter(Boolean);
+  const parts = [i18nT("release.needsLibrary", { libs: missing.join(", ") })];
+  parts.push(packages.length
+    ? i18nT("release.needsLibraryInstall", { packages: packages.join("; ") })
+    : i18nT("release.needsLibraryReadme"));
+  el.textContent = parts.join(" ");
+  el.classList.remove("hidden");
 }
 
 // Resolves the app-layer asset for the in-app updater, or null when this
@@ -3553,17 +3934,26 @@ async function resolveInAppUpdatePlan(release, target) {
   const appShaAsset = findReleaseAsset(release, `${names.app}.sha256`);
   const runtimeIdAsset = findReleaseAsset(release, names.runtimeId);
   if (!appAsset || !appShaAsset || !runtimeIdAsset) return null;
+  const requiresAsset = names.requires ? findReleaseAsset(release, names.requires) : null;
+  // A Linux release without its library list cannot be checked, so it is not
+  // applied in place: the full download is always correct.
+  if (names.requires && !requiresAsset) {
+    console.info("[catalog] in-app update unavailable: the release lists no required libraries");
+    return null;
+  }
 
-  const check = await window.__TAURI__.core.invoke("check_app_update", {
-    query: {
-      appShaUrl: appShaAsset.browser_download_url,
-      runtimeIdUrl: runtimeIdAsset.browser_download_url,
-    },
-  });
+  const query = {
+    appShaUrl: appShaAsset.browser_download_url,
+    runtimeIdUrl: runtimeIdAsset.browser_download_url,
+  };
+  if (requiresAsset) query.requiresUrl = requiresAsset.browser_download_url;
+  const check = await window.__TAURI__.core.invoke("check_app_update", { query });
   if (!check?.supported) {
     console.info("[catalog] in-app update unavailable:", check?.reason || "unknown");
+    const missing = Array.isArray(check?.missingLibraries) ? check.missingLibraries : [];
+    showMissingLibraries(missing);
     document.getElementById("releaseFullDownload")
-      ?.classList.toggle("hidden", !RUNTIME_CHANGED.test(String(check?.reason || "")));
+      ?.classList.toggle("hidden", missing.length > 0 || !RUNTIME_CHANGED.test(String(check?.reason || "")));
     return null;
   }
 
@@ -3661,6 +4051,8 @@ async function openReleaseDialog() {
   if (version) version.textContent = `v${normalizeVersion(latestRelease.tag_name)}`;
   // Shown again only when this release is found to need a full download.
   document.getElementById("releaseFullDownload")?.classList.add("hidden");
+  // Shown again only when this release needs a library this machine lacks.
+  showMissingLibraries([]);
   if (notes) {
     const body = (latestRelease.body || "").trim();
     notes.innerHTML = body
@@ -3852,6 +4244,19 @@ function friendCard(f) {
   const a = multi ? document.createElement("div") : friendLink(f.url);
   a.className = multi ? "lib-friend lib-friend-multi" : "lib-friend";
   a.title = f.name;
+  // How a "Previously featured" avatar finds this card (locateFriend).
+  a.dataset.friend = f.name;
+
+  // A recently added entry: a gold edge and a small "New" tag, dropped by removing
+  // `isNew` from the entry once it has been up for a release or two.
+  if (f.isNew) {
+    a.classList.add("lib-friend-new");
+    const tag = document.createElement("span");
+    tag.className = "lib-friend-new-tag";
+    tag.setAttribute("data-i18n", "friends.new");
+    tag.textContent = i18nT("friends.new");
+    a.appendChild(tag);
+  }
 
   // A monogram badge (first initial) keeps the card on-brand when an entry has
   // no image, or when its image fails to load (e.g. before the asset is added).
@@ -3913,6 +4318,213 @@ function friendCard(f) {
   return a;
 }
 
+// Stroked 24x24 glyphs for the featured card (Feather icons): a music note on
+// the track button, since nothing plays in the app and a play triangle would
+// say it does, and the arrow that marks a link leaving the app.
+const MUSIC_ICON = { paths: ["M9 18V5l12-2v13"], circles: [[6, 18, 3], [18, 16, 3]] };
+const EXTERNAL_ICON = { paths: ["M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6", "M15 3h6v6", "M10 14 21 3"], circles: [] };
+const STAR_ICON_PATH = "M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01z";
+
+function strokeIcon(cls, { paths, circles }) {
+  const svg = document.createElementNS(SVGNS, "svg");
+  svg.setAttribute("class", cls);
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("aria-hidden", "true");
+  for (const d of paths) {
+    const p = document.createElementNS(SVGNS, "path");
+    p.setAttribute("d", d);
+    svg.appendChild(p);
+  }
+  for (const [cx, cy, r] of circles) {
+    const c = document.createElementNS(SVGNS, "circle");
+    c.setAttribute("cx", String(cx));
+    c.setAttribute("cy", String(cy));
+    c.setAttribute("r", String(r));
+    svg.appendChild(c);
+  }
+  return svg;
+}
+
+function starIcon() {
+  const svg = document.createElementNS(SVGNS, "svg");
+  svg.setAttribute("class", "featured-star");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("aria-hidden", "true");
+  const p = document.createElementNS(SVGNS, "path");
+  p.setAttribute("d", STAR_ICON_PATH);
+  svg.appendChild(p);
+  return svg;
+}
+
+/** A span carrying an i18n key, so a language switch re-resolves it. */
+function i18nSpan(cls, key, tag = "span") {
+  const el = document.createElement(tag);
+  el.className = cls;
+  el.setAttribute("data-i18n", key);
+  el.textContent = i18nT(key);
+  return el;
+}
+
+/** Scroll to the partner card of `name` in the grid and give it focus. */
+function locateFriend(grid, name) {
+  const card = findFriendCard(grid.querySelectorAll(".lib-friend"), name);
+  if (!card) return;
+  // A card with several links is a plain div: focusable only from script.
+  if (card.tagName !== "A") card.tabIndex = -1;
+  card.classList.add("lib-friend-located");
+  card.addEventListener("blur", () => card.classList.remove("lib-friend-located"), { once: true });
+  card.scrollIntoView({ block: "nearest" });
+  card.focus({ preventScroll: true });
+}
+
+/**
+ * The featured artist card (#1092) above the partner grid: photo, the
+ * "Featured artist" label, name, role, the maintainer's quote, one track to
+ * start with, the artist's links, and the artists featured before. `paint` sets the text built from
+ * templates, which data-i18n cannot re-resolve on a language switch.
+ */
+function featuredCard({ current, previous }, grid) {
+  const { entry, member } = current;
+  const section = document.createElement("section");
+  section.className = "featured-artist";
+  section.setAttribute("aria-labelledby", "featuredName");
+
+  // A profile photo fills the square; a wordmark is shown whole on a padded
+  // panel, as the grid letterboxes it, so its lettering is never cropped.
+  const shape = imageShape(member);
+  const photo = document.createElement("img");
+  photo.className = shape === "logo" ? "featured-photo featured-photo-logo" : "featured-photo";
+  if (member.logo) photo.src = member.logo;
+  // The heading next to it names the artist; the photo adds no words.
+  photo.alt = "";
+  // No photo, or one that fails to load: the text takes the whole width.
+  const noPhoto = () => {
+    photo.remove();
+    section.classList.add("featured-no-photo");
+  };
+  photo.addEventListener("error", noPhoto);
+  if (shape === "none") noPhoto();
+  else section.appendChild(photo);
+
+  const body = document.createElement("div");
+  body.className = "featured-body";
+
+  const label = document.createElement("p");
+  label.className = "featured-label";
+  label.append(starIcon(), i18nSpan("", "friends.featured.label"));
+
+  const name = document.createElement("h3");
+  name.className = "featured-name";
+  name.id = "featuredName";
+  name.textContent = entry.name;
+
+  body.append(label, name);
+  if (member.roleKey) body.appendChild(i18nSpan("featured-role", member.roleKey, "p"));
+
+  // Optional, as the track is: an entry with no quote, or a key no table has
+  // yet, draws no quote block rather than an empty one or the raw key.
+  if (entry.quoteKey && i18nHasKey(entry.quoteKey)) {
+    const quote = document.createElement("blockquote");
+    quote.className = "featured-quote";
+    quote.appendChild(i18nSpan("featured-quote-text", entry.quoteKey, "p"));
+    body.appendChild(quote);
+  }
+
+  let track = null;
+  let trackMeta = null;
+  const prevButtons = [];
+  if (entry.track?.url) {
+    body.appendChild(i18nSpan("featured-start", "friends.featured.startHere", "p"));
+    // The whole row is one link: one place to press, one destination.
+    track = friendLink(entry.track.url);
+    track.className = "featured-track";
+    const btn = document.createElement("span");
+    btn.className = "featured-track-btn";
+    btn.appendChild(strokeIcon("featured-icon", MUSIC_ICON));
+    const text = document.createElement("span");
+    text.className = "featured-track-text";
+    const title = document.createElement("span");
+    title.className = "featured-track-title";
+    title.textContent = entry.track.title;
+    trackMeta = document.createElement("span");
+    trackMeta.className = "featured-track-meta";
+    text.append(title, trackMeta);
+    const listen = document.createElement("span");
+    listen.className = "featured-track-listen";
+    listen.append(i18nSpan("", "friends.featured.listen"), strokeIcon("featured-icon", EXTERNAL_ICON));
+    track.append(btn, text, listen);
+    body.appendChild(track);
+  }
+
+  const foot = document.createElement("div");
+  foot.className = "featured-foot";
+  const links = entry.links || [];
+  if (links.length) {
+    const row = document.createElement("div");
+    row.className = "featured-links";
+    for (const link of links) {
+      const l = friendLink(link.url);
+      l.className = "lib-friend-pill featured-pill";
+      l.title = `${entry.name}: ${link.label}`;
+      l.append(friendGlyph(link.url), link.label);
+      row.appendChild(l);
+    }
+    foot.appendChild(row);
+  }
+  // Absent, not empty, while no one has been featured before.
+  if (previous.length) {
+    // A group named by its label, so a screen reader says "Previously
+    // featured" before the names.
+    const prev = document.createElement("div");
+    prev.className = "featured-prev";
+    prev.setAttribute("role", "group");
+    prev.setAttribute("aria-labelledby", "featuredPrevLabel");
+    const prevLabel = i18nSpan("featured-prev-label", "friends.featured.previous");
+    prevLabel.id = "featuredPrevLabel";
+    prev.appendChild(prevLabel);
+    const faces = document.createElement("div");
+    faces.className = "featured-prev-faces";
+    for (const face of previousFaces(previous)) {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "featured-prev-btn";
+      // The tooltip is the name; the accessible name says where it goes.
+      b.title = face.name;
+      b.dataset.name = face.name;
+      if (face.shape === "none") {
+        b.textContent = face.initial;
+      } else {
+        const img = document.createElement("img");
+        img.src = face.image;
+        img.alt = "";
+        if (face.shape === "logo") img.className = "featured-prev-logo";
+        img.addEventListener("error", () => img.replaceWith(face.initial));
+        b.appendChild(img);
+      }
+      b.addEventListener("click", () => locateFriend(grid, face.name));
+      prevButtons.push(b);
+      faces.appendChild(b);
+    }
+    prev.appendChild(faces);
+    foot.appendChild(prev);
+  }
+  if (foot.childElementCount) body.appendChild(foot);
+  section.appendChild(body);
+
+  const paint = () => {
+    if (track) {
+      const kind = entry.track.kindKey ? i18nT(entry.track.kindKey) : "";
+      trackMeta.textContent = kind && entry.track.year
+        ? i18nT("friends.featured.release", { kind, year: entry.track.year })
+        : kind || String(entry.track.year || "");
+      track.setAttribute("aria-label", i18nT("friends.featured.trackAria", { title: entry.track.title, artist: entry.name }));
+    }
+    for (const b of prevButtons) b.setAttribute("aria-label", i18nT("friends.featured.previousGo", { name: b.dataset.name }));
+  };
+  paint();
+  return { el: section, paint };
+}
+
 // Supporters dialog: a TV rail button opens a centered modal (like About) with
 // the partner cards, grouped by category. Links open externally via the
 // document-level a[target="_blank"] handler in main.js (Tauri open_url on
@@ -3930,6 +4542,17 @@ function wireSupportersDialog(languageReady) {
   const fillGrid = () => {
     if (!grid || grid.dataset.ready === "1") return;
     grid.dataset.ready = "1";
+
+    // The featured artist goes above the grid and out of it, so no one is
+    // shown twice. With no entry there is no card, and the grid is whole.
+    const pick = pickFeatured(FEATURED_ARTISTS, FRIEND_GROUPS);
+    if (pick.current) {
+      const card = featuredCard(pick, grid);
+      grid.before(card.el);
+      onLanguageChange(card.paint);
+    }
+    const shown = groupsWithout(FRIEND_GROUPS, pick.current?.entry.name);
+
     // Two columns with a rule between them, rather than one long list. Six
     // sections stacked is taller than the dialog on any normal window, so the
     // whole thing scrolled and half the people on it were never seen.
@@ -3950,7 +4573,7 @@ function wireSupportersDialog(languageReady) {
     // localeCompare so accents and case land where a reader expects them
     // (Dead roses next to Dlima, not after Z).
     const collator = new Intl.Collator(getLanguage(), { sensitivity: "base", numeric: true });
-    const groups = FRIEND_GROUPS.map((group) => ({
+    const groups = shown.map((group) => ({
       ...group,
       label: i18nT(group.labelKey),
       members: [...group.members].sort((a, b) => collator.compare(a.name, b.name)),
@@ -3989,15 +4612,42 @@ function wireSupportersDialog(languageReady) {
     });
   };
 
+  // As the Donate dialog (donate.js): opening moves focus to the close
+  // button, so Esc reaches the handler below and Tab starts inside the
+  // dialog; closing gives focus back to what opened it. Without this, focus
+  // stayed on the rail button behind the backdrop, and Esc never arrived.
+  // With the Guide on, its own Esc handler takes the first press and turns
+  // the Guide off; the next press closes the dialog, as Donate does.
+  let opener = null;
   const open = () => {
     fillGrid();
+    opener = document.activeElement instanceof HTMLElement ? document.activeElement : btn;
     dialog.classList.remove("hidden");
+    close?.focus();
   };
-  const hide = () => dialog.classList.add("hidden");
+  const hide = () => {
+    if (dialog.classList.contains("hidden")) return;
+    dialog.classList.add("hidden");
+    const back = opener?.isConnected && opener.getClientRects().length ? opener : btn;
+    back.focus();
+    opener = null;
+  };
   btn.addEventListener("click", () => languageReady.then(open));
   close?.addEventListener("click", hide);
-  dialog.addEventListener("mousedown", (e) => { if (e.target === dialog) hide(); });
-  dialog.addEventListener("keydown", (e) => { if (e.code === "Escape") hide(); });
+  dialog.addEventListener("mousedown", (e) => {
+    if (e.target !== dialog) return;
+    // Kept from moving focus to the page, so it can go back to the opener.
+    e.preventDefault();
+    hide();
+  });
+  dialog.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      e.stopPropagation();
+      hide();
+      return;
+    }
+    keepTabInside(dialog, e);
+  });
 }
 
 // Ground truth for "done" <-> "unavailable" is the server (it checks the
@@ -4141,6 +4791,34 @@ let libraryEditor = null;
 // transport's module graph at load time.
 let recordingPane = null;
 let recordingPaneToken = 0;
+// Settings > Controllers (controller/controllersSettings.js), built on first
+// visit, for the same reason: most people never open it.
+let controllersPane = null;
+let controllersPaneToken = 0;
+
+async function enterControllersPane(overlay) {
+  if (controllersPane) { controllersPane.enter(); return; }
+  const token = ++controllersPaneToken;
+  try {
+    const { buildControllersPane } = await import("./controller/controllersSettings.js");
+    if (token !== controllersPaneToken || libraryEditor !== overlay) return;
+    controllersPane = buildControllersPane(overlay.querySelector('[data-pane="controllers"]'), {
+      closeSettings: () => closeLibraryEditor(),
+    });
+    if (!overlay.querySelector('.settings-pane[data-pane="controllers"]')?.classList.contains("hidden")) {
+      controllersPane.enter();
+    }
+  } catch (e) {
+    console.warn("[catalog] controller settings failed to load:", e);
+  }
+}
+
+/** Open Settings on the Controllers tab: the footer indicator's right-click. */
+function openControllersSettings() {
+  if (!libraryEditor) document.getElementById("settingsBtn")?.click();
+  libraryEditor?.querySelector('.settings-tab[data-tab="controllers"]')?.click();
+}
+document.addEventListener("ctl:settings", openControllersSettings);
 
 async function enterRecordingPane(overlay) {
   if (recordingPane) { recordingPane.enter(); return; }
@@ -4220,6 +4898,9 @@ function closeLibraryEditor(opts) {
   recordingPane?.dispose();
   recordingPane = null;
   recordingPaneToken++;
+  controllersPane?.leave();
+  controllersPane = null;
+  controllersPaneToken++;
   if (libraryEditorOnKey) {
     document.removeEventListener("keydown", libraryEditorOnKey);
     libraryEditorOnKey = null;
@@ -4385,6 +5066,9 @@ async function wireExportsLocation(overlay) {
       if (picked) show(picked);
     } catch (e) {
       console.warn("[settings] exports folder picker failed:", e);
+      // Not saved because the library list cannot be reached (#1023): the
+      // page-wide message with Try again says so too.
+      noteStoreUnavailable(e);
       if (msg) {
         msg.textContent = i18nT("settings.exportsLocation.pickerFailed");
         msg.className = "exports-location-msg error";
@@ -4451,7 +5135,10 @@ async function wireExternalEditors(overlay) {
       if (status) show(status);
     } catch (e) {
       console.warn("[settings] REAPER picker failed:", e);
-      setMessage(typeof e === "string" && e ? e : i18nT("settings.reaper.pickerFailed"), "error");
+      // A store out of reach (#1023) is reported page-wide; its error is the
+      // shell's own words, never shown here.
+      const unreachable = noteStoreUnavailable(e);
+      setMessage(!unreachable && typeof e === "string" && e ? e : i18nT("settings.reaper.pickerFailed"), "error");
     } finally {
       choose.disabled = false;
     }
@@ -4462,6 +5149,7 @@ async function wireExternalEditors(overlay) {
       show(await invoke("reset_reaper_app"));
     } catch (e) {
       console.warn("[settings] REAPER reset failed:", e);
+      noteStoreUnavailable(e);
     } finally {
       reset.disabled = false;
     }
@@ -4472,13 +5160,12 @@ async function wireStemsLocation(overlay) {
   const pathEl = overlay.querySelector(".stems-location-path");
   const sizeEl = overlay.querySelector(".stems-location-size");
   const btn = overlay.querySelector(".set-stems-location");
+  const cancelBtn = overlay.querySelector(".cancel-stems-move");
   const msg = overlay.querySelector(".stems-location-msg");
   if (!pathEl || !btn) return;
 
   const hideRow = () =>
     overlay.querySelector(".stems-location")?.closest(".settings-row")?.remove();
-
-  let current = null;
 
   const setMessage = (text, kind = "") => {
     if (!msg) return;
@@ -4487,20 +5174,48 @@ async function wireStemsLocation(overlay) {
   };
 
   const apply = (d) => {
-    current = d.path;
     pathEl.textContent = shortenPath(d.path);
     pathEl.title = d.path;
     if (sizeEl) sizeEl.textContent = formatSize(d.bytes);
     // Reopening Settings after a move, before the restart, should still say so.
     if (d.restart_required) setMessage(i18nT("settings.stemsLocation.restartNote"), "ok");
+    // A move that started and has not finished, this run or before the last
+    // quit (#1167 review): the same folder finishes it.
+    if (d.unfinished) setMessage(i18nT("settings.stemsLocation.unfinished", { path: d.unfinished }), "error");
+    // Offered while such a move waits; the backend decides from the disk
+    // whether it can still be cancelled, and says which folder holds what
+    // when it cannot.
+    if (cancelBtn) cancelBtn.hidden = !d.unfinished;
   };
+
+  // Read where the stems are again rather than trust the answer that changed
+  // it: the GET reports the size and any move still waiting.
+  const refresh = async (fallbackPath) => {
+    try {
+      const again = await fetch("/api/settings/stems-location", { cache: "no-store" });
+      if (again.ok) {
+        apply(await again.json());
+        return;
+      }
+    } catch (e) {
+      console.warn("[settings] refresh failed:", e);
+    }
+    apply({ path: fallbackPath, bytes: 0 });
+  };
+
+  // Only the desktop shell can move the library (#1167 review): it holds the
+  // library list's saves while the list moves, and the backend accepts the
+  // move from nothing else. With no shell there is nothing to offer.
+  const invoke = window.__TAURI__?.core?.invoke;
+  if (!invoke) {
+    hideRow();
+    return;
+  }
 
   // The backend decides whether this setting exists at all -- it is false on a
   // server, Docker or Unraid deployment, where storage comes from a mounted
   // volume the operator chose and moving it from inside the app would fight the
-  // mount. Asking it, rather than sniffing for Tauri, keeps that judgement in
-  // one place and means the row is testable in a browser against a desktop
-  // backend.
+  // mount. Asking it keeps that judgement in one place.
   try {
     const r = await fetch("/api/settings/stems-location", { cache: "no-store" });
     if (!r.ok) {
@@ -4521,60 +5236,104 @@ async function wireStemsLocation(overlay) {
 
   btn.addEventListener("click", async () => {
     let picked = null;
-    const invoke = window.__TAURI__?.core?.invoke;
-    if (invoke) {
-      try {
-        picked = await invoke("pick_stems_folder");
-      } catch (e) {
-        console.warn("[settings] folder picker failed:", e);
-        setMessage(i18nT("settings.stemsLocation.pickerFailed"), "error");
-        return;
-      }
-    } else {
-      // No native picker outside the desktop shell. Only reachable when a
-      // desktop-mode backend is being driven from a browser, which is a
-      // development setup -- in the shipped app invoke is always there.
-      picked = window.prompt("Full path to the folder for extracted stems:", current || "");
+    try {
+      picked = await invoke("pick_stems_folder");
+    } catch (e) {
+      console.warn("[settings] folder picker failed:", e);
+      setMessage(i18nT("settings.stemsLocation.pickerFailed"), "error");
+      return;
     }
     if (!picked) return; // cancelled
 
     btn.disabled = true;
     setMessage(i18nT("settings.stemsLocation.moving"));
     try {
-      const r = await fetch("/api/settings/stems-location", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ path: picked }),
-      });
-      const data = await r.json();
-      if (!r.ok) {
-        setMessage(codeMessage(data) || data.detail || i18nT("settings.stemsLocation.moveFailed"), "error");
+      // The changes made to the library while the stems moved could not be
+      // saved, said after what the move itself did.
+      let heldNotSaved = "";
+      // The shell asks for the move itself: the songs, then the library list
+      // as one unit while it holds the list's saves, which used to land in
+      // the old folder (#1167). The answer is the backend's, as fetch had it;
+      // status 0 when its last part could not reach the backend. Saves held
+      // that could not be written are said whatever the answer.
+      let moved;
+      try {
+        moved = await invoke("move_stems_location", { path: picked });
+      } catch (e) {
+        console.warn("[settings] move failed:", e);
+        // The library list cannot be reached: the page stops and says so
+        // (main.js), as for any store command.
+        if (noteStoreUnavailable(e)) {
+          setMessage("");
+        } else if (String(e?.message ?? e).startsWith("stems-move-running")) {
+          // A move this page did not start: one begun before it loaded.
+          setMessage(i18nT("settings.stemsLocation.alreadyMoving"), "error");
+        } else {
+          setMessage(i18nT("settings.stemsLocation.serverUnreachable"), "error");
+        }
         return;
       }
-      // Re-read rather than trust the POST: the GET reports where the stems
-      // actually are now, including the size at the new location.
-      try {
-        const again = await fetch("/api/settings/stems-location", { cache: "no-store" });
-        if (again.ok) apply(await again.json());
-        else apply({ path: data.path, bytes: 0 });
-      } catch (e) {
-        console.warn("[settings] refresh failed:", e);
-        apply({ path: data.path, bytes: 0 });
+      if (moved.heldError) {
+        console.warn("[settings] changes held during the move were not saved:", moved.heldError);
+        heldNotSaved = i18nT("settings.stemsLocation.heldNotSaved");
       }
+      if (!moved.status) {
+        setMessage(
+          [i18nT("settings.stemsLocation.serverUnreachable"), heldNotSaved].filter(Boolean).join(" "),
+          "error",
+        );
+        return;
+      }
+      const ok = moved.status >= 200 && moved.status < 300;
+      const data = moved.body && typeof moved.body === "object" ? moved.body : {};
+      const say = (text, kind) =>
+        setMessage([text, heldNotSaved].filter(Boolean).join(" "), heldNotSaved ? "error" : kind);
+      if (!ok) {
+        // A move left waiting now offers its cancel without reopening
+        // Settings; the failure is said after.
+        await refresh(pathEl.title);
+        say(codeMessage(data) || data.detail || i18nT("settings.stemsLocation.moveFailed"), "error");
+        return;
+      }
+      await refresh(data.path);
       if (data.persisted === false) {
         // The physical move genuinely succeeded (moved_entries is real) --
         // but settings.json didn't take the new path, so a restart right now
         // would read the OLD default back while the library sits at the new
         // folder (#403). Say so plainly rather than the usual "ok" message.
-        setMessage(i18nPlural("settings.stemsLocation.movedPersistFailed", data.moved_entries), "error");
+        say(i18nPlural("settings.stemsLocation.movedPersistFailed", data.moved_entries), "error");
       } else {
-        setMessage(i18nPlural("settings.stemsLocation.movedOk", data.moved_entries), "ok");
+        say(i18nPlural("settings.stemsLocation.movedOk", data.moved_entries), "ok");
       }
     } catch (e) {
       console.warn("[settings] move failed:", e);
       setMessage(i18nT("settings.stemsLocation.serverUnreachable"), "error");
     } finally {
       btn.disabled = false;
+    }
+  });
+
+  // A move that waits to be finished, cancelled when the disk shows no song
+  // has left the old folder (#1167 review). The backend removes only the
+  // copies the old folder holds whole, and refuses while a move runs.
+  cancelBtn?.addEventListener("click", async () => {
+    btn.disabled = true;
+    cancelBtn.disabled = true;
+    try {
+      const r = await fetch("/api/settings/stems-location/cancel", { method: "POST" });
+      const data = await r.json().catch(() => ({}));
+      if (!r.ok) {
+        setMessage(codeMessage(data) || data.detail || i18nT("settings.stemsLocation.moveFailed"), "error");
+        return;
+      }
+      await refresh(data.path);
+      setMessage(i18nT("settings.stemsLocation.cancelled", { path: data.path }), "ok");
+    } catch (e) {
+      console.warn("[settings] cancelling the move failed:", e);
+      setMessage(i18nT("settings.stemsLocation.serverUnreachable"), "error");
+    } finally {
+      btn.disabled = false;
+      cancelBtn.disabled = false;
     }
   });
 }
@@ -4696,6 +5455,169 @@ function wireDiscogsSetting(overlay) {
   });
 }
 
+// Settings, Experimental: Online search and link import (#1089).
+//
+// Off until the user ticks "I have read this and I accept it" and then turns
+// the switch on. The server owns the setting and refuses every yt-dlp request
+// while it is off, so the switch shows the server's answer, never a hope. The
+// acceptance is not kept on its own: turning the switch off clears the tick,
+// and turning it on again needs a new one. The switch stays reachable while
+// the box is clear, so a keyboard or screen reader user who tries it hears why
+// it did not turn on and lands on the box. Turning it off asks nothing.
+async function wireOnlineSources(overlay) {
+  const sw = overlay.querySelector(".online-sources-input");
+  const accept = overlay.querySelector(".online-sources-accept-input");
+  const msg = overlay.querySelector(".online-sources-msg");
+  if (!sw || !accept) return;
+
+  const say = (key, isError = false) => {
+    if (!msg) return;
+    msg.textContent = key ? i18nT(key) : "";
+    msg.classList.toggle("error", Boolean(isError));
+  };
+  const paint = (on) => {
+    sw.checked = on;
+    // Accepted for as long as it is on: the tick cannot be taken back while
+    // the switch relies on it. Off, the box is the user's to tick.
+    if (on) accept.checked = true;
+    accept.disabled = on;
+    say(on || accept.checked ? null : "settings.onlineSources.acceptFirst");
+  };
+  paint(false);
+
+  accept.addEventListener("change", () => paint(sw.checked));
+  sw.addEventListener("change", async () => {
+    const want = sw.checked;
+    if (want && !accept.checked) {
+      sw.checked = false;
+      say("settings.onlineSources.acceptFirst", true);
+      accept.focus();
+      return;
+    }
+    sw.disabled = true;
+    try {
+      const r = await fetch("/api/settings", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ online_sources: want }),
+      });
+      if (!r.ok) throw new Error(String(r.status));
+      const on = onlineSourcesFrom(await r.json());
+      if (!on) accept.checked = false;
+      paint(on);
+      setOnlineSourcesState(on);
+    } catch (e) {
+      console.warn("[online sources] could not save the setting:", e);
+      // Not saved: show what is still in force, and say so.
+      sw.checked = !want;
+      say("settings.onlineSources.saveFailed", true);
+    } finally {
+      // Disabling the switch while it saved took focus off it; give it back,
+      // as the network switch does, so the keyboard stays where it was.
+      sw.disabled = false;
+      sw.focus();
+    }
+  });
+
+  try {
+    const r = await fetch("/api/settings", { cache: "no-store" });
+    if (!r.ok) throw new Error(String(r.status));
+    const on = onlineSourcesFrom(await r.json());
+    paint(on);
+    setOnlineSourcesState(on);
+  } catch (e) {
+    console.warn("[online sources] could not read the setting:", e);
+  }
+}
+
+// Settings, Privacy: crash reports (desktop only, off by default). The shell
+// owns the state and the consent record (set_crash_reports in main.rs); the
+// switch shows what the shell answers, never what was clicked, so a save that
+// failed cannot look like it worked. Off needs nothing but the switch, the
+// same one move as on.
+function paintCrashReports(overlay, status) {
+  const sw = overlay.querySelector(".crash-reports-input");
+  const last = overlay.querySelector(".crash-reports-last");
+  if (sw) sw.checked = status?.on === true;
+  if (last) last.value = status?.lastReport || i18nT("settings.crashReports.lastEmpty");
+  // The shell says whether this build carries a report address at all; a
+  // build from source has none. Only its "false" disables: the page never
+  // guesses, and the shell refuses an "on" by itself anyway.
+  const unavailable = status?.available === false;
+  if (sw) sw.disabled = unavailable;
+  const note = overlay.querySelector(".crash-reports-unavailable");
+  if (note) note.hidden = !unavailable;
+}
+
+async function loadCrashReportsView(overlay) {
+  if (!crashReportsAvailable()) return;
+  try {
+    paintCrashReports(overlay, await readCrashReports());
+  } catch (e) {
+    console.warn("[crash reports] could not read the setting:", e);
+  }
+}
+
+// The example is made once per dialog: it is made-up data with this
+// machine's coarse facts, so there is nothing to refresh.
+async function loadCrashReportExample(overlay) {
+  const box = overlay.querySelector(".crash-reports-example");
+  if (!box) return;
+  try {
+    const json = await readCrashReportExample();
+    box.value = json || i18nT("settings.crashReports.exampleFailed");
+  } catch (e) {
+    console.warn("[crash reports] could not make the example:", e);
+    box.value = i18nT("settings.crashReports.exampleFailed");
+  }
+}
+
+function wirePrivacySettings(overlay) {
+  const sw = overlay.querySelector(".crash-reports-input");
+  const msg = overlay.querySelector(".crash-reports-msg");
+  if (!sw) return;
+  if (!crashReportsAvailable()) {
+    // A server, Docker or a browser: nothing to switch, and nothing is sent.
+    // The pane shows only the sentence that says so (settings.css).
+    overlay.querySelector("[data-pane='privacy']")?.classList.add("privacy-server");
+    return;
+  }
+  loadCrashReportExample(overlay);
+  const say = (key, isError = false) => {
+    if (!msg) return;
+    msg.textContent = key ? i18nT(key) : "";
+    msg.classList.toggle("error", Boolean(isError));
+  };
+  sw.checked = false;
+  sw.addEventListener("change", async () => {
+    const want = sw.checked;
+    sw.disabled = true;
+    try {
+      const status = await saveCrashReports(want);
+      paintCrashReports(overlay, status);
+      say(status?.on ? "settings.crashReports.on" : "settings.crashReports.off");
+    } catch (e) {
+      console.warn("[crash reports] could not save the setting:", e);
+      noteStoreUnavailable(e);
+      // Ask again rather than guess: a failed "off" is already off in the
+      // shell, a failed "on" is not on.
+      await loadCrashReportsView(overlay);
+      // An "off" the shell could record nowhere holds for this run only, and
+      // the next start turns reports back on (#1170): said in those words.
+      // One it could record in either place has not failed at all.
+      const offNotKept = String(e?.message ?? e).startsWith("crash-reports-off-not-kept");
+      say(offNotKept ? "settings.crashReports.offNotKept" : "settings.crashReports.saveFailed", true);
+    } finally {
+      // Stays disabled in a build that cannot send (paintCrashReports).
+      const note = overlay.querySelector(".crash-reports-unavailable");
+      sw.disabled = Boolean(note && !note.hidden);
+      if (!sw.disabled) sw.focus();
+    }
+  });
+  overlay.querySelector(".crash-reports-refresh")?.addEventListener("click", () => loadCrashReportsView(overlay));
+  loadCrashReportsView(overlay);
+}
+
 // General settings: max track length (minutes), playlist import limit, and
 // MP4 video quality. Read live
 // and POSTed on change to /api/settings (same runtime store as the toggle).
@@ -4732,11 +5654,18 @@ async function wireGeneralSettings(overlay) {
   const stemFormatSel = overlay.querySelector(".set-stem-format");
   const stemKbpsSel = overlay.querySelector(".set-stem-kbps");
   const stemKbpsRow = overlay.querySelector(".stem-bitrate-row");
+  const stemOpusNote = overlay.querySelector(".stem-opus-unavailable");
+  // Whether this server's FFmpeg can write Opus (/api/settings
+  // stem_opus_available, #1178). Unknown reads as yes.
+  let stemOpusAvailable = true;
   if (!durInput && !playlistInput && !heightSel && !sampleRateSel && !portInput && !deviceSel && !qualitySel && !idleUnloadInput && !transcribeSel && !cookiesInput && !autoDeleteInput && !stemFormatSel) return;
 
   // The bitrate only means anything for MP3, so its row shows only then.
+  // Opus on an FFmpeg without libopus is stored as MP3 at 128 kbps, and the
+  // note under the choice says so while Opus is chosen.
   const syncStemKbps = () => {
     if (stemKbpsRow) stemKbpsRow.hidden = stemFormatSel?.value !== "mp3";
+    if (stemOpusNote) stemOpusNote.hidden = stemOpusAvailable || stemFormatSel?.value !== "opus";
   };
 
   // Last server-confirmed device choice, to revert the select when the server
@@ -4790,10 +5719,11 @@ async function wireGeneralSettings(overlay) {
       el.dataset.i18n = key;
       el.textContent = i18nT(key);
     }
+    if ("stem_opus_available" in d) stemOpusAvailable = d.stem_opus_available !== false;
     if (stemFormatSel && d.stem_format) {
       stemFormatSel.value = d.stem_format;
-      syncStemKbps();
     }
+    syncStemKbps();
     if (stemKbpsSel && d.stem_mp3_kbps) stemKbpsSel.value = String(d.stem_mp3_kbps);
     // Unset is the normal case, so read the key rather than truthiness --
     // clearing the field must survive the round trip and not be repopulated.
@@ -4861,7 +5791,15 @@ async function wireGeneralSettings(overlay) {
       deviceDiagnostics = d.device_diagnostics || "";
       if (deviceCopyStatus) deviceCopyStatus.textContent = "";
     }
+    // The per-stem models follow the device and the quality: separationSettings.js
+    // repaints from every answer applied here.
+    overlay.dispatchEvent(new CustomEvent(SETTINGS_APPLIED_EVENT, { detail: d }));
   };
+  // A settings answer separationSettings.js got (the speed test's Apply): the
+  // device row shows what it saved.
+  overlay.addEventListener(SETTINGS_ANSWER_EVENT, (e) => {
+    if (e.detail && typeof e.detail === "object") apply(e.detail);
+  });
   deviceCopy?.addEventListener("click", async () => {
     let copied = false;
     try {
@@ -5483,7 +6421,16 @@ function openResetConfirm() {
         try {
           await window.__TAURI__.core.invoke("reset_user_data");
         } catch (err) {
+          // The library list is as it was, and would come back on the next
+          // start (#1168). Say the reset is not finished and keep it on
+          // offer: run again, the server half has nothing left to delete and
+          // the list is cleared then. Nothing else is cleared and the page
+          // does not load again, which would look like a reset that worked.
           console.warn("reset_user_data failed:", err);
+          msg.textContent = i18nT("resetConfirm.libraryNotCleared");
+          goBtn.disabled = false;
+          input.disabled = false;
+          return;
         }
       }
       try { localStorage.clear(); } catch (err) { console.warn("localStorage.clear failed:", err); }
@@ -5508,27 +6455,52 @@ function openResetConfirm() {
 // gone wrong, so they sit apart under their own heading.
 const SETTINGS_ICON = {
   general: '<path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/>',
+  separation: '<path d="M3 12h5M8 12c3 0 4-6 8-6h5M8 12c3 0 4 6 8 6h5M8 12h13"/>',
+  // A piano roll: the notes a transcription writes, as bars on a grid.
+  transcription: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 9h4M10 13h7M6 17h5"/>',
+  // A package: the models StemDeck downloads, and the ones a person adds.
+  models: '<path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><path d="M3.27 6.96 12 12.01l8.73-5.05M12 22.08V12"/>',
   library: '<path d="M3 7.5A2.5 2.5 0 0 1 5.5 5H9l2 2h7.5A2.5 2.5 0 0 1 21 9.5v8a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 17.5z"/>',
   details: '<path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/>',
   export: '<path d="M12 3v12M7 8l5-5 5 5"/><path d="M5 15v4a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-4"/>',
   recording: '<rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10v1a7 7 0 0 0 14 0v-1M12 18v4M8 22h8"/>',
+  // A MIDI controller: three faders on a box (#1153).
+  controllers: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M7 9v6M12 9v6M17 9v6"/><path d="M6 11h2M11 14h2M16 10h2"/>',
   network: '<path d="M5 12.55a11 11 0 0 1 14 0M1.42 9a16 16 0 0 1 21.16 0M8.53 16.11a6 6 0 0 1 6.95 0"/><circle cx="12" cy="20" r="1"/>',
+  experimental: '<path d="M9 3h6M10 3v6.5L4.6 18.4A1.7 1.7 0 0 0 6.1 21h11.8a1.7 1.7 0 0 0 1.5-2.6L14 9.5V3"/><path d="M7.2 15h9.6"/>',
+  privacy: '<path d="M12 3 4.5 6v5.5c0 4.6 3.2 8.4 7.5 9.5 4.3-1.1 7.5-4.9 7.5-9.5V6z"/><path d="M9 12l2 2 4-4"/>',
   logs: '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M8 13h8M8 17h8M8 9h2"/>',
   registry: '<ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14c0 1.66 3.58 3 8 3s8-1.34 8-3V5"/><path d="M4 12c0 1.66 3.58 3 8 3s8-1.34 8-3"/>',
 };
 const SETTINGS_SECTIONS = [
   { id: "general", label: "settings.tab.general", text: "General", desc: "settings.desc.general" },
+  { id: "separation", label: "settings.tab.separation", text: "Separation", desc: "settings.desc.separation" },
+  { id: "transcription", label: "settings.tab.transcription", text: "Transcription", desc: "settings.desc.transcription" },
+  { id: "models", label: "settings.tab.models", text: "Models", desc: "settings.desc.models" },
   { id: "library", label: "settings.tab.library", text: "Library", desc: "settings.desc.library" },
   { id: "details", label: "settings.tab.songDetails", text: "Song details", desc: "settings.desc.details" },
   { id: "export", label: "settings.tab.export", text: "Export", desc: "settings.desc.export" },
   { id: "recording", label: "settings.tab.recording", text: "Recording", desc: "settings.desc.recording" },
+  { id: "controllers", label: "settings.tab.controllers", text: "Controllers", desc: "settings.desc.controllers" },
   { id: "network", label: "settings.tab.network", text: "Network", desc: "settings.desc.network" },
+  { id: "experimental", label: "settings.tab.experimental", text: "Experimental", desc: "settings.desc.experimental" },
+  { id: "privacy", label: "settings.tab.privacy", text: "Privacy", desc: "settings.desc.privacy" },
   { id: "logs", label: "settings.tab.logs", text: "Logs", desc: "settings.desc.logs", group: "troubleshooting" },
   { id: "registry", label: "settings.tab.registry", text: "Registry", desc: "settings.desc.registry", group: "troubleshooting" },
 ];
 // The Recording pane is built the first time it opens, so until then search
 // finds its settings from this list instead of from the page.
 const RECORDING_SEARCH_ROWS = ["mic", "iface", "latency", "camera", "quality", "mirror"];
+// The same for the Controllers pane (controller/controllersSettings.js): its
+// rows' title and description keys, without loading the module.
+const CONTROLLERS_SEARCH_ROWS = [
+  ["controllers.status.title", "controllers.search.status"],
+  ["controllers.devices.title", "controllers.devices.desc"],
+  ["controllers.actions.learn", "controllers.actions.learnDesc"],
+  ["controllers.actions.exportTitle", "controllers.actions.exportDesc"],
+  ["controllers.actions.importTitle", "controllers.actions.importDesc"],
+  ["controllers.actions.removeAllTitle", "controllers.actions.removeAllDesc"],
+];
 
 const settingsIcon = (id) =>
   `<svg class="settings-tab-icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${SETTINGS_ICON[id]}</svg>`;
@@ -5554,6 +6526,29 @@ function settingsNavHtml() {
 // dialog is built, so it is in the user's language before the settings load,
 // and stays so if they never do; a language switch rebuilds the dialog.
 const IDLE_UNLOAD_MAX_DEFAULT = 1440;
+
+// Settings > Transcription: a row per lane (laneMidiView.MIDI_LANES) with its
+// Auto or Off and its engine. Every built-in engine is an option;
+// transcriptionSettings.js leaves only those that can take the lane, and
+// writes each lane's sentence and the engine select's name with the lane in it.
+function transcriptionLaneRows() {
+  const engines = ENGINES.map((id) => `<option value="${id}" data-i18n="settings.midi.engineName.${id}">${id}</option>`).join("");
+  return MIDI_LANES.map((lane) => `
+            <div class="settings-row transcription-lane" data-lane="${lane}">
+              <div class="settings-row-text">
+                <div class="settings-row-title" data-i18n="stem.${lane}">${lane}</div>
+                <div class="settings-row-desc transcription-lane-desc" data-lane="${lane}"></div>
+                <p class="settings-row-desc transcription-engine-note" data-lane="${lane}" role="status" hidden></p>
+              </div>
+              <div class="transcription-lane-controls">
+                <select class="settings-select set-transcribe-lane" data-field="transcribe_${lane}" aria-label="${lane}" data-i18n-aria-label="stem.${lane}">
+                  <option value="auto" data-i18n="settings.midi.auto">Auto</option>
+                  <option value="off" data-i18n="settings.midi.off">Off</option>
+                </select>
+                <select class="settings-select settings-select-wide set-transcribe-engine" data-field="transcribe_${lane}_engine" aria-label="${lane} engine">${engines}</select>
+              </div>
+            </div>`).join("");
+}
 
 const unitField = (input, unitKey, unitText) =>
   `<span class="settings-unit-field">${input}<span class="settings-unit" data-i18n="${unitKey}">${unitText}</span></span>`;
@@ -5621,7 +6616,28 @@ function openLibraryEditor() {
           </div>
         </div>
         <div class="settings-group">
-          <h4 class="settings-group-title" data-i18n="settings.group.separation">Separation</h4>
+          <h4 class="settings-group-title" data-i18n="settings.group.imports">Imports</h4>
+          <div class="settings-section">
+            <div class="settings-row">
+              <div class="settings-row-text">
+                <div class="settings-row-title" data-i18n="settings.maxDuration.title">Max track length</div>
+                <div class="settings-row-desc set-max-duration-desc">Longest track accepted for processing, in minutes (max 60).</div>
+              </div>
+              ${unitField('<input type="text" class="settings-num-input set-max-duration" inputmode="numeric" maxlength="2" aria-label="Max track length in minutes" data-i18n-aria-label="settings.maxDuration.title" />', "settings.unit.minutes", "min")}
+            </div>
+            <div class="settings-row">
+              <div class="settings-row-text">
+                <div class="settings-row-title" data-i18n="settings.playlistLimit.title">Playlist import limit</div>
+                <div class="settings-row-desc" data-i18n="settings.playlistLimit.desc">Most tracks one playlist import will queue (max 200).</div>
+              </div>
+              ${unitField('<input type="text" class="settings-num-input set-playlist-max" inputmode="numeric" maxlength="3" aria-label="Playlist import limit" data-i18n-aria-label="settings.playlistLimit.title" />', "settings.unit.tracks", "tracks")}
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="settings-pane hidden" data-pane="separation" id="settings-pane-separation" role="tabpanel" aria-labelledby="settings-tab-separation">
+        <div class="settings-group">
+          <h4 class="settings-group-title" data-i18n="settings.group.speed">Device and speed</h4>
           <div class="settings-section">
             <div class="settings-row">
               <div class="settings-row-text">
@@ -5660,30 +6676,170 @@ function openLibraryEditor() {
             <div class="idle-unload-msg" role="status" aria-live="polite"></div>
           </div>
         </div>
-        <div class="settings-group">
-          <h4 class="settings-group-title" data-i18n="settings.group.imports">Imports</h4>
+        <!-- Filled by static/js/separationSettings.js from /api/settings. An
+             older server sends no per-stem model fields, and the group stays hidden. -->
+        <div class="settings-group stem-models-group" hidden>
+          <h4 class="settings-group-title" data-i18n="settings.group.stemModels">Model for each stem</h4>
+          <p class="settings-group-desc" data-i18n="settings.stemModels.desc">Which model separates each stem. A change applies to the next track. Best quality applies to the Demucs models only.</p>
+          <p class="settings-group-desc models-open-line"><button class="models-open" type="button" data-open-tab="models" data-i18n="settings.models.open">Add or remove models in Models</button></p>
+          <div class="settings-section">
+            <div class="stem-models-summary">
+              <p class="settings-row-desc set-stem-models-why" hidden></p>
+              <p class="settings-row-desc set-stem-models-estimate" hidden></p>
+              <div class="stem-models-actions">
+                <button class="settings-btn set-stem-models-reset" type="button" data-i18n="settings.stemModels.reset">Use recommended</button>
+                <span class="settings-row-desc stem-models-msg" role="status" aria-live="polite"></span>
+              </div>
+            </div>
+            <div class="stem-models-rows"></div>
+          </div>
+        </div>
+        <!-- Speed test, drawn by static/js/separationSettings.js. Shown only
+             when the server answers GET /api/speed-test. -->
+        <div class="settings-group speed-test-group" hidden>
+          <h4 class="settings-group-title" data-i18n="settings.speedTest.title">Benchmark</h4>
           <div class="settings-section">
             <div class="settings-row">
               <div class="settings-row-text">
-                <div class="settings-row-title" data-i18n="settings.maxDuration.title">Max track length</div>
-                <div class="settings-row-desc set-max-duration-desc">Longest track accepted for processing, in minutes (max 60).</div>
+                <div class="settings-row-title" data-i18n="settings.speedTest.run">Run benchmark</div>
+                <div class="settings-row-desc" data-i18n="settings.speedTest.desc">About a minute. It separates a short generated clip on each device and writes one test file to the StemData folder, then deletes it. Nothing is downloaded, and it runs only while no track is being separated.</div>
               </div>
-              ${unitField('<input type="text" class="settings-num-input set-max-duration" inputmode="numeric" maxlength="2" aria-label="Max track length in minutes" data-i18n-aria-label="settings.maxDuration.title" />', "settings.unit.minutes", "min")}
+              <button class="settings-btn settings-btn-accent set-speedtest-run" type="button" data-i18n="settings.speedTest.run">Run benchmark</button>
+              <button class="settings-btn set-speedtest-cancel" type="button" hidden data-i18n="settings.speedTest.cancel">Cancel</button>
             </div>
+            <div class="set-speedtest-progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-label="Benchmark" data-i18n-aria-label="settings.speedTest.title" hidden><span class="speed-test-bar"></span></div>
+            <div class="settings-row-desc set-speedtest-msg" role="status" aria-live="polite"></div>
+            <div class="set-speedtest-result" hidden>
+              <div class="settings-row-title" data-i18n="settings.speedTest.result.title">Last result</div>
+              <p class="settings-row-desc set-speedtest-stale" hidden data-i18n="settings.speedTest.stale">This result is from different hardware. Run the benchmark again.</p>
+              <p class="settings-row-desc speed-test-reason" hidden></p>
+              <p class="settings-row-desc speed-test-why" hidden></p>
+              <p class="settings-row-desc speed-test-disk" hidden></p>
+              <!-- Not a scroll box: the pane scrolls, the table grows with it. -->
+              <div class="speed-test-table-wrap">
+                <table class="library-editor-table set-speedtest-table" id="settings-speedtest-table">
+                  <thead><tr>
+                    <th scope="col" data-i18n="settings.speedTest.col.device">Device</th>
+                    <th scope="col" data-i18n="settings.speedTest.col.model">Model</th>
+                    <th scope="col" data-i18n="settings.speedTest.col.minutesHead">Time for a typical 4-minute song</th>
+                  </tr></thead>
+                  <tbody></tbody>
+                </table>
+              </div>
+              <p class="settings-row-desc speed-test-estimate-note" hidden data-i18n="settings.speedTest.estimateNote">Estimate: not measured on your computer, calculated from the measured one.</p>
+              <div class="speed-test-actions">
+                <button class="settings-btn set-speedtest-devices" type="button" hidden aria-expanded="false" aria-controls="settings-speedtest-table">Show all devices</button>
+                <button class="settings-btn settings-btn-accent set-speedtest-apply" type="button" hidden data-i18n="settings.speedTest.apply">Apply recommendation</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <!-- MIDI from every lane, wired by static/js/transcriptionSettings.js.
+           The notice is always on show. The engine lines, the reason it cannot
+           run here and each lane's engine list come from GET /api/transcribe/status. -->
+      <div class="settings-pane hidden" data-pane="transcription" id="settings-pane-transcription" role="tabpanel" aria-labelledby="settings-tab-transcription">
+        <div class="settings-group">
+          <h4 class="settings-group-title" data-i18n="settings.group.midi">MIDI from the lanes</h4>
+          <p class="settings-group-desc" data-i18n="settings.midi.enginesDesc">Each lane has its own engine. Basic Pitch comes with StemDeck and is quick. YourMT3+ hears which instrument plays each note and keeps only the lane's own: it was the most accurate on the drums, bass, piano and other lanes, and downloads its model the first time. ByteDance Piano Transcription is best for solo piano. MuScriptor can take every lane, with weights you download yourself and set up in Settings, Models.</p>
+          <p class="settings-group-desc models-open-line"><button class="models-open" type="button" data-open-tab="models" data-i18n="settings.models.openTranscription">See the transcription models in Models</button></p>
+          <div class="settings-section">
+            <div class="settings-row settings-row-stack transcription-notice">
+              <div class="settings-row-text">
+                <div class="settings-row-title" data-i18n="settings.midi.noticeTitle">Your responsibility</div>
+                <p class="settings-row-desc transcription-notice-text" data-i18n="settings.midi.notice">Transcription runs on this computer and sends nothing anywhere. You alone are responsible for having the rights to what you transcribe.</p>
+                <p class="settings-row-desc transcription-engine" hidden></p>
+                <p class="settings-row-desc transcription-unavailable" role="status" hidden></p>
+              </div>
+            </div>
+${transcriptionLaneRows()}
             <div class="settings-row">
               <div class="settings-row-text">
-                <div class="settings-row-title" data-i18n="settings.playlistLimit.title">Playlist import limit</div>
-                <div class="settings-row-desc" data-i18n="settings.playlistLimit.desc">Most tracks one playlist import will queue (max 200).</div>
+                <div class="settings-row-title" data-i18n="settings.midi.detail.title">Detail</div>
+                <p class="settings-row-desc transcription-detail-desc" data-detail="balanced" data-i18n="settings.midi.detail.balancedDesc">Balanced: the notes most songs need, with few stray ones.</p>
+                <p class="settings-row-desc transcription-detail-desc" data-detail="detailed" data-i18n="settings.midi.detail.detailedDesc">Detailed: quiet and short notes too, with more stray ones to delete.</p>
+                <p class="settings-row-desc transcription-detail-desc" data-detail="clean" data-i18n="settings.midi.detail.cleanDesc">Clean: only clear notes, so some quiet ones are left out.</p>
+                <p class="settings-row-desc transcription-detail-not-for" hidden></p>
               </div>
-              ${unitField('<input type="text" class="settings-num-input set-playlist-max" inputmode="numeric" maxlength="3" aria-label="Playlist import limit" data-i18n-aria-label="settings.playlistLimit.title" />', "settings.unit.tracks", "tracks")}
+              <select class="settings-select settings-select-wide set-transcribe-detail" data-field="transcribe_detail" aria-label="Detail" data-i18n-aria-label="settings.midi.detail.title">
+                <option value="balanced" data-i18n="settings.midi.detail.balanced">Balanced</option>
+                <option value="detailed" data-i18n="settings.midi.detail.detailed">Detailed</option>
+                <option value="clean" data-i18n="settings.midi.detail.clean">Clean</option>
+              </select>
             </div>
-            <div class="settings-row settings-row-stack">
-              <div class="settings-row-text">
-                <div class="settings-row-title" data-i18n="settings.cookies.title">YouTube cookies</div>
-                <div class="settings-row-desc" data-i18n="settings.cookies.desc">Optional. A cookies.txt file in the StemDeck data folder, used only when YouTube asks StemDeck to confirm it is not a bot. Leave this empty unless imports are failing.</div>
+            <div class="transcription-msg" role="status" aria-live="polite"></div>
+          </div>
+        </div>
+      </div>
+      <!-- Models: every built-in model by purpose, drawn by static/js/modelsSettings.js
+           from GET /api/models (hidden on a server without the route), then My models. -->
+      <div class="settings-pane hidden" data-pane="models" id="settings-pane-models" role="tabpanel" aria-labelledby="settings-tab-models">
+        <div class="settings-group models-builtin-group" hidden>
+          <h4 class="settings-group-title" data-i18n="settings.models.builtIn.title">Built-in models</h4>
+          <p class="settings-group-desc" data-i18n="settings.models.builtIn.desc">The models StemDeck comes with. Each one downloads the first time a track needs it and stays on this computer.</p>
+          <div class="models-inventory"></div>
+          <p class="settings-row-desc models-remove-note" data-i18n="settings.models.removeNote">Built-in models cannot be removed here: a separation that is running may be reading one, and the next track would download it again.</p>
+        </div>
+        <!-- My models, wired by static/js/myModels.js (from separationSettings.js,
+             whose stem selects offer them). Shown only when the server answers
+             GET /api/my-models; an older server has no route. -->
+        <div class="settings-group my-models-group" hidden>
+          <h4 class="settings-group-title my-models-head">
+            <button class="my-models-toggle" type="button" aria-expanded="false" aria-controls="myModelsBody"><span class="my-models-chevron" aria-hidden="true"></span><span data-i18n="settings.myModels.title">Advanced: My models</span></button>
+          </h4>
+          <div class="my-models-body" id="myModelsBody" hidden>
+            <p class="my-models-notice" id="myModelsNotice" data-i18n="settings.myModels.notice">These models come from third parties. Models you load are your own responsibility, including their licence and your right to use them.</p>
+            <p class="settings-row-desc my-models-pinned" hidden data-i18n="settings.myModels.pinned">This install uses one fixed model for every stem, so the models you add here are not used.</p>
+            <p class="settings-row-desc my-models-unavailable" hidden data-i18n="settings.myModels.reason.unavailable">Models you add cannot run on this install.</p>
+            <p class="settings-row-desc my-models-registry-reset" hidden data-i18n="settings.myModels.registryReset">The list of your models could not be read and was started again. The old file was kept beside it.</p>
+            <form class="settings-section my-models-form" novalidate aria-labelledby="myModelsAddTitle">
+              <div class="settings-row-title my-models-subtitle" id="myModelsAddTitle" data-i18n="settings.myModels.add.title">Add a model</div>
+              <div class="my-models-field">
+                <label class="my-models-label" for="myModelsLink" data-i18n="settings.myModels.link.label">Option 1: a Hugging Face link</label>
+                <p class="settings-row-desc my-models-hint" id="myModelsLinkHint" data-i18n="settings.myModels.link.hint">Paste the address of the model's page. StemDeck downloads the model file and its config file for you.</p>
+                <p class="settings-row-desc my-models-link-off" id="myModelsLinkOff" hidden data-i18n="settings.myModels.link.off">Adding by link needs Online search and link import, which is off. Turn it on in Settings, Experimental. Files from your computer work either way.</p>
+                <input class="settings-text-input my-models-link" id="myModelsLink" type="url" inputmode="url" autocomplete="off" spellcheck="false" maxlength="300" placeholder="https://huggingface.co/owner/repo" aria-describedby="myModelsLinkHint myModelsLinkOff" />
               </div>
-              <input type="text" class="settings-text-input set-cookies-file" spellcheck="false" autocomplete="off" placeholder="Path to cookies.txt" data-i18n-placeholder="settings.cookies.placeholder" aria-label="YouTube cookies" data-i18n-aria-label="settings.cookies.title" />
-              <div class="cookies-file-msg" role="status" aria-live="polite"></div>
+              <div class="my-models-or" aria-hidden="true" data-i18n="settings.myModels.or">or</div>
+              <div class="my-models-label" data-i18n="settings.myModels.disk.label">Option 2: files from your computer</div>
+              <p class="settings-row-desc my-models-hint" data-i18n="settings.myModels.disk.hint">Use this if you already downloaded the model.</p>
+              <div class="my-models-field my-models-pick">
+                <button class="settings-btn my-models-file-btn" type="button" aria-describedby="myModelsFileName myModelsFileHint" data-i18n="settings.myModels.file.choose">Choose model file...</button>
+                <span class="my-models-file-name" id="myModelsFileName" data-i18n="settings.myModels.file.none">No model file chosen</span>
+                <input class="my-models-file-input" id="myModelsFile" type="file" accept=".safetensors,.ckpt,.pth,.pt" hidden />
+              </div>
+              <p class="settings-row-desc my-models-hint" id="myModelsFileHint" data-i18n="settings.myModels.file.hint">The model itself, usually a .safetensors or .ckpt file, often several hundred MB.</p>
+              <div class="my-models-field my-models-pick">
+                <button class="settings-btn my-models-config-btn" type="button" aria-describedby="myModelsConfigName myModelsConfigHint" data-i18n="settings.myModels.config.choose">Choose config file...</button>
+                <span class="my-models-file-name my-models-config-name" id="myModelsConfigName" data-i18n="settings.myModels.config.none">No config file chosen</span>
+                <input class="my-models-config-input" id="myModelsConfig" type="file" accept=".yaml,.yml" hidden />
+              </div>
+              <p class="settings-row-desc my-models-hint" id="myModelsConfigHint" data-i18n="settings.myModels.config.hint">The small .yaml file published with the model. It is required: it describes how the model is built.</p>
+              <fieldset class="my-models-stems">
+                <legend class="my-models-label" data-i18n="settings.myModels.stems.legend">Which stems does this model separate?</legend>
+                <p class="settings-row-desc my-models-stems-hint" data-i18n="settings.myModels.stems.hint">Tap every stem the model can extract.</p>
+                <div class="my-models-stem-boxes">
+                  <label class="my-models-chip"><input type="checkbox" class="my-models-stem" value="vocals" /><span class="my-models-chip-text" data-i18n="stem.vocals">Vocals</span></label>
+                  <label class="my-models-chip"><input type="checkbox" class="my-models-stem" value="drums" /><span class="my-models-chip-text" data-i18n="stem.drums">Drums</span></label>
+                  <label class="my-models-chip"><input type="checkbox" class="my-models-stem" value="bass" /><span class="my-models-chip-text" data-i18n="stem.bass">Bass</span></label>
+                  <label class="my-models-chip"><input type="checkbox" class="my-models-stem" value="guitar" /><span class="my-models-chip-text" data-i18n="stem.guitar">Guitar</span></label>
+                  <label class="my-models-chip"><input type="checkbox" class="my-models-stem" value="piano" /><span class="my-models-chip-text" data-i18n="stem.piano">Piano</span></label>
+                </div>
+              </fieldset>
+              <label class="my-models-check my-models-licence"><input type="checkbox" class="my-models-licence-input" aria-describedby="myModelsNotice" /><span data-i18n="settings.myModels.licence">I have read this model's licence and I am allowed to use it</span></label>
+              <div class="my-models-actions">
+                <button class="settings-btn settings-btn-accent my-models-add" type="submit" disabled aria-describedby="myModelsMissing" data-i18n="settings.myModels.add">Add model</button>
+                <button class="settings-btn my-models-upload-cancel" type="button" hidden data-i18n="settings.myModels.cancel">Cancel</button>
+                <span class="settings-row-desc my-models-missing" id="myModelsMissing"></span>
+              </div>
+              <div class="my-models-upload" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-label="Upload" data-i18n-aria-label="settings.myModels.upload.label" hidden><span class="my-models-upload-bar"></span></div>
+              <p class="settings-row-desc my-models-msg" role="status" aria-live="polite"></p>
+            </form>
+            <div class="settings-section my-models-list-wrap">
+              <div class="settings-row-title my-models-subtitle my-models-list-title" id="myModelsListTitle" tabindex="-1" data-i18n="settings.myModels.list.title">Your models</div>
+              <ul class="my-models-list" aria-labelledby="myModelsListTitle" hidden></ul>
+              <p class="settings-row-desc my-models-empty" data-i18n="settings.myModels.list.empty">No models yet. Add one above.</p>
+              <p class="my-models-live" role="status" aria-live="polite"></p>
             </div>
           </div>
         </div>
@@ -5700,6 +6856,7 @@ function openLibraryEditor() {
                 <code class="stems-location-path" title=""></code>
                 <span class="stems-location-size"></span>
                 <button class="settings-btn set-stems-location" type="button" data-i18n="settings.stemsLocation.change">Change…</button>
+                <button class="settings-btn cancel-stems-move" type="button" hidden data-i18n="settings.stemsLocation.cancelMove">Cancel the move</button>
               </div>
               <div class="stems-location-msg" role="status" aria-live="polite"></div>
             </div>
@@ -5739,10 +6896,12 @@ function openLibraryEditor() {
             <div class="settings-row stem-format-row">
               <div class="settings-row-text">
                 <div class="settings-row-title" data-i18n="settings.stemFormat.title">Stem storage format</div>
-                <div class="settings-row-desc" data-i18n="settings.stemFormat.desc">How the stems of songs you add from now on are stored. New songs are stored as MP3 unless you choose WAV. Songs you already have keep their format. MP3 takes about a tenth of the space but is lossy; WAV is lossless.</div>
+                <div class="settings-row-desc" data-i18n="settings.stemFormat.desc">How the stems of songs you add from now on are stored. New songs are stored as MP3 unless you choose Opus or WAV. Songs you already have keep their format. Opus files are about a quarter smaller than MP3 and sound as good; both are lossy. WAV is lossless and takes about ten times the space of MP3.</div>
+                <div class="settings-row-desc stem-opus-unavailable" role="status" hidden data-i18n="settings.stemFormat.opusUnavailable">The FFmpeg StemDeck uses cannot write Opus, so songs are stored as MP3 at 128 kbps instead.</div>
               </div>
               <select class="settings-select settings-select-wide set-stem-format" aria-label="Stem storage format" data-i18n-aria-label="settings.stemFormat.title">
-                <option value="mp3" selected data-i18n="settings.stemFormat.mp3">MP3 (smaller)</option>
+                <option value="mp3" selected data-i18n="settings.stemFormat.mp3">MP3 (default)</option>
+                <option value="opus" data-i18n="settings.stemFormat.opus">Opus (smallest)</option>
                 <option value="wav" data-i18n="settings.stemFormat.wav">WAV (lossless)</option>
               </select>
             </div>
@@ -5911,6 +7070,8 @@ function openLibraryEditor() {
       </div>
       <!-- Filled by static/js/capture/recordingSettings.js the first time the tab opens. -->
       <div class="settings-pane hidden" data-pane="recording" id="settings-pane-recording" role="tabpanel" aria-labelledby="settings-tab-recording"></div>
+      <!-- Filled by static/js/controller/controllersSettings.js the first time the tab opens. -->
+      <div class="settings-pane hidden" data-pane="controllers" id="settings-pane-controllers" role="tabpanel" aria-labelledby="settings-tab-controllers"></div>
       <div class="settings-pane hidden" data-pane="network" id="settings-pane-network" role="tabpanel" aria-labelledby="settings-tab-network">
         ${networkSettingsHtml()}
         <div class="settings-section">
@@ -5921,6 +7082,128 @@ function openLibraryEditor() {
             </div>
             <input type="text" class="settings-num-input set-port" inputmode="numeric" maxlength="5" aria-label="Port" data-i18n-aria-label="settings.network.port.title" />
           </div>
+        </div>
+      </div>
+      <!-- Online sources (#1089). The responsibility text is always on show,
+           not only at the moment of turning them on, and the box under it is
+           ticked before the switch can turn on (wireOnlineSources). YouTube
+           cookies sit here because they only matter while the switch is on. -->
+      <div class="settings-pane hidden" data-pane="experimental" id="settings-pane-experimental" role="tabpanel" aria-labelledby="settings-tab-experimental">
+        <div class="settings-group">
+          <h4 class="settings-group-title" data-i18n="settings.group.onlineSources">Online sources</h4>
+          <div class="settings-section">
+            <div class="settings-row settings-row-stack online-sources-terms">
+              <div class="settings-row-text">
+                <div class="settings-row-title" data-i18n="settings.onlineSources.termsTitle">Your responsibility</div>
+                <p class="settings-row-desc online-sources-disclaimer" id="onlineSourcesDisclaimer" data-i18n="settings.onlineSources.disclaimer">You alone are responsible for what you search for and download, and for following the terms of each service and copyright law. StemDeck only provides a connection to the open source tool yt-dlp and has no responsibility for how it is used.</p>
+              </div>
+              <label class="online-sources-accept">
+                <input type="checkbox" class="online-sources-accept-input" aria-describedby="onlineSourcesDisclaimer" />
+                <span data-i18n="settings.onlineSources.accept">I have read this and I accept it</span>
+              </label>
+            </div>
+            <div class="settings-row online-sources-row">
+              <div class="settings-row-text">
+                <div class="settings-row-title" data-i18n="settings.onlineSources.title">Online search and link import</div>
+                <div class="settings-row-desc" data-i18n="settings.onlineSources.desc">Off by default. When on, the box at the top searches YouTube and SoundCloud, and a link from either one is imported through yt-dlp. Files you upload work either way.</div>
+              </div>
+              <label class="settings-switch">
+                <input type="checkbox" role="switch" class="online-sources-input" aria-label="Online search and link import" data-i18n-aria-label="settings.onlineSources.title" aria-describedby="onlineSourcesMsg" />
+                <span class="settings-switch-track"><span class="settings-switch-thumb"></span></span>
+              </label>
+            </div>
+            <div class="online-sources-msg" id="onlineSourcesMsg" role="status" aria-live="polite"></div>
+            <div class="settings-row settings-row-stack">
+              <div class="settings-row-text">
+                <div class="settings-row-title" data-i18n="settings.cookies.title">YouTube cookies</div>
+                <div class="settings-row-desc" data-i18n="settings.cookies.desc">Optional. A cookies.txt file in the StemDeck data folder, used only when YouTube asks StemDeck to confirm it is not a bot. Leave this empty unless imports are failing.</div>
+              </div>
+              <input type="text" class="settings-text-input set-cookies-file" spellcheck="false" autocomplete="off" placeholder="Path to cookies.txt" data-i18n-placeholder="settings.cookies.placeholder" aria-label="YouTube cookies" data-i18n-aria-label="settings.cookies.title" />
+              <div class="cookies-file-msg" role="status" aria-live="polite"></div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <!-- Crash reports (desktop only, off by default; docs/privacy.md). The
+           switch is the only way in, nothing is pre-ticked, and every feature
+           works the same with it off. wirePrivacySettings asks the shell for
+           the state: the page never decides it. -->
+      <div class="settings-pane hidden" data-pane="privacy" id="settings-pane-privacy" role="tabpanel" aria-labelledby="settings-tab-privacy">
+        <!-- A server shows this sentence and nothing else: the pane gets
+             .privacy-server (wirePrivacySettings), which hides every sibling. -->
+        <p class="settings-server-note crash-reports-server-note" data-i18n="settings.crashReports.serverNote">This StemDeck runs as a server, and a server never sends crash reports. They exist only in the desktop app, and only once they are turned on there.</p>
+        <div class="settings-group">
+          <h4 class="settings-group-title" data-i18n="settings.group.crashReports">Crash reports</h4>
+          <div class="settings-section">
+            <div class="settings-row crash-reports-row crash-desktop-only">
+              <div class="settings-row-text">
+                <div class="settings-row-title" data-i18n="settings.crashReports.title">Send crash reports</div>
+                <div class="settings-row-desc" id="crashReportsDesc" data-i18n="settings.crashReports.desc">Off unless you turn it on. When on, the desktop app sends a short report to StemDeck's developer each time it crashes or hits an error, so the problem can be found and fixed. Turning it off stops reports at once. Every feature works the same either way.</div>
+              </div>
+              <label class="settings-switch">
+                <input type="checkbox" role="switch" class="crash-reports-input" aria-label="Send crash reports" data-i18n-aria-label="settings.crashReports.title" aria-describedby="crashReportsDesc crashReportsMsg" />
+                <span class="settings-switch-track"><span class="settings-switch-thumb"></span></span>
+              </label>
+            </div>
+            <p class="settings-server-note crash-reports-unavailable" hidden data-i18n="settings.crashReports.unavailable">Crash reports are not available in this build. Nothing is ever sent from it.</p>
+            <div class="crash-reports-msg crash-desktop-only" id="crashReportsMsg" role="status" aria-live="polite"></div>
+            <div class="settings-row settings-row-stack">
+              <div class="settings-row-text">
+                <div class="settings-row-title" data-i18n="settings.crashReports.sentTitle">What a report holds</div>
+                <p class="crash-reports-promise" data-i18n="settings.crashReports.promise">Nothing personal is sent. A report never holds your name, email address, file or song names, folder paths, or any ID that points to you. Personal details are removed on your computer, before anything is sent, and you can read the exact report below.</p>
+                <ul class="crash-reports-list">
+                  <li data-i18n="settings.crashReports.sentError">The error message, and the names of the functions in StemDeck's code that were running, with their line numbers. Never a file name or a folder path. Folder paths, file and song names, web addresses, email addresses, IP addresses and long ID numbers are taken out of the message first.</li>
+                  <li data-i18n="settings.crashReports.sentVersion">The StemDeck version, and whether it is a release or a test build.</li>
+                  <li data-i18n="settings.crashReports.sentSystem">The operating system (Windows, macOS or Linux) and the processor type, such as x86_64.</li>
+                  <li data-i18n="settings.crashReports.sentGpu">How stems are separated here: CUDA, Apple MPS or the CPU. Never the graphics card's name.</li>
+                  <li data-i18n="settings.crashReports.sentPart">Whether the error came from the app window or from the part of the app that starts it.</li>
+                </ul>
+              </div>
+            </div>
+            <!-- Made-up data, built in Rust by the real scrubbing (crash_report_example),
+                 so it cannot drift from what a real report holds. Static once loaded. -->
+            <div class="settings-row settings-row-stack crash-reports-example-row">
+              <div class="settings-row-text">
+                <div class="settings-row-title" data-i18n="settings.crashReports.exampleTitle">Example report</div>
+                <div class="settings-row-desc crash-desktop-only" id="crashReportsExampleDesc" data-i18n="settings.crashReports.exampleDesc">Made-up sample data, not taken from your computer. It shows the exact shape a real report has. The fake folder path, song file name, email address and web address in the sample error are already replaced, as they would be in a real report.</div>
+              </div>
+              <textarea class="settings-registry-view crash-reports-example crash-desktop-only" readonly spellcheck="false" aria-label="Example report (read only)" data-i18n-aria-label="settings.crashReports.exampleAria" aria-describedby="crashReportsExampleDesc" data-i18n="settings.logs.loading">Loading…</textarea>
+            </div>
+            <div class="settings-row settings-row-stack">
+              <div class="settings-row-text">
+                <div class="settings-row-title" data-i18n="settings.crashReports.neverTitle">What is never sent</div>
+                <ul class="crash-reports-list">
+                  <li data-i18n="settings.crashReports.neverPerson">Your name, user name, email address, computer name, or any ID that could link one report to another or to you.</li>
+                  <li data-i18n="settings.crashReports.neverFiles">Your songs, stems, recordings, lyrics, or the names of any file or folder.</li>
+                  <li data-i18n="settings.crashReports.neverActivity">What you click, play or search for. StemDeck does not track how you use it.</li>
+                  <li data-i18n="settings.crashReports.neverIp">Your IP address is not put in a report. Like any connection, the report server sees it while the report arrives, and it is set not to store it.</li>
+                </ul>
+              </div>
+            </div>
+            <div class="settings-row settings-row-stack">
+              <div class="settings-row-text">
+                <div class="settings-row-title" data-i18n="settings.crashReports.whereTitle">Where reports go</div>
+                <div class="settings-row-desc" data-i18n="settings.crashReports.where">To Sentry, a crash reporting service, which stores them in the European Union. Only StemDeck's developer can read them. They are never sold or shared, and they are deleted after a fixed time.</div>
+                <a class="crash-reports-notice" href="https://github.com/stemdeckapp/stemdeck/blob/main/docs/privacy.md" target="_blank" rel="noopener noreferrer" data-i18n="settings.crashReports.notice">Read the privacy notice</a>
+              </div>
+            </div>
+            <div class="settings-row settings-row-stack crash-desktop-only">
+              <div class="settings-row-text">
+                <div class="settings-row-title" data-i18n="settings.crashReports.deleteTitle">Delete what was sent</div>
+                <div class="settings-row-desc" data-i18n="settings.crashReports.delete">A report carries nothing that points to you, so nobody can look your reports up by name. To have a report deleted, copy its event_id from Last report below and send it to the developer, using the contact in the privacy notice. For an older report, give the date and time of the crash.</div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="settings-section settings-section-fill crash-desktop-only">
+          <div class="settings-row">
+            <div class="settings-row-text">
+              <div class="settings-row-title" data-i18n="settings.crashReports.lastTitle">Last report</div>
+              <div class="settings-row-desc" data-i18n="settings.crashReports.lastDesc">The exact report sent most recently, as it was sent. Kept in memory only, and gone when StemDeck closes.</div>
+            </div>
+            <button class="settings-btn crash-reports-refresh" type="button" data-i18n="settings.logs.refresh">Refresh</button>
+          </div>
+          <textarea class="settings-registry-view crash-reports-last" readonly spellcheck="false" aria-label="Last report (read only)" data-i18n-aria-label="settings.crashReports.lastAria" data-i18n="settings.crashReports.lastEmpty">Nothing has been sent yet.</textarea>
         </div>
       </div>
       <div class="settings-pane hidden" data-pane="logs" id="settings-pane-logs" role="tabpanel" aria-labelledby="settings-tab-logs">
@@ -6027,6 +7310,14 @@ function openLibraryEditor() {
     selectSettingsTab(overlay, tabs[next].dataset.tab, { deferRecording: true });
   });
 
+  // "Add or remove models in Models" and the like: open that section, with
+  // focus on its tab, as a click on the tab would.
+  overlay.querySelectorAll("[data-open-tab]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      selectSettingsTab(overlay, btn.dataset.openTab);
+      overlay.querySelector(`.settings-tab[data-tab="${btn.dataset.openTab}"]`)?.focus();
+    });
+  });
   overlay.querySelector('[data-pane="registry"] .settings-registry-reload')
     ?.addEventListener("click", () => loadRegistryView(overlay));
   overlay.querySelector(".settings-logs-refresh")?.addEventListener("click", () => loadLogsView(overlay));
@@ -6094,6 +7385,11 @@ function openLibraryEditor() {
   const isDesktop = Boolean(window.__TAURI__?.core?.invoke);
   wireLanguageSetting(overlay);
   wireGeneralSettings(overlay);
+  wireSeparationSettings(overlay);
+  wireTranscriptionSettings(overlay);
+  wireModelsSettings(overlay);
+  wireOnlineSources(overlay);
+  wirePrivacySettings(overlay);
   wireVideoEncoderSetting(overlay, showError);
   wireAcoustidSetting(overlay);
   wireDiscogsSetting(overlay);
@@ -6181,6 +7477,7 @@ function selectSettingsTab(overlay, name, { deferRecording = false } = {}) {
   setSettingsHead(overlay, i18nT(section.label), i18nT(section.desc));
   if (name === "registry") loadRegistryView(overlay);
   if (name === "logs") loadLogsView(overlay);
+  if (name === "privacy") loadCrashReportsView(overlay);
   // The Recording tab holds the microphone and camera open while it shows.
   if (name === "recording") {
     if (!deferRecording) enterRecordingPane(overlay);
@@ -6194,6 +7491,8 @@ function selectSettingsTab(overlay, name, { deferRecording = false } = {}) {
   } else {
     recordingPane?.leave();
   }
+  if (name === "controllers") enterControllersPane(overlay);
+  else controllersPane?.leave();
 }
 
 function setSettingsHead(overlay, title, desc) {
@@ -6226,10 +7525,17 @@ function settingsSearchEntries(overlay) {
       }
       continue;
     }
+    if (s.id === "controllers" && !rows.length) {
+      for (const [title, desc] of CONTROLLERS_SEARCH_ROWS) {
+        entries.push({ pane: s.id, section, group: "", el: null, title: i18nT(title), desc: i18nT(desc) });
+      }
+      continue;
+    }
     for (const row of rows) {
-      // A row its own section is hiding (the MP3 bitrate while WAV is chosen)
+      // A row its own section is hiding (the MP3 bitrate while WAV is chosen),
+      // or one inside a hidden group (the speed test on a server without it),
       // would be a result that opens on nothing.
-      if (row.hidden) continue;
+      if (row.hidden || row.parentElement?.closest("[hidden]")) continue;
       const title = row.querySelector(".settings-row-title")?.textContent.trim();
       if (!title) continue;
       const desc = [...row.querySelectorAll(".settings-row-desc")]
@@ -6304,6 +7610,7 @@ function runSettingsSearch(overlay, query) {
     // Results replace the section: the Recording one lets go of the
     // microphone and camera while it is out of sight.
     recordingPane?.leave();
+    controllersPane?.leave();
     overlay.querySelectorAll(".settings-pane").forEach((p) => p.classList.add("hidden"));
     results.hidden = false;
     overlay.querySelector(".library-editor")?.classList.add("is-searching");

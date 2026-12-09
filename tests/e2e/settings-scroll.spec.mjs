@@ -12,9 +12,9 @@
 // dialog or collide with the footer.
 
 import { test, expect } from "@playwright/test";
-import { seedLibrary } from "./helpers.mjs";
+import { seedLibrary, fulfillFromServer } from "./helpers.mjs";
 
-const TABS = ["general", "library", "details", "network", "export", "logs", "registry"];
+const TABS = ["general", "separation", "transcription", "library", "details", "network", "export", "logs", "registry"];
 
 async function openSettings(page) {
   await seedLibrary(page);
@@ -27,9 +27,7 @@ async function openSettings(page) {
 async function withManyAddresses(page) {
   await page.route("**/api/settings", async (route) => {
     if (route.request().method() !== "GET") return route.continue();
-    const resp = await route.fetch();
-    const body = await resp.json();
-    await route.fulfill({
+    await fulfillFromServer(route, (body) => ({
       status: 200,
       contentType: "application/json",
       body: JSON.stringify({
@@ -41,7 +39,7 @@ async function withManyAddresses(page) {
           "http://172.28.224.1:8000",
         ],
       }),
-    });
+    }));
   });
 }
 

@@ -71,6 +71,25 @@ const EPS = 1e-3;
 // the priming silence and then absorbs the sequence sawtooth for good. 512
 // samples is 12 ms, below the pitch stage's own latency and inaudible.
 const OUTPUT_RESERVE = 512;
+// Material frames of silence put in front of the Signalsmith core after a
+// flush when the Studio feeds the worklet above 1x (`feed` not 1, not held).
+// Each quantum the feed resampler hands the core 128 * feed frames give or
+// take one, and keeps its last two back; the core takes the floor of 128 *
+// tempo plus its carry. With nothing in hand the two fall the wrong way on
+// the very first quantum and the core waits it out, 128 frames of silence
+// that then stay in the latency. 16 frames, as a deck keeps (DECK_CUSHION);
+// tempoStage.js counts it in pipelineLatencySeconds as FEED_CUSHION. WSOLA
+// needs none: it banks PRIME_CUSHION before its first sequence.
+const FEED_CUSHION = 16;
+// A held deck on the Signalsmith stage primes with nothing (see _primeFrames):
+// it starts from a restart instead ({type: 'restart'}, _restartDeck), which
+// hands it the song it would already be holding.
+const DECK_PRIME_FRAMES = 0;
+// A deck's output fades in over this after a restart. The core comes out of
+// one at full level on its first sample (SignalsmithTempo.fastForward), and a
+// step from silence to mid-waveform is a click. 2 ms is under what is heard
+// as a soft attack and long enough that the step's energy sits below 1 kHz.
+const DECK_FADE_IN_MS = 2;
 
 // Extra input a WSOLA chain banks before its first sequence.
 //
@@ -419,8 +438,13 @@ class Wsola {
 // attacks in a full mix, 30 blurred the low end.
 const SIGNALSMITH_BLOCK_MS    = 40;
 const SIGNALSMITH_INTERVAL_MS = 10;
-// Largest input one render quantum can ask for is 128 * the tempo maximum.
-const SIGNALSMITH_MAX_BLOCK   = 128 * 4;
+// The core's input and output buffers, in frames. One render quantum asks
+// for at most 128 * the tempo maximum, 512; a deck's restart hands the
+// core's seek a whole block and its output side at once (seekFrames), under
+// 2,100 frames at 48 kHz and 1.08x. The layout does not change what the core
+// computes: process() reads `take` frames and writes `block`, whatever the
+// buffers' length.
+const SIGNALSMITH_MAX_BLOCK   = 4096;
 
 /**
  * The same shape as a Wsola chain, as far as the processor uses one: push,
@@ -501,6 +525,48 @@ class SignalsmithTempo {
   latencyFrames(tempo) {
     return this.inputLatency / tempo + this.outputLatency;
   }
+
+  /**
+   * Frames of material between one entering the core and it coming out, at
+   * `tempo`: its input side, and its output side in the material that many
+   * output samples consume.
+   */
+  aheadFrames(tempo) {
+    return this.inputLatency + Math.round(this.outputLatency * tempo);
+  }
+
+  /**
+   * Start again as if the core had been playing the `n` frames of material
+   * in `l` and `r`: they are processed now and what comes out is dropped, so
+   * the next sample out is material frame n - aheadFrames(tempo).
+   *
+   * Not the core's own seek. Seeked, the core fades its first output in
+   * over its window: measured in node, a steady tone came out at 15% of its
+   * level after 4 ms and 50% after 8 ms, a soft start on every Play.
+   * Processed, it comes out at full level from the first sample, placed to
+   * the frame at 1x and within 4 frames (0.1 ms) from 0.92x to 1.08x. The
+   * cost is the core's work for those frames at once, about 1.2 ms in node
+   * for the 2,650 frames a deck hands over at 44.1 kHz.
+   */
+  fastForward(l, r, n, tempo) {
+    this.clear();
+    const len = this._len;
+    // In quanta, as fill() feeds it: in larger pieces the core spreads its
+    // frames over each piece and places a click up to 1 ms off.
+    for (let at = 0; at < n;) {
+      const exact = 128 * tempo + this._carry;
+      const take = Math.min(Math.floor(exact), n - at);
+      this._carry = take < Math.floor(exact) ? 0 : exact - take;
+      const out = take < Math.floor(exact) ? Math.max(1, Math.round(take / tempo)) : 128;
+      const heap = this._views();
+      for (let i = 0; i < take; i++) {
+        heap[i] = l[at + i];
+        heap[len + i] = r[at + i];
+      }
+      this._core._process(take, out);
+      at += take;
+    }
+  }
 }
 
 /** FIFO sample at `idx`, falling back to the carried history for idx < 0. */
@@ -520,6 +586,78 @@ function hermite(ym1, y0, y1, y2, t) {
 }
 
 const SILENCE = new Float32Array(128);
+const CUSHION = new Float32Array(FEED_CUSHION);
+
+/**
+ * Input read faster than real time, read back at its own pitch: a DJ deck's
+ * at every tempo, and the Studio's above 1x (#1141).
+ *
+ * A worklet is handed 128 input frames per quantum, and a tempo stage asked
+ * for more than it is fed runs dry: measured in Chromium with the sources
+ * read at 1x, 7.4% of the output was zeros at 1.08x, 1 - 1/1.08. So a deck
+ * reads its sources `feed` times real time (the `feed` parameter, set to its
+ * tempo), which puts its material `feed` times too high. This reads it at
+ * 1 / feed with the Hermite interpolation the pitch chains use: `feed`
+ * samples of material at its own pitch for every sample in, which is the
+ * 128 * tempo a quantum the tempo stage needs. The stage then stretches
+ * exactly as the Studio's does. Measured against the Signalsmith core, a
+ * stretch keeps a tone to 0.00 cents while its transpose was up to 13 cents
+ * off, which is why the key is kept by stretching and not by transposing.
+ */
+class FeedResampler {
+  constructor() {
+    this.inL = new FloatFifo();
+    this.inR = new FloatFifo();
+    this.histL = new Float32Array(3);
+    this.histR = new Float32Array(3);
+    this.pos = 0;
+    this.outL = new Float32Array(128 * 4 + 8);
+    this.outR = new Float32Array(128 * 4 + 8);
+  }
+
+  clear() {
+    this.inL.clear();
+    this.inR.clear();
+    this.histL.fill(0);
+    this.histR.fill(0);
+    this.pos = 0;
+  }
+
+  /** Take `n` samples read at `feed`; returns how many are now in outL/outR. */
+  process(l, r, n, feed) {
+    const inL = this.inL;
+    const inR = this.inR;
+    inL.push(l, 0, n);
+    inR.push(r, 0, n);
+    const histL = this.histL;
+    const histR = this.histR;
+    const step = 1 / feed;
+    let pos = this.pos;
+    let k = 0;
+    while (Math.floor(pos) + 2 < inL.avail && k < this.outL.length) {
+      const idx = Math.floor(pos);
+      const frac = pos - idx;
+      this.outL[k] = hermite(sampleAt(inL, histL, idx - 1), sampleAt(inL, histL, idx),
+                             sampleAt(inL, histL, idx + 1), sampleAt(inL, histL, idx + 2), frac);
+      this.outR[k] = hermite(sampleAt(inR, histR, idx - 1), sampleAt(inR, histR, idx),
+                             sampleAt(inR, histR, idx + 1), sampleAt(inR, histR, idx + 2), frac);
+      k++;
+      pos += step;
+    }
+    const consumed = Math.min(Math.floor(pos), inL.avail);
+    if (consumed > 0) {
+      for (let j = 0; j < 3; j++) {
+        const src = consumed - 3 + j;
+        histL[j] = src >= 0 ? inL.peek(src) : histL[histL.length + src];
+        histR[j] = src >= 0 ? inR.peek(src) : histR[histR.length + src];
+      }
+      inL.consume(consumed);
+      inR.consume(consumed);
+    }
+    this.pos = pos - consumed;
+    return k;
+  }
+}
 
 // One input per semitone the UI offers, and input `ZERO_INPUT` is semitone 0.
 //
@@ -689,6 +827,21 @@ class SoundTouchProcessor extends AudioWorkletProcessor {
         maxValue: 4.0,
         automationRate: 'k-rate',
       },
+      // How fast the sources are read, as a multiple of real time (see
+      // FeedResampler). A held deck ({type: 'hold'}) sets it to its tempo.
+      // The Studio sets it to its tempo above 1x (#1141): a worklet is handed
+      // 128 frames a quantum, and a stage asked for 128 * tempo of them ran
+      // dry, 1 - 1/tempo of the output silent and the song still moving at
+      // 1x. At 1x and below the Studio leaves it at exactly 1, and the
+      // processor then never touches the resampler: its output is the
+      // output it had before `feed` existed, sample for sample.
+      {
+        name: 'feed',
+        defaultValue: 1.0,
+        minValue: 0.25,
+        maxValue: 4.0,
+        automationRate: 'k-rate',
+      },
     ];
   }
 
@@ -714,7 +867,17 @@ class SoundTouchProcessor extends AudioWorkletProcessor {
 
     this._bypassing = true;
     this._lastTempo = 1;
+    this._lastFeed = 1;
     this._resetRequested = false;
+    // Set by every flush; the first quantum fed after it puts FEED_CUSHION
+    // in front of the Signalsmith core (the Studio above 1x only).
+    this._cushionDue = true;
+    // A DJ deck holds the tempo stage in the path at every tempo, 1 included
+    // ({type: 'hold', on}), so its latency never jumps between the bypass's 0
+    // and the stage's, and a tempo change is a glide, never a flush. Its input
+    // goes through the FeedResampler first.
+    this._hold = false;
+    this._feedResampler = new FeedResampler();
     // Set by the engine's teardown (tempoStage.js disposeStretchNode). Chromium
     // keeps a node whose processor is still active alive, and the node keeps
     // its context: closed contexts piled up, one per song load, until the page
@@ -723,33 +886,50 @@ class SoundTouchProcessor extends AudioWorkletProcessor {
     if (this.port) {
       this.port.onmessage = (event) => {
         const type = event?.data?.type;
-        if (type === 'reset') this._resetRequested = true;
+        if (type === 'reset') {
+          this._resetRequested = true;
+          this._restart = null;
+        }
         else if (type === 'dispose') this._disposed = true;
+        else if (type === 'hold') {
+          this._hold = !!event.data.on;
+          this._resetRequested = true;
+        } else if (type === 'restart') this._restart = event.data;
       };
     }
-    this._primeUnpitched();
-    // The engine needs this to place the playhead, and deriving it there would
+    // A deck's restart, waiting for the render quantum it starts at (see
+    // _restartDeck). A reset cancels it.
+    this._restart = null;
+    this._fadeLen = Math.max(1, Math.round((DECK_FADE_IN_MS * sampleRate) / 1000));
+    this._fadeAt = Infinity;
+    // Primes the unpitched bus and reports how much it primed it with: the
+    // engine needs that to place the playhead, and deriving it there would
     // mean keeping a copy of every constant above in sync by hand.
-    if (this.port) {
-      this.port.postMessage({
-        type: 'latency',
-        frames: this._commonPrime
-          + alignmentPad(this._wsola.ovLen + this._wsola.midLen, 1),
-      });
-    }
+    this._reportedPrime = -1;
+    this._primeUnpitched();
     this._reportTempoStage();
 
     // Loaded as its own worklet module ahead of this one; see
     // signalsmith-stretch.js. Instantiating is asynchronous, so the stage is
     // only swapped in at the next flush, never under audio already playing.
+    //
+    // A held deck takes it at once: a deck is held before it has a song, so
+    // the flush meets silence, and its engine waits for the stage to be
+    // settled (`settled` in the tempoStage message) before it plays, because
+    // how it starts depends on the stage (_restartDeck).
     const core = globalThis.SignalsmithStretchCore;
-    if (typeof core === 'function') {
+    this._coreSettled = typeof core !== 'function';
+    if (!this._coreSettled) {
       core().then((module) => {
         this._signalsmith = new SignalsmithTempo(module, sampleRate);
+        this._coreSettled = true;
+        if (this._hold) this._resetRequested = true;
       }).catch((err) => {
+        this._coreSettled = true;
         this.port?.postMessage({ type: 'tempoStageFailed', message: String(err?.message || err) });
+        this._reportTempoStage();
       });
-    }
+    } else this._reportTempoStage();
   }
 
   // The tempo stage's own latency, which the engine adds when tempo is not 1.
@@ -762,16 +942,98 @@ class SoundTouchProcessor extends AudioWorkletProcessor {
       stage: ss ? 'signalsmith' : 'wsola',
       inputFrames: ss ? ss.inputLatency : 0,
       outputFrames: ss ? ss.outputLatency : 0,
+      // No other stage will follow: Signalsmith is in, or it never will be.
+      settled: !!ss || (!!this._coreSettled && !this._signalsmith),
     });
   }
 
+  // The silence the unpitched bus starts with. In the Studio it puts that
+  // bus on the pitch chains' clock (the common prime and its alignment pad).
+  // A DJ deck held on the Signalsmith stage has no pitch chain at all (it
+  // feeds the unpitched input only) and that stage runs from its first
+  // quantum, so the pad there was only a delay: 5,800 frames, 134 ms at
+  // 44.1 kHz, between Play and sound. It keeps one quantum of cushion, so
+  // the fractional input the feed resampler hands it never runs it dry.
+  // WSOLA, held or not, waits for a full sequence anyway: it keeps the pad.
+  _primeFrames() {
+    if (this._deckPrefed()) return DECK_PRIME_FRAMES;
+    return this._commonPrime + alignmentPad(this._wsola.ovLen + this._wsola.midLen, 1);
+  }
+
+  // A DJ deck on the Signalsmith stage: it starts by restart, pre-fed.
+  _deckPrefed() {
+    return this._hold && !!this._signalsmith && this._tempo === this._signalsmith;
+  }
+
+  // A deck's Play, or a hand letting go of its disc ({type: 'restart', frame,
+  // l, r}), at the render quantum starting at context frame `frame`, where
+  // the deck's sources start.
+  //
+  // The stretch core holds about 40 ms of the song (its input side, 20 ms,
+  // and its output side, 20 ms), so a core started empty is silent for that
+  // long after its input starts, and was: Play's sound came 40 ms after its
+  // sources. Instead the engine starts the sources that far into the song
+  // and hands over what they would have read before them, `l` and `r`, read
+  // at the deck's rate like the sources: `warm` frames from before the play
+  // position, then the play position and the frames the pipeline holds
+  // (tempoStage.deckPrefeedFrames). They go through the feed resampler as
+  // the sources do; the core is fast-forwarded through what comes out up to
+  // the play position plus what it holds (fastForward), and the rest waits
+  // in front of it, the cushion the fractional feed needs. The core's next
+  // output sample is then the play position's, at `frame`; the sources' own
+  // samples follow the last one handed over without a seam, and the deck
+  // plays on exactly as if it had been playing all along.
+  //
+  // The core comes out at full level from that first sample, so the output
+  // fades in over DECK_FADE_IN_MS: a start mid-waveform would click.
+  _restartDeck(msg, feed, tempo) {
+    this._flush();
+    if (!this._deckPrefed()) return;
+    const l = msg.l;
+    const r = msg.r || l;
+    const n = Math.min(l.length, r.length);
+    const rs = this._feedResampler;
+    const outL = new Float32Array(Math.ceil(n * feed) + 16);
+    const outR = new Float32Array(outL.length);
+    let k = 0;
+    for (let i = 0; i < n; i += 128) {
+      const len = Math.min(128, n - i);
+      const got = rs.process(l.subarray(i, i + len), r.subarray(i, i + len), len, feed);
+      outL.set(rs.outL.subarray(0, got), k);
+      outR.set(rs.outR.subarray(0, got), k);
+      k += got;
+    }
+    const ss = this._signalsmith;
+    const warm = Math.max(0, Number(msg.warm) || 0);
+    const ff = Math.min(k, Math.round(warm * feed) + ss.aheadFrames(tempo));
+    ss.fastForward(outL, outR, ff, tempo);
+    if (k > ff) ss.push(outL.subarray(ff, k), outR.subarray(ff, k), k - ff);
+    this._fadeAt = 0;
+  }
+
+  // A deck's first samples after a restart, faded in (raised cosine).
+  _fadeInDeck(outL, outR, stereo, frames) {
+    const len = this._fadeLen;
+    if (this._fadeAt >= len) return;
+    for (let i = 0; i < frames && this._fadeAt < len; i++, this._fadeAt++) {
+      const g = 0.5 - 0.5 * Math.cos((Math.PI * this._fadeAt) / len);
+      outL[i] *= g;
+      if (stereo) outR[i] *= g;
+    }
+  }
+
   _primeUnpitched() {
-    const outLen = this._wsola.ovLen + this._wsola.midLen;
-    const pad = new Float32Array(this._commonPrime + alignmentPad(outLen, 1));
+    const pad = new Float32Array(this._primeFrames());
     this._unpitchedL.clear();
     this._unpitchedR.clear();
     this._unpitchedL.push(pad, 0, pad.length);
     this._unpitchedR.push(pad, 0, pad.length);
+    // The engine places the playhead by this (tempoStage.js), so it hears
+    // of every change.
+    if (this.port && pad.length !== this._reportedPrime) {
+      this._reportedPrime = pad.length;
+      this.port.postMessage({ type: 'latency', frames: pad.length });
+    }
   }
 
   _flush() {
@@ -780,6 +1042,8 @@ class SoundTouchProcessor extends AudioWorkletProcessor {
       this._reportTempoStage();
     }
     this._tempo.clear();
+    this._cushionDue = true;
+    this._feedResampler.clear();
     this._mixFifoL.clear();
     this._mixFifoR.clear();
     for (let k = 0; k < INPUT_COUNT; k++) if (this._chains[k]) this._chains[k].reset();
@@ -797,18 +1061,44 @@ class SoundTouchProcessor extends AudioWorkletProcessor {
     }
     const frames = 128;
     const tempo = parameters.tempo[0];
-    const tempoActive = Math.abs(tempo - 1) >= EPS;
+    const feed = parameters.feed ? parameters.feed[0] : 1;
+    const tempoActive = this._hold || Math.abs(tempo - 1) >= EPS;
+    // The sources are read faster than real time: a held deck, or the Studio
+    // above 1x. Exactly 1 otherwise, and then the input goes to the tempo
+    // stage untouched, as it always has.
+    const fed = this._hold || feed !== 1;
 
     const outp = outputs[0];
     const outL = outp[0];
     const outR = outp[1] || outL;
     const stereo = outR !== outL;
 
-    if (this._resetRequested || Math.abs(tempo - this._lastTempo) >= EPS) {
+    // Outside a hold a change of tempo or of feed is a new reading of the
+    // sources, which the engine restarts with; the buffered input belongs
+    // to the old one.
+    if (this._resetRequested || (!this._hold
+      && (Math.abs(tempo - this._lastTempo) >= EPS || feed !== this._lastFeed))) {
       this._flush();
       this._resetRequested = false;
     }
     this._lastTempo = tempo;
+    this._lastFeed = feed;
+
+    // A deck's restart, on the quantum its sources start at. One that comes
+    // in after that quantum is applied at once, and says by how much: the
+    // sources' first frames are then lost, so the engine's lead is too short.
+    if (this._restart) {
+      const msg = this._restart;
+      const now = Number(globalThis.currentFrame);
+      const at = Number(msg.frame);
+      if (!Number.isFinite(now) || !Number.isFinite(at) || now >= at) {
+        this._restart = null;
+        this._restartDeck(msg, feed, tempo);
+        if (Number.isFinite(now) && now > at && this.port) {
+          this.port.postMessage({ type: 'restartLate', frames: now - at });
+        }
+      }
+    }
 
     // An unconnected input arrives as an empty array, which is how a lane
     // moving between keys is noticed without any message from the main thread.
@@ -879,7 +1169,19 @@ class SoundTouchProcessor extends AudioWorkletProcessor {
     this._mixFifoR.shift(this._mixR, 0, frames);
 
     if (tempoActive) {
-      if (mixedFrames > 0) this._tempo.push(this._mixL, this._mixR, mixedFrames);
+      if (mixedFrames > 0) {
+        if (fed) {
+          if (this._cushionDue && !this._hold && this._tempo === this._signalsmith) {
+            this._tempo.push(CUSHION, CUSHION, FEED_CUSHION);
+          }
+          this._cushionDue = false;
+          const rs = this._feedResampler;
+          const n = rs.process(this._mixL, this._mixR, mixedFrames, feed);
+          if (n > 0) this._tempo.push(rs.outL, rs.outR, n);
+        } else {
+          this._tempo.push(this._mixL, this._mixR, mixedFrames);
+        }
+      }
       this._tempo.fill(tempo, frames);
       const n = Math.min(frames, this._tempo.outL.avail);
       this._tempo.outL.shift(outL, 0, n);
@@ -889,6 +1191,7 @@ class SoundTouchProcessor extends AudioWorkletProcessor {
         outL[i] = 0;
         if (stereo) outR[i] = 0;
       }
+      if (this._hold) this._fadeInDeck(outL, outR, stereo, frames);
     } else {
       for (let i = 0; i < mixedFrames; i++) {
         outL[i] = this._mixL[i];

@@ -47,6 +47,80 @@ def _no_whisper(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _isolate_piano_hr(monkeypatch, tmp_path):
+    """No test reads, writes or downloads the real piano_hr checkpoint (172 MB
+    under MODELS_DIR, app/pipeline/piano_hr.py). Its path is a temporary one,
+    the check of a file already verified is forgotten, and the download step
+    a run starts exits at once as a failed download. Tests that want one
+    point midi._spawn_fetch_cmd at a stub of their own."""
+    from app.pipeline import midi as _midi
+    from app.pipeline import piano_hr as _piano_hr
+
+    checkpoint = tmp_path / "_models" / "piano_hr" / "piano_hr.pth"
+    monkeypatch.setattr(_piano_hr, "checkpoint_path", lambda: checkpoint)
+    monkeypatch.setattr(_piano_hr, "_verified", None)
+    monkeypatch.setattr(
+        _midi,
+        "_spawn_fetch_cmd",
+        lambda dst, *args: [
+            sys.executable,
+            "-c",
+            'print(\'{"event":"error","code":"download"}\', flush=True); raise SystemExit(3)',
+        ],
+    )
+
+
+@pytest.fixture(autouse=True)
+def _isolate_model_get(monkeypatch):
+    """No test runs the real Download button worker (app/pipeline/
+    model_get_worker.py), which would fetch hundreds of MB into torch.hub's
+    and Whisper's real folders. The worker it starts exits at once as a
+    failed download, and the one-download state starts idle. Tests that want
+    one point model_get._spawn_cmd at a stub of their own."""
+    from app.core import model_get as _model_get
+
+    _model_get.reset_state()
+    monkeypatch.setattr(
+        _model_get,
+        "_spawn_cmd",
+        lambda model_id, token: [
+            sys.executable,
+            "-c",
+            'print(\'{"event":"error","code":"failed"}\', flush=True); raise SystemExit(3)',
+        ],
+    )
+    yield
+    _model_get.reset_state()
+
+
+@pytest.fixture(autouse=True)
+def _isolate_ymt3(monkeypatch, tmp_path):
+    """No test reads, writes, downloads or converts YourMT3+'s real files (a
+    561 MB checkpoint and a 188 MB weights file under MODELS_DIR,
+    app/pipeline/ymt3.py). config.MODELS_DIR, which their PinnedFile looks
+    up when asked, is a temporary folder, each file's verified state is
+    forgotten, and the conversion step exits at once as a failed one (the
+    download fails already, _isolate_piano_hr). Tests that want either point
+    midi._spawn_fetch_cmd or midi._spawn_convert_cmd at a stub of their own."""
+    from app.core import config as _config
+    from app.pipeline import midi as _midi
+    from app.pipeline import ymt3 as _ymt3
+
+    monkeypatch.setattr(_config, "MODELS_DIR", tmp_path / "_models")
+    for pinned in (_ymt3.CHECKPOINT, _ymt3.WEIGHTS):
+        monkeypatch.setitem(pinned._verified, "ident", None)
+    monkeypatch.setattr(
+        _midi,
+        "_spawn_convert_cmd",
+        lambda ckpt, out: [
+            sys.executable,
+            "-c",
+            'print(\'{"event":"error","code":"convert"}\', flush=True); raise SystemExit(3)',
+        ],
+    )
+
+
+@pytest.fixture(autouse=True)
 def _no_acoustid_or_musicbrainz(monkeypatch, tmp_path):
     """No test reaches api.acoustid.org or musicbrainz.org. Every job with an
     artist tag is identified while it runs (app/pipeline/identify.py), and so
@@ -222,6 +296,45 @@ def _isolate_network_settings(tmp_path, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _isolate_controllers(tmp_path, monkeypatch):
+    """No test reads or writes the real controller mappings (#1150): the
+    store's path is DATA_DIR/controllers.json, which is the repo root in a
+    source checkout. Its "recovered" flag is module state, so it is reset too."""
+    from app.core import controllers as _controllers
+
+    monkeypatch.setattr(_controllers, "_CONTROLLERS_PATH", tmp_path / "data" / "controllers.json")
+    monkeypatch.setattr(_controllers, "_recovered", False)
+    yield
+
+
+@pytest.fixture(autouse=True)
+def _isolate_user_models(tmp_path, monkeypatch):
+    """No test reads or writes the real models folder's user models (My
+    models, app/core/user_models.py). Every use of their folder goes through
+    user_models.root(), looked up at call time, so replacing that one function
+    moves them all; config.MODELS_DIR itself is left alone, since other code
+    reads it for the built-in models. The module's memory copy is forgotten
+    on both sides."""
+    from app.core import user_models as _user_models
+
+    user_root = tmp_path / "_models" / "user"
+    monkeypatch.setattr(_user_models, "root", lambda: user_root)
+    _user_models.reset_state()
+    yield
+    _user_models.reset_state()
+
+
+@pytest.fixture
+def online_sources_on(_isolate_network_settings):
+    """Turn online sources on (#1089). They are off by default, and every test
+    starts from that: search, previews, link imports and playlists answer 403
+    until the user accepts the disclaimer in Settings, Experimental. A test of
+    one of those paths asks for this; a test of the refusal does not."""
+    _settings.set_online_sources(True)
+    yield
+
+
+@pytest.fixture(autouse=True)
 def _isolate_vocal_split_status(tmp_path, monkeypatch):
     """Every split a test runs records its outcome (#832): never in the real
     data folder, and never carried from one test into the next."""
@@ -250,3 +363,14 @@ def _isolate_video_encoder(tmp_path, monkeypatch):
     _ve.reset_state()
     yield
     _ve.reset_state()
+
+
+@pytest.fixture(autouse=True)
+def _isolate_dj_store(tmp_path, monkeypatch):
+    """DJ Mode's lists and cue points (app/api/dj.py) are written under the
+    data folder, which in tests is the repository itself unless pointed away.
+    Every test gets a folder of its own, so nothing is written there and no
+    list carries from one test into the next."""
+    from app.api import dj as _dj
+
+    monkeypatch.setattr(_dj, "_DJ_DIR", tmp_path / "dj-store")

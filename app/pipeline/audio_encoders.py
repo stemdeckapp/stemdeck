@@ -2,10 +2,13 @@
 
 One answer for the whole backend and, through /api/health, for the UI. The
 desktop shell requires pcm_s16le, flac, libmp3lame and aac in the FFmpeg it
-installs, and treats libvorbis as optional (#824): the per-architecture macOS
-download and Homebrew's plain `ffmpeg` have none. Without libvorbis everything
-works except OGG export, which the UI then shows as unavailable and the export
-routes refuse with a clear 422 instead of a failed render. The same goes for
+installs, and treats libvorbis and libopus as optional (#824, #1178): the
+per-architecture macOS download and Homebrew's plain `ffmpeg` have no
+libvorbis, and a build someone points StemDeck at may have no libopus. Without
+libvorbis everything works except OGG export; without libopus everything works
+except Opus export, and songs are stored as MP3 instead of Opus
+(app/pipeline/stem_storage.py). The UI shows such a format as unavailable and
+the export routes refuse it with a clear 422 instead of a failed render. The same goes for
 a transposed export, which needs the rubberband filter (`transpose_export`).
 
 `ffmpeg -encoders` and `ffmpeg -filters` each run once per binary. The results
@@ -30,11 +33,13 @@ logger = logging.getLogger("stemdeck.encoders")
 # _ENCODE_ARGS; MP3 names no encoder there, and libmp3lame is the only MP3
 # encoder FFmpeg has). OGG needs libvorbis specifically: the native "vorbis"
 # encoder most builds also list is experimental and not what the export uses.
+# The same for Opus: the native "opus" encoder is experimental, libopus is not.
 EXPORT_FORMAT_ENCODERS = {
     "wav": "pcm_s16le",
     "mp3": "libmp3lame",
     "flac": "flac",
     "ogg": "libvorbis",
+    "opus": "libopus",
 }
 
 # Safe to show anyone: names no path, says what to do.
@@ -42,6 +47,12 @@ OGG_UNAVAILABLE_DETAIL = (
     "OGG export needs an FFmpeg with Vorbis (libvorbis) support, and the FFmpeg "
     "StemDeck is using has none. Export as WAV, MP3 or FLAC instead, or install "
     "an FFmpeg that includes libvorbis (on a Mac: brew install ffmpeg-full)."
+)
+
+OPUS_UNAVAILABLE_DETAIL = (
+    "Opus export needs an FFmpeg with Opus (libopus) support, and the FFmpeg "
+    "StemDeck is using has none. Export as WAV, MP3 or FLAC instead, or install "
+    "an FFmpeg that includes libopus (on a Mac: brew install ffmpeg)."
 )
 
 # One line of `ffmpeg -encoders`: six flag characters (type V/A/S, then five
@@ -119,6 +130,8 @@ def unavailable_detail(fmt: str) -> str | None:
         return None
     if fmt == "ogg":
         return OGG_UNAVAILABLE_DETAIL
+    if fmt == "opus":
+        return OPUS_UNAVAILABLE_DETAIL
     return (
         f"{fmt.upper()} export needs the {EXPORT_FORMAT_ENCODERS[fmt]} encoder, and the "
         "FFmpeg StemDeck is using does not have it."

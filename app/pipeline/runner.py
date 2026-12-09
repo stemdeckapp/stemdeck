@@ -18,10 +18,11 @@ from app.core.config import (
     TIMEOUT_FFMPEG,
 )
 from app.core.models import Job, JobCancelled, _set, settle_cancelled
+from app.core.online_sources import ONLINE_SOURCES_OFF_CAUSE, OnlineSourcesOff
 from app.core.redact import redact
 from app.core.registry import is_upload, keep_added_time, mark_stems_complete, saved_fields
 from app.core.registry import persist as persist_registry
-from app.pipeline import jobqueue
+from app.pipeline import jobqueue, stem_plan
 from app.pipeline.analyze import analyze, refine_key_from_stems
 from app.pipeline.beatgrid import compute_beat_grid
 from app.pipeline.cancel import check_cancel as _check_cancel
@@ -41,6 +42,7 @@ from app.pipeline.lyrics_lookup import LyricsLookup
 from app.pipeline.lyrics_retime import retime_after_separation
 from app.pipeline.sections import detect_sections
 from app.pipeline.separate import separate
+from app.pipeline.stem_level import level_records
 from app.pipeline.stem_storage import store_stems
 from app.pipeline.transcribe import transcribe_lyrics
 
@@ -229,6 +231,9 @@ def _run_common(job: Job, source: Path, job_dir: Path) -> None:
     job.stem_presence = _presence_from_rms(
         {name: rms for name, rms in rms_values.items() if name in found}
     )
+    # And each stem's RMS itself, with the file it is of: the level a lane's
+    # MIDI is played at, on either audio engine (stem_level.py).
+    job.stem_rms = level_records(stems_dir, rms_values) or None
     mark = _lap(job, "post", mark)
 
     # Beat grid for the click track. Runs last and swallows its own failures:
@@ -393,6 +398,7 @@ def _write_metadata(job: Job, job_dir: Path) -> None:
         "loudness_remeasured": job.loudness_remeasured,
         "tempo_stability": job.tempo_stability,
         "stem_presence": job.stem_presence,
+        "stem_rms": job.stem_rms,
         "sections": job.sections,
         "sections_source": job.sections_source,
         # This write replaces the whole file, so anything the user saved on
@@ -480,6 +486,8 @@ def _quarantine_failed_job(job: Job, job_dir: Path, jobs_dir: Path, exc: Excepti
             f"stage: {job.stage_message}",
             f"device: {job.compute_device or getattr(exc, 'device', None) or '(not reached)'}",
             f"model: {DEMUCS_MODEL}",
+            f"stem models: {stem_plan.describe(job.stem_models)}",
+            f"stem model fallbacks: {stem_plan.describe_fallbacks(job.stem_model_fallbacks)}",
             f"cause: {cause}",
             f"timings: {json.dumps(job.stage_timings) if job.stage_timings else '(none)'}",
             f"exception: {redact(repr(exc))}",
@@ -508,6 +516,29 @@ def _quarantine_failed_job(job: Job, job_dir: Path, jobs_dir: Path, exc: Excepti
         _rmtree(job_dir)
 
 
+async def _wait_for_online_sources(job: Job, jobs_dir: Path) -> None:
+    """Settle a link whose turn came while online sources are off (#1089).
+
+    Not a failure: nothing is wrong with the link, the user has not turned
+    online sources on, or turned them off while it waited. So no traceback,
+    no quarantine and no deleted folder: the job is "stopped", the state a
+    link taken out of the Queue ends in, and Extract runs it again once
+    online sources are on (Extract is gated on them too). error_detail
+    carries the cause code alone, so the page can say why it stopped."""
+    logger.info("[%s] online sources are off; the link waits as stopped", job.id)
+    release_source(job.id)
+    _set(
+        job,
+        status="stopped",
+        stage="Stopped",
+        progress=0.0,
+        error=None,
+        error_detail=ONLINE_SOURCES_OFF_CAUSE,
+    )
+    await asyncio.to_thread(persist_registry, jobs_dir)
+    await jobqueue.finish_deferred_delete(job, jobs_dir)
+
+
 async def _run_async(
     job: Job,
     job_dir: Path,
@@ -526,6 +557,9 @@ async def _run_async(
         async with _pipeline_lock:
             await asyncio.to_thread(blocking_fn, job, *fn_args, job_dir)
     except Exception as e:
+        if isinstance(e, OnlineSourcesOff) and not job.cancel_requested:
+            await _wait_for_online_sources(job, jobs_dir)
+            return
         if not isinstance(e, JobCancelled) and not job.cancel_requested:
             if jobqueue.is_stopping():
                 # The shutdown killed the demucs worker under this job, which
@@ -586,10 +620,12 @@ async def _run_async(
     # regressions (and the CPU-vs-GPU question) answerable from logs (#293).
     t = job.stage_timings or {}
     logger.info(
-        "[%s] done device=%s model=%s %s total=%.1fs",
+        "[%s] done device=%s model=%s plan: %s fallbacks: %s %s total=%.1fs",
         job.id,
         job.compute_device or "n/a",
         DEMUCS_MODEL,
+        stem_plan.describe(job.stem_models),
+        stem_plan.describe_fallbacks(job.stem_model_fallbacks),
         " ".join(f"{k}={v}s" for k, v in t.items()),
         sum(t.values()),
     )

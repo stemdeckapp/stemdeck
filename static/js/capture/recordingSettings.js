@@ -1,5 +1,6 @@
 // Settings > Recording: the two inputs (a microphone and an audio
-// interface, each with its level), the latency test, and the camera.
+// interface, each with its level), the latency test and the latency set by
+// hand, and the camera.
 //
 // These are set once per machine rather than per take, so they live in
 // Settings and the recording panel keeps only what changes from take to take
@@ -11,7 +12,8 @@
 // device light stays on behind a closed dialog.
 //
 // One source of truth: device choices go through captureDevices.js, the
-// calibration through latencyCalibration.js, camera size and mirror through
+// calibration and the hand-set latency through latencyCalibration.js (one
+// stored figure per input and rate), camera size and mirror through
 // captureSettings.js, under the same storage keys the recorders read. Every
 // change is announced with SETTINGS_EVENT so an open recorder follows it.
 
@@ -22,10 +24,27 @@ import { checkCaptureSupport, renderPermissionState, requestMedia } from "./capt
 import { buildDevicePicker, getRememberedDevice } from "./captureDevices.js";
 import { openCapture, meterFraction } from "./captureGraph.js";
 import { buildRolePicker } from "./trackInputs.js";
-import { runCalibration } from "./latencyCalibration.js";
+import { runCalibration, setManualLatency, clearManualLatency } from "./latencyCalibration.js";
+import { parseManualLatencyMs, MANUAL_MAX_MS, CAL_MAX_RT_SEC } from "./latencyMath.js";
 import {
   announce, getCameraQuality, setCameraQuality, getMirrorPreview, setMirrorPreview, CAMERA_QUALITIES,
 } from "./captureSettings.js";
+
+// The latency line, by where the round trip came from (captureGraph.js).
+const LATENCY_KEY = {
+  measured: "rec.latency.measured",
+  manual: "rec.latency.manual",
+  estimated: "rec.latency.estimated",
+};
+
+// What a failed latency test heard (latencyMath.summariseCalibration).
+const CAL_FAIL_KEY = {
+  "nothing-heard": "rec.cal.nothingHeard",
+  "no-match": "rec.cal.noMatch",
+  inconsistent: "rec.cal.inconsistent",
+  "too-late": "rec.cal.tooLate",
+  busy: "rec.cal.needInputSettings",
+};
 
 // Same sizes as the camera recorder (video/videoCodec.js QUALITY).
 const CAMERA_SIZE = { "720": [1280, 720], "1080": [1920, 1080] };
@@ -116,6 +135,17 @@ export function buildRecordingPane(pane) {
   calStatus.id = "setRecCalStatus";
   calStatus.setAttribute("role", "status");
   calStatus.setAttribute("aria-live", "polite");
+  // The same round trip, set by hand: for an input the test cannot hear
+  // itself through (#1102). It shows the figure in use, whatever its source,
+  // and is stored where a measurement is, so a later test replaces it.
+  const manual = el("input", "settings-num-input");
+  manual.type = "number";
+  manual.id = "setRecLatencyManual";
+  manual.min = "0";
+  manual.max = String(MANUAL_MAX_MS);
+  manual.step = "0.1";
+  manual.inputMode = "decimal";
+  manual.dataset.i18nAriaLabel = "settings.rec.latency.manual.title";
 
   // ── Camera ──
   const camSel = el("select", "settings-select rec-settings-select");
@@ -156,7 +186,10 @@ export function buildRecordingPane(pane) {
       row("settings.rec.mic.title", "settings.rec.mic.desc", inputs.voice.sel), inputs.voice.meter, inputs.voice.permission,
       row("settings.rec.iface.title", "settings.rec.iface.desc", inputs.instrument.sel), inputs.instrument.meter, inputs.instrument.permission,
     ),
-    section(row("settings.rec.latency.title", "settings.rec.latency.desc", calBtn), testSeg, latency, calInstr, calProgress, calStatus),
+    section(
+      row("settings.rec.latency.title", "settings.rec.latency.desc", calBtn), testSeg, latency, calInstr, calProgress, calStatus,
+      row("settings.rec.latency.manual.title", "settings.rec.latency.manual.desc", manual),
+    ),
     section(
       row("settings.rec.camera.title", "settings.rec.camera.desc", camSel),
       row("settings.rec.quality.title", "settings.rec.quality.desc", qualSel),
@@ -173,6 +206,8 @@ export function buildRecordingPane(pane) {
   let camStream = null;
   let camToken = 0;
   let calibrating = false;
+  // The running test's cancel, or null.
+  let calAbort = null;
 
   // ── Microphone ──
 
@@ -226,12 +261,41 @@ export function buildRecordingPane(pane) {
       b.disabled = !inputs[b.dataset.role].sel.value;
     }
     const capture = inputs[testRole()].capture;
+    manual.disabled = !capture || calibrating;
     if (!capture) {
       latency.textContent = t("rec.latency.unknown");
+      if (document.activeElement !== manual) manual.value = "";
       return;
     }
     const ms = (capture.roundTripSeconds * 1000).toFixed(1);
-    latency.textContent = t(capture.calibrated ? "rec.latency.calibrated" : "rec.latency.estimated", { ms });
+    latency.textContent = t(LATENCY_KEY[capture.latencySource] || LATENCY_KEY.estimated, { ms });
+    // Not while it is being typed in.
+    if (document.activeElement !== manual) manual.value = ms;
+  }
+
+  // Set by hand: a number stores it for the input under test, an empty field
+  // goes back to the browser's estimate.
+  function applyManual() {
+    const capture = inputs[testRole()].capture;
+    if (!capture || calibrating) { renderLatency(); return; }
+    // A number field reports text it cannot read as an empty value: that
+    // must not read as "clear the stored figure".
+    const parsed = manual.validity?.badInput ? null : parseManualLatencyMs(manual.value);
+    if (!parsed) {
+      calStatus.textContent = t("rec.cal.manualInvalid", { max: MANUAL_MAX_MS });
+    } else if (parsed.clear) {
+      // Nothing stored: the estimate is already in use, nothing to remove.
+      if (capture.latencySource === "estimated") { renderLatency(); return; }
+      clearManualLatency(capture);
+      calStatus.textContent = t("rec.cal.manualCleared");
+      announce("calibration");
+    } else {
+      setManualLatency(capture, parsed.ms);
+      calStatus.textContent = t("rec.cal.manualSaved", { ms: parsed.ms.toFixed(1) });
+      announce("calibration");
+    }
+    manual.blur();
+    renderLatency();
   }
 
   function meterLoop() {
@@ -262,37 +326,59 @@ export function buildRecordingPane(pane) {
     });
   }
 
+  manual.addEventListener("change", applyManual);
+
   calBtn.addEventListener("click", async () => {
     if (calibrating) return;
     if (audioEngine?.isPlaying?.()) {
       calStatus.textContent = t("settings.rec.stopFirst");
       return;
     }
+    // Claimed before the input is waited for: a second click while it opens
+    // (a permission prompt, a slow device) would start a second test on the
+    // same recorder, and the first would never hear "started".
+    calibrating = true;
+    calBtn.disabled = true;
     const tested = inputs[testRole()];
     const c = await openInput(tested);
     if (!c) {
+      calibrating = false;
+      calBtn.disabled = false;
       calStatus.textContent = t("rec.cal.needInputSettings");
+      renderLatency();
       return;
     }
-    calibrating = true;
-    calBtn.disabled = true;
+    manual.disabled = true;
     for (const inp of Object.values(inputs)) inp.sel.disabled = true;
     calBar.style.transform = "scaleX(0)";
     calStatus.textContent = t("rec.cal.running");
+    // Leaving the tab or closing Settings cancels the test (leave()), so it
+    // never waits on a context that was closed under it.
+    const abort = new AbortController();
+    calAbort = abort;
     try {
       const res = await runCalibration(c, {
+        signal: abort.signal,
         onProgress: (p) => { calBar.style.transform = `scaleX(${p.toFixed(3)})`; },
       });
       if (res.ok) {
         calStatus.textContent = t("rec.cal.done", { ms: res.roundTripMs.toFixed(1) });
         announce("calibration");
+      } else if (res.reason === "cancelled") {
+        calStatus.textContent = "";
       } else {
-        calStatus.textContent = t(res.reason === "too-quiet" ? "rec.cal.tooQuiet" : "rec.cal.inconsistent");
+        // Say what was heard: nothing, sound with no clear match (and how
+        // many sweeps did match), matches that disagree, or sweeps that came
+        // back later than the test measures.
+        calStatus.textContent = t(CAL_FAIL_KEY[res.reason] || "rec.cal.inconsistent", {
+          found: res.found ?? 0, total: res.total ?? 0, max: Math.round(CAL_MAX_RT_SEC * 1000),
+        });
       }
     } catch (e) {
       console.warn("[rec] calibration failed:", e);
       calStatus.textContent = t("rec.cal.inconsistent");
     } finally {
+      if (calAbort === abort) calAbort = null;
       calibrating = false;
       calBtn.disabled = false;
       for (const inp of Object.values(inputs)) inp.picker.refresh();
@@ -372,6 +458,9 @@ export function buildRecordingPane(pane) {
     leave() {
       if (!active) return;
       active = false;
+      // Before the inputs and the context close: the test ends as cancelled,
+      // stops its recorder and releases the controls.
+      calAbort?.abort();
       if (raf) cancelAnimationFrame(raf);
       raf = 0;
       stopCamera();

@@ -304,8 +304,8 @@ def _fake_separate(calls: list):
     """A stand-in for Demucs: writes all six stems, with new bytes, where the
     real worker would, and records the settings it was asked for."""
 
-    def run(job, source, job_dir, quality=None):
-        calls.append({"job": job, "source": source, "quality": quality})
+    def run(job, source, job_dir, quality=None, plan=None):
+        calls.append({"job": job, "source": source, "quality": quality, "plan": plan})
         root = job_dir / DEMUCS_MODEL / source.stem
         root.mkdir(parents=True, exist_ok=True)
         for name in STEM_NAMES:
@@ -384,7 +384,9 @@ async def test_a_song_without_recorded_settings_fills_at_standard(
     assert calls[0]["quality"] == "standard"
 
 
-async def test_a_link_is_downloaded_again_into_scratch(jobs_dir, client, monkeypatch, no_peaks):
+async def test_a_link_is_downloaded_again_into_scratch(
+    jobs_dir, client, monkeypatch, no_peaks, online_sources_on
+):
     _make_job(jobs_dir, names=("vocals",), source_url="https://www.youtube.com/watch?v=abc")
     seen = {}
 

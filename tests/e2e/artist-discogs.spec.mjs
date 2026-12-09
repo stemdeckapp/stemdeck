@@ -13,6 +13,7 @@ import {
   stubAudioTags,
   stubExportEndpoints,
   stubUpdateCheck,
+  fulfillFromServer,
 } from "./helpers.mjs";
 
 // Wide enough for the now-playing card, which the bar hides below 1460px.
@@ -231,9 +232,7 @@ test.describe("artist box from Discogs", () => {
 async function stubTokenSet(page, set) {
   await page.route("**/api/settings", async (route) => {
     if (route.request().method() !== "GET") return route.continue();
-    const response = await route.fetch();
-    const json = await response.json();
-    return route.fulfill({ response, json: { ...json, discogs_token_set: set } });
+    return fulfillFromServer(route, (json, response) => ({ response, json: { ...json, discogs_token_set: set } }));
   });
 }
 

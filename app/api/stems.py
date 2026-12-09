@@ -18,13 +18,13 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import NamedTuple
 
-import soundfile as sf
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import FileResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 from starlette.background import BackgroundTask
 
 from app.core import fx_prints
+from app.core.beat_grid import read_grid as read_beat_grid
 from app.core.config import (
     CACHE_DIR,
     CLICK_STEM_NAME,
@@ -34,6 +34,9 @@ from app.core.config import (
     FX_PRINT_PART_MAX_BYTES,
     JOB_ID_RE,
     JOBS_DIR,
+    MIDI_STEMS,
+    STEM_DECODE_CACHE_MAX_BYTES,
+    STEM_DECODE_CACHE_MAX_FILES,
     STEM_NAMES,
     TAKE_ID_RE,
     TIMEOUT_FFMPEG,
@@ -43,7 +46,14 @@ from app.core.config import (
 )
 from app.core.registry import get as registry_get
 from app.core.settings import get_export_sample_rate
-from app.core.stem_files import stem_ext, stem_media_type, stem_path
+from app.core.stem_files import (
+    is_opus_stem,
+    stem_decode_prefix,
+    stem_ext,
+    stem_info,
+    stem_media_type,
+    stem_path,
+)
 from app.core.takes import take_dir
 from app.pipeline.audio_encoders import transpose_export, unavailable_detail
 from app.pipeline.audio_stats import vocal_envelope
@@ -81,6 +91,7 @@ from app.pipeline.mastering import (
     run_plan,
     trim_filter,
 )
+from app.pipeline.midi import MIDI_DIRNAME
 from app.pipeline.reaper_project import build_rpp
 from app.pipeline.take_render import (
     AAC_ENCODE_ARGS,
@@ -119,16 +130,27 @@ _VOCAL_DECOMPOSITION_NAMES = frozenset(EXTRA_STEM_NAMES)
 # Output encoders by container/extension, shared by the dynamic mixdown and the
 # stems zip. WAV is lossless PCM, FLAC is lossless compressed, MP3 is VBR ~190 kbps,
 # OGG is Vorbis VBR q6 (~192 kbps) — the quality tier matching the MP3 setting.
+# Opus (#1178) is Ogg Opus, the standard .opus file every player and DAW that
+# plays Opus opens (RFC 7845), at VBR 160 kbps: past where Opus is transparent
+# on music, so the export is in the same tier as the MP3 and OGG ones. Opus
+# codes at 48 kHz only, so an Opus export is 48 kHz whatever the export rate
+# setting says (_export_rate_args).
 _ENCODE_ARGS = {
     "wav": ["-c:a", "pcm_s16le", *WAV_PLAIN_HEADER_ARGS],
     "mp3": ["-q:a", "2"],
     "flac": ["-c:a", "flac"],
     "ogg": ["-c:a", "libvorbis", "-q:a", "6"],
+    "opus": ["-c:a", "libopus", "-b:a", "160k", "-application", "audio"],
 }
 MIXDOWN_CODECS = {ext: [*args, "-f", ext] for ext, args in _ENCODE_ARGS.items()}
+# The audio export formats, in the order the export menu offers them.
+EXPORT_AUDIO_FORMATS = tuple(_ENCODE_ARGS)
 # Mixdowns whose encoder adds peak of its own, so they end in the true-peak
 # limiter (EXPORT_LIMITER_LOSSY) rather than the bit-transparent one.
-_LOSSY_MIXDOWN_EXTS = frozenset({"mp3", "ogg"})
+_LOSSY_MIXDOWN_EXTS = frozenset({"mp3", "ogg", "opus"})
+# The only rate libopus codes at that a 44.1 kHz song needs (it also has
+# 8, 12, 16 and 24 kHz, all below the stems' band).
+_OPUS_RATE = 48000
 
 # Containers whose muxer finishes the file by seeking back to a header it wrote
 # earlier, which is impossible on a pipe (#458):
@@ -140,15 +162,18 @@ _LOSSY_MIXDOWN_EXTS = frozenset({"mp3", "ogg"})
 #         wrong one -- and these are VBR (-q:a 2), so without it there is no
 #         duration and no seek table
 #
-# ogg is absent on purpose: a granule position rides on every page, so nothing
-# is patched afterwards. mp4 is handled separately by get_video_mixdown, which
-# already muxes fragmented (frag_keyframe+empty_moov) for exactly this reason.
+# ogg and opus (also Ogg) are absent on purpose: a granule position rides on
+# every page, so nothing is patched afterwards. mp4 is handled separately by
+# get_video_mixdown, which already muxes fragmented (frag_keyframe+empty_moov)
+# for exactly this reason.
 _SEEKABLE_OUTPUT_EXTS = frozenset({"wav", "flac", "mp3"})
 MIXDOWN_MEDIA_TYPES = {
     "wav": "audio/wav",
     "mp3": "audio/mpeg",
     "flac": "audio/flac",
     "ogg": "audio/ogg",
+    # RFC 7845: an Ogg Opus file is audio/ogg.
+    "opus": "audio/ogg",
 }
 
 # Mixdown render cache (#290): identical render params re-run the full ffmpeg
@@ -162,6 +187,12 @@ _CLICK_CACHE_DIR = CACHE_DIR / "click"
 # Effects chain prints (app/core/fx_prints.py): derived audio, so the cache
 # folder, never the jobs folder.
 _FX_PRINT_DIR = CACHE_DIR / "fx-print"
+# WAV renditions of Opus stems for a browser that cannot decode Ogg Opus
+# (GET /stems/{name}.opus?as=wav, #1178): derived audio, so the cache folder.
+_STEM_DECODE_DIR = CACHE_DIR / "stem-decode"
+# One rendition made at a time per file, however many requests ask for it:
+# the lock and how many requests hold or wait on it, dropped at zero.
+_stem_decode_locks: dict[str, list] = {}
 
 # The stems zip's click entry (#805) shares the zip's namespace with the stems
 # and the takes. Takes are named "<label>_<take id>" or "<take id>", never a bare
@@ -254,8 +285,9 @@ def _mixdown_cache_key(
 ) -> str:
     """Every render input is in the key, so a different mixer state, region,
     or a Settings change (export sample rate) misses cleanly -- never a stale
-    hit. Stems are immutable once a job reaches "done", so job_id alone pins
-    the underlying audio; gains are formatted to match the %.6f precision
+    hit. Stems are immutable once a job reaches "done" but for a re-extract,
+    whose revisions _take_versions adds, so job_id with them pins the
+    underlying audio; gains are formatted to match the %.6f precision
     already used in the ffmpeg volume filter, so cosmetically-different but
     ffmpeg-equivalent gain strings (e.g. "1" vs "1.0") share a cache entry.
 
@@ -391,7 +423,27 @@ def _take_versions(job_id: str, names: list[str]) -> list[str]:
         take_id = _lane_take_id(job_id, name)
         st = _take_lane_path(job_id, name).stat()
         out.append(f"{name}={take_id}@{st.st_size}:{st.st_mtime_ns}")
+    # A stem file replaced in place by a re-extract or its undo
+    # (app/pipeline/stem_reextract.py): its revision, for every lane, since
+    # Original and the mix are sums of stems. Only once one was replaced, so
+    # every other song keeps the keys it had.
+    revisions = _stem_revisions_fragment(job_id)
+    if revisions:
+        out.append(revisions)
     return out
+
+
+def _stem_revisions_fragment(job_id: str) -> str:
+    job = registry_get(job_id)
+    revisions = job.stem_revisions if job is not None else None
+    if not isinstance(revisions, dict):
+        return ""
+    parts = [
+        f"{name}={rev}"
+        for name, rev in sorted(revisions.items())
+        if isinstance(name, str) and isinstance(rev, int) and not isinstance(rev, bool) and rev > 0
+    ]
+    return "r:" + ",".join(parts) if parts else ""
 
 
 def _validate_stem_path(job_id: str, name: str):
@@ -580,31 +632,26 @@ def _validate_trim_range(job_id: str, start: float | None, end: float | None) ->
 
 
 def _read_beat_grid(job_id: str) -> dict | None:
-    """The grid an export should click to: the user's edits when present, the
-    detected grid otherwise. Mirrors GET /api/jobs/{id}/beats."""
+    """The grid an export should click to, by the rule GET /api/jobs/{id}/beats
+    serves (app/core/beat_grid.read_grid): the user's grid when there is one,
+    the detected grid otherwise, None when the song has neither.
+
+    A grid the user made on a song with no detected one carries no
+    `duration`, which the click render sizes its WAV by. The song's own
+    duration stands in, or one beat past the last when that was never
+    recorded, so the click is never a zero-length file."""
     stems = (JOBS_DIR / job_id / "stems").resolve()
     if not stems.is_relative_to(JOBS_DIR.resolve()):
         return None
-    computed = stems / "beats.json"
-    if not computed.is_file():
-        return None
-    try:
-        grid = json.loads(computed.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return None
-    user = stems / "beats.user.json"
-    if user.is_file():
-        try:
-            edits = json.loads(user.read_text(encoding="utf-8"))
-            if isinstance(edits.get("beats"), list) and edits["beats"]:
-                grid["beats"] = edits["beats"]
-                grid["bars"] = edits.get("bars") or []
-        except (OSError, json.JSONDecodeError):
-            # Fall back to the detected grid rather than failing the export,
-            # but say so: silently ignoring this is how a user ends up asking
-            # why their grid edits disappeared.
-            logger.warning("ignoring unreadable beat edits for %s", job_id)
-    return grid
+    grid, _edited = read_beat_grid(stems)
+    if grid is None or grid.get("duration"):
+        return grid
+    job = registry_get(job_id)
+    duration = getattr(job, "duration_sec", None) if job is not None else None
+    if not duration:
+        beats = grid.get("beats") or []
+        duration = beats[-1] + (beats[-1] - beats[-2]) if len(beats) >= 2 else 0.0
+    return {**grid, "duration": float(duration)}
 
 
 # Transpose on export (#592). The studio shifts pitch in the browser with a
@@ -752,12 +799,13 @@ def parse_fx_query(fx: str) -> FxRequest:
 
 
 def _input_rate(path: Path) -> int:
-    """The sample rate an input file is decoded at: the rate the EQ is
+    """The sample rate an input runs at in the graph: the rate the EQ is
     designed for, because the filter runs on the file's own samples (before
     any resample to the export rate). Stems and takes are 44.1 kHz; reading the
-    header keeps an older job at another rate right."""
+    header keeps an older job at another rate right. An Opus stem runs at its
+    WAV's rate too: build_render_fx puts stem_decode_prefix in front of it."""
     try:
-        return int(sf.info(str(path)).samplerate)
+        return int(stem_info(path).samplerate)
     except Exception:
         logger.debug("could not read the sample rate of %s; assuming 44100", path, exc_info=True)
         return 44100
@@ -779,14 +827,21 @@ def build_render_fx(
 
     An input whose lane has no EQ gets "" and the graph is exactly the one
     built before the EQ existed. The master EQ is designed at the first
-    input's rate, which is the rate amix runs at."""
+    input's rate, which is the rate amix runs at.
+
+    Every input's prefix starts by decoding it to its stem's own rate and
+    length (stem_decode_prefix): nothing for a WAV or an MP3, a resample to
+    44.1 kHz and the exact length for an Opus stem (#1178), so every graph
+    built from these prefixes sums the same samples whatever the song is
+    stored as."""
     prefixes: list[str] = []
     sections = extra_sections
     for name, path in zip(lane_names, lane_paths, strict=True):
         effects = fx_req.lanes.get(name, []) if name else []
         chain = slot_filter(effects, _input_rate(path)) if effects else ""
         sections += slot_section_count(effects)
-        prefixes.append(f"{chain}," if chain else "")
+        decode = stem_decode_prefix(path)
+        prefixes.append(f"{decode}{chain}," if chain else decode)
     master_chain = ""
     if fx_req.master and lane_paths:
         master_chain = slot_filter(fx_req.master, _input_rate(lane_paths[0]))
@@ -1577,8 +1632,27 @@ class _ZipTemp:
             _unlink_later(self.path)
 
 
+def _stem_decode_args(path: Path) -> list[str]:
+    """`-af` with the filter that decodes an Opus stem to its WAV's rate and
+    length (stem_files.opus_decode_filter), or nothing for a WAV or an MP3.
+    Raises OSError or ValueError when the Opus stem cannot be read."""
+    prefix = stem_decode_prefix(path)
+    return ["-af", prefix.rstrip(",")] if prefix else []
+
+
+async def _stem_decode_args_async(path: Path) -> list[str]:
+    """_stem_decode_args off the event loop (an Opus stem's first read runs
+    ffmpeg), with a safe 500 when the stem cannot be read."""
+    try:
+        return await asyncio.to_thread(_stem_decode_args, path)
+    except (OSError, ValueError):
+        logger.warning("could not read %s", path.name, exc_info=True)
+        raise HTTPException(status_code=500, detail="stem unreadable") from None
+
+
 async def _ensure_cached_mp3(src: Path) -> Path:
-    """Transcode `src` (a stem WAV) to a sibling `<name>.mp3`, cached on disk.
+    """Transcode `src` (a stem WAV, or an Opus stem) to a sibling `<name>.mp3`,
+    cached on disk. An MP3 stem is its own cache.
     Re-encoding a full song on every request is the slow part of loading a track
     on mobile (≈3s/stem × 6 in parallel); caching makes repeat loads instant.
     Written atomically (temp + rename) so concurrent fetches can't serve a
@@ -1587,6 +1661,7 @@ async def _ensure_cached_mp3(src: Path) -> Path:
     if dest.is_file() and dest.stat().st_mtime >= src.stat().st_mtime:
         return dest
     tmp = dest.with_name(f".{dest.name}.{uuid.uuid4().hex}.tmp")
+    decode = await _stem_decode_args_async(src)
     cmd = [
         ffmpeg_executable(),
         "-nostdin",
@@ -1595,6 +1670,7 @@ async def _ensure_cached_mp3(src: Path) -> Path:
         "-y",
         "-i",
         str(src),
+        *decode,
         "-q:a",
         "2",  # VBR ~190 kbps
         "-f",
@@ -1830,6 +1906,7 @@ async def get_stem(
             detail="start and end are both required and start must be less than end",
         )
     _validate_trim_range(job_id, start, end)
+    decode = await _stem_decode_args_async(path)
 
     cmd = [
         ffmpeg_executable(),
@@ -1840,6 +1917,7 @@ async def get_stem(
         str(start),
         "-i",
         str(path),
+        *decode,
         "-t",
         str(end - start),
         "-c:a",
@@ -1898,6 +1976,7 @@ async def get_stem_mp3(
 
     pre_seek = ["-ss", str(start)] if start is not None else []
     post_seek = ["-t", str(end - start)] if start is not None else []
+    decode = await _stem_decode_args_async(path)
 
     cmd = [
         ffmpeg_executable(),
@@ -1907,6 +1986,7 @@ async def get_stem_mp3(
         *pre_seek,
         "-i",
         str(path),
+        *decode,
         *post_seek,
         "-q:a",
         "2",  # VBR ~190 kbps
@@ -1925,6 +2005,138 @@ async def get_stem_mp3(
         headers={"Content-Disposition": f'attachment; filename="{filename}"'},
         background=BackgroundTask(_unlink_later, rendered),
     )
+
+
+@router.api_route("/jobs/{job_id}/stems/{name}.opus", methods=["GET", "HEAD"], response_model=None)
+async def get_stem_opus(
+    job_id: str,
+    name: str,
+    as_: str | None = Query(
+        default=None,
+        alias="as",
+        max_length=8,
+        description=(
+            "'wav' for a browser that cannot decode Ogg Opus: an Opus stem is "
+            "served as a WAV decoded from it, in the stem's own samples."
+        ),
+    ),
+) -> FileResponse:
+    """A stem of a song stored as Opus (#1178), as the song stores it, with
+    its own type and file name whatever this URL says, like the .wav route.
+    Range requests are answered, so seeking works as for an MP3.
+
+    ?as=wav asks for a WAV instead: the page's decode probe
+    (static/js/stemDecode.js) found that this browser cannot decode Ogg Opus
+    correctly. The rendition is decoded once per version of the stem, to its
+    WAV's rate and exact length, and kept in the cache folder. A stem that is
+    not Opus is served as it is either way."""
+    if as_ is not None and as_ != "wav":
+        raise HTTPException(status_code=422, detail="as must be 'wav'")
+    path = _validate_stem_path(job_id, name)
+    if as_ is None or not is_opus_stem(path):
+        return FileResponse(
+            path,
+            media_type=stem_media_type(path),
+            filename=_stem_download_name(job_id, name, stem_ext(path)),
+        )
+    rendition = await _ensure_stem_wav(job_id, name, path)
+    return FileResponse(
+        rendition,
+        media_type="audio/wav",
+        filename=_stem_download_name(job_id, name, "wav"),
+        headers={"Cache-Control": "no-cache"},
+    )
+
+
+def _stem_wav_cache_path(job_id: str, name: str, path: Path) -> Path:
+    """The rendition's cache entry, named by the job, the stem and the
+    stem file's size and time, so a re-extracted stem gets a new one."""
+    st = path.stat()
+    return _STEM_DECODE_DIR / f"{job_id}-{name}-{st.st_size}-{st.st_mtime_ns}.wav"
+
+
+async def _ensure_stem_wav(job_id: str, name: str, path: Path) -> Path:
+    """The WAV rendition of the Opus stem at `path`, made now when it is not
+    cached. Written beside its entry under a dot temp name, then renamed into
+    place, so a request never reads half a file."""
+    try:
+        dest = await asyncio.to_thread(_stem_wav_cache_path, job_id, name, path)
+    except OSError:
+        raise HTTPException(status_code=404, detail="stem not found") from None
+    entry = _stem_decode_locks.setdefault(dest.name, [asyncio.Lock(), 0])
+    entry[1] += 1
+    try:
+        async with entry[0]:
+            if dest.is_file():
+                # Touched, so the prune (oldest first) keeps what is in use.
+                with contextlib.suppress(OSError):
+                    os.utime(dest)
+                return dest
+            decode = await _stem_decode_args_async(path)
+            cmd = [
+                ffmpeg_executable(),
+                "-nostdin",
+                "-loglevel",
+                "error",
+                "-i",
+                str(path),
+                "-map",
+                "0:a:0",
+                *decode,
+                "-c:a",
+                "pcm_f32le",
+                *WAV_PLAIN_HEADER_ARGS,
+                "-f",
+                "wav",
+            ]
+            # A temp file, not cache_path=: that would prune this folder
+            # with the mixdown cache's budget.
+            rendered = await _render_to_file(
+                cmd, ".wav", context=f"stem-decode job={job_id} stem={name}"
+            )
+            try:
+                await asyncio.to_thread(_STEM_DECODE_DIR.mkdir, parents=True, exist_ok=True)
+                await asyncio.to_thread(os.replace, rendered, dest)
+            finally:
+                rendered.unlink(missing_ok=True)
+            await asyncio.to_thread(_prune_stem_decode_cache, dest)
+            return dest
+    finally:
+        entry[1] -= 1
+        if entry[1] == 0:
+            _stem_decode_locks.pop(dest.name, None)
+
+
+def _prune_stem_decode_cache(keep: Path) -> None:
+    """Oldest first past STEM_DECODE_CACHE_MAX_FILES or _BYTES, never `keep`,
+    the rendition about to be served. Best effort."""
+    try:
+        entries = sorted(
+            (
+                p
+                for p in _STEM_DECODE_DIR.iterdir()
+                if p.is_file() and not p.name.startswith(".") and p != keep
+            ),
+            key=lambda p: p.stat().st_mtime,
+        )
+        total = sum(p.stat().st_size for p in entries) + keep.stat().st_size
+    except OSError:
+        return
+    while entries and (
+        len(entries) + 1 > STEM_DECODE_CACHE_MAX_FILES or total > STEM_DECODE_CACHE_MAX_BYTES
+    ):
+        oldest = entries.pop(0)
+        try:
+            total -= oldest.stat().st_size
+            oldest.unlink()
+        except OSError:
+            logger.debug("stem decode cache prune: could not remove %s", oldest, exc_info=True)
+
+
+def _export_rate_args(ext: str) -> list[str]:
+    """The output rate of an audio export: the export rate setting, except
+    for Opus, which codes at 48 kHz only (libopus refuses 44.1 kHz)."""
+    return ["-ar", str(_OPUS_RATE if ext == "opus" else get_export_sample_rate())]
 
 
 def _mixdown_download_name(job_id: str, ext: str, is_region: bool) -> str:
@@ -2013,7 +2225,7 @@ async def get_mixdown(
     Identical params (including start/end and the current export sample rate)
     hit a render cache instead of re-running ffmpeg (#290) -- a cheap win on a
     shared server where the same export gets re-downloaded."""
-    if ext not in ("wav", "mp3", "flac", "ogg"):
+    if ext not in EXPORT_AUDIO_FORMATS:
         raise HTTPException(status_code=404, detail="not found")
 
     names, parsed_gains = _parse_lane_gains(stems, gains)
@@ -2188,7 +2400,7 @@ async def get_mixdown(
     # Resample to the user's chosen export rate (default 44.1 kHz = the stem rate,
     # so a no-op unless changed). Applies to every audio container -- some hardware
     # samplers reject anything but a specific rate.
-    rate = ["-ar", str(get_export_sample_rate())]
+    rate = _export_rate_args(ext)
 
     def build_cmd(trim_db: float = 0.0, _alt: bool = False) -> list[str]:
         # trim_db > 0 only on a mastered lossy export the encoder pushed over
@@ -2522,9 +2734,11 @@ def _build_stems_zip(
 ) -> None:
     """Blocking: write the stems into a ZIP. A file already in `fmt` is stored
     as-is (a WAV in a WAV zip, and an MP3-stored stem in an MP3 zip, which is
-    not encoded a second time); anything else is transcoded per stem via
-    ffmpeg. ZIP_STORED throughout - audio doesn't meaningfully compress, and
-    STORED keeps the build fast. Runs in a thread."""
+    not encoded a second time, and an Opus-stored stem in an Opus zip);
+    anything else is transcoded per stem via ffmpeg, an Opus stem decoded to
+    its WAV's rate and length first. ZIP_STORED throughout - audio doesn't
+    meaningfully compress, and STORED keeps the build fast. Runs in a
+    thread."""
     if all(p.suffix.lower() == f".{fmt}" for _name, p in sources):
         with zipfile.ZipFile(dest, "w", zipfile.ZIP_STORED) as zf:
             for name, p in sources:
@@ -2539,6 +2753,7 @@ def _build_stems_zip(
                 zf.write(p, arcname=_arcname(prefix, name, fmt))
                 continue
             out = os.path.join(td, f"{name}.{fmt}")
+            codec = [*_stem_decode_args(p), *encode]
             cmd = [
                 ffmpeg_executable(),
                 "-nostdin",
@@ -2546,7 +2761,7 @@ def _build_stems_zip(
                 "error",
                 "-i",
                 str(p),
-                *encode,
+                *codec,
                 "-f",
                 fmt,
                 out,
@@ -2583,7 +2798,8 @@ def _render_click_stem(click: _ClickStem, reference: Path, fmt: str, workdir: Pa
     in song time from sample 0 (the stems' own origin), at the reference
     stem's sample rate and channel count, and exactly its decoded length in
     frames. An MP3-stored stem decodes to the WAV's frame count (#783), which
-    is what soundfile reports for it here.
+    is what soundfile reports for it here, and an Opus-stored stem's tags
+    carry it (stem_info, #1178).
 
     Gain: what the click contributes to a mix export, so the zip's files sum
     to that mix at unity stem gains: the click's export level (`click_gain`),
@@ -2600,7 +2816,7 @@ def _render_click_stem(click: _ClickStem, reference: Path, fmt: str, workdir: Pa
     beats = click.grid.get("beats") or []
     if not beats:
         return None
-    info = sf.info(str(reference))
+    info = stem_info(reference)
     frames = int(info.frames)
     rate = int(info.samplerate)
     channels = int(info.channels)
@@ -2663,11 +2879,21 @@ def _add_reaper_project(
     unpacked. The first source is the length and rate reference, as for the
     click: every stem shares the song's frame count, and a transcode keeps
     the rate."""
-    info = sf.info(str(sources[0][1]))
+    info = stem_info(sources[0][1])
     files = [(name, _arcname(prefix, name, fmt)) for name, _p in sources]
     text = build_rpp(files, fmt, int(info.samplerate), info.frames / info.samplerate, bpm)
     with zipfile.ZipFile(dest, "a", zipfile.ZIP_STORED) as zf:
         zf.writestr(f"{prefix or 'stems'}.rpp", text.encode("utf-8"))
+
+
+def _add_midi_files(midi: list[tuple[str, Path]], dest: Path, prefix: str) -> None:
+    """Blocking: add each stem's MIDI file to the finished zip, named as its
+    stem is (`<song>_<stem>.mid` beside `<song>_<stem>.<format>`). A file a
+    MIDI run is replacing meanwhile is still whole: the run renames its new
+    file into place (app/pipeline/midi.py)."""
+    with zipfile.ZipFile(dest, "a", zipfile.ZIP_STORED) as zf:
+        for name, path in midi:
+            zf.write(path, arcname=_arcname(prefix, name, "mid"))
 
 
 def _build_stems_zip_with_click(
@@ -2678,22 +2904,25 @@ def _build_stems_zip_with_click(
     click: _ClickStem | None,
     reaper_bpm: float | None = None,
     reaper: bool = False,
+    midi: list[tuple[str, Path]] | None = None,
 ) -> None:
     """Blocking: _build_stems_zip, plus the click entry when one is asked for,
-    plus a REAPER project for them all when `reaper` is set. The first source
-    is the length reference: every stem and take shares the song's frame
-    count."""
+    plus a REAPER project for them all when `reaper` is set, plus the MIDI
+    files in `midi`. The first source is the length reference: every stem
+    and take shares the song's frame count."""
     if click is None:
         _build_stems_zip(sources, fmt, dest, prefix)
         if reaper:
             _add_reaper_project(sources, fmt, dest, prefix, reaper_bpm)
-        return
-    with tempfile.TemporaryDirectory(prefix=".zipwork-", dir=dest.parent) as td:
-        path = _render_click_stem(click, sources[0][1], fmt, Path(td))
-        extra = [(CLICK_STEM_NAME, path)] if path is not None else []
-        _build_stems_zip([*sources, *extra], fmt, dest, prefix)
-        if reaper:
-            _add_reaper_project([*sources, *extra], fmt, dest, prefix, reaper_bpm)
+    else:
+        with tempfile.TemporaryDirectory(prefix=".zipwork-", dir=dest.parent) as td:
+            path = _render_click_stem(click, sources[0][1], fmt, Path(td))
+            extra = [(CLICK_STEM_NAME, path)] if path is not None else []
+            _build_stems_zip([*sources, *extra], fmt, dest, prefix)
+            if reaper:
+                _add_reaper_project([*sources, *extra], fmt, dest, prefix, reaper_bpm)
+    if midi:
+        _add_midi_files(midi, dest, prefix)
 
 
 @router.get("/jobs/{job_id}/stems/all.zip")
@@ -2714,8 +2943,14 @@ async def get_all_stems_zip(
         default=DEFAULT_CLICK_SOUND, max_length=32, description=CLICK_SOUND_QUERY_DESCRIPTION
     ),
     reaper: bool = Query(default=False, description="Add a REAPER project (.rpp) for the stems"),
+    midi: bool = Query(default=False, description="Add each stem's MIDI file (.mid)"),
 ) -> FileResponse:
     """Bundle the requested stems into a single ZIP, named after the song.
+
+    `midi` adds every MIDI file the song has (app/pipeline/midi.py), each
+    named as its stem is, `<song>_<stem>.mid`; with `stems`, only those of the
+    stems asked for. A song with none gets the zip it would have had without
+    it.
 
     `reaper` adds `<song>.rpp`: a REAPER project with one track per file in
     the zip (the click too, when asked for), at the song's sample rate and
@@ -2736,8 +2971,10 @@ async def get_all_stems_zip(
     stays a mix-export option. Without `click` the zip is exactly as before."""
     if not JOB_ID_RE.match(job_id):
         raise HTTPException(status_code=404, detail="job not found")
-    if fmt not in ("wav", "mp3", "flac", "ogg"):
-        raise HTTPException(status_code=422, detail="format must be 'wav', 'mp3', 'flac', or 'ogg'")
+    if fmt not in EXPORT_AUDIO_FORMATS:
+        raise HTTPException(
+            status_code=422, detail="format must be 'wav', 'mp3', 'flac', 'ogg' or 'opus'"
+        )
     check_click_sound(click_sound)
     job = registry_get(job_id)
     if job is None or job.status != "done":
@@ -2789,6 +3026,15 @@ async def get_all_stems_zip(
     if not sources:
         raise HTTPException(status_code=404, detail="no stems found")
 
+    midi_files: list[tuple[str, Path]] = []
+    if midi:
+        # With a `stems` subset, only the MIDI of the stems asked for: a lane's
+        # "Audio and MIDI" download asks for one stem and its own file.
+        for name in [n for n in MIDI_STEMS if not stems or n in wanted]:
+            p = (JOBS_DIR / job_id / MIDI_DIRNAME / f"{name}.mid").resolve()
+            if p.is_file() and p.is_relative_to(jobs_root):
+                midi_files.append((name, p))
+
     click_stem: _ClickStem | None = None
     grid = await asyncio.to_thread(_read_beat_grid, job_id) if (click or reaper) else None
     reaper_bpm: float | None = None
@@ -2822,6 +3068,7 @@ async def get_all_stems_zip(
                 click_stem,
                 reaper_bpm=reaper_bpm,
                 reaper=reaper,
+                midi=midi_files,
             )
         except Exception:
             # Logged here: after a cancel nobody awaits the thread.

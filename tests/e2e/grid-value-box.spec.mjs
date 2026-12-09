@@ -13,12 +13,15 @@ import { test, expect } from "@playwright/test";
 import { openStudio, waitForClickTrack } from "./helpers.mjs";
 
 const SPIN = 15;
-// Toolbar height per window width on unfixed big-release: the controls row
-// already wraps in the narrow wave column, so the fix must not add a row.
-const HEIGHT = { 1440: 63, 1280: 95, 1024: 127 };
+// Toolbar height per window width, so a change that adds a row is a choice
+// made here rather than a surprise. Measured in CI: the controls row already
+// wraps in the narrow wave column. The BPM box and Lock tempo (#1095) take
+// one more row at 1024; at 1440 and 1280 they fit in the rows already there,
+// which next-release measured at 95 before them.
+const HEIGHT = { 1440: 95, 1280: 95, 1024: 171 };
 
-async function measure(page, value) {
-  const input = page.locator("#bg-barlen");
+async function measure(page, value, selector = "#bg-barlen") {
+  const input = page.locator(selector);
   await input.fill(String(value));
   await input.hover();
   return input.evaluate((el) => {
@@ -45,6 +48,17 @@ test.describe("grid value boxes", () => {
     for (const v of [4, 12, 32]) {
       const m = await measure(page, v);
       console.log("MEASURE", JSON.stringify(m));
+      expect.soft(m.text, `digits of ${v} fit beside the spinner`).toBeLessThanOrEqual(m.room - SPIN);
+      expect.soft(m.scrollWidth, `${v} does not scroll inside the box`).toBeLessThanOrEqual(m.clientWidth);
+    }
+  });
+
+  // The BPM box (#1095) takes up to three digits and two decimals.
+  test("the BPM box shows a tempo with two decimals in full", async ({ page }) => {
+    await openGrid(page);
+    for (const v of ["30", "123.45", "299.99"]) {
+      const m = await measure(page, v, "#bg-bpm");
+      console.log("MEASURE BPM", JSON.stringify(m));
       expect.soft(m.text, `digits of ${v} fit beside the spinner`).toBeLessThanOrEqual(m.room - SPIN);
       expect.soft(m.scrollWidth, `${v} does not scroll inside the box`).toBeLessThanOrEqual(m.clientWidth);
     }

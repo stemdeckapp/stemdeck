@@ -21,6 +21,7 @@ import {
   stubExportEndpoints,
   stubFavorites,
   stubUpdateCheck,
+  fulfillFromServer,
 } from "./helpers.mjs";
 
 // A link the composer accepts as importable (isReimportableSource). Nothing
@@ -68,10 +69,10 @@ async function routeFixtureJob(page, { sourceUrl = null } = {}) {
       gate.markAsked();
       await gate.released;
     }
-    const res = await route.fetch();
-    const state = await res.json();
-    if (sourceUrl) state.source_url = sourceUrl;
-    await route.fulfill({ response: res, json: state });
+    await fulfillFromServer(route, (state, res) => {
+      if (sourceUrl) state.source_url = sourceUrl;
+      return { response: res, json: state };
+    });
   });
   return {
     holdNext() {

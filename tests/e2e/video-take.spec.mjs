@@ -6,7 +6,8 @@
 // the video render are the real backend. So this is the whole chain: Record
 // arms the take, the camera recorder starts on the same frame 0, camera parts
 // go up in order, the sidecar carries the video block, Keep shows the take
-// with Make video, the nudge is saved, ffmpeg renders, and the MP4 downloads.
+// with its sound and picture sync, the one nudge is saved on the take (POST
+// .../sync), ffmpeg renders with it, and the MP4 downloads.
 //
 // The render needs an ffmpeg with libx264 and AAC on the server. Without one
 // the endpoint answers 422 and this test fails at "Download MP4"; that is the
@@ -37,7 +38,7 @@ const panel = (page) => page.locator("#videoPanel");
 
 /** Watch what the page sends to the takes API, from the real requests. */
 function watchTakes(page) {
-  const log = { camera: [], audio: 0, finish: null, finishStatus: null, patches: [], renders: [] };
+  const log = { camera: [], audio: 0, finish: null, finishStatus: null, patches: [], syncs: [], renders: [], order: [] };
   page.on("request", (req) => {
     const url = new URL(req.url());
     const m = url.pathname.match(/\/takes\/(t[0-9a-f]{8})(\/.*)?$/);
@@ -55,8 +56,12 @@ function watchTakes(page) {
       log.finish = req.postDataJSON();
     } else if (rest === "" && req.method() === "PATCH") {
       log.patches.push(req.postDataJSON());
+    } else if (rest === "/sync" && req.method() === "POST") {
+      log.syncs.push(req.postDataJSON());
+      log.order.push("sync");
     } else if (rest === "/render" && req.method() === "POST") {
       log.renders.push(req.postDataJSON());
+      log.order.push("render");
     }
   });
   page.on("response", (res) => {
@@ -146,7 +151,13 @@ test("camera on, record, keep, nudge, make the video and download it", async ({ 
   expect(video.parts).toBe(log.camera.length);
   expect([video.w, video.h]).toEqual([1280, 720]);
   expect(video.mirrorPreview).toBe(true);
-  expect(video.cameraOffsetMs).toBe(0);
+  // No second nudge in the block: the take's sync is the one (#1103).
+  expect(video.cameraOffsetMs).toBeUndefined();
+  // The camera's microphone, recorded with the picture or why not; the
+  // fake camera has no microphone of its own group, so no state is pinned.
+  expect(["recorded", "no-mic", "denied", "not-asked", "failed", "unsupported"]).toContain(video.cameraAudio?.state);
+  // An audio take filmed: its own sound is the reference, none is named.
+  expect(video.syncRef).toBeUndefined();
   expect(video.startedAtAudioCtx).toBeCloseTo(log.finish.timeline.ctx_time_at_frame0, 3);
   // The camera starts on the take's frame 0, within a few hundred ms. It can
   // read slightly negative: perfMsAtFrame0 maps the worklet's frame through
@@ -171,12 +182,18 @@ test("camera on, record, keep, nudge, make the video and download it", async ({ 
   expect(cam.ok()).toBe(true);
   expect(cam.headers()["content-type"]).toMatch(/^video\/(webm|mp4)/);
 
-  // ── Nudge: one frame by button, then an exact value ──
-  const offset = row.locator(".vid-offset");
-  await expect(offset).toHaveValue("0");
-  await row.locator(".vid-step").last().click();
-  await expect(offset).toHaveValue("33");
-  await offset.fill("47");
+  // ── Sync: the same control and states as Performance, one nudge ──
+  const sync = row.locator(".vid-sync");
+  await expect(sync).toBeVisible({ timeout: 15000 });
+  await expect(sync.locator(".vid-sync-title")).toHaveText("Sound and picture sync");
+  await expect(sync.locator(".vid-sync-state")).toHaveText(/^(Measured automatically|Estimated, not measured)/);
+  await expect(sync.locator(".vid-sync-value")).toHaveText("0 ms");
+  await expect(row.locator(".vid-offset")).toHaveCount(0);
+  for (let i = 0; i < 4; i++) await sync.locator(".vid-sync-later").click();
+  await expect(sync.locator(".vid-sync-status")).toHaveText("Sync saved. The next export uses it.");
+  await expect(sync.locator(".vid-sync-value")).toHaveText("+20 ms");
+  await expect(sync.locator(".vid-sync-state")).toHaveText(/^Adjusted by hand/);
+  expect(log.syncs).toEqual([{ nudgeMs: 20 }]);
 
   // ── Length: the take's own span by default, the whole song on request ──
   const span = row.locator(".vid-span-select");
@@ -184,16 +201,25 @@ test("camera on, record, keep, nudge, make the video and download it", async ({ 
   await expect(span.locator("option")).toHaveText(["Take only", "Whole song"]);
 
   // ── Make video: real render, progress, then Download MP4 ──
+  // Two more steps, and Make video at once, before their save would go: the
+  // nudge is saved first, then the render runs with it (a save sent while it
+  // runs would be refused and the nudge lost).
+  for (let i = 0; i < 2; i++) await sync.locator(".vid-sync-later").click();
   await row.locator(".vid-make").click();
   await expect(row.locator(".vid-make")).toBeDisabled();
   await expect(row.locator(".vid-download")).toBeVisible({ timeout: 90000 });
   await expect(row.locator(".vid-progress")).toBeHidden();
   await expect(row.locator(".vid-make")).toBeEnabled();
 
-  expect(log.patches).toEqual([{ camera_offset_ms: 47 }]);
+  // The render sends no offset: the server places the picture by the take's
+  // sync, as the review does.
+  expect(log.patches).toEqual([]);
+  expect(log.syncs).toEqual([{ nudgeMs: 20 }, { nudgeMs: 30 }]);
+  expect(log.order.slice(0, 3)).toEqual(["sync", "sync", "render"]);
+  await expect(sync.locator(".vid-sync-value")).toHaveText("+30 ms");
   expect(log.renders.length).toBe(1);
   const req = log.renders[0];
-  expect(req.camera_offset_ms).toBe(47);
+  expect(req.camera_offset_ms).toBeUndefined();
   expect(req.span).toBe("take");
   expect(req.canvas).toBe("16:9");
   expect(req.mirror).toBe(false);
@@ -206,7 +232,7 @@ test("camera on, record, keep, nudge, make the video and download it", async ({ 
   expect(req.gains.length).toBe(req.stems.length);
   expect(req.take_gain).toBeGreaterThan(0);
   const saved = await (await page.request.get(`/api/jobs/${JOB_ID}`)).json();
-  expect(saved.takes.find((tk) => tk.id === takeId).camera_offset_ms).toBe(47);
+  expect(saved.takes.find((tk) => tk.id === takeId).video_sync.nudgeMs).toBe(30);
 
   const [download] = await Promise.all([
     page.waitForEvent("download"),
@@ -369,5 +395,42 @@ test("with two tracks armed, the camera films the first track's take only", asyn
   expect(filmed.has_camera).toBe(true);
   // Camera parts all went to that take.
   expect(new Set(log.camera.map((c) => c.take))).toEqual(new Set([withVideo[0].take]));
+});
+
+test("a video track's picture is measured against the audio take recorded beside it", async ({ page }) => {
+  // A video track's take records silence (#1103): its finish waits for the
+  // audio take of the same pass, names it in video.syncRef, and says its
+  // own capture is silent, so the server compares the camera's sound with
+  // the playing, not with silence.
+  test.setTimeout(90_000);
+  const log = watchTakeRequests(page);
+  await openStudio(page);
+  const audioTrack = await addTrack(page);
+  await waitForEngine(page);
+  const before = await trackRows(page).count();
+  await page.locator("#addVideoTrackBtn").click();
+  await expect(trackRows(page)).toHaveCount(before + 1, { timeout: 20000 });
+  const videoTrack = await trackRows(page).nth(before).getAttribute("data-take");
+  await waitForEngine(page);
+  for (const i of [0, before]) await trackRows(page).nth(i).locator(".track-arm").click();
+  await recordAndStop(page, 2000);
+  await expect.poll(() => log.finishStatus.length, { timeout: 45000 }).toBe(2);
+  expect(log.finishStatus).toEqual([200, 200]);
+  const job = await (await page.request.get(`/api/jobs/${JOB_ID}`)).json();
+  const byTrack = (id) => job.takes.find((tk) => tk.track_id === id);
+  const audioTake = byTrack(audioTrack);
+  const videoTake = byTrack(videoTrack);
+  expect(audioTake?.has_camera).toBe(false);
+  expect(videoTake?.has_camera).toBe(true);
+  const order = log.finishes.map((f) => f.take);
+  // The audio take was saved first: its sound is on the server to compare.
+  expect(order).toEqual([audioTake.id, videoTake.id]);
+  const finish = log.finishes[1].body;
+  expect(finish.video.syncRef).toBe(audioTake.id);
+  expect(finish.capture.silent).toBe(true);
+  expect(log.finishes[0].body.capture.silent).toBeUndefined();
+  // Fake devices give no clear match, so no state is pinned beyond this: the
+  // sync is measured or an estimate with a reason, never "no-take-sound".
+  expect(videoTake.video_sync.reason).not.toBe("no-take-sound");
 });
 

@@ -21,11 +21,19 @@ test.describe("studio modes", () => {
     }
 
     await page.locator("#modeBtn").click();
-    await expect(page.locator(".mode-item")).toHaveCount(4);
+    // The menu, in order: the two studio modes, the two views over them
+    // (mode.js MODES), then DJ Mode, which modeUi.js adds last (MENU). The
+    // count was 4 because this was written for 0.21.0, before DJ Mode was in
+    // the menu; it is the list itself that is checked, so a mode added,
+    // dropped or moved fails here with its name rather than a number.
+    await expect(page.locator(".mode-item")).toHaveCount(5);
+    expect(await page.locator(".mode-item").evaluateAll((items) => items.map((n) => n.dataset.mode)))
+      .toEqual(["practice", "daw", "karaoke", "streamer", "dj"]);
     await expect(page.locator('.mode-item[data-mode="streaming"]')).toHaveCount(0);
-    // Advanced, Karaoke and Performance are tagged; Practice is not (#810).
-    await expect(page.locator(".mode-item .mode-item-tag")).toHaveText(["Experimental", "Experimental", "Experimental"]);
-    await expect(page.locator('.mode-item[data-mode="practice"] .mode-item-tag')).toHaveCount(0);
+    // Only DJ Mode carries the Experimental tag (#1217). The other modes
+    // shipped in 0.21.0 and lost theirs then (#1088).
+    await expect(page.locator(".mode-item .mode-item-tag")).toHaveCount(1);
+    await expect(page.locator('.mode-item[data-mode="dj"] .mode-item-tag')).toHaveText("Experimental");
     await page.locator('.mode-item[data-mode="daw"]').click();
     await expect(page.locator("html")).toHaveAttribute("data-mode", "daw");
     await expect(page.locator("#t-rec")).toBeVisible();

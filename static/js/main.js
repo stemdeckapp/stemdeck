@@ -12,6 +12,8 @@ import { renderEmptyShell, buildStripStems, downloadCurrentMix, downloadCurrentV
 import { transposeExportFromHealth } from "./transposeExport.js";
 import { wireJobForm, showError } from "./job.js";
 import { initSearch } from "./search.js";
+import { refreshOnlineSources } from "./onlineSources.js";
+import { installCrashForwarding } from "./crashReports.js";
 import { wireTransportButtons } from "./transport.js";
 import { wireBeatGridUi } from "./beatgridUi.js";
 import { togglePlayPause, updateLoopRegionVisual, toggleMetronome, transport, setPlayheadTime, setLoopRange, clearLoop, isCountInRunning } from "./transport.js";
@@ -20,10 +22,21 @@ import { setTimelineTagsBridge, seekToTagForKey, shortcutIndex, refreshTagLoopSt
 import { wireStemListControls, laneDragIcon } from "./mixer.js";
 import { initCatalog, collectDiagnostics, wireCatalogControls } from "./catalog.js";
 import { initNotifications, notifyFailure, dismissFailuresByJobId } from "./notifications.js";
-import { runStoreMigrationIfNeeded } from "./utils.js";
+import {
+  runStoreMigrationIfNeeded,
+  onStoreUnavailable,
+  storeStopMessageKey,
+  storeReady,
+  storeOpenNotice,
+  dismissStoreNotice,
+} from "./utils.js";
+import { showStoreStop } from "./storeStop.js";
+import { showStoreNotice } from "./storeNotice.js";
+import { showCloseConfirm, showCloseWaiting } from "./stemsMoveClose.js";
 import { ignoredByShortcuts } from "./libraryDeleteKey.js";
 import { initI18n, applyTranslations, t, plural, onLanguageChange } from "./i18n.js";
 import { initFooterFit, refitFooter } from "./footerFit.js";
+import { createExportMenu } from "./exportMenu.js";
 import { externalLinkAction } from "./externalLinks.js";
 import { initArtistInfo } from "./artistInfo.js";
 import { initLyrics } from "./lyrics.js";
@@ -33,7 +46,13 @@ import { initMasterPanel } from "./masterPanel.js";
 import { initModeUi } from "./modeUi.js";
 import { initKaraoke, isKaraokeOpen } from "./karaoke/karaoke.js";
 import { initStreamer, isStreamerOpen, isStreamerTakeOpen } from "./streamer/streamer.js";
+import { isDjOpen } from "./dj/dj.js";
 import { isRecording } from "./capture/recordUi.js";
+import { configureAppFocus, focusState, studioMayAct } from "./controller/appFocus.js";
+import { getHub, initControllers } from "./controller/controllerHub.js";
+import { paintGhosts, registerStudioTargets, studioGhosts } from "./controller/studioTargets.js";
+import { initControllerIndicator } from "./controller/indicator.js";
+import { initLearn } from "./controller/learn.js";
 import { initMixMode } from "./mixMode.js";
 import { initModeStems } from "./modeStems.js";
 import { initStemsControl } from "./stemsControl.js";
@@ -473,11 +492,73 @@ function wireAllButton() {
 
 // ─── Wire everything up ───
 
+// Registered before anything reads the store. When the desktop store cannot
+// be opened, or is found out of reach later, the page stops (utils.js) and
+// says so here in its own overlay (storeStop.js), which nothing else on the
+// page can close or replace, with Try again loading it afresh, which opens the
+// store again and lifts the shell's block on writes (#1023). Not waiting for
+// i18nReady: it waits on the store itself; t() is already in the browser's
+// language.
+onStoreUnavailable((err) => {
+  showStoreStop({
+    message: t(storeStopMessageKey(err)),
+    retryLabel: t("job.tryAgain"),
+    onRetry: () => window.location.reload(),
+  });
+});
+
 // Applied as early as possible in module execution, ahead of every other
 // top-level call below, to minimize the flash of English before the DOM
 // gets its real language (unavoidable without server-side rendering, since
 // static/index.html always ships pre-rendered in English).
 const i18nReady = initI18n().then(() => applyTranslations(document));
+
+// A close or a quit asked for while the desktop shell moves the stems folder
+// waits for the move to end, then StemDeck closes by itself (#1167 review).
+// The first is told so, with the move's progress, so the window does not seem
+// to ignore it; a later one is asked whether to close now (stemsMoveClose.js).
+window.__TAURI__?.event?.listen?.("stems-move-close-waiting", () => {
+  showCloseWaiting({
+    message: t("settings.stemsLocation.closeWaits"),
+    progressText: (done, total) => t("settings.stemsLocation.closeWaitsProgress", { done, total }),
+    readProgress: () =>
+      fetch("/api/settings/stems-location/progress", { cache: "no-store" }).then((r) => r.json()),
+  });
+})?.catch?.((e) => console.warn("[stems move] could not listen for a waiting close:", e));
+window.__TAURI__?.event?.listen?.("stems-move-close-confirm", () => {
+  showCloseConfirm({
+    title: t("settings.stemsLocation.closeNowTitle"),
+    message: t("settings.stemsLocation.closeNowBody"),
+    closeLabel: t("settings.stemsLocation.closeNow"),
+    keepLabel: t("settings.stemsLocation.keepMoving"),
+    onClose: () =>
+      Promise.resolve(window.__TAURI__.core.invoke("stems_move_close_now")).catch((e) =>
+        console.warn("[stems move] could not close now:", e),
+      ),
+  });
+})?.catch?.((e) => console.warn("[stems move] could not listen for a second close:", e));
+
+// When the desktop library list came back from its backup, one save older,
+// or started empty because the backup could not be read either, the shell
+// hands over a notice with every file it set aside (#1169). Shown in the
+// interface language, until OK; the page works on beneath it.
+storeReady()
+  .then(() => {
+    const notice = storeOpenNotice();
+    if (!notice) return undefined;
+    return i18nReady.then(() => {
+      const restored = notice.kind === "restored";
+      showStoreNotice({
+        title: t(restored ? "store.notice.titleRestored" : "store.notice.titleEmpty"),
+        message: t(restored ? "store.notice.restored" : "store.notice.empty"),
+        keptLabel: t("store.notice.kept"),
+        kept: Array.isArray(notice.kept) ? notice.kept.map(String) : [],
+        okLabel: t("store.notice.ok"),
+        onClose: () => dismissStoreNotice(),
+      });
+    });
+  })
+  .catch((e) => console.warn("[store] the library list notice could not be shown:", e));
 
 syncStemNamesFromAPI().then(() => buildStripStems());
 wireJobForm();
@@ -496,6 +577,9 @@ initSearch((item) => {
   urlInput.focus();
   urlInput.setSelectionRange(urlInput.value.length, urlInput.value.length);
 });
+// Whether search and link import are on (Settings, Experimental, #1089). Off
+// until the server says so; the search box follows the answer.
+refreshOnlineSources();
 wireTransportButtons();
 // Sections deliberately does not import the transport, so that it stays
 // loadable without a DOM. This is the one place that owns both.
@@ -573,6 +657,18 @@ wireCatalogControls({ languageReady: i18nReady });
   // which would make the two modules import each other.
   await initNotifications({ diagnostics: collectDiagnostics });
   await initCatalog();
+  // MIDI controllers (#1147): reads the mappings and starts MIDI only when a
+  // saved controller is switched on. A failure here must not stop the studio.
+  try {
+    registerStudioTargets();
+    const controllers = getHub();
+    controllers.onTick(() => paintGhosts(studioGhosts(controllers)));
+    initControllerIndicator(controllers);
+    initLearn(controllers);
+  } catch (err) {
+    console.warn("[controllers] setup failed:", err);
+  }
+  initControllers().catch((err) => console.warn("[controllers] init failed:", err));
 })().catch(console.error);
 
 // ─── Footer: speed dropdown, export dropdown, scrub seek ───
@@ -583,6 +679,9 @@ function wireFooterControls() {
   // the dropdown so the hit target is predictable.
   // The menu offers Mix / All Stems / Current Region, with a WAV/MP3 toggle in
   // the header. All exports reuse the backend-served download helpers.
+  // Opening, closing, the format radiogroup, the keyboard and disabled rows
+  // are the shared export menu's (exportMenu.js, also Performance's); the
+  // rows, their gates and the busy state are this menu's own.
   const exportBtn   = document.getElementById("t-export-btn");
   const exportPanel = document.getElementById("t-export-panel");
   const exportLabel = document.getElementById("t-export-label");
@@ -590,6 +689,7 @@ function wireFooterControls() {
   const fmtMp3   = document.getElementById("t-fmt-mp3");
   const fmtFlac  = document.getElementById("t-fmt-flac");
   const fmtOgg   = document.getElementById("t-fmt-ogg");
+  const fmtOpus  = document.getElementById("t-fmt-opus");
   const fmtMp4   = document.getElementById("t-fmt-mp4");
   const exportWrap = document.getElementById("footer-export-wrap");
   const itemMix    = document.getElementById("t-export-mix");
@@ -625,58 +725,50 @@ function wireFooterControls() {
   // It applies to the mix only — stems/region are audio-only.
   const videoAvailable = () => !!exportWrap?.classList.contains("has-video");
 
-  let format = "wav";
-  // OGG needs an FFmpeg with libvorbis, which is optional (#824). The
-  // backend's /api/health says which formats its FFmpeg can encode. Without
-  // libvorbis the OGG button stays visible but disabled, with the reason
-  // under it. An unknown answer (an older backend, a failed probe) leaves OGG
-  // offered as before, and the backend still refuses it with a clear message.
+  // OGG needs an FFmpeg with libvorbis, and Opus one with libopus, both
+  // optional (#824, #1178). The backend's /api/health says which formats its
+  // FFmpeg can encode. Without the encoder the button stays visible but
+  // disabled, with the reason under it. An unknown answer (an older backend,
+  // a failed probe) leaves the format offered as before, and the backend
+  // still refuses it with a clear message.
   let oggUnavailable = false;
+  let opusUnavailable = false;
   let busy = false;
   // True from the click until the transfer starts or the dialog is cancelled.
   let picking = false;
 
-  const panelOpen = () => exportPanel && !exportPanel.classList.contains("hidden");
-  function openPanel() {
-    closeAllChipPanels();
-    // A previous (video) job may have left MP4 selected; revert if unavailable now.
-    if (format === "mp4" && !videoAvailable()) setFormat("wav");
-    applyTransposeGate();
-    refreshOpenReaperRow();
-    exportPanel?.classList.remove("hidden");
-    exportBtn?.setAttribute("aria-expanded", "true");
-  }
-  function closePanel() {
-    exportPanel?.classList.add("hidden");
-    exportBtn?.setAttribute("aria-expanded", "false");
-  }
-
-  function setFormat(f) {
-    format = f;
-    for (const [btn, val] of [[fmtWav, "wav"], [fmtMp3, "mp3"], [fmtFlac, "flac"], [fmtOgg, "ogg"], [fmtMp4, "mp4"]]) {
-      btn?.classList.toggle("active", f === val);
-      btn?.setAttribute("aria-checked", String(f === val));
-    }
-    applyFormatState();
-    // applyFormatState gives the region row back its loop state; a held-back
-    // transposed mix keeps it disabled.
-    if (panelOpen()) applyTransposeGate();
-  }
-  fmtWav?.addEventListener("click", (e) => { e.stopPropagation(); setFormat("wav"); });
-  fmtMp3?.addEventListener("click", (e) => { e.stopPropagation(); setFormat("mp3"); });
-  fmtFlac?.addEventListener("click", (e) => { e.stopPropagation(); setFormat("flac"); });
-  fmtOgg?.addEventListener("click", (e) => {
-    e.stopPropagation();
-    if (oggUnavailable) return;
-    setFormat("ogg");
+  const menu = createExportMenu({
+    button: exportBtn,
+    panel: exportPanel,
+    hiddenClass: "hidden",
+    formats: [["wav", fmtWav], ["mp3", fmtMp3], ["flac", fmtFlac], ["ogg", fmtOgg], ["opus", fmtOpus], ["mp4", fmtMp4]]
+      .map(([value, el]) => ({ value, el })),
+    initialFormat: "wav",
+    activeClass: "active",
+    formatDisabled: (f) => (f === "ogg" && oggUnavailable) || (f === "opus" && opusUnavailable),
+    onFormat: () => {
+      applyFormatState();
+      // applyFormatState gives the region row back its loop state; a held-back
+      // transposed mix keeps it disabled.
+      if (menu.isOpen()) applyTransposeGate();
+    },
+    rows: actionItems,
+    // Shut from the click until the transfer ends (busy) or the dialog closes.
+    canOpen: () => !(busy || picking),
+    closeOthers: closeAllChipPanels,
+    onOpen: () => {
+      // A previous (video) job may have left MP4 selected; revert if unavailable now.
+      if (menu.format === "mp4" && !videoAvailable()) menu.setFormat("wav");
+      applyTransposeGate();
+      refreshOpenReaperRow();
+    },
   });
-  fmtMp4?.addEventListener("click", (e) => { e.stopPropagation(); setFormat("mp4"); });
 
   // MP4 exports the mix muxed with the source video. Stems and region have no
   // video equivalent, so they're hidden (via .fmt-mp4) while MP4 is selected,
   // leaving just "Export Mix".
   function applyFormatState() {
-    const video = format === "mp4";
+    const video = menu.format === "mp4";
     exportPanel?.classList.toggle("fmt-mp4", video);
     if (mixDescEl) {
       mixDescEl.textContent = video ? t("export.mixDescVideo") : t("export.mixDesc");
@@ -689,15 +781,24 @@ function wireFooterControls() {
   // wording even while MP4 is selected).
   onLanguageChange(applyFormatState);
 
+  // One optional format's button and note: disabled with its reason (a
+  // title, and the note under the buttons), and left if it was selected.
+  function applyAvailability(format, button, unavailable, reasonKey) {
+    if (!button) return;
+    button.setAttribute("aria-disabled", String(unavailable));
+    if (unavailable) button.title = t(reasonKey);
+    else button.removeAttribute("title");
+    exportPanel?.classList.toggle(`${format}-unavailable`, unavailable);
+    if (unavailable && menu.format === format) menu.setFormat("wav");
+  }
   function applyOggAvailability() {
-    if (!fmtOgg) return;
-    fmtOgg.setAttribute("aria-disabled", String(oggUnavailable));
-    if (oggUnavailable) fmtOgg.title = t("export.oggUnavailable");
-    else fmtOgg.removeAttribute("title");
-    exportPanel?.classList.toggle("ogg-unavailable", oggUnavailable);
-    if (oggUnavailable && format === "ogg") setFormat("wav");
+    applyAvailability("ogg", fmtOgg, oggUnavailable, "export.oggUnavailable");
+  }
+  function applyOpusAvailability() {
+    applyAvailability("opus", fmtOpus, opusUnavailable, "export.opusUnavailable");
   }
   onLanguageChange(applyOggAvailability);
+  onLanguageChange(applyOpusAvailability);
 
   // A transposed mix needs FFmpeg's rubberband filter to export, which the
   // macOS download and Homebrew's plain FFmpeg do not have (#858). Then Mix,
@@ -730,8 +831,10 @@ function wireFooterControls() {
     .then((health) => {
       oggUnavailable = health?.export_formats?.ogg === false;
       applyOggAvailability();
+      opusUnavailable = health?.export_formats?.opus === false;
+      applyOpusAvailability();
       setTransposeExportAvailable(transposeExportFromHealth(health));
-      if (panelOpen()) applyTransposeGate();
+      if (menu.isOpen()) applyTransposeGate();
       // The same answer says whether Lead + Backing can be made (#832).
       applyVocalSplitHealth(health);
       // An FFmpeg older than 5.1 cannot run any export: say so now, not at
@@ -772,7 +875,7 @@ function wireFooterControls() {
     exportBtn?.classList.add("is-busy");
     if (exportLabel) exportLabel.textContent = t("export.mixing");
     actionItems().forEach((it) => it?.setAttribute("aria-disabled", "true"));
-    closePanel();
+    menu.close();
   }
   // Same reasoning as applyFormatState's listener above: exportLabel's text
   // depends on `busy`, so re-derive it after a language switch instead of
@@ -821,7 +924,7 @@ function wireFooterControls() {
           kind: "export",
           message,
           detail: err instanceof Error ? String(err.message) : null,
-          context: { stage: `Exporting ${format}`, jobId },
+          context: { stage: `Exporting ${menu.format}`, jobId },
         });
       })
       .finally(() => {
@@ -845,67 +948,37 @@ function wireFooterControls() {
     settleBusy(pending, jobId);
   }
 
-  exportBtn?.addEventListener("click", (e) => {
-    e.stopPropagation();
-    if (busy || picking) return;
-    panelOpen() ? closePanel() : openPanel();
-  });
-
+  // Every row is inert while disabled (exportMenu.wireRow); Mix and Region
+  // ask the transpose gate again first, since a key can change while the
+  // menu is open.
   // Export Mix: MP4 produces the video; any other format an audio mix.
-  itemMix?.addEventListener("click", (e) => {
-    e.stopPropagation();
-    applyTransposeGate();
-    if (transposeBlocked) return;
+  menu.wireRow(itemMix, () => {
+    const format = menu.format;
     runExport(
       (onStart) => (format === "mp4" ? downloadCurrentVideo(onStart) : downloadCurrentMix(format, onStart)),
       t("export.allMuted"),
     );
-  });
+  }, { gate: applyTransposeGate });
 
-  itemRegion?.addEventListener("click", (e) => {
-    e.stopPropagation();
-    applyTransposeGate();
-    if (itemRegion.getAttribute("aria-disabled") === "true") return;
-    runExport((onStart) => downloadRegionMix(format, onStart), t("export.allMuted"));
-  });
+  menu.wireRow(itemRegion, () => {
+    runExport((onStart) => downloadRegionMix(menu.format, onStart), t("export.allMuted"));
+  }, { gate: applyTransposeGate });
 
   // All Stems = a single backend-built ZIP, named after the song. Audio-only,
   // so it's disabled (and inert) while MP4 is the selected format.
-  itemStems?.addEventListener("click", (e) => {
-    e.stopPropagation();
-    if (itemStems.getAttribute("aria-disabled") === "true") return;
-    runExport((onStart) => downloadAllStemsZip(format, onStart), t("export.noStems"));
+  menu.wireRow(itemStems, () => {
+    runExport((onStart) => downloadAllStemsZip(menu.format, onStart), t("export.noStems"));
   });
 
   // The same zip plus a REAPER project (.rpp) naming every file in it.
-  itemReaper?.addEventListener("click", (e) => {
-    e.stopPropagation();
-    if (itemReaper.getAttribute("aria-disabled") === "true") return;
-    runExport((onStart) => downloadAllStemsZip(format, onStart, { reaper: true }), t("export.noStems"));
+  menu.wireRow(itemReaper, () => {
+    runExport((onStart) => downloadAllStemsZip(menu.format, onStart, { reaper: true }), t("export.noStems"));
   });
 
   // Desktop only: save that zip, unpack it into a folder beside it and open
   // the project with the system's app for .rpp files.
-  itemOpenReaper?.addEventListener("click", (e) => {
-    e.stopPropagation();
-    if (itemOpenReaper.getAttribute("aria-disabled") === "true") return;
-    runExport((onStart) => openStemsInReaper(format, onStart), t("export.noStems"));
-  });
-
-  // Keyboard: ↓ opens/moves into the menu, ↑/↓ cycle rows, Esc closes + restores focus.
-  exportBtn?.addEventListener("keydown", (e) => {
-    if (e.key === "ArrowDown") {
-      e.preventDefault();
-      if (!panelOpen()) openPanel();
-      actionItems().find((it) => it?.getAttribute("aria-disabled") !== "true")?.focus();
-    }
-  });
-  exportPanel?.addEventListener("keydown", (e) => {
-    const focusable = actionItems().filter((it) => it && it.getAttribute("aria-disabled") !== "true");
-    const idx = focusable.indexOf(document.activeElement);
-    if (e.key === "Escape") { closePanel(); exportBtn?.focus(); }
-    else if (e.key === "ArrowDown") { e.preventDefault(); focusable[(idx + 1) % focusable.length]?.focus(); }
-    else if (e.key === "ArrowUp") { e.preventDefault(); focusable[(idx - 1 + focusable.length) % focusable.length]?.focus(); }
+  menu.wireRow(itemOpenReaper, () => {
+    runExport((onStart) => openStemsInReaper(menu.format, onStart), t("export.noStems"));
   });
 
   // ── Close panels on outside click ──
@@ -913,7 +986,7 @@ function wireFooterControls() {
   // export panel carries two checkboxes (click track, count-in) that a user
   // may well want both of, and without this the first tick closed the menu and
   // the second needed it reopened. Rows that *should* close the menu do it
-  // themselves -- the export actions via enterBusy() -> closePanel().
+  // themselves -- the export actions via enterBusy() -> menu.close().
   exportPanel?.addEventListener("click", (e) => e.stopPropagation());
   document.addEventListener("click", closeAllChipPanels);
 }
@@ -1209,6 +1282,11 @@ function wireAppShellControls() {
 
 document.addEventListener("keydown", (e) => {
   if (!transport()) return;
+  // DJ Mode covers the studio: its keys are DJ Mode's own (dj.js), and a key
+  // pressed on the library or the top bar beside it must not play, seek or
+  // loop the studio's song under it. The same provider MIDI controllers read
+  // (controller/appFocus.js), so the two cannot disagree.
+  if (focusState(e.target).djOpen) return;
   // Ctrl, Cmd and Alt chords are the browser's, and a focused field or select
   // keeps its keys: Space there used to play the song instead.
   if (ignoredByShortcuts(e)) return;
@@ -1223,6 +1301,14 @@ document.addEventListener("keydown", (e) => {
   } else if (e.code === "BracketRight") {
     e.preventDefault();
     setPlayheadTime(transport().getCurrentTime() + 5);
+  } else if ((e.code === "ArrowLeft" || e.code === "ArrowRight") && arrowSeekAllowed(e)) {
+    // Left and Right step the open song 5 s back or forward,
+    // Shift for 1 s: the same move as [ and ], on the keys a DAW uses. Karaoke
+    // and the streamer answer their own arrows, a dialog or menu keeps them,
+    // and a take being recorded must not be moved.
+    e.preventDefault();
+    const step = e.shiftKey ? 1 : 5;
+    setPlayheadTime(transport().getCurrentTime() + (e.code === "ArrowLeft" ? -step : step));
   } else if (e.code === "KeyL") {
     e.preventDefault();
     loopBtn.click();
@@ -1250,27 +1336,29 @@ document.addEventListener("keydown", (e) => {
   }
 });
 
+// The rule for "may the Studio act now" lives in controller/appFocus.js, so
+// MIDI controllers use the very same one (#1152). It reads each state from the
+// module that owns it; these are those modules.
+configureAppFocus({
+  isKaraokeOpen,
+  isStreamerOpen,
+  isDjOpen,
+  isRecording: () => isRecording() || isStreamerTakeOpen(),
+  isCountInRunning,
+});
+
+/** Whether Left and Right may seek the open song. */
+function arrowSeekAllowed(e) {
+  return studioMayAct({ kind: "seek", target: e.target });
+}
+
 /**
- * What the marker keys need to know about the rest of the app, each read from
- * the module that owns it. A dialog counts when it is modal and showing, or
- * when the key was pressed inside one or inside a menu (the rule karaoke.js
- * and streamer.js use for their own keys). A non-modal one that does not have
- * the key, such as the floating video window, leaves the digits working.
+ * What the marker keys need to know about the rest of the app: Karaoke,
+ * Performance, a dialog (modal and showing, or the one the key was pressed
+ * in), the Guide, MIDI Learn, a take recording, a count-in.
  */
 function markerKeyState(e) {
-  const inDialog = e.target instanceof Element && Boolean(e.target.closest("[role=dialog], [role=menu]"));
-  const modalOpen = [...document.querySelectorAll('[role=dialog][aria-modal="true"]')]
-    .some((el) => el.getClientRects().length > 0);
-  return {
-    karaokeOpen: isKaraokeOpen(),
-    streamerOpen: isStreamerOpen(),
-    dialogOpen: inDialog || modalOpen,
-    // helpMode.js marks the page with this class while the Guide is on, as
-    // modeUi.js reads it.
-    guideOpen: document.body.classList.contains("help-mode"),
-    recording: isRecording() || isStreamerTakeOpen(),
-    countIn: isCountInRunning(),
-  };
+  return focusState(e.target);
 }
 
 // ─── Drag audio out to a DAW or a folder ───
@@ -1283,9 +1371,12 @@ const canDragOut = Boolean(window.__TAURI__?.core?.invoke);
 if (canDragOut) document.body.classList.add("can-drag-out");
 
 // The export panel's format, read from the DOM rather than its closure.
+// Scoped to the Studio's panel: Performance has format tabs of its own, and
+// #streamer comes before the footer in the page, so an unscoped query read
+// those first.
 // MP4 is a video mux that cannot be region-trimmed, so a drag is always audio.
 function exportFormat() {
-  const ext = document.querySelector(".export-fmt.active")?.id?.replace("t-fmt-", "") || "wav";
+  const ext = document.querySelector("#t-export-panel .export-fmt.active")?.id?.replace("t-fmt-", "") || "wav";
   return ext === "mp4" ? "wav" : ext;
 }
 
@@ -1418,6 +1509,9 @@ window.addEventListener("error", (e) => {
 window.addEventListener("unhandledrejection", (e) => {
   console.error("[app:unhandledrejection]", e.reason?.message ?? e.reason, "\n", e.reason?.stack ?? "");
 });
+// Desktop app only, and only while Settings, Privacy has crash reports on
+// (the shell checks that again for every error it is handed).
+installCrashForwarding();
 
 // ─── Bootstrap ───
 

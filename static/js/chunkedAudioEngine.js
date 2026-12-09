@@ -16,6 +16,8 @@
 // Graph: per-stem AudioBufferSourceNode -> GainNode -> fx slot (EQ, fxChain.js)
 //        -> AnalyserNode -> pitch bus -> SoundTouchNode -> masterGain
 //        -> master fx slot -> destination
+// A lane's alternate source (its MIDI sound, addAltSource) is one more member
+// of the lane with the same chain, fed by one source node per start.
 
 const CHUNK_SEC = 5;      // seconds of audio per chunk
 const LOOKAHEAD_SEC = 12; // schedule next chunk this far ahead of playhead
@@ -179,6 +181,48 @@ function _pcmToAudioBuffer(ctx, pcmData, header) {
   return ab;
 }
 
+// Read enough of the file to locate the `data` chunk, widening the request
+// when the chunk table runs past what we asked for. Returns null when the file
+// is not readable as a WAV, which the caller reports rather than swallows.
+async function _fetchHeader(url) {
+  let want = HEADER_PROBE_BYTES;
+  let fileSize = 0;
+
+  for (let attempt = 0; attempt < HEADER_MAX_ATTEMPTS; attempt++) {
+    const res = await fetch(url, { headers: { Range: `bytes=0-${want - 1}` } });
+    if (!res.ok && res.status !== 206) throw new Error(`header fetch ${res.status}`);
+
+    // "bytes 0-1023/5242880" gives us the real length without a second request.
+    const total = Number(/\/(\d+)\s*$/.exec(res.headers.get("Content-Range") || "")?.[1]);
+    if (Number.isFinite(total) && total > 0) fileSize = total;
+
+    const buf = await res.arrayBuffer();
+    const out = _parseWavHeader(buf, fileSize);
+    if (out.header) return out.header;
+    if (out.invalid) return null;
+
+    // A 200 means the server ignored Range and already sent the whole file, so
+    // asking for a wider window cannot produce anything new.
+    if (res.status === 200 || (fileSize && buf.byteLength >= fileSize)) return null;
+
+    // Grow past what the table says it needs, geometrically, so a file with
+    // several metadata chunks converges in a couple of round trips instead of
+    // one per chunk.
+    const next = Math.min(
+      Math.max(out.needBytes, buf.byteLength * 4),
+      HEADER_MAX_BYTES,
+      fileSize || HEADER_MAX_BYTES,
+    );
+    if (next <= buf.byteLength) return null; // cannot grow; give up
+    want = next;
+  }
+  return null;
+}
+
+// The WAV reading above, for DJ Mode's decks (dj/djDeckEngine.js), which
+// stream the same files by the same Range requests.
+export { _fetchHeader as fetchWavHeader, _pcmToAudioBuffer as pcmToAudioBuffer, CHUNK_SEC };
+
 // ---------------------------------------------------------------------------
 // Engine factory
 // ---------------------------------------------------------------------------
@@ -192,9 +236,11 @@ import {
 } from "./pitchBus.js";
 import { createPlaybackContext } from "./audioContext.js";
 import { createTickLoop } from "./tickLoop.js";
-import { loadStretchWorklet, disposeStretchNode, pipelineLatencySeconds as stretchLatency } from "./tempoStage.js";
+import { loadStretchWorklet, disposeStretchNode, pipelineLatencySeconds as stretchLatency, sourceRate } from "./tempoStage.js";
 import { createEngineFx, engineFxApi } from "./fxChain.js";
 import { reachedEnd } from "./playbackEnd.js";
+import { altSourceStart, laneSourceMode, sourceOn } from "./altSource.js";
+import { scheduleDip } from "./laneDip.js";
 
 export function createChunkedAudioEngine(stems, { onTime, onEnded, context } = {}) {
   const AC = window.AudioContext || window.webkitAudioContext;
@@ -227,7 +273,20 @@ export function createChunkedAudioEngine(stems, { onTime, onEnded, context } = {
   // Effects: a slot per stem between its gain and its analyser, and the
   // master slot between master and the destination (fxChain.js). Declared
   // before the stem loop, which attaches each stem's slot.
+  //
+  // The map also holds each lane's alternate source (addAltSource): an
+  // in-memory buffer as long as the song (a MIDI rendering), with `alt` set,
+  // no url and no header, its controlName the lane's. Being a member like the
+  // stems is what gives it the lane's volume, mute, solo, EQ, effects chain
+  // and key. The chunk fetch and scheduling skip it; it has one source node
+  // per start, put on the chunks' clock by _startAlt.
   const stemMap = new Map();
+  // Which of a lane's two sources sound (setLaneSource): "stem", "alt" or
+  // "both", by controlName; a member's `srcOn` is 1 or 0 from it, and its
+  // gain is its lane level times that (_levelOf). Same as audioEngine.js.
+  const laneSource = new Map();
+  const _srcOnFor = (controlName, alt) => sourceOn(laneSource.get(controlName), alt);
+  const _levelOf = (s) => s.level * s.srcOn;
   // The effects chain of a lane (Advanced mode only) goes between its chunk
   // sources and its gain; a lane without one is wired exactly as before
   // (fx/chainHost.js).
@@ -265,6 +324,8 @@ export function createChunkedAudioEngine(stems, { onTime, onEnded, context } = {
         // The worklet loads asynchronously, so anything set before it arrived
         // would otherwise be dropped. Re-apply the current value now.
         stNode.parameters.get('tempo').value = _playbackRate;
+        stNode.parameters.get('feed').value = _feedRate();
+        fx.setSourceScale(_feedRate());
         // Lanes were routed before the worklet arrived (see the stem loop
         // below), so wire whichever pitch buses they already occupy.
         buses[ZERO_INPUT].connect(stNode, 0, ZERO_INPUT);
@@ -315,6 +376,8 @@ export function createChunkedAudioEngine(stems, { onTime, onEnded, context } = {
       bus: null,
       level: 1,
       fx: null,
+      alt: false,
+      srcOn: 1,
     };
     stemMap.set(s.name, stem);
     fx.attachSource(stem, gain, analyser);
@@ -385,11 +448,10 @@ export function createChunkedAudioEngine(stems, { onTime, onEnded, context } = {
     });
   };
 
-  // Ducking either side of a bus change. Both buses are delayed by the same
-  // amount, so a dip scheduled at the source lands at the output as one short
-  // dip rather than as a click from splicing two different keys together.
-  const ROUTE_FADE = 0.006;
-  const ROUTE_HOLD = 0.02;
+  // Ducking either side of a bus change (laneDip.js). Both buses are delayed
+  // by the same amount, so a dip scheduled at the source lands at the output
+  // as one short dip rather than as a click from splicing two different keys
+  // together.
 
   // A lane arriving on, or leaving, a bus. Only the first arrival and the last
   // departure touch the worklet: the bus is wired in while occupied and taken
@@ -428,14 +490,9 @@ export function createChunkedAudioEngine(stems, { onTime, onEnded, context } = {
       _laneLeft(previous);
     };
     if (immediate || !playing) { swap(); return; }
-    const g = stem.gain.gain;
-    const at = ctx.currentTime;
-    g.cancelScheduledValues(at);
-    g.setValueAtTime(g.value, at);
-    g.linearRampToValueAtTime(0, at + ROUTE_FADE);
-    g.setValueAtTime(0, at + ROUTE_FADE + ROUTE_HOLD);
-    g.linearRampToValueAtTime(stem.level, at + ROUTE_FADE + ROUTE_HOLD + ROUTE_FADE);
-    setTimeout(swap, (ROUTE_FADE + ROUTE_HOLD / 2) * 1000);
+    // On the stem's dip node, not its gain: a volume, mute or Sound change
+    // inside the dip is then not undone by it.
+    setTimeout(swap, scheduleDip(stem.dip.gain, ctx.currentTime) * 1000);
   }
 
   function _getCurrentTime() {
@@ -453,10 +510,19 @@ export function createChunkedAudioEngine(stems, { onTime, onEnded, context } = {
     );
   }
 
-  // Rate at which source nodes consume their buffers -- 1.0 whenever SoundTouch
-  // is doing the stretching, _playbackRate only in the tape-effect fallback.
-  // Mirrors `playFactor` in _scheduleNext, which must stay in step with this.
-  const _srcRate = () => (stNode ? 1 : _playbackRate);
+  // How fast the worklet is fed (its `feed`, tempoStage.sourceRate): 1 at 1x
+  // and below, the rate above it, and how many times faster than it sounds
+  // the song runs through the lanes' effects (fx.setSourceScale). Without a
+  // worklet nothing is stretched, so nothing is scaled. A declaration, as the
+  // worklet's load reads it.
+  function _feedRate() {
+    return stNode ? sourceRate(_playbackRate) : 1;
+  }
+
+  // Rate at which source nodes consume their buffers: _feedRate whenever
+  // SoundTouch is doing the stretching, _playbackRate in the tape-effect
+  // fallback. _scheduleNext, _startNode and the count-in lead all use it.
+  const _srcRate = () => (stNode ? _feedRate() : _playbackRate);
 
   // Inverse of the chunk scheduling: the AudioContext time at which media time
   // `t` enters the graph. A click scheduled here shares a sample frame with the
@@ -470,44 +536,6 @@ export function createChunkedAudioEngine(stems, { onTime, onEnded, context } = {
   const ctxTimeToSourceTime = (c) => _startOffset + (c - _startCtxTime) * _srcRate();
 
   // --- fetch helpers ---
-
-  // Read enough of the file to locate the `data` chunk, widening the request
-  // when the chunk table runs past what we asked for. Returns null when the file
-  // is not readable as a WAV, which the caller reports rather than swallows.
-  async function _fetchHeader(url) {
-    let want = HEADER_PROBE_BYTES;
-    let fileSize = 0;
-
-    for (let attempt = 0; attempt < HEADER_MAX_ATTEMPTS; attempt++) {
-      const res = await fetch(url, { headers: { Range: `bytes=0-${want - 1}` } });
-      if (!res.ok && res.status !== 206) throw new Error(`header fetch ${res.status}`);
-
-      // "bytes 0-1023/5242880" gives us the real length without a second request.
-      const total = Number(/\/(\d+)\s*$/.exec(res.headers.get("Content-Range") || "")?.[1]);
-      if (Number.isFinite(total) && total > 0) fileSize = total;
-
-      const buf = await res.arrayBuffer();
-      const out = _parseWavHeader(buf, fileSize);
-      if (out.header) return out.header;
-      if (out.invalid) return null;
-
-      // A 200 means the server ignored Range and already sent the whole file, so
-      // asking for a wider window cannot produce anything new.
-      if (res.status === 200 || (fileSize && buf.byteLength >= fileSize)) return null;
-
-      // Grow past what the table says it needs, geometrically, so a file with
-      // several metadata chunks converges in a couple of round trips instead of
-      // one per chunk.
-      const next = Math.min(
-        Math.max(out.needBytes, buf.byteLength * 4),
-        HEADER_MAX_BYTES,
-        fileSize || HEADER_MAX_BYTES,
-      );
-      if (next <= buf.byteLength) return null; // cannot grow; give up
-      want = next;
-    }
-    return null;
-  }
 
   async function _fetchPcm(stem, chunkIdx) {
     const { url, header } = stem;
@@ -531,7 +559,7 @@ export function createChunkedAudioEngine(stems, { onTime, onEnded, context } = {
     entry.promise = (async () => {
       const pairs = await Promise.all(
         [...stemMap.entries()]
-          .filter(([, s]) => s.header)
+          .filter(([, s]) => !s.alt && s.header)
           .map(async ([name, stem]) => {
             try {
               const pcm = await _fetchPcm(stem, chunkIdx);
@@ -579,34 +607,63 @@ export function createChunkedAudioEngine(stems, { onTime, onEnded, context } = {
     try { stNode?.port?.postMessage({ type: "reset" }); } catch { /* processor is gone */ }
   }
 
+  // A source node of `member`, connected and started: kept in its
+  // activeNodes (what _stopNodes stops and an effects chain rewires) until
+  // it ends.
+  function _startNode(member, buffer, when, offset) {
+    const node = ctx.createBufferSource();
+    node.buffer = buffer;
+    // Above 1x, or the tape-effect fallback (_srcRate).
+    const rate = _srcRate();
+    if (rate !== 1) node.playbackRate.value = rate;
+    node.connect(fx.sourceInput(member));
+    node.start(when, offset);
+    member.activeNodes.push(node);
+    // A played node lets go of itself, and so of its five second buffer.
+    // The list was only emptied by pause, seek and destroy, so one buffer
+    // per stem stayed alive for every chunk played since Play: 2.1 MB/s on
+    // a six stem song, 1.3 GB over ten minutes, all of it freed at once on
+    // Stop. Stopped nodes end too; by then _stopNodes has emptied the list.
+    node.onended = () => {
+      const i = member.activeNodes.indexOf(node);
+      if (i >= 0) member.activeNodes.splice(i, 1);
+      try { node.disconnect(); } catch { /* already disconnected */ }
+    };
+    return node;
+  }
+
   // Schedule all stems' AudioBufferSourceNodes to start at `when` (AudioContext
   // time), beginning `startSecs` into each buffer. Returns the duration of audio
   // that will play (max over stems of buffer.duration - startSecs).
   function _scheduleChunk(buffers, when, startSecs) {
     let playDur = 0;
     for (const [name, stem] of stemMap) {
+      if (stem.alt) continue;
       const buf = buffers.get(name);
       if (!buf) continue;
-      const node = ctx.createBufferSource();
-      node.buffer = buf;
-      if (!stNode) node.playbackRate.value = _playbackRate; // tape-effect fallback
-      node.connect(fx.sourceInput(stem));
       const offset = Math.max(0, Math.min(startSecs, buf.duration - 0.001));
-      node.start(when, offset);
-      stem.activeNodes.push(node);
-      // A played node lets go of itself, and so of its five second buffer.
-      // The list was only emptied by pause, seek and destroy, so one buffer
-      // per stem stayed alive for every chunk played since Play: 2.1 MB/s on
-      // a six stem song, 1.3 GB over ten minutes, all of it freed at once on
-      // Stop. Stopped nodes end too; by then _stopNodes has emptied the list.
-      node.onended = () => {
-        const i = stem.activeNodes.indexOf(node);
-        if (i >= 0) stem.activeNodes.splice(i, 1);
-        try { node.disconnect(); } catch { /* already disconnected */ }
-      };
+      _startNode(stem, buf, when, offset);
       playDur = Math.max(playDur, buf.duration - offset);
     }
     return playDur;
+  }
+
+  // Start a lane's alternate source on the chunks' clock (altSource.js): at
+  // a start, at _startCtxTime and _startOffset in, as the first chunk is;
+  // joining a running playback (`join`), just ahead of now at the place the
+  // chunks will have reached. One node runs the whole buffer, so nothing
+  // more is scheduled for it until the next start: a pause, a seek, a loop
+  // jump and a speed change all stop every node and start again (play()).
+  function _startAlt(member, join) {
+    const at = altSourceStart({
+      startCtxTime: _startCtxTime,
+      startOffset: _startOffset,
+      srcRate: _srcRate(),
+      ctxNow: ctx.currentTime,
+      bufferDuration: member.buffer.duration,
+      join,
+    });
+    if (at) _startNode(member, member.buffer, at.when, at.offset);
   }
 
   // --- lookahead scheduler ---
@@ -621,10 +678,10 @@ export function createChunkedAudioEngine(stems, { onTime, onEnded, context } = {
     if (!playing || destroyed) return;
     if (!buffers || buffers.size === 0) return; // past end; tick() handles onEnded
 
-    // With SoundTouch, sources play at 1.0x so scheduled wall-clock time equals
-    // audio time. With tape-effect (_playbackRate != 1, no stNode), sources play
-    // faster/slower so wall-clock time = audio seconds / _playbackRate.
-    const playFactor = stNode ? 1.0 : _playbackRate;
+    // Sources play at _srcRate, so wall-clock time = audio seconds / _srcRate:
+    // 1 with SoundTouch at 1x and below, the rate above it (the worklet is fed
+    // what it consumes) and in the tape-effect fallback.
+    const playFactor = _srcRate();
     const idealWhen = _startCtxTime + (_scheduledTo - _startOffset) / playFactor;
     const when = Math.max(idealWhen, ctx.currentTime + 0.01);
     // If we're late (slow network), skip the audio portion that already "passed".
@@ -737,6 +794,8 @@ export function createChunkedAudioEngine(stems, { onTime, onEnded, context } = {
       _startCtxTime = when;
       const dur = _scheduleChunk(buffers, when, offsetWithin);
       _scheduledTo = _startOffset + dur;
+      // Each lane's alternate source starts in the same frame as the chunk.
+      for (const member of stemMap.values()) if (member.alt) _startAlt(member, false);
       _audioStarted = true;
       _epoch++; // mapping is valid from here; see isClockReady
       fx.transportStart(_startOffset, when);
@@ -826,6 +885,96 @@ export function createChunkedAudioEngine(stems, { onTime, onEnded, context } = {
     if (wasPlaying) play();
   }
 
+  // --- a lane's alternate source ---
+
+  /**
+   * A second source for lane `controlName`, with audioEngine.js's contract:
+   * `buffer` (a MIDI rendering, as long as the song) plays in step with the
+   * stem chunks through the lane's own gain, effects, EQ, pitch bus and the
+   * tempo stage. It replaces the lane's earlier one, sounds only while
+   * setLaneSource says so, and never changes the song's length. Joins a
+   * running playback at the place the chunks have reached. False when the
+   * lane has no readable stem to follow.
+   */
+  function addAltSource(controlName, buffer) {
+    if (destroyed || !buffer) return false;
+    const lead = [...stemMap.values()].find((s) => !s.alt && s.header && s.controlName === controlName);
+    if (!lead) return false;
+    removeAltSource(controlName);
+    const gain = ctx.createGain();
+    const analyser = ctx.createAnalyser();
+    analyser.fftSize = 1024;
+    const member = {
+      url: null,
+      header: null,
+      buffer,
+      gain,
+      analyser,
+      activeNodes: [],
+      name: `${controlName}::alt`,
+      controlName,
+      pitchable: lead.pitchable,
+      pitched: lead.pitched,
+      pitch: lead.pitch,
+      bus: null,
+      level: lead.level,
+      fx: null,
+      alt: true,
+      srcOn: _srcOnFor(controlName, true),
+    };
+    gain.gain.value = _levelOf(member);
+    stemMap.set(member.name, member);
+    fx.attachSource(member, gain, analyser);
+    routeStem(member, true);
+    // While the first chunk is still being fetched, play()'s start puts it
+    // in with the chunk.
+    if (playing && _audioStarted) _startAlt(member, true);
+    return true;
+  }
+
+  // Stop an alternate source and take it out of the graph and the map.
+  function _dropAlt(member) {
+    for (const node of member.activeNodes) {
+      try { node.stop(); } catch { /* already stopped */ }
+      try { node.disconnect(); } catch { /* noop */ }
+    }
+    member.activeNodes = [];
+    // Its effects chain, if the lane has one (fx/chainHost.js), goes with it.
+    try { member.chainHost?.dispose(); } catch { /* already gone */ }
+    member.chainHost = null;
+    try { member.gain.disconnect(); } catch { /* noop */ }
+    try { member.dip?.disconnect(); } catch { /* noop */ }
+    // Its EQ slot, with any EQ branch still fading out on a timer.
+    try { member.fx?.dispose(); } catch { /* noop */ }
+    member.fx = null;
+    try { member.analyser.disconnect(); } catch { /* noop */ }
+    _laneLeft(member.bus);
+    member.bus = null;
+    member.buffer = null;
+    stemMap.delete(member.name);
+  }
+
+  /** Take lane `controlName`'s alternate source out of the graph. */
+  function removeAltSource(controlName) {
+    for (const member of [...stemMap.values()]) {
+      if (member.alt && member.controlName === controlName) _dropAlt(member);
+    }
+  }
+
+  /**
+   * Which source lane `controlName` sounds: "stem" (the default), "alt" or
+   * "both". A short ramp, so a switch while playing does not click. The stem
+   * keeps streaming while it is off, so switching back is instant.
+   */
+  function setLaneSource(controlName, mode) {
+    laneSource.set(controlName, laneSourceMode(mode));
+    for (const member of stemMap.values()) {
+      if (member.controlName !== controlName) continue;
+      member.srcOn = _srcOnFor(controlName, member.alt);
+      member.gain.gain.setTargetAtTime(_levelOf(member), ctx.currentTime, 0.01);
+    }
+  }
+
   // Initialize: fetch all WAV headers in parallel and load the SoundTouch worklet.
   // Chunk 0 is kicked off in the background so ready() resolves quickly (headers
   // only, ~6 x 1 KB) instead of blocking on the full first-chunk download (~5 MB).
@@ -907,10 +1056,16 @@ export function createChunkedAudioEngine(stems, { onTime, onEnded, context } = {
       for (const stem of stemMap.values()) {
         if (stem.controlName === name) {
           stem.level = Math.max(0, v);
-          stem.gain.gain.setTargetAtTime(stem.level, ctx.currentTime, 0.01);
+          stem.gain.gain.setTargetAtTime(_levelOf(stem), ctx.currentTime, 0.01);
         }
       }
     },
+    // A lane's alternate source (the MIDI of a lane, laneMidiPlay.js), with
+    // the contract of audioEngine.js's.
+    supportsAltSource: true,
+    addAltSource,
+    removeAltSource,
+    setLaneSource,
     setMasterGain(v) {
       master.gain.setTargetAtTime(Math.max(0, v), ctx.currentTime, 0.01);
     },
@@ -979,6 +1134,10 @@ export function createChunkedAudioEngine(stems, { onTime, onEnded, context } = {
       _playbackRate = rate;
       if (stNode) {
         stNode.parameters.get('tempo').value = rate;
+        stNode.parameters.get('feed').value = _feedRate();
+        // Before the sources restart, so they start into effects already set
+        // for the speed they are read at. seek() flushes the chains too.
+        fx.setSourceScale(_feedRate());
         if (playing) seek(t);
         else {
           _resetProcessor();
@@ -1008,6 +1167,9 @@ export function createChunkedAudioEngine(stems, { onTime, onEnded, context } = {
       // its closure reachable, and that closure holds every decoded chunk.
       tickLoop.dispose();
       ctx.removeEventListener("statechange", onCtxStateChange);
+      // The alternate sources' nodes and buffers go while the worklet is
+      // still there to leave: a caller-supplied context outlives this engine.
+      for (const member of [...stemMap.values()]) if (member.alt) _dropAlt(member);
       // The node stops before its context closes (tempoStage.js): an active
       // processor keeps the node, the closed context and this engine alive.
       const node = stNode;
@@ -1016,6 +1178,7 @@ export function createChunkedAudioEngine(stems, { onTime, onEnded, context } = {
       disposeStretchNode(node, ctx, ownsCtx);
       _cache.clear();
       stemMap.clear();
+      laneSource.clear();
     },
     audioContext: ctx,
   };

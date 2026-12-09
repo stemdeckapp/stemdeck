@@ -114,7 +114,55 @@
     else document.addEventListener("DOMContentLoaded", build, { once: true });
   }
 
+  // A resource failure counts only when the resource is one the app needs to
+  // start: one of its own script or stylesheet files. Anything else that fails
+  // to load (a song cover, an artist photo, an audio or video element) is
+  // content, not start-up, and the code that shows it has its own fallback. A
+  // cover that expired or a photo that needs a network the user does not have
+  // is not a broken install, so it must not say one is (#1146). The check is an
+  // allowlist rather than "not an image" so that a new kind of media element
+  // can never raise the banner either.
+  //
+  // Same origin only, because the app's own files are always served from the
+  // page's origin. The one cross-origin stylesheet is the Google Fonts link in
+  // index.html, which fails whenever the user is offline and changes nothing
+  // but the typeface, since the font stacks in variables.css fall back to a
+  // system font.
+  function isStartupResource(target) {
+    let url = "";
+    if (target.localName === "script") url = target.src;
+    else if (target.localName === "link"
+      && String(target.rel || "").toLowerCase().split(/\s+/).includes("stylesheet")) url = target.href;
+    if (!url) return false;
+    try {
+      return new URL(url, location.href).origin === location.origin;
+    } catch (err) {
+      console.warn("[boot] unreadable resource URL:", url, err);
+      return false;
+    }
+  }
+
+  // The browser reports a ResizeObserver whose callback changed the layout it
+  // observes, so that some notifications wait for the next frame, as an error
+  // event on window with a message and no error object. Nothing threw and
+  // nothing was left unwired: the notifications are delivered a frame later.
+  // It is a layout to fix, not a broken install, so it is logged as a warning
+  // and never raises the banner (a Performance layout that settled in two
+  // passes raised it, #1197).
+  function isResizeObserverNotice(event) {
+    return event.type === "error" && !event.error
+      && /^ResizeObserver loop\b/.test(String(event.message || ""));
+  }
+
   function handle(event) {
+    // A script error and an unhandled rejection target window. Anything else
+    // arriving here is an element's own load failure, caught on its way down.
+    if (event.type === "error" && event.target && event.target !== window
+      && !isStartupResource(event.target)) return;
+    if (isResizeObserverNotice(event)) {
+      console.warn("[boot] layout:", event.message);
+      return;
+    }
     const detail = detailFrom(event);
     // Still log it. In a browser the console is the faster route, and this runs
     // before main.js installs its own logging.
@@ -124,7 +172,16 @@
 
   // Capture phase, because a resource load failure fires on the element and
   // does not bubble. A bubbling-phase listener on window never sees a module
-  // that 404s, which is one of the two causes this needs to tell apart.
+  // that 404s, which is one of the two causes this needs to tell apart. The
+  // capture phase also hands this every other element's load failure, which
+  // is why handle() filters with isStartupResource().
+  //
+  // Both listeners stay installed for the life of the page, on purpose.
+  // Start-up has no single moment it is finished: main.js keeps wiring after
+  // awaits, and a module imported lazily (an EQ panel, a Settings pane) can be
+  // missing from the install just as main.js's own imports can. Removing the
+  // listeners at some chosen point would make every failure after it silent
+  // again, which is the #618 failure this file exists to prevent.
   window.addEventListener("error", handle, true);
   window.addEventListener("unhandledrejection", handle);
 })();

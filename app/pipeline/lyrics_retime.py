@@ -1835,19 +1835,22 @@ def _hear(
 ) -> dict[str, Any] | None:
     """A worker answer for the job's vocals, or only ``clips`` of them; None
     when the worker failed. Raises RetimeFailed without vocals, JobCancelled."""
-    from app.pipeline.transcribe import _device, _run_worker, _spawn_worker_cmd
+    from app.pipeline.transcribe import _device, _run_worker, _spawn_worker_cmd, worker_audio
 
     vocals = stem_path(job_dir / "stems", "vocals")
     if not vocals.is_file():
         raise RetimeFailed("no vocals stem")
-    cmd = _spawn_worker_cmd(vocals, _device(job))
-    if language:
-        cmd += ["--language", language]
-    if clips:
-        # Heard a little wider than the run, for the words at its edges.
-        padded = [(max(0.0, a - _CLIP_PAD_SEC), b + _CLIP_PAD_SEC) for a, b in clips]
-        cmd += ["--clips", ",".join(f"{a:.2f}:{b:.2f}" for a, b in padded)]
-    return _run_worker(job, cmd, cancelled=cancelled, report=report)
+    with worker_audio(vocals) as audio:
+        if audio is None:
+            return None
+        cmd = _spawn_worker_cmd(audio, _device(job))
+        if language:
+            cmd += ["--language", language]
+        if clips:
+            # Heard a little wider than the run, for the words at its edges.
+            padded = [(max(0.0, a - _CLIP_PAD_SEC), b + _CLIP_PAD_SEC) for a, b in clips]
+            cmd += ["--clips", ",".join(f"{a:.2f}:{b:.2f}" for a, b in padded)]
+        return _run_worker(job, cmd, cancelled=cancelled, report=report)
 
 
 def _transcribe(
@@ -1973,9 +1976,11 @@ def retime_job(
         if cancelled():
             raise JobCancelled()
         now = read_lyrics(job_dir)
-        # Other lyrics since (another version, letters mended): this timing
-        # is not theirs.
-        if now is None or lyric_line_texts(now) != [text for _t, text in pairs]:
+        # Other lyrics since (another version, letters mended, a file the
+        # user imported): this timing is not theirs. The same lines are not
+        # enough: an imported .lrc of the same words carries the user's own
+        # timing, which a timing made for the old copy must not override.
+        if now is None or any(now[key] != entry[key] for key in ("source", "synced", "plain")):
             raise RetimeFailed("the lyrics changed meanwhile")
         if not write_lyrics(job, job_dir, {**now, "aligned": aligned}):
             raise RetimeFailed("could not write lyrics")

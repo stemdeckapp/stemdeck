@@ -18,7 +18,21 @@
 // as an IR generator; this statistical tail is a different, simpler method
 // with the same decay law.
 
+// Generated IRs, least recently used first, bounded by their size. Every
+// speed above 1x is its own rate (the reverb pedal asks for sampleRate /
+// speed), so a count bound let 25 IRs of up to 3.8 MB each pile up. A
+// convolver keeps its own copy of what it is handed, so this only saves the
+// generating: 16 MB holds four of the longest (10 s) or about fifteen of a
+// typical 2.5 s at 48 kHz, more than the lanes playing at one speed use.
 const cache = new Map();
+const CACHE_MAX_BYTES = 16 * 1024 * 1024;
+let cacheBytes = 0;
+const irBytes = (ir) => ir.reduce((n, ch) => n + ch.byteLength, 0);
+
+/** Bytes the IR cache holds now (tests). */
+export function irCacheBytes() {
+  return cacheBytes;
+}
 
 function lcg(seed) {
   let s = seed >>> 0;
@@ -41,7 +55,12 @@ export function irSeconds(decay) {
 export function generateIr({ type, decay, drip = 0, rate }) {
   const key = `${type}|${decay.toFixed(3)}|${drip.toFixed(3)}|${rate}`;
   const hit = cache.get(key);
-  if (hit) return hit;
+  if (hit) {
+    // Most recently used: to the end.
+    cache.delete(key);
+    cache.set(key, hit);
+    return hit;
+  }
   const n = Math.max(1, Math.round(irSeconds(decay) * rate));
   const k = Math.log(1000) / (decay * rate); // amplitude e^(-k i): -60 dB at decay
   const out = [];
@@ -87,7 +106,13 @@ export function generateIr({ type, decay, drip = 0, rate }) {
     for (let i = 0; i < n; i++) d[i] *= norm;
     out.push(d);
   }
-  if (cache.size > 24) cache.delete(cache.keys().next().value);
   cache.set(key, out);
+  cacheBytes += irBytes(out);
+  // The newest always stays, whatever its size.
+  while (cacheBytes > CACHE_MAX_BYTES && cache.size > 1) {
+    const oldest = cache.keys().next().value;
+    cacheBytes -= irBytes(cache.get(oldest));
+    cache.delete(oldest);
+  }
   return out;
 }

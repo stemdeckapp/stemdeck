@@ -28,17 +28,24 @@ const EXCURSION_SEC = 0.003; // depth 100 % = +/-3 ms
 const MIN_SEC = 0.0002;
 const MAX_SEC = 0.04;
 
-/** The base delay of each side and the sweep, in seconds, kept above the floor. */
-export function chorusTimes(p, floorSec = MIN_SEC) {
-  const exc = p.depth * EXCURSION_SEC;
-  const left = Math.max(p.dtime / 1000, floorSec + exc);
-  const right = Math.max((p.dtime + p.offset) / 1000, floorSec + exc);
+/**
+ * The base delay of each side and the sweep, in seconds, kept above the
+ * floor. `scale`: the song runs that many times faster than it sounds
+ * through the pedal (a Studio lane above 1x), so its times are divided by
+ * it; the floor is the browser's, in real time, and is not.
+ */
+export function chorusTimes(p, floorSec = MIN_SEC, scale = 1) {
+  const exc = (p.depth * EXCURSION_SEC) / scale;
+  const left = Math.max(p.dtime / 1000 / scale, floorSec + exc);
+  const right = Math.max((p.dtime + p.offset) / 1000 / scale, floorSec + exc);
   return { left, right, exc };
 }
 
+// env.scale: as the delay pedal's (delayPedal.js). Absent, 1.
 export function createChorusPedal(ctx, pedal, env) {
   const p = pedal.p;
   const sr = ctx.sampleRate;
+  const sc = env.scale ?? 1;
   const nodes = [];
   const g = (v = 1) => { const n = ctx.createGain(); n.gain.value = v; nodes.push(n); return n; };
   const mix = pedalMix(pedal, env.inst);
@@ -55,7 +62,7 @@ export function createChorusPedal(ctx, pedal, env) {
   let xover = null;
   let hi = feed;
   if (xoverOn) {
-    xover = createCrossover(ctx, p.xover, rampTo);
+    xover = createCrossover(ctx, p.xover * sc, rampTo);
     nodes.push(...xover.nodes);
     feed.connect(xover.input);
     xover.low.connect(output);
@@ -68,11 +75,11 @@ export function createChorusPedal(ctx, pedal, env) {
   // Wet EQ: the M234's LOW shelf and HIGH tone, on the effect only.
   const shelf = ctx.createBiquadFilter();
   shelf.type = "lowshelf";
-  shelf.frequency.value = 200;
+  shelf.frequency.value = 200 * sc;
   shelf.gain.value = p.wetlow;
   const tone = ctx.createBiquadFilter();
   tone.type = "lowpass";
-  tone.frequency.value = p.highcut;
+  tone.frequency.value = p.highcut * sc;
   tone.Q.value = BUTTERWORTH_Q_DB;
   nodes.push(shelf, tone);
   // Stereo in, whatever arrives (a mono track is spread to both sides).
@@ -91,7 +98,7 @@ export function createChorusPedal(ctx, pedal, env) {
   const fbOn = p.fb > 0;
   const extra = fbOn ? (env.loopExtra?.mono || 0) / sr : 0;
   const floor = MIN_SEC + extra;
-  const t = chorusTimes(p, floor);
+  const t = chorusTimes(p, floor, sc);
   const wet = g(mix.wet);
   merge.connect(wet);
   wet.connect(output);
@@ -129,7 +136,7 @@ export function createChorusPedal(ctx, pedal, env) {
   }
 
   // One LFO, inverted on the right in "wide".
-  const lfo = createLfo(ctx, { rate: p.rate, depth: t.exc, songTime: env.songTime || 0, shape: p.shape, when: env.when ?? ctx.currentTime });
+  const lfo = createLfo(ctx, { rate: p.rate, depth: t.exc, songTime: env.songTime || 0, shape: p.shape, when: env.when ?? ctx.currentTime, scale: sc });
   const right = g(p.stereo === "wide" ? -1 : 1);
   lfo.output.connect(right);
   for (const [i, side] of sides.entries()) {
@@ -144,11 +151,11 @@ export function createChorusPedal(ctx, pedal, env) {
   function update(next, nextEnv, immediate = false) {
     const np = next.p;
     const m = pedalMix(next, nextEnv.inst);
-    const nt = chorusTimes(np, floor);
+    const nt = chorusTimes(np, floor, sc);
     rampTo(lfo.output.gain, nt.exc, ctx, immediate);
     rampTo(shelf.gain, np.wetlow, ctx, immediate);
-    rampTo(tone.frequency, np.highcut, ctx, immediate);
-    if (xover) xover.setFreq(np.xover, immediate);
+    rampTo(tone.frequency, np.highcut * sc, ctx, immediate);
+    if (xover) xover.setFreq(np.xover * sc, immediate);
     for (const [i, side] of sides.entries()) {
       const base = i === 0 ? nt.left : nt.right;
       rampTo(side.fwd.delayTime, base, ctx, immediate);

@@ -29,6 +29,10 @@ import {
 // The effects rows (Advanced mode) share this layout: their height, place
 // and order are counted with the EQ rows', so player.js needs no change.
 import { setFxContext, syncFxRows, syncFxRowOrder, fxPanelsHeight } from "../fx/fxRows.js";
+// And the model rows (Advanced mode, laneModelRows.js), after the effects rows.
+import { setModelContext, syncModelRows, syncModelRowOrder, modelPanelsHeight } from "../laneModelRows.js";
+// And the MIDI rows (Piano and Bass, Advanced mode, laneMidiRows.js), after the model rows.
+import { setMidiContext, syncMidiRows, syncMidiRowOrder, midiPanelsHeight } from "../laneMidiRows.js";
 
 // The panel modules, by kind, loaded on first open.
 const LOADERS = {
@@ -105,7 +109,7 @@ export function laneKind(lane) {
 
 /** Height the open panels add to the lane stack (px). player.js uses it. */
 export function eqPanelsHeight() {
-  const fxPx = fxPanelsHeight();
+  const fxPx = fxPanelsHeight() + modelPanelsHeight() + midiPanelsHeight();
   if (!_enabled) return fxPx;
   return openPanelsHeight(_lanes, isPanelOpen, laneKind) + fxPx;
 }
@@ -126,6 +130,11 @@ export function setEqContext({ jobId, lanes, enabled }) {
   // The effects row opens from this lane's EQ row, so it is open only while
   // that row is.
   setFxContext({ jobId, lanes, enabled, panelOpen: isPanelOpen });
+  // The model rows open on their own (their tab is in the lane's header),
+  // under the EQ and effects rows when those are open.
+  setModelContext({ jobId, lanes, enabled });
+  // The MIDI rows too, under the model row when it is open.
+  setMidiContext({ jobId, lanes, enabled });
 }
 
 // Practice and DAW: the tabs and the open panels go or come back, and the
@@ -263,8 +272,8 @@ function buildRows(lane, kind) {
   // waves column would start a seek or a loop drag on pointerdown.
   body.addEventListener("pointerdown", (e) => e.stopPropagation());
   body.addEventListener("click", (e) => e.stopPropagation());
-  // A wheel turn over the lanes zooms them; over a panel it belongs to the
-  // panel (a band's Q), or scrolls the stack as usual.
+  // A wheel turn over the lanes scrolls or zooms them (wheelIntent.js); over a
+  // panel it belongs to the panel (a band's Q), or scrolls the stack as usual.
   body.addEventListener("wheel", (e) => e.stopPropagation(), { passive: true });
   waveRow.append(body);
 
@@ -350,6 +359,8 @@ export function syncEqRows() {
     for (const lane of [..._rows.keys()]) dropRows(lane);
     dropTabs(null);
     syncFxRows();
+    syncModelRows();
+    syncMidiRows();
     return;
   }
   dropTabs(_lanes);
@@ -375,8 +386,11 @@ export function syncEqRows() {
     mountPanel(lane);
   }
   syncEqRowOrder();
-  // After the EQ rows, so an effects row goes right after its lane's EQ row.
+  // After the EQ rows, so an effects row goes right after its lane's EQ row,
+  // a model row after both, and a MIDI row after the model row.
   syncFxRows();
+  syncModelRows();
+  syncMidiRows();
 }
 
 /** A mounted panel's own measurements (tests read the spectrum's cost). */
@@ -395,6 +409,8 @@ export function syncEqRowOrder() {
     r.mixRow.style.order = Number.isFinite(mo) ? String(eqRowOrder(mo)) : "";
   }
   syncFxRowOrder();
+  syncModelRowOrder();
+  syncMidiRowOrder();
 }
 
 /** The visible width of the waveform area, for panels that span it at any zoom. */

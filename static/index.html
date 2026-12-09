@@ -17,7 +17,9 @@
     <link rel="stylesheet" href="/css/video.css" />
     <link rel="stylesheet" href="/css/karaoke.css" />
     <link rel="stylesheet" href="/css/streamer.css" />
+    <link rel="stylesheet" href="/css/dj.css" />
     <link rel="stylesheet" href="/css/settings.css" />
+    <link rel="stylesheet" href="/css/controllers.css" />
   </head>
   <body>
 
@@ -704,6 +706,19 @@
                   </div>
                 </div>
               </div>
+              <!-- Timeline zoom (#1164): for anyone without a trackpad pinch or
+                   who does not know Ctrl/Cmd + wheel. Floats over the ruler's
+                   right end, so the ruler keeps the lanes' exact width.
+                   transport.js wireZoomControl. -->
+              <div class="wave-zoom" id="waveZoom" role="group" aria-label="Timeline zoom" data-i18n-aria-label="timeline.zoomAria">
+                <button class="wave-zoom-btn" id="waveZoomOut" type="button" disabled title="Zoom out" aria-label="Zoom out" data-i18n-title="timeline.zoomOut" data-i18n-aria-label="timeline.zoomOut">
+                  <svg viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" aria-hidden="true"><path d="M5 12h14"/></svg>
+                </button>
+                <button class="wave-zoom-btn" id="waveZoomIn" type="button" title="Zoom in" aria-label="Zoom in" data-i18n-title="timeline.zoomIn" data-i18n-aria-label="timeline.zoomIn">
+                  <svg viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+                </button>
+                <button class="wave-zoom-btn wave-zoom-fit" id="waveZoomFit" type="button" disabled title="Show the whole song" data-i18n-title="timeline.fitTitle" data-i18n="timeline.fit">Fit</button>
+              </div>
             </div>
           </div>
 
@@ -872,12 +887,22 @@
                 <label class="bg-check bg-meter"><span data-i18n="beatgrid.bar">Bar</span>
                   <input type="number" id="bg-barlen" min="1" max="32" step="1" value="4" aria-label="Beats per bar in this region" data-i18n-aria-label="beatgrid.barAria">
                 </label>
+                <!-- The tempo the grid keeps, and a typed one to respace it at (#1095). -->
+                <label class="bg-check bg-tempo"><span data-i18n="beatgrid.tempo">BPM</span>
+                  <input type="number" id="bg-bpm" min="30" max="300" step="0.01" inputmode="decimal" autocomplete="off" title="Type a tempo and press Enter to space the beats evenly at it" data-i18n-title="beatgrid.tempoTitle" aria-label="Tempo in beats per minute" data-i18n-aria-label="beatgrid.tempoAria">
+                </label>
+                <label class="bg-check" title="Keep the beats evenly spaced: a drag or the arrow keys move the whole grid" data-i18n-title="beatgrid.lockTitle"><input type="checkbox" id="bg-lock" role="switch"> <span data-i18n="beatgrid.lock">Lock tempo</span></label>
                 <div class="bg-spacer"></div>
                 <button class="bg-btn" id="bg-undo" type="button" title="Undo (Cmd/Ctrl+Z)" disabled data-i18n-title="beatgrid.undoTitle" data-i18n="beatgrid.undo">Undo</button>
                 <button class="bg-btn" id="bg-redo" type="button" title="Redo (Cmd/Ctrl+Shift+Z)" disabled data-i18n-title="beatgrid.redoTitle" data-i18n="beatgrid.redo">Redo</button>
                 <button class="bg-btn bg-danger" id="bg-reset" type="button" title="Discard all edits and restore the detected grid" data-i18n-title="beatgrid.resetTitle" data-i18n="beatgrid.reset">Reset</button>
                 <button class="bg-btn bg-primary" id="bg-done" type="button" data-i18n="beatgrid.done">Done</button>
-                <span class="bg-hint" id="bg-hint" data-i18n="beatgrid.hint">Drag a beat to retime the region. Alt-drag moves one beat.</span>
+                <!-- What to do now (beatgridUi.js sets it per tool and state, in
+                     the page's language), and what the editor has to say back. -->
+                <div class="bg-foot">
+                  <span class="bg-hint" id="bg-hint">Drag a beat to retime the region. Alt-drag moves one beat.</span>
+                  <span class="bg-status" id="bg-status" role="status" aria-live="polite"></span>
+                </div>
               </div>
               <div class="wave-scroll" id="wave-scroll">
                 <div class="wave-canvas" id="wave-canvas">
@@ -930,12 +955,12 @@
           <div class="footer-group footer-group-transport">
             <span class="footer-group-label" data-i18n="transport.group">Transport</span>
             <div class="footer-group-body">
-              <button class="daw-iconbtn btn-transport" id="t-stop" type="button" title="Stop" aria-label="Stop" data-i18n-title="transport.stop" data-i18n-aria-label="transport.stop">
+              <button class="daw-iconbtn btn-transport" id="t-stop" type="button" title="Stop" aria-label="Stop" data-i18n-title="transport.stop" data-i18n-aria-label="transport.stop" data-ctl-target="studio.transport.stop">
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
                   <rect x="6" y="6" width="12" height="12"/>
                 </svg>
               </button>
-              <button class="daw-play-btn btn-transport" id="t-play" type="button" aria-label="Play / Pause" data-i18n-aria-label="transport.playPause">
+              <button class="daw-play-btn btn-transport" id="t-play" type="button" aria-label="Play / Pause" data-i18n-aria-label="transport.playPause" data-ctl-target="studio.transport.play">
                 <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true" style="margin-left:2px">
                   <path d="M6 4l14 8L6 20z"/>
                 </svg>
@@ -955,6 +980,17 @@
                   <path d="M6 15l6-6 6 6"/>
                 </svg>
               </button>
+              <!-- MIDI controllers (controller/indicator.js): shown only once a
+                   controller is switched on (decision D5). Click: MIDI Learn;
+                   right-click: Settings, Controllers. -->
+              <button class="daw-iconbtn ctl-indicator hidden" id="ctl-indicator" type="button" title="MIDI controllers" aria-label="MIDI controllers" data-i18n-title="controllers.indicator.title" data-i18n-aria-label="controllers.indicator.title">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+                  <rect x="3" y="5" width="18" height="14" rx="2"/>
+                  <path d="M7 9v6 M12 9v6 M17 9v6"/>
+                  <circle cx="7" cy="11" r="1.2" fill="currentColor"/><circle cx="12" cy="13.5" r="1.2" fill="currentColor"/><circle cx="17" cy="10" r="1.2" fill="currentColor"/>
+                </svg>
+              </button>
+              <p class="ctl-note hidden" id="ctl-note" role="status" aria-live="polite"></p>
             </div>
           </div>
 
@@ -965,14 +1001,14 @@
           <div class="footer-group footer-group-position">
             <span class="footer-group-label" data-i18n="position.group">Position</span>
             <div class="footer-group-body">
-              <span class="num footer-elapsed" id="footer-time-elapsed">0:00</span>
+              <span class="num footer-elapsed" id="footer-time-elapsed" data-ctl-target="studio.transport.seek">0:00</span>
               <span class="footer-time-sep">/</span>
               <span class="num footer-total" id="footer-time-total">0:00</span>
               <!-- Loop stands beside the two bounds rather than over them. As a
                    row of its own it stretched the footer bar to three lines for
                    one button; as a column it fills the height the fields and
                    their hint already take. -->
-              <button class="daw-iconbtn btn-transport loop" id="t-loop" type="button" title="Loop the selected position (L)" aria-label="Loop" data-i18n-title="position.loopTitle">
+              <button class="daw-iconbtn btn-transport loop" id="t-loop" type="button" title="Loop the selected position (L)" aria-label="Loop" data-i18n-title="position.loopTitle" data-ctl-target="studio.transport.loop">
                 <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
                   <path d="M17 2l4 4-4 4 M3 12V8a2 2 0 0 1 2-2h16 M7 22l-4-4 4-4 M21 12v4a2 2 0 0 1-2 2H3"/>
                 </svg>
@@ -997,10 +1033,14 @@
           <div class="footer-group footer-group-speed">
             <span class="footer-group-label" data-i18n="speed.group">Speed</span>
             <div class="footer-group-body">
-              <div class="footer-seg speed-group" id="t-speed-wrap" role="radiogroup" aria-label="Playback speed" data-i18n-aria-label="speed.ariaLabel">
-                <button class="speed-btn" id="t-speed-05" type="button" role="radio" aria-checked="false" data-speed="0.5">0.5x</button>
-                <button class="speed-btn" id="t-speed-075" type="button" role="radio" aria-checked="false" data-speed="0.75">0.75x</button>
-                <button class="speed-btn active" id="t-speed-1" type="button" role="radio" aria-checked="true" data-speed="1">1x</button>
+              <div class="footer-seg speed-group" id="t-speed-wrap" role="group" aria-label="Playback speed" data-i18n-aria-label="speed.ariaLabel">
+                <div class="speed-fader">
+                  <input type="range" class="speed-slider" id="t-speed-slider" min="0.5" max="1" step="0.01" value="1" aria-label="Playback speed" data-i18n-aria-label="speed.ariaLabel" aria-valuetext="1.00x">
+                </div>
+                <label class="speed-value">
+                  <input type="text" class="speed-input" id="t-speed-input" inputmode="decimal" spellcheck="false" autocomplete="off" value="1.00" aria-label="Exact playback speed, 0.50 to 1.50" data-i18n-aria-label="speed.inputAria">
+                  <span class="speed-value-unit" aria-hidden="true">x</span>
+                </label>
               </div>
             </div>
           </div>
@@ -1083,7 +1123,9 @@
                 </span>
                 <input type="number" id="t-metro-bar-custom" class="metro-custom-beats hidden" min="1" max="32" step="1" value="4" title="Beats per bar" data-i18n-title="click.barCustomTitle" aria-label="Beats per bar" data-i18n-aria-label="click.barCustomTitle">
                 <input type="text" id="t-metro-group" class="metro-group hidden" inputmode="numeric" size="7" placeholder="3+2+2" title="How the bar divides, e.g. 3+2+2. Blank uses the usual grouping for the meter." data-i18n-title="click.groupTitle" aria-label="Beat grouping" data-i18n-aria-label="click.groupAria">
-                <button class="click-toggle-btn" id="t-metro-edit" type="button" title="Edit the beat grid" data-i18n-title="click.editTitle" aria-pressed="false">
+                <!-- Disabled until a song's player can click (setBeatGridAvailable):
+                     the only control here that works on a song with no grid. -->
+                <button class="click-toggle-btn" id="t-metro-edit" type="button" title="Edit the beat grid" data-i18n-title="click.editTitle" aria-pressed="false" disabled>
                   <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
                     <path d="M4 4v16" stroke-width="2.6"/><path d="M10 6v12"/><path d="M15 6v12"/><path d="M20 6v12"/>
                   </svg>
@@ -1148,9 +1190,11 @@
                   <button class="export-fmt" id="t-fmt-mp3" type="button" role="radio" aria-checked="false">MP3</button>
                   <button class="export-fmt" id="t-fmt-flac" type="button" role="radio" aria-checked="false">FLAC</button>
                   <button class="export-fmt" id="t-fmt-ogg" type="button" role="radio" aria-checked="false">OGG</button>
+                  <button class="export-fmt" id="t-fmt-opus" type="button" role="radio" aria-checked="false">Opus</button>
                   <button class="export-fmt export-fmt-video" id="t-fmt-mp4" type="button" role="radio" aria-checked="false">MP4</button>
                 </div>
                 <div class="export-ogg-unavailable" role="status" data-i18n="export.oggUnavailable">OGG export is unavailable: it needs an FFmpeg with Vorbis support.</div>
+                <div class="export-opus-unavailable" role="status" data-i18n="export.opusUnavailable">Opus export is unavailable: it needs an FFmpeg with Opus support.</div>
                 <div class="export-transpose-unavailable" role="status" data-i18n="export.transposeUnavailable">A transposed mix cannot be exported: that needs an FFmpeg with Rubber Band support. Put every part back in the original key to export it.</div>
                 <div class="export-video-failed" role="status" data-i18n="export.videoFailed">MP4 export is unavailable: the video could not be fetched for this track. The audio stems are unaffected.</div>
                 <label class="export-click-opt" id="t-export-click-wrap" title="Mix the click track into the exported file" data-i18n-title="export.includeClickTitle">
@@ -1160,6 +1204,12 @@
                 <label class="export-click-opt" id="t-export-count-in-wrap" title="Prepend one bar of count-in click before the audio" data-i18n-title="export.addCountInTitle">
                   <input type="checkbox" id="t-export-count-in">
                   <span data-i18n="export.addCountIn">Add count-in (1 bar)</span>
+                </label>
+                <!-- Shown only while the open song has a MIDI file (laneMidiRows.js);
+                     the stems zips then carry the .mid files. Off by default. -->
+                <label class="export-click-opt" id="t-export-midi-wrap" hidden title="Add the MIDI files made from this song's lanes to the .zip" data-i18n-title="export.includeMidiTitle">
+                  <input type="checkbox" id="t-export-midi">
+                  <span data-i18n="export.includeMidi">Include MIDI</span>
                 </label>
                 <button class="chip-panel-item export-item export-master-row" id="t-export-master" type="button" role="menuitem" title="Open the master settings" data-i18n-title="master.exportRowTitle">
                   <span class="chip-item-icon" aria-hidden="true">
@@ -1235,6 +1285,12 @@
 
         </div><!-- /.daw-main-col -->
       </div><!-- /.daw-body -->
+
+      <!-- DJ Mode (static/js/dj/dj.js): a fixed layer under the top bar and
+           right of the library sidebar, opened from the Mode menu. Outside
+           .daw-body; it makes the studio column it covers inert while open,
+           and leaves the library and the top bar usable. -->
+      <section class="dj" id="djMode" hidden aria-label="DJ Mode"></section>
 
     </div><!-- /.daw -->
 
@@ -1392,14 +1448,20 @@
         <button class="about-close" id="friendsClose" type="button" aria-label="Close friends dialog" data-i18n-aria-label="friends.closeAria">
           <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M18 6 6 18M6 6l12 12"/></svg>
         </button>
-        <div class="about-logo" aria-hidden="true">
-          <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6">
-            <path d="M19 14c1.49-1.46 3-3.21 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.76 0-3 .5-4.5 2-1.5-1.5-2.74-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4.05 3 5.5l7 7Z"/>
-          </svg>
+        <!-- Scrolls on its own, so the close button above stays in view. -->
+        <div class="friends-scroll">
+          <div class="about-logo" aria-hidden="true">
+            <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6">
+              <path d="M19 14c1.49-1.46 3-3.21 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.76 0-3 .5-4.5 2-1.5-1.5-2.74-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4.05 3 5.5l7 7Z"/>
+            </svg>
+          </div>
+          <h2 id="friendsTitle" data-i18n="friends.title">We Recommend</h2>
+          <p class="about-tagline friends-intro" data-i18n="friends.tagline">StemDeck is free, and it takes no money, sponsorship or funding from any of the artists and creators listed here. Not now, not ever. These are makers, artists and communities doing beautiful work that deserves to be heard, and the best thing I can give them is recognition.</p>
+          <p class="about-tagline friends-ask"><strong data-i18n="friends.taglineAsk">If something here speaks to you, a follow, a listen or a share means more to them than you might think. Go say hello.</strong></p>
+          <p class="friends-playlist"><a href="https://open.spotify.com/playlist/0yKLnaIdrhqXvJOENDevgI" target="_blank" rel="noopener noreferrer" data-i18n="friends.playlist">Listen to the "StemDeck Recommended Artists" playlist on Spotify.</a></p>
+          <!-- The featured artist card (#1092) is drawn here, above the grid, by catalog.js. -->
+          <div class="lib-friends-grid" id="friendsDialogGrid"></div>
         </div>
-        <h2 id="friendsTitle" data-i18n="friends.title">We Recommend</h2>
-        <p class="about-tagline" data-i18n="friends.tagline">StemDeck is free and does not accept any money, sponsorship, or funding from anyone listed below. I share these makers and artists and communities purely for the joy of pointing you toward wonderful people doing beautiful work. Go meet them ❤️</p>
-        <div class="lib-friends-grid" id="friendsDialogGrid"></div>
       </div>
     </div>
 
@@ -1452,6 +1514,8 @@
           </div>
           <p class="release-inapp-error hidden" id="releaseInappError"></p>
         </div>
+        <!-- Linux desktop only: the release links a library this machine lacks (#1148). Filled by catalog.js. -->
+        <p class="release-needs-library hidden" id="releaseNeedsLibrary" role="status"></p>
         <p class="release-full-download hidden" id="releaseFullDownload" data-i18n="release.fullDownload">This version is a full download rather than an update, because the Python packages it runs on changed. Press Download, unzip it and run it. On Windows, unzip it over your current StemDeck folder: songs in its data folder stay there, so a new folder starts without them.</p>
         <div class="about-primary-links">
           <a class="about-link about-link-primary" id="releaseDownload" href="#" target="_blank" rel="noopener noreferrer" data-i18n="release.download">Download</a>

@@ -16,7 +16,8 @@ export const bpmChip = $("t-bpm");
 export const keyChip = $("t-key");
 export const stemsChip = $("t-stems-chip");
 export const timeEl = $("t-time");
-export const speedBtns = ["t-speed-05", "t-speed-075", "t-speed-1"].map($);
+export const speedSlider = $("t-speed-slider");
+export const speedInput = $("t-speed-input");
 export const pitchDownBtn = $("t-pitch-down");
 export const pitchUpBtn = $("t-pitch-up");
 export const pitchValueEl = $("t-pitch-value");
@@ -80,6 +81,9 @@ export const bgRippleEl = $("bg-ripple");
 export const bgSnapEl = $("bg-snap");
 export const bgBarLenEl = $("bg-barlen");
 export const bgHintEl = $("bg-hint");
+export const bgTempoEl = $("bg-bpm");
+export const bgLockEl = $("bg-lock");
+export const bgStatusEl = $("bg-status");
 export const stemListEl = document.querySelector(".stem-list");
 
 // ─── Mutable state ───

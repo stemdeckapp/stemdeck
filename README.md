@@ -49,7 +49,7 @@
   <img src="imgs/screenshot/stemdeck.png" alt="The StemDeck studio: a song split into vocals, drums, bass, guitar, piano and other, each on its own lane" width="100%">
 </p>
 
-StemDeck splits a song into up to six stems, vocals, drums, bass, guitar, piano and other, and opens them in a studio where you can mute, solo, slow down, loop, change the key and play along with a click. Sing along in Karaoke, or film yourself playing along in Performance. Drop in an audio file or paste a YouTube or SoundCloud link. Separation runs on your own machine, and StemDeck does not upload your audio.
+StemDeck splits a song into up to six stems, vocals, drums, bass, guitar, piano and other, and opens them in a studio where you can mute, solo, slow down, loop, change the key and play along with a click. Sing along in Karaoke, or film yourself playing along in Performance. Drop in an audio file, or, once you turn on online search in Settings, Experimental, search for a song or paste a link. Separation runs on your own machine, and StemDeck does not upload your audio.
 
 > **A separation tool, not a downloader.** StemDeck is for processing audio you have the right to use. What you import, the stems made from it, and the takes you record, are saved in your library folder on the machine that runs StemDeck; StemDeck does not upload or share them. See the [Disclaimer](#disclaimer).
 
@@ -127,11 +127,10 @@ Pick one from **Mode** in the left rail. Each mode keeps its own choice of stems
 
 - **Up to six stems** with Meta's open Demucs model: vocals, drums, bass, guitar, piano and other.
 - **Lead and backing vocals** as separate lanes, on demand (not on Intel Macs).
-- **Files or links:** MP3, WAV, FLAC, OGG, Opus, M4A and MP4, or a YouTube or SoundCloud link.
-- **Search without leaving the app:** YouTube songs and playlists, and SoundCloud, with a preview.
+- **Files:** MP3, WAV, FLAC, OGG, Opus, M4A and MP4.
+- **Online search, off by default:** in Settings, Experimental, you can turn on online search with a preview, importing from a link, and queueing a whole playlist, after you accept that what you search for and import is your own responsibility. It works through the open source tool yt-dlp. See the [disclaimer](#disclaimer).
 - **Pick only what you need** before you extract.
 - **Choose the lanes in each mode** with **Stems**: the stems you pick get their own lane, the rest play together in Original. Nothing is separated again.
-- **Whole YouTube playlists** go into an import queue and run one after another.
 
 ### <img src="imgs/readme/sliders.svg" width="22" align="top" alt=""> Practice with it
 
@@ -156,8 +155,9 @@ In Performance mode:
 
 - **Key, tempo and loudness,** found for you.
 - **Sections** such as verse, chorus and solo, detected for you (experimental) or marked by hand.
-- **Synced lyrics** from LRCLIB, with timing you can fix by tapping along. With an NVIDIA GPU, or an AMD one on Linux, StemDeck can also write them down from the vocals when none are found.
+- **Synced lyrics** from LRCLIB, with timing you can fix by tapping along, or imported from a `.lrc` file you pick. With an NVIDIA GPU, or an AMD one on Linux, StemDeck can also write them down from the vocals when none are found.
 - **Song and artist details** from MusicBrainz, Wikipedia and, optionally, Discogs.
+- **MIDI from any stem,** the drums included, written down on your computer with an engine per stem: YourMT3+, which hears each instrument and keeps only the stem's own (downloaded the first time, 562 MB, and much faster with an NVIDIA graphics card), Spotify's open Basic Pitch, or for the piano ByteDance's piano transcription model, to open in your music software (not on Intel Macs).
 
 ### <img src="imgs/readme/export.svg" width="22" align="top" alt=""> Keep and share
 
@@ -194,7 +194,7 @@ StemDeck is not trying to beat the commercial stem-separation services. It cover
 | **Where it runs** | On your own machine | Usually in the cloud, so your audio is uploaded |
 | **Account** | None | Usually required |
 | **Internet** | For links, the first model download, update checks, and song details and lyrics | Usually needed to process audio |
-| **Privacy** | Your audio is not uploaded; song names are looked up for details and lyrics | Processed on their servers, under their own retention policy |
+| **Privacy** | Your audio is not uploaded; song names are looked up for details and lyrics; crash reports only if you turn them on ([Privacy](#privacy)) | Processed on their servers, under their own retention policy |
 | **Separation model** | Demucs `htdemucs_6s`, open source from Meta | Their own models, which may give better results |
 | **Stems** | 6, plus lead and backing vocals | Varies; some offer more instruments |
 | **Speed** | Depends on your hardware: fast on a GPU, slow on a CPU | Fast on any hardware |
@@ -222,6 +222,7 @@ StemDeck is free and **does not accept any money, sponsorship, or funding**  fro
 | Artists & Creators | Killah Trakz | Industry Secret Villain and Media Influencer | [@killahtrakz](https://www.instagram.com/killahtrakz/) · [Spotify](https://open.spotify.com/artist/6nePYOqT4E7D4C48twPtKk) · [Apple Music](https://music.apple.com/us/artist/killah-trakz/371296633) |
 | Artists & Creators | More Notes Less Talk | Gear-focused creative project with a raw, tape-recorded identity | [@morenoteslesstalk](https://www.youtube.com/@morenoteslesstalk) |
 | Artists & Creators | NIHIL | Modern alternative metal from Argentina. Fueled by emotionally charged vocals, anger and emptiness | [@somosnihil](https://www.instagram.com/somosnihil/) · [Spotify](https://open.spotify.com/artist/1OeKplJxFNM6JHrWeo2SaV) |
+| Artists & Creators | Tiziano Alimonti | Guitarist, songwriter & audio content creator | [@lion_brutus](https://www.instagram.com/lion_brutus/) · [tizianoalimonti.com](https://www.tizianoalimonti.com/en/) |
 | Instrument Builders & Repair | Dlima Guitars | Custom guitars and basses | [@dlimaguitars](https://www.instagram.com/dlimaguitars) |
 | Instrument Builders & Repair | Kris Luthier | Instrument repair and restoration | [@krisluthier](https://www.instagram.com/krisluthier) |
 | Instrument Builders & Repair | Lisbon Guitar Works | Handmade guitars in Lisbon | [dlimaguitars.com](https://dlimaguitars.com) |
@@ -230,8 +231,6 @@ StemDeck is free and **does not accept any money, sponsorship, or funding**  fro
 | Media & Community | slashCAM | Camera, video, and post-production media | [@slashcam.de](https://www.instagram.com/slashcam.de) |
 | Music & Karaoke Technology | Beltr | Local, subscription-free karaoke software | [beltr.app](https://beltr.app/) |
 | Music & Karaoke Technology | Seratone | TV-based karaoke system | [seratone.audio](https://seratone.audio/) |
-| Music Gear | Empress Effects | Boutique effects pedals | [empresseffects.com](https://empresseffects.com) |
-| Music Gear | Thomann | Large music-equipment retailer | [@thomann.music](https://www.instagram.com/thomann.music) |
 | Writers & Storytellers | Alexandre Borges | Portuguese writer, screenwriter, and cultural commentator | [Books & author profile](https://www.instagram.com/alexgram_b/) |
 
 
@@ -263,12 +262,20 @@ StemDeck is free and **does not accept any money, sponsorship, or funding**  fro
 
 <br>
 
-StemDeck is built on **[Python 3.12](https://python.org)** managed via **[uv](https://github.com/astral-sh/uv)**, with a **[FastAPI](https://fastapi.tiangolo.com)** backend serving REST and Server-Sent Events. Stem separation uses **[Demucs](https://github.com/facebookresearch/demucs)** (`htdemucs_6s`), Meta AI's open-source 6-stem neural network. The optional on-demand lead/backing vocal split runs the UVR-MDX-NET Karaoke 2 model via **[audio-separator](https://github.com/nomadkaraoke/python-audio-separator)**, trained as part of the **[Ultimate Vocal Remover](https://github.com/Anjok07/ultimatevocalremovergui)** project by Anjok07. YouTube audio is fetched via **[yt-dlp](https://github.com/yt-dlp/yt-dlp)**; transcoding and mixing use **[FFmpeg](https://ffmpeg.org)**. BPM detection and key analysis run on **[librosa](https://librosa.org)**; loudness measurement uses **[pyloudnorm](https://github.com/csteinmetz1/pyloudnorm)** (ITU-R BS.1770). The macOS and Windows desktop shells are **[Tauri v2](https://tauri.app)** (Rust/WKWebView on macOS, Rust/WebView2 on Windows). The frontend is vanilla JS with the Web Audio API, no framework and no build step; waveforms are rendered on `<canvas>` using min/max sample rendering.
+StemDeck is built on **[Python 3.12](https://python.org)** managed via **[uv](https://github.com/astral-sh/uv)**, with a **[FastAPI](https://fastapi.tiangolo.com)** backend serving REST and Server-Sent Events. Stem separation uses **[Demucs](https://github.com/facebookresearch/demucs)** (`htdemucs_6s`), Meta AI's open-source 6-stem neural network. The optional on-demand lead/backing vocal split runs the UVR-MDX-NET Karaoke 2 model via **[audio-separator](https://github.com/nomadkaraoke/python-audio-separator)**, trained as part of the **[Ultimate Vocal Remover](https://github.com/Anjok07/ultimatevocalremovergui)** project by Anjok07. Link import and search, when turned on, go through **[yt-dlp](https://github.com/yt-dlp/yt-dlp)**; transcoding and mixing use **[FFmpeg](https://ffmpeg.org)**. BPM detection and key analysis run on **[librosa](https://librosa.org)**; loudness measurement uses **[pyloudnorm](https://github.com/csteinmetz1/pyloudnorm)** (ITU-R BS.1770). The macOS and Windows desktop shells are **[Tauri v2](https://tauri.app)** (Rust/WKWebView on macOS, Rust/WebView2 on Windows). The frontend is vanilla JS with the Web Audio API, no framework and no build step; waveforms are rendered on `<canvas>` using min/max sample rendering.
 
 *Thanks to the creators and maintainers of all the open-source libraries that make StemDeck possible.*
 
 </details>
 
+
+<a name="privacy"></a>
+
+## <img src="imgs/readme/eye.svg" width="26" align="top" alt=""> Privacy
+
+Your audio, stems, recordings and library stay on the machine that runs StemDeck. The one thing StemDeck can send about itself is a crash report, and only from the desktop app, only after you turn on **Settings, Privacy, Send crash reports**. It is off on every install. A report holds the error message, with paths, file and song names, addresses and names taken out first, and the names of the StemDeck functions that were running with their line numbers (never a file name or a path), plus the app version, the operating system and the processor type. It holds no ID that points to you. Turning it off stops reports at once. The Docker image, the Unraid template and any server never send crash reports.
+
+What is sent, where it goes and how to have it deleted: [privacy notice](docs/privacy.md).
 
 <a name="disclaimer"></a>
 
@@ -276,7 +283,7 @@ StemDeck is built on **[Python 3.12](https://python.org)** managed via **[uv](ht
 
 StemDeck is a local audio stem separation tool intended for personal study, research, and experimentation. It is not a downloading service. Audio you import, the stems made from it, and the takes you record, are saved only in the library folder on the machine that runs StemDeck, and StemDeck does not upload, share or redistribute them. To find song details and lyrics it sends the song's name to the services named in its Settings and, only if you add an AcoustID key, an audio fingerprint; it does not send the audio itself.
 
-YouTube and SoundCloud link support is provided via [yt-dlp](https://github.com/yt-dlp/yt-dlp) as a convenience. Automated downloading may violate YouTube's Terms of Service. You, the user, are solely responsible for ensuring you have the right to process any audio you submit, complying with the terms of service of any site you download from, and respecting the copyright of the material you work with.
+Online search and importing from a link are off by default, on every new install and on every install updated from an earlier version. They turn on only in Settings, Experimental, and only after you accept a statement that is always shown there: you alone are responsible for what you search for and download, and for following the terms of each service and copyright law. StemDeck only provides a connection to the open source tool [yt-dlp](https://github.com/yt-dlp/yt-dlp) and has no responsibility for how it is used. Automated downloading may be against a service's terms of service. You, the user, are solely responsible for ensuring you have the right to process any audio you submit, for complying with the terms of service of any site you use, and for respecting the copyright of the material you work with.
 
 You are also responsible for following the licenses of the underlying tools this project depends on (yt-dlp, Demucs, FFmpeg, PyTorch, and others listed in `pyproject.toml`).
 

@@ -1,12 +1,12 @@
 {
   "_readme": [
     "Which Playwright specs a pull request to a branch other than main runs. Read by scripts/ci/select-e2e.mjs.",
-    "A pull request to main, a push to main or big-release, a release, the nightly run and a manual run of e2e-full.yml run the whole suite and ignore this file.",
+    "A pull request to main, a push to main or next-release, a release, the nightly run and a manual run of e2e-full.yml run the whole suite and ignore this file.",
     "Otherwise the run is: the spec files the PR adds or changes, plus 'smoke', plus the specs of every rule whose paths match a changed file.",
-    "A changed file matching 'hubs', or one under static/ or app/ that matches no rule, also adds 'core'. It no longer runs the whole suite: the full run on the next push to big-release catches what core misses.",
+    "A changed file matching 'hubs', or one under static/ or app/ that matches no rule, also adds 'core'. It no longer runs the whole suite: the full run on the next push to next-release catches what core misses.",
     "A changed file matching 'full' runs the whole suite: these change how the suite itself runs. So does a changed non-spec file under tests/e2e/ that matches no rule.",
     "uv.lock and pyproject.toml are hubs, not full: a dependency change can move backend behaviour the core set exercises, but it does not change how Playwright runs, and the desktop-update-gate check covers the lock separately.",
-    "Why the core set is these specs: each drives a hub through the real UI. help-mode reaches every control and its i18n.js sentence; artist-languages switches the UI language; partial-stems and export-menu read stems through state.js, mixer.js and app/api/stems.py; karaoke crosses mode.js, mixer.js, transport.js, sections.js and /api/jobs; master-live builds the master bus; transpose and slow-speed drive the audio engine's pitch and speed; footer-time checks transport.js against the engine clock; zoom redraws the multitrack vendor lanes; lane-alignment and track-header lay out the mixer rows over --lane-h; playback-memory runs chunkedAudioEngine.js; trash-restore moves library rows through catalog.js and app/api/jobs.py; job-form-submit and error-banner cover job.js and the composer form; boot-failure covers main.js wiring and boot-diagnostics.",
+    "Why the core set is these specs: each drives a hub through the real UI. help-mode reaches every control and its i18n.js sentence; artist-languages switches the UI language; partial-stems and export-menu read stems through state.js, mixer.js and app/api/stems.py; karaoke crosses mode.js, mixer.js, transport.js, sections.js and /api/jobs; master-live builds the master bus; transpose and speed-control drive the audio engine's pitch and speed; footer-time checks transport.js against the engine clock; zoom redraws the multitrack vendor lanes; lane-alignment and track-header lay out the mixer rows over --lane-h; playback-memory runs chunkedAudioEngine.js; trash-restore moves library rows through catalog.js and app/api/jobs.py; job-form-submit and error-banner cover job.js and the composer form; boot-failure covers main.js wiring and boot-diagnostics.",
     "Specs are named without tests/e2e/ and .spec.mjs. Paths are globs: * stays inside one folder, ** crosses folders.",
     "The rules were built from what the specs touch: modules they import with page.evaluate, element ids and classes the module renders, and the API routes they hit or stub."
   ],
@@ -14,7 +14,7 @@
   "smoke": ["modes", "library-rows", "queue-progress", "mode-stems", "settings-nav"],
 
   "core": [
-    "help-mode", "artist-languages", "partial-stems", "export-menu", "karaoke", "master-live", "transpose", "slow-speed",
+    "help-mode", "artist-languages", "partial-stems", "export-menu", "karaoke", "master-live", "transpose", "speed-control",
     "footer-time", "zoom", "lane-alignment", "track-header", "playback-memory", "trash-restore", "job-form-submit",
     "error-banner", "boot-failure"
   ],
@@ -27,6 +27,8 @@
     ".github/workflows/e2e.yml",
     ".github/workflows/e2e-full.yml",
     "scripts/ci/select-e2e.mjs",
+    "scripts/ci/shard-e2e.mjs",
+    "tests/e2e/durations.json",
     "tests/e2e/spec-map.json",
     "tests/e2e/helpers*",
     "tests/e2e/serve.sh",
@@ -50,6 +52,7 @@
     "static/js/mode.js",
     "static/js/audioEngine.js",
     "static/js/chunkedAudioEngine.js",
+    "static/js/laneDip.js",
     "static/js/audioContext.js",
     "static/js/utils.js",
     "static/js/constants.js",
@@ -66,6 +69,36 @@
   ],
 
   "rules": [
+    {
+      "why": "The stop shown when the desktop library list cannot be opened (#1023): its own overlay, its message choice, its Guide entry, and Empty Trash when the deletion record cannot be saved",
+      "paths": ["static/js/storeStop.js"],
+      "specs": ["store-unavailable", "help-mode", "trash-persistence"]
+    },
+    {
+      "why": "The notice shown when the desktop library list came back from its backup or started empty (#1169): its text, the kept file paths, OK and its Guide entries; what store_ready hands over (utils.js), where main.js shows it, and its place beside the #error box (daw.css)",
+      "paths": ["static/js/storeNotice.js", "static/js/utils.js", "static/js/main.js", "static/css/daw.css"],
+      "specs": ["store-notice", "help-mode"]
+    },
+    {
+      "why": "A close during a stems move (#1167): the waiting notice with its progress, the question a second close asks, its Guide entries, and where main.js wires them",
+      "paths": ["static/js/stemsMoveClose.js", "static/js/main.js", "static/css/daw.css"],
+      "specs": ["stems-move-close", "help-mode"]
+    },
+    {
+      "why": "Reset app data (catalog.js): the confirmation, a reset the server refuses, and a desktop reset whose library list could not be cleared (#1168)",
+      "paths": ["static/js/catalog.js"],
+      "specs": ["reset-app-data", "job-busy", "settings-nav"]
+    },
+    {
+      "why": "The StemData location row (catalog.js): the browser move, and the desktop move the shell makes with the library list's saves held (#1167)",
+      "paths": ["static/js/catalog.js", "app/core/stems_location.py"],
+      "specs": ["settings-storage", "job-busy"]
+    },
+    {
+      "why": "DJ Mode: the decks, their engine, clock and shared audio, the mixer and its effects (the Studio's delay, reverb and chorus pedals), the Queue as the set the Playlist and Timeline show and its join editor, the side library as its crate, the lists, Queue and cue points (app/api/dj.py), the reset helper, its styles and its Guide entries; the WAV reading it shares with the chunked engine",
+      "paths": ["static/js/dj/**", "static/css/dj.css", "app/api/dj.py", "static/js/chunkedAudioEngine.js", "static/js/capture/captureDevices.js", "static/js/fx/delayPedal.js", "static/js/fx/reverbPedal.js", "static/js/fx/chorusPedal.js", "static/js/controlReset.js"],
+      "specs": ["dj-decks", "dj-library", "dj-queue", "dj-set", "dj-reset", "dj-aligned", "dj-play-latency", "dj-effects", "dj-no-click", "dj-online-search", "dj-platter-overflow", "help-mode", "modes", "playback-memory"]
+    },
     {
       "why": "REAPER export (#1071): the .rpp the zip endpoint adds (?reaper=1), the two export rows and their desktop-only branch, and the External editors setting",
       "paths": ["app/pipeline/reaper_project.py", "static/js/player.js", "static/js/main.js", "static/js/catalog.js", "static/js/helpMode.js"],
@@ -84,7 +117,7 @@
     {
       "why": "Which audio formats the backend's ffmpeg can encode and whether it can transpose, read through /api/health by the export menu's OGG button (#824) and its transposed-mix gate (#858)",
       "paths": ["app/pipeline/audio_encoders.py", "static/js/transposeExport.js"],
-      "specs": ["export-ogg", "export-transpose", "export-menu"]
+      "specs": ["export-ogg", "export-opus", "export-transpose", "export-menu"]
     },
     {
       "why": "The main stylesheet. Specs that measure layout (boundingBox, getComputedStyle, scroll and client sizes).",
@@ -109,7 +142,7 @@
         "static/js/modeUi.js", "static/js/mixMode.js", "static/js/modeStems.js", "static/js/partChoice.js",
         "static/js/stemChoice.js", "static/js/stemsControl.js", "static/js/playbackStems.js"
       ],
-      "specs": ["modes", "help-mode", "mode-stems", "partial-stems", "extract-row", "stem-chip-overflow", "karaoke", "streamer", "streamer-media", "panel-toggles", "transpose-switch-song"]
+      "specs": ["modes", "help-mode", "mode-stems", "partial-stems", "extract-row", "stem-chip-overflow", "karaoke", "streamer", "streamer-media", "panel-toggles", "transpose-switch-song", "dj-decks"]
     },
     {
       "why": "Lead + Backing: whether this install can make it (/api/health vocal_split), and what a split that did not work says and offers (#832). The e2e fixture never runs a real split, so the worker files only reach these specs through the state they report.",
@@ -121,8 +154,18 @@
     },
     {
       "why": "The import form: URL box, search, file drop, playlist import, and the stem choice submitted with it",
-      "paths": ["static/js/search.js", "static/js/playlist.js", "static/js/stemChoice.js", "app/api/search.py", "app/api/playlist.py", "app/pipeline/search.py", "app/pipeline/preview.py", "app/_vendor/**"],
-      "specs": ["search", "file-drop", "native-file-drop", "error-box-narrow", "import-background", "job-form-submit", "composer-arming", "boot-failure", "work-info", "artist-from-server", "about-reach"]
+      "paths": ["static/js/search.js", "static/js/onlineSearch.js", "static/js/playlist.js", "static/js/stemChoice.js", "app/api/search.py", "app/api/playlist.py", "app/pipeline/search.py", "app/pipeline/preview.py", "app/_vendor/**"],
+      "specs": ["search", "file-drop", "native-file-drop", "error-box-narrow", "import-background", "job-form-submit", "composer-arming", "boot-failure", "work-info", "artist-from-server", "about-reach", "online-sources", "dj-online-search"]
+    },
+    {
+      "why": "Online search and link import are opt-in (#1089): the page's copy of the setting, the search box and composer that follow it, the Experimental settings tab, and the phone page's link field",
+      "paths": ["static/js/onlineSources.js", "static/js/catalog.js", "static/js/job.js", "static/js/errorReason.js", "static/js/main.js", "static/js/versions.js", "app/core/online_sources.py", "app/pipeline/download.py", "app/pipeline/errors.py", "app/pipeline/runner.py"],
+      "specs": ["online-sources", "search", "help-mode", "settings-nav", "settings-storage", "submit-error", "composer-arming", "import-failure", "mobile-vocal-mode", "my-models", "dj-online-search"]
+    },
+    {
+      "why": "Crash reports are opt-in and desktop only: the page's forwarding guard, and the Privacy settings tab with its switch and Last report view",
+      "paths": ["static/js/crashReports.js", "static/js/catalog.js", "static/js/main.js", "static/css/settings.css"],
+      "specs": ["privacy-settings", "settings-nav", "help-mode"]
     },
     {
       "why": "Versions of a song (#804): the rows under a song in the library, the versions part of the Stems popover, the version-scoped mix and stem records, and the endpoints behind them",
@@ -140,9 +183,39 @@
       "specs": ["library-drag-rebuild"]
     },
     {
+      "why": "Settings > Separation: the per-stem model rows and their pure view (labels, Recommended tag, estimate, what a choice posts), the registry and settings behind /api/settings stem_models, and the moved device, quality and idle rows",
+      "paths": ["static/js/separationSettings.js", "static/js/stemModelsView.js", "app/core/stem_models.py"],
+      "specs": ["separation-settings", "my-models", "speed-test", "settings-nav", "settings-scroll", "help-mode", "device-why", "idle-unload-setting", "transcribe-setting", "lane-model"]
+    },
+    {
+      "why": "The left column's width (--daw-col-w, 334 px in Advanced mode for the lane header's Model chip column): the stems panel, the label cell over the lanes and the master drawer's settings column are sized from it, and the waveform column takes what is left",
+      "paths": ["static/css/variables.css"],
+      "specs": ["track-header", "lane-alignment", "zoom", "sections-zoom", "footer-fit", "eq-panels", "master-live", "lane-model"]
+    },
+    {
+      "why": "The lanes' Model tab and its row (Advanced mode): the chip in its own column of each lane header between the key and the rail, the re-extract row laid out after the EQ and effects rows, and its pure rules (what the select lists, what a run's line says)",
+      "paths": ["static/js/laneModelRows.js", "static/js/laneModelView.js"],
+      "specs": ["lane-model", "eq-panels", "lane-alignment", "help-mode", "track-header", "fx-chain-studio"]
+    },
+    {
+      "why": "Settings > Separation > My models: the section and its pure view (the link rule, what is still missing, each row's status and reason), the (yours) and Add a model... options of the stem selects, and the /api/my-models routes, store, fetch and check behind them",
+      "paths": ["static/js/myModels.js", "static/js/myModelsView.js", "app/api/my_models.py", "app/core/user_models.py", "app/core/user_model_format.py", "app/core/hf_fetch.py", "app/core/user_model_check.py", "app/pipeline/user_model_check_worker.py"],
+      "specs": ["my-models", "separation-settings", "help-mode"]
+    },
+    {
+      "why": "catalog.js builds the Settings dialog: the Separation pane, its search entries, and the settings-applied and settings-answer events the Separation tab repaints from",
+      "paths": ["static/js/catalog.js"],
+      "specs": ["separation-settings", "settings-nav", "speed-test", "my-models"]
+    },
+    {
+      "why": "Settings > Separation > Speed test: its pure view (table rows, estimated and measured labels, reason, what Apply posts), the /api/speed-test routes, the recommendation and the one-shot worker",
+      "paths": ["static/js/speedTestView.js", "app/api/speed_test.py", "app/core/speed_test.py", "app/pipeline/speed_test_worker.py"],
+      "specs": ["speed-test", "separation-settings", "help-mode"]
+    },
+    {
       "why": "Settings: navigation, every settings pane, and the config endpoint behind them",
       "paths": ["static/js/settingsNav.js", "static/css/settings.css", "app/api/config.py"],
-      "specs": ["settings-nav", "settings-scroll", "settings-storage", "acoustid-setting", "discogs-setting", "retention-setting", "idle-unload-setting", "transcribe-setting", "network-transpose-warning", "video-take", "recording", "update-check", "lyrics-toggle", "song-structure-toggle"]
+      "specs": ["settings-nav", "settings-scroll", "settings-storage", "acoustid-setting", "discogs-setting", "retention-setting", "idle-unload-setting", "transcribe-setting", "network-transpose-warning", "video-take", "recording", "update-check", "lyrics-toggle", "song-structure-toggle", "online-sources", "separation-settings", "device-why", "my-models"]
     },
     {
       "why": "The artist and work dialog, and the lookups behind it",
@@ -162,14 +235,20 @@
       "why": "Lyrics: the panel, the lane, sync and alignment, and the lookups",
       "paths": [
         "static/js/lyrics.js", "static/js/lyricsLane.js", "static/js/lyricsLookup.js", "static/js/lyricsSync.js",
-        "static/js/artistLookup.js", "static/js/zhVariants.js", "app/pipeline/lyrics_*.py", "app/pipeline/zh_variants.py"
+        "static/js/lyricsFile.js", "static/js/artistLookup.js", "static/js/zhVariants.js", "app/pipeline/lyrics_*.py",
+        "app/pipeline/zh_variants.py"
       ],
-      "specs": ["lyrics", "lyrics-align", "lyrics-cjk", "lyrics-from-server", "lyrics-sync", "lyrics-toggle", "audio-tags-backfill", "karaoke"]
+      "specs": ["lyrics", "lyrics-align", "lyrics-cjk", "lyrics-from-server", "lyrics-import", "lyrics-sync", "lyrics-toggle", "audio-tags-backfill", "karaoke"]
     },
     {
       "why": "Song sections: lock, loop, rename, zoom, and the ruler",
       "paths": ["static/js/sections.js", "static/js/loopRegion.js", "static/js/rulerTicks.js"],
       "specs": ["sections-lock", "sections-loop", "sections-rename", "sections-zoom", "song-structure-toggle", "zoom", "footer-time", "karaoke", "loop-transport"]
+    },
+    {
+      "why": "The timeline wheel and zoom (#1164): what a wheel, a pinch or Ctrl/Cmd + wheel over the lanes asks for (wheelIntent.js), applied in transport.js, and the minus, plus and Fit control over the ruler",
+      "paths": ["static/js/wheelIntent.js"],
+      "specs": ["zoom", "sections-zoom", "drag-out", "eq-panels", "help-mode"]
     },
     {
       "why": "Tags: the bar under Sections, seeking, the digit keys, and their saving",
@@ -182,27 +261,37 @@
       "specs": ["timeline-tags"]
     },
     {
-      "why": "Beat grid, metronome and count-in",
-      "paths": ["static/js/beatgrid.js", "static/js/beatgridUi.js", "static/js/metronome.js", "static/js/clickSounds.js", "app/pipeline/click_render.py", "app/pipeline/click_sounds.py"],
-      "specs": ["click-track", "click-sound", "count-in-replay", "lane-alignment", "footer-fit", "zoom", "live-wave"]
+      "why": "Beat grid, metronome and count-in; the grid editor's tempo box, Lock tempo and its pure math (#1095)",
+      "paths": ["static/js/beatgrid.js", "static/js/beatgridUi.js", "static/js/beatgridMath.js", "static/js/metronome.js", "static/js/clickSounds.js", "app/pipeline/click_render.py", "app/pipeline/click_sounds.py"],
+      "specs": ["click-track", "click-sound", "count-in-replay", "lane-alignment", "footer-fit", "zoom", "live-wave", "beatgrid-tempo", "grid-value-box", "help-mode"]
+    },
+    {
+      "why": "The one reading of a song's beat grid (#1095), the detected file with the user's edits over it or the user's grid alone: GET, PATCH and DELETE /api/jobs/{id}/beats, the click export, the MIDI file tempo and the REAPER project",
+      "paths": ["app/core/beat_grid.py", "app/api/jobs.py", "app/api/stems.py"],
+      "specs": ["beatgrid-tempo", "click-track", "lane-midi", "reaper-export", "export-all-stems"]
     },
     {
       "why": "Speed, pitch and transpose: the stretch stages and the pitch bus",
       "paths": [
-        "static/js/pitchBus.js", "static/js/tempoStage.js", "static/js/tickLoop.js", "static/js/keyLabel.js",
+        "static/js/pitchBus.js", "static/js/tempoStage.js", "static/js/tickLoop.js", "static/js/keyLabel.js", "static/js/speedParse.js",
         "static/vendor/signalsmith-stretch.js", "static/vendor/soundtouch-processor.js"
       ],
-      "specs": ["tempo-stage", "slow-speed", "transpose", "transpose-switch-song", "mobile-transpose", "network-transpose-warning", "click-track", "count-in-replay", "key-card", "help-mode"]
+      "specs": ["tempo-stage", "tempo-feed", "speed-control", "performance-speed", "transpose", "transpose-switch-song", "mobile-transpose", "network-transpose-warning", "click-track", "count-in-replay", "key-card", "help-mode", "dj-decks", "dj-play-latency"]
+    },
+    {
+      "why": "The one speed and its box (setSpeed, stepSpeed, getSpeed, wireSpeedBox): the footer's fader and box, and Performance Mode's steps and box",
+      "paths": ["static/js/transport.js"],
+      "specs": ["speed-control", "performance-speed"]
     },
     {
       "why": "Footer and transport layout",
       "paths": ["static/js/footerFit.js"],
-      "specs": ["footer-fit", "footer-no-clip", "footer-time", "click-track", "export-menu", "slow-speed"]
+      "specs": ["footer-fit", "footer-no-clip", "footer-time", "click-track", "export-menu", "speed-control"]
     },
     {
       "why": "Recording: capture, takes, take folders, track inputs, meters",
       "paths": ["static/js/capture/**", "static/js/vuScale.js", "static/css/recording.css", "app/api/takes.py", "app/pipeline/take_render.py", "tests/e2e/recording-helpers.mjs"],
-      "specs": ["recording", "recording-no-peaks", "recording-real-audio", "recording-tracks", "take-folders", "take-folders-live", "live-wave", "video-take", "track-header", "composer-arming", "drag-out", "eq-panels", "streamer-media", "streamer", "video-sync", "error-box-narrow"]
+      "specs": ["recording", "recording-no-peaks", "recording-real-audio", "recording-tracks", "take-folders", "take-folders-live", "live-wave", "video-take", "track-header", "composer-arming", "drag-out", "eq-panels", "streamer-media", "streamer", "video-sync", "error-box-narrow", "performance-export-menu"]
     },
     {
       "why": "Lane headers are built by the take lanes and the record UI, so every lane spec reads them",
@@ -212,12 +301,12 @@
     {
       "why": "EQ: the engine, the panels and the suggestions",
       "paths": ["static/js/eq/**", "static/js/eqEngine.js", "static/js/eqMath.js", "static/js/fxChain.js", "static/css/eq.css"],
-      "specs": ["eq-engine", "eq-panels", "eq-suggest", "modes", "master-live", "lane-alignment"]
+      "specs": ["eq-engine", "eq-panels", "eq-suggest", "modes", "master-live", "lane-alignment", "lane-model", "track-header"]
     },
     {
       "why": "Effects chains (Advanced mode): the engine, the pedals, the FX row and the export prints",
       "paths": [
-        "static/js/fx/**", "static/js/fxEngine.js", "static/js/fxChain.js", "static/css/fx.css",
+        "static/js/fx/**", "static/js/fxEngine.js", "static/js/fxChain.js", "static/js/laneDip.js", "static/css/fx.css",
         "static/js/audioEngine.js", "static/js/chunkedAudioEngine.js",
         "app/core/fx_prints.py"
       ],
@@ -242,9 +331,9 @@
       "specs": ["master-live", "eq-suggest", "eq-engine", "eq-panels", "mode-stems", "export-menu", "modes", "help-mode", "partial-stems", "error-banner"]
     },
     {
-      "why": "Stem storage format (#783): the MP3 storage stage and the engine an MP3 song opens on",
-      "paths": ["app/pipeline/stem_storage.py", "static/js/playbackStems.js"],
-      "specs": ["stem-storage", "mode-stems", "karaoke", "streamer"]
+      "why": "Stem storage format (#783, #1178): the MP3 and Opus storage stage, how the server reads a stored stem, the engine a compressed song opens on, and the Opus decode probe with its WAV renditions",
+      "paths": ["app/pipeline/stem_storage.py", "app/core/stem_files.py", "static/js/playbackStems.js", "static/js/stemDecode.js", "static/js/stemDecodeProbe.js"],
+      "specs": ["stem-storage", "stem-opus", "mode-stems", "karaoke", "streamer"]
     },
     {
       "why": "Karaoke mode",
@@ -254,7 +343,17 @@
     {
       "why": "Performance (streamer) mode",
       "paths": ["static/js/streamer/**", "static/css/streamer.css"],
-      "specs": ["streamer", "streamer-media", "modes", "help-mode", "karaoke", "performance-record-support", "performance-input-fx", "performance-tabs", "performance-layout", "performance-volume"]
+      "specs": ["streamer", "streamer-media", "modes", "help-mode", "karaoke", "performance-record-support", "performance-input-fx", "performance-tabs", "performance-layout", "performance-volume", "performance-speed", "performance-export-menu", "performance-export-panel"]
+    },
+    {
+      "why": "The shared export menu (Performance's Export and the Studio's Export Mix), the take export clients and the DaVinci Resolve package",
+      "paths": ["static/js/exportMenu.js", "static/js/video/videoRender.js", "app/pipeline/resolve_package.py", "app/pipeline/resolve_timeline.py"],
+      "specs": ["performance-export-menu", "performance-export-panel", "export-menu", "export-ogg", "export-opus", "export-transpose", "export-all-stems", "reaper-export", "footer-no-clip", "master-live", "streamer", "streamer-media", "video-take", "help-mode"]
+    },
+    {
+      "why": "Sound and picture sync of a take with a camera: the export step's state in words and its nudge (syncControl.js, video/avSync.js), the sync route and the one picture placement on the server, and the loaded take it updates (takeLanes.js updateTakeEntry)",
+      "paths": ["static/js/video/syncControl.js", "static/js/video/avSync.js", "static/js/capture/takeLanes.js", "static/js/video/cameraAudio.js", "static/js/video/cameraRecorder.js", "static/js/streamer/streamerRecord.js", "app/api/takes.py", "app/core/takes.py", "app/pipeline/av_sync.py", "app/pipeline/take_render.py", "static/js/video/frameAge.js", "static/js/video/videoCodec.js"],
+      "specs": ["avsync-export", "streamer-media", "video-sync", "video-take", "help-mode", "avsync-record", "performance-export-panel"]
     },
     {
       "why": "A lane's level as a number (the Studio fader's dB text, Performance's lane volumes and Monitor level)",
@@ -273,8 +372,13 @@
     },
     {
       "why": "The Donate button and dialog, and the two links it reads",
-      "paths": ["static/js/donate.js", "static/js/donateLinks.js"],
+      "paths": ["static/js/donate.js", "static/js/donateLinks.js", "static/js/dialogFocus.js"],
       "specs": ["donate", "help-mode"]
+    },
+    {
+      "why": "We Recommend (#1092): the featured artist card above the partner grid, which artist is current and who is left out of the grid, its strings, its Guide entries and its layout",
+      "paths": ["static/js/featuredArtist.js", "static/js/dialogFocus.js", "static/js/catalog.js", "static/js/i18n.js", "static/js/helpMode.js", "static/css/daw.css", "static/img/friends/**"],
+      "specs": ["featured-artist", "we-recommend"]
     },
     {
       "why": "Notifications, failure reports and release cards",
@@ -299,7 +403,7 @@
     {
       "why": "The boot failure screen",
       "paths": ["static/js/boot-diagnostics.js"],
-      "specs": ["boot-failure"]
+      "specs": ["boot-failure", "dj-decks"]
     },
     {
       "why": "The reason a failed request shows in the error box",
@@ -309,7 +413,42 @@
     {
       "why": "The phone page and the QR code that opens it",
       "paths": ["static/mobile/**", "static/js/shared/**", "app/api/qr.py"],
-      "specs": ["mobile-transpose", "mobile-vocal-mode", "network-transpose-warning", "library-order"]
+      "specs": ["mobile-transpose", "mobile-vocal-mode", "network-transpose-warning", "library-order", "online-sources"]
+    },
+    {
+      "why": "The MIDI chip on every lane and its row (Advanced mode): the chip under the Model chip in the lane header's Model column, the row laid out after the EQ, effects and model rows, and its pure rules (when the chip shows, what each state offers and says, the refusals, the .mid name and URL)",
+      "paths": ["static/js/laneMidiRows.js", "static/js/laneMidiView.js", "static/js/eq/eqRows.js", "static/css/eq.css", "static/css/daw.css"],
+      "specs": ["lane-midi", "lane-model", "eq-panels", "lane-alignment", "help-mode", "track-header"]
+    },
+    {
+      "why": "Settings > Transcription: each lane's Auto or Off and engine selects (only the engines that can take the lane), the engine's download, size and speed note, the Detail select and the engines it does not change, the notice and the engine lines from /api/transcribe/status, and the settings-applied event the lanes' MIDI chips follow",
+      "paths": ["static/js/transcriptionSettings.js", "static/js/laneMidiView.js", "static/js/domKeep.js", "static/js/catalog.js", "static/css/settings.css"],
+      "specs": ["transcription-settings", "lane-midi", "settings-nav", "settings-scroll", "help-mode"]
+    },
+    {
+      "why": "Include MIDI in the Export menu (index.html, laneMidiRows.js) and the midi=1 the stems zip request adds (player.js _stemsZipRequest)",
+      "paths": ["static/index.html", "static/js/player.js", "static/js/laneMidiRows.js"],
+      "specs": ["lane-midi", "export-menu", "export-all-stems", "reaper-export"]
+    },
+    {
+      "why": "The transcription routes, the engines' worker (Basic Pitch; ByteDance Piano Transcription and its checkpoint download; YourMT3+, its checkpoint download and the conversion to its weights; MuScriptor from the weights folder the person brings, and its setup routes) behind the MIDI chip, the Transcription tab and the zip's .mid files",
+      "paths": ["app/api/midi.py", "app/pipeline/midi*.py", "app/pipeline/piano_hr.py", "app/pipeline/ymt3*.py", "app/pipeline/muscriptor.py", "app/core/model_fetch.py", "app/core/midi_engines.py", "app/core/muscriptor_weights.py", "app/core/tensor_file.py", "app/core/pinned_file.py", "app/_vendor/transcribe/**", "app/_vendor/piano_hr/**", "app/_vendor/ymt3/**", "app/_vendor/muscriptor/**", "app/api/stems.py"],
+      "specs": ["lane-midi", "transcription-settings", "muscriptor-settings", "export-all-stems"]
+    },
+    {
+      "why": "Seeing, hearing and downloading a lane's MIDI: the piano roll with the waveform (the Drums lane's named rows), drawn behind or in front of it as the row's data-midi-source says (waves.css), the Stem/MIDI/Both switch and its sound rendered into either engine as the lane's alternate source (addAltSource, altSource.js), the download button's Audio, MIDI, Audio and MIDI choice, and the stem level the sound is matched to (stem_level.py, the notes answer's stem_rms)",
+      "paths": ["static/js/laneMidiPlay.js", "static/js/midiNotesView.js", "static/js/midiSynth.js", "static/js/midiRender.js", "static/js/audioEngine.js", "static/js/chunkedAudioEngine.js", "static/js/altSource.js", "static/css/waves.css", "app/pipeline/stem_level.py"],
+      "specs": ["lane-midi", "help-mode", "lane-alignment", "track-header", "eq-panels", "transpose", "speed-control"]
+    },
+    {
+      "why": "Settings > Models: the built-in models by purpose and their pure view (grouping, Used for, the Source line and its link, the state badge and size, the Download button and its Cancel), the read-only /api/models route and inventory behind it, and the links from Separation and Transcription; My models lives in this tab",
+      "paths": ["static/js/modelsSettings.js", "static/js/modelsView.js", "static/js/sourceLink.js", "static/js/muscriptorSetup.js", "static/js/muscriptorView.js", "static/js/domKeep.js", "app/core/model_inventory.py", "app/core/model_get.py", "app/pipeline/model_get_worker.py", "app/api/config.py", "static/js/catalog.js", "static/css/settings.css"],
+      "specs": ["models-settings", "muscriptor-settings", "my-models", "settings-nav", "help-mode"]
+    },
+    {
+      "why": "MIDI controllers (#1147): the pipeline under static/js/controller/, the Studio provider and the attributes Learn finds (mixer.js rows, the transport buttons), the footer indicator and its stylesheet, the /api/controllers store, and the keyboard rule they share (appFocus.js)",
+      "paths": ["static/js/controller/**", "static/css/controllers.css", "app/api/controllers.py", "app/core/controllers.py", "tests/e2e/controller-helpers.mjs"],
+      "specs": ["controller-studio", "controller-hotplug", "controller-tabs", "controller-desktop", "controller-settings", "controller-learn", "settings-nav", "help-mode"]
     }
   ]
 }

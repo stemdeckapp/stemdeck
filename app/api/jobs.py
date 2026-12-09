@@ -21,6 +21,7 @@ from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field, StrictBool, field_validator
 
 from app.api.takes import cancel_job_renders, forget_job_locks
+from app.core.beat_grid import read_grid as read_beat_grid
 from app.core.config import (
     DISCOGS_LOOKUP_BUDGET_SEC,
     JOB_ID_RE,
@@ -50,6 +51,7 @@ from app.core.models import (
     _set,
     settle_cancelled,
 )
+from app.core.online_sources import OnlineSourcesOff, require_online_sources
 from app.core.registry import all_jobs as registry_all_jobs
 from app.core.registry import get as registry_get
 from app.core.registry import get_proc as registry_get_proc
@@ -64,13 +66,16 @@ from app.core.registry import requeue_if_capacity as registry_requeue_if_capacit
 from app.core.registry import set_favorite as registry_set_favorite
 from app.core.registry import set_trashed as registry_set_trashed
 from app.core.settings import (
+    fsync_dir,
     get_acoustid_api_key,
     get_auto_lyrics,
     get_auto_sections,
     get_discogs_token,
     get_max_duration_sec,
+    get_online_sources,
 )
 from app.core.stem_files import stem_path, stem_url
+from app.core.stem_models import SELECTABLE_STEMS
 from app.core.stems_location import is_relocating
 from app.core.versions import (
     MAX_VERSIONS,
@@ -85,7 +90,7 @@ from app.core.versions import (
 from app.core.vocal_split_outcome import CANCELLED as SPLIT_CANCELLED
 from app.core.vocal_split_outcome import WORKER_FAILED as SPLIT_WORKER_FAILED
 from app.core.vocal_split_outcome import message_for as split_message_for
-from app.pipeline import discogs, jobqueue, vocal_split_status
+from app.pipeline import discogs, jobqueue, stem_reextract, vocal_split_status
 from app.pipeline.analyze import dynamic_range_db, measure_loudness
 from app.pipeline.artist_lookup import tagged_artist_name
 from app.pipeline.audio_tags import probe_tags
@@ -97,11 +102,14 @@ from app.pipeline.identify import can_identify_title, identify_and_find_band, re
 from app.pipeline.lyrics_align import detect_offset
 from app.pipeline.lyrics_lookup import (
     _TEXT_MAX_CHARS,
+    LyricsChanged,
+    NoLyricsInText,
     NotTheseLyrics,
     build_query,
     candidates_path,
     copy_lyrics,
     find_lyrics,
+    import_lyrics,
     keep_answer,
     lookup_lyrics,
     lyrics_path,
@@ -399,6 +407,9 @@ async def create_job(request: Request) -> dict[str, str]:
 
 
 async def _create_youtube_job(request: Request) -> dict[str, str]:
+    # A link is fetched with yt-dlp, so it is refused while online sources are
+    # off (#1089), before the body is read. An upload never comes here.
+    require_online_sources()
     try:
         body = await request.json()
     except Exception as e:
@@ -639,6 +650,10 @@ def extract_stopped_job(job_id: str) -> dict:
         )
     if job.trashed_at is not None:
         raise HTTPException(status_code=409, detail="restore it from the Trash first")
+    # A stopped link starts again from its link, so it is fetched again: not
+    # while online sources are off (#1089). An upload runs from its own file.
+    if not is_upload(job):
+        require_online_sources()
     job_dir = JOBS_DIR / job_id
     failed_dir = _failed_dir(job_id)
     # Not when the quarantine failed and left the folder where it was.
@@ -821,7 +836,14 @@ def cancel_job(job_id: str) -> dict:
         # cancel_fill sets once the fill holds the pipeline lock; before that,
         # the song's flag stops it from starting, and the process under this
         # id is someone else's, so it is left alone.
-        if job.stem_fill == "running":
+        # A re-extract of one stem (or its undo) reads its stand-in's flag
+        # only; the song's own stays as it is.
+        if job.stem_reextract_running():
+            if stem_reextract.cancel(job_id):
+                proc = registry_get_proc(job_id, "reextract")
+                if proc is not None and proc.poll() is None:
+                    proc.terminate()
+        elif job.stem_fill == "running":
             job.cancel_requested = True
             if cancel_fill(job_id):
                 proc = registry_get_proc(job_id, "fill")
@@ -1074,7 +1096,7 @@ async def start_vocal_split(job_id: str) -> Response:
     # Refused, not queued behind it: starting it here cleared the cancel sent
     # to the fill. No await from here to "running", and the fill re-checks
     # after its own, so the two never both start.
-    if job.stem_fill == "running":
+    if job.stem_fill == "running" or job.stem_reextract_running():
         raise JobBusy()
 
     stems_dir = (JOBS_DIR / job_id / "stems").resolve()
@@ -1287,6 +1309,8 @@ class FillStemsBody(BaseModel):
 _FILL_REFUSALS = {
     "no_source": "no source kept for this track",
     "model": "this song was separated with another model",
+    "model_unavailable": "the model this song was separated with is not available on this install",
+    "model_removed": "a model this song was separated with was removed",
 }
 
 
@@ -1313,6 +1337,9 @@ async def fill_missing_stems(job_id: str, body: FillStemsBody) -> JSONResponse:
     source = _retained_source(job_id) if (job.source_url or "").startswith("local:") else None
     if source is None and (job.source_url or "local:").startswith("local:"):
         raise HTTPException(status_code=409, detail=_FILL_REFUSALS["no_source"])
+    # No kept file: the fill fetches the song's link again (#1089).
+    if source is None:
+        require_online_sources()
     # Checked again here, after the await above: the first of two requests
     # to get this far is the one that runs, and a split started meanwhile
     # keeps the song.
@@ -1320,6 +1347,7 @@ async def fill_missing_stems(job_id: str, body: FillStemsBody) -> JSONResponse:
         raise HTTPException(status_code=409, detail="the song is busy")
     # A cancel is for the run it was sent to, as for the vocal split.
     job.cancel_requested = False
+    fill_before = job.stem_fill
     job.stem_fill = "running"
     _set(job, stage="Extracting missing stems...")
     try:
@@ -1331,6 +1359,14 @@ async def fill_missing_stems(job_id: str, body: FillStemsBody) -> JSONResponse:
         _set(job, stage="Done")
         await asyncio.to_thread(registry_persist, JOBS_DIR)
         raise HTTPException(status_code=409, detail=_FILL_REFUSALS[e.code]) from None
+    except OnlineSourcesOff:
+        # Turned off while the fill waited for the pipeline (#1089): nothing
+        # was fetched or separated, so the song is as it was, and the answer
+        # is the same 403 as at the door, not a 500.
+        job.stem_fill = fill_before
+        _set(job, stage="Done")
+        await asyncio.to_thread(registry_persist, JOBS_DIR)
+        raise
     except Exception:
         if not job.cancel_requested:
             logger.exception("[%s] filling missing stems failed", job_id)
@@ -1347,12 +1383,213 @@ async def fill_missing_stems(job_id: str, body: FillStemsBody) -> JSONResponse:
     return JSONResponse({"filled": filled, "state": _job_state(job)})
 
 
+# -- Re-extract one stem with another model (app/pipeline/stem_reextract.py)
+#
+# Every refusal is {"detail": <fixed sentence>, "code": <code>}. A run starts
+# only while nothing holds the pipeline, and holds it until it is over.
+
+_REEXTRACT_REFUSALS: dict[str, tuple[int, str]] = {
+    "not_ready": (409, "the song is not ready"),
+    "stem_not_selectable": (422, "this stem cannot be separated with another model"),
+    "stems_missing": (409, "the song is missing stems; extract them first"),
+    "model_not_allowed": (409, "this model cannot separate this stem"),
+    "model_removed": (409, "this model was removed"),
+    "model_unavailable": (409, "this model is not available on this install"),
+    "no_source": (409, "no source kept for this track"),
+    "no_undo": (409, "this stem has nothing to undo"),
+    "busy": (409, "StemDeck is separating something else. Try again when it has finished."),
+    "failed": (500, "could not change the stem"),
+}
+
+
+def _reextract_refusal(code: str) -> JSONResponse:
+    status, detail = _REEXTRACT_REFUSALS[code]
+    return JSONResponse({"detail": detail, "code": code}, status_code=status)
+
+
+class ReextractBody(BaseModel):
+    stem: str = Field(min_length=1, max_length=32)
+    model: str = Field(min_length=1, max_length=64)
+
+
+class ReextractStemBody(BaseModel):
+    stem: str = Field(min_length=1, max_length=32)
+
+
+def _reextract_job(job_id: str) -> tuple[Job | None, JSONResponse | None, Path]:
+    """The job a re-extract request names, after the id checks: 404 for
+    anything that is not a known job, "not_ready" while it is not done."""
+    if not JOB_ID_RE.match(job_id):
+        raise HTTPException(status_code=404, detail="job not found")
+    job = registry_get(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="job not found")
+    job_dir = (JOBS_DIR / job_id).resolve()
+    stems_dir = (job_dir / "stems").resolve()
+    if not job_dir.is_relative_to(JOBS_DIR.resolve()) or not stems_dir.is_relative_to(job_dir):
+        raise HTTPException(status_code=404, detail="job not found")
+    if job.status != "done" or not stems_dir.is_dir():
+        return None, _reextract_refusal("not_ready"), job_dir
+    return job, None, job_dir
+
+
+def _pipeline_busy() -> bool:
+    """Anything that separates or holds the pipeline: an import running, a
+    fill, a split, a lyrics timing, the benchmark, a re-extract, a library
+    move, the server stopping."""
+    return (
+        _pipeline_lock.locked()
+        or jobqueue.running_id() is not None
+        or jobqueue.is_stopping()
+        or is_relocating()
+        or any(j.post_hoc_running() for j in registry_all_jobs().values())
+    )
+
+
+async def _after_reextract(job: Job) -> None:
+    """Keep what the run changed: the registry, and in metadata.json the
+    fields a rebuilt registry reads back."""
+    await asyncio.to_thread(registry_persist, JOBS_DIR)
+    await asyncio.to_thread(_keep_saved_fields, job)
+    await asyncio.to_thread(_write_metadata_fields, job.id, {"stem_presence": job.stem_presence})
+
+
+async def _reextract_task(
+    job: Job, job_dir: Path, stem: str, model: str, source: Path | None
+) -> None:
+    """The run, behind the pipeline lock the route took for it.
+
+    The run's outcome is shown only after the lock is released, with no
+    await in between: otherwise the page could read the run as ended while
+    a new one would still be refused as busy. A task cancelled at shutdown
+    shows nothing, so the saved record reads as interrupted on restart."""
+    final = None
+    try:
+        with registry_operation("reextract"):
+            final = await asyncio.to_thread(
+                stem_reextract.reextract_stem, job, job_dir, stem, model, source, publish=False
+            )
+    finally:
+        _pipeline_lock.release()
+        if final is not None:
+            stem_reextract.publish_final(job, final)
+        _set(job, stage="Done")
+        await _after_reextract(job)
+
+
+def _reextract_done(task: asyncio.Task) -> None:
+    if not task.cancelled() and task.exception() is not None:
+        logger.error("re-extract task raised", exc_info=task.exception())
+
+
+# Held so a running task is never garbage-collected before it ends.
+_reextract_tasks: set[asyncio.Task] = set()
+
+
+@router.post("/{job_id}/reextract", status_code=202)
+async def reextract_stem_route(job_id: str, body: ReextractBody) -> JSONResponse:
+    """Separate one stem of a finished song again, from its original audio,
+    with the model chosen for it, and put it in place of the one it has
+    (docs/api.md). Answers at once; the run's progress and outcome are in
+    the song's state, stem_reextract."""
+    job, refused, job_dir = _reextract_job(job_id)
+    if refused is not None:
+        return refused
+    assert job is not None
+    stem = body.stem
+    if stem not in SELECTABLE_STEMS:
+        return _reextract_refusal("stem_not_selectable")
+    try:
+        stem_reextract.check_stems(job_dir / "stems", stem)
+        stem_reextract.check_model(stem, body.model)
+    except stem_reextract.ReextractRefused as e:
+        return _reextract_refusal(e.code)
+    source = _retained_source(job_id) if (job.source_url or "").startswith("local:") else None
+    if source is None and (job.source_url or "local:").startswith("local:"):
+        return _reextract_refusal("no_source")
+    if source is None:
+        require_online_sources()
+    # No await from this check to the lock: on the event loop nothing else
+    # can take it in between, and a free semaphore is taken without waiting.
+    if _pipeline_busy():
+        return _reextract_refusal("busy")
+    await _pipeline_lock.acquire()
+    _set(
+        job,
+        stem_reextract=stem_reextract.start_state(stem, body.model, "reextract"),
+        stage=f"Re-extracting {stem}...",
+    )
+    task = asyncio.create_task(_reextract_task(job, job_dir, stem, body.model, source))
+    _reextract_tasks.add(task)
+    task.add_done_callback(_reextract_tasks.discard)
+    task.add_done_callback(_reextract_done)
+    return JSONResponse({"state": _job_state(job)}, status_code=202)
+
+
+@router.post("/{job_id}/reextract/undo")
+async def undo_reextract_route(job_id: str, body: ReextractStemBody) -> JSONResponse:
+    """Put back the stem a re-extract replaced, with "other" rebuilt around
+    it. Answers when it is done: no separation runs."""
+    job, refused, job_dir = _reextract_job(job_id)
+    if refused is not None:
+        return refused
+    assert job is not None
+    stem = body.stem
+    if stem not in SELECTABLE_STEMS:
+        return _reextract_refusal("stem_not_selectable")
+    if stem_reextract.undo_entry(job, job_dir, stem) is None:
+        return _reextract_refusal("no_undo")
+    if _pipeline_busy():
+        return _reextract_refusal("busy")
+    await _pipeline_lock.acquire()
+    model = ((job.stem_undo or {}).get(stem) or {}).get("model")
+    _set(job, stem_reextract=stem_reextract.start_state(stem, model, "undo"))
+    try:
+        with registry_operation("reextract"):
+            await asyncio.to_thread(stem_reextract.undo_stem, job, job_dir, stem)
+    except stem_reextract.ReextractRefused as e:
+        return _reextract_refusal(e.code)
+    except Exception:
+        # Logged by undo_stem; the song is as it was.
+        return _reextract_refusal("failed")
+    finally:
+        _pipeline_lock.release()
+        await _after_reextract(job)
+    return JSONResponse({"state": _job_state(job)})
+
+
+@router.post("/{job_id}/reextract/keep")
+async def keep_reextract_route(job_id: str, body: ReextractStemBody) -> JSONResponse:
+    """Keep the re-extracted stem: its undo copy is deleted."""
+    job, refused, job_dir = _reextract_job(job_id)
+    if refused is not None:
+        return refused
+    assert job is not None
+    stem = body.stem
+    if stem not in SELECTABLE_STEMS:
+        return _reextract_refusal("stem_not_selectable")
+    if job.stem_reextract_running():
+        return _reextract_refusal("busy")
+    try:
+        # No await between the check above and this: a run cannot start in
+        # between, and the files it removes are the undo copy's only.
+        stem_reextract.keep_stem(job, job_dir, stem)
+    except stem_reextract.ReextractRefused as e:
+        return _reextract_refusal(e.code)
+    await _after_reextract(job)
+    return JSONResponse({"state": _job_state(job)})
+
+
 _SECTION_ID_RE = re.compile(r"^[a-zA-Z0-9_\-]{1,64}$")
 _COLOR_RE = re.compile(r"^#[0-9a-fA-F]{3,8}$")
 
 
 def _write_json_atomic(path: Path, data: dict) -> None:
-    """Durably replace a JSON file without exposing a partial write."""
+    """Durably replace a JSON file without exposing a partial write: the bytes
+    are flushed and fsynced before the rename, and the rename itself is made
+    durable, so a power cut leaves the old file or the new one, never a torn
+    one that looks valid. The temp name is unique per call, so two writers
+    cannot interleave on it."""
     temp = path.parent / f".{path.name}.{uuid.uuid4().hex}.tmp"
     try:
         with temp.open("w", encoding="utf-8", newline="\n") as handle:
@@ -1362,6 +1599,7 @@ def _write_json_atomic(path: Path, data: dict) -> None:
         os.replace(temp, path)
     finally:
         temp.unlink(missing_ok=True)
+    fsync_dir(path.parent)
 
 
 class SectionItem(BaseModel):
@@ -1566,6 +1804,11 @@ def _lookup_audio_tags(job: Job) -> dict[str, str] | None:
     if source_url.startswith("local:"):
         source = _retained_source(job.id)
         return probe_tags(source) if source is not None else None
+    # Asking the link means yt-dlp, which waits for online sources to be on
+    # (#1089). Off, it is "nothing found", like any lookup that fails, and the
+    # rest of the lookup (MusicBrainz, the band, the lyrics) still runs.
+    if not get_online_sources():
+        return None
     try:
         url = validate_youtube_url(source_url)
     except InvalidYouTubeURL:
@@ -1752,11 +1995,9 @@ async def refresh_audio_tags(job_id: str) -> dict:
             "identity": None,
             "work": None,
         }
-    if (
-        lyrics
-        and not lyrics_path(job_dir).is_file()
-        and await asyncio.to_thread(keep_answer, job, job_dir, lyrics)
-    ):
+    # Not over lyrics kept meanwhile (a file imported in the Lyrics tab):
+    # checked by keep_answer under the lock the import writes under.
+    if lyrics and await asyncio.to_thread(keep_answer, job, job_dir, lyrics, unless_kept=True):
         await asyncio.to_thread(registry_persist, JOBS_DIR)
     found: dict[str, object] = {}
     if tags and not job.audio_tags:
@@ -2012,10 +2253,10 @@ async def lookup_lyrics_route(job_id: str, body: LyricsLookupBody | None = None)
         _LYRICS_LOOKUPS.discard(job_id)
     if registry_get(job_id) is not job:
         raise HTTPException(status_code=404, detail="job not found")
-    if (
-        answer is not None
-        and not lyrics_path(job_dir).is_file()
-        and await asyncio.to_thread(keep_answer, job, job_dir, answer)
+    # Not over lyrics kept meanwhile (a file imported while LRCLIB was
+    # asked): checked by keep_answer under the lock the import writes under.
+    if answer is not None and await asyncio.to_thread(
+        keep_answer, job, job_dir, answer, unless_kept=True
     ):
         await asyncio.to_thread(registry_persist, JOBS_DIR)
     try:
@@ -2105,6 +2346,55 @@ async def _lyrics_body(
         raise HTTPException(status_code=422, detail="invalid lyrics edit") from exc
 
 
+class LyricsImportBody(BaseModel):
+    """A .lrc or .txt the user picked, whole: LRC with its stamps, or text to
+    show as it is. Sized like lyrics.json's own text (a .lrc is a few KB):
+    _TEXT_MAX_CHARS, which the page checks before it posts
+    (LYRICS_TEXT_MAX_CHARS in static/js/lyricsFile.js)."""
+
+    text: str = Field(min_length=1, max_length=_TEXT_MAX_CHARS)
+
+
+@router.post("/{job_id}/lyrics/import")
+async def import_lyrics_route(job_id: str, request: Request) -> Response:
+    """Keep the lyrics from a .lrc or .txt the user picked in the Lyrics tab.
+
+    The page can read the file it is handed, never the folder around it, so a
+    .lrc sitting beside the MP3 is not found by itself. It is read there and
+    posted as text (the page decodes a Windows file's GB18030 first), and kept
+    as lyrics.json, source "file": the same shape an upload's own lyrics tag
+    makes (app/pipeline/lyrics_lookup.py). Replaces whatever the track had,
+    including the user's own timing and Align offset of the old lyrics, which
+    belong to those lines. Answers the entry as GET .../lyrics then serves it,
+    plus "dropped_lines" when lines with words but no stamp were left out of
+    a timed file.
+
+    409 while the track is not finished (its own lookup may still write), 413
+    past the body cap, 422 for text that is not the model (empty, longer than
+    _TEXT_MAX_CHARS) or that carries no words at all. Never reaches the
+    network, so it works with online sources off.
+    """
+    job, job_dir = _lyrics_job(job_id)
+    if job.status != "done":
+        raise HTTPException(status_code=409, detail="job is not finished")
+    body = await _lyrics_body(request, LyricsImportBody)
+    had_lyrics = job.has_lyrics
+    try:
+        kept = await asyncio.to_thread(import_lyrics, job, job_dir, body.text)
+    except NoLyricsInText:
+        raise HTTPException(status_code=422, detail="no lyrics in the text") from None
+    if kept is None:
+        raise HTTPException(status_code=500, detail="could not save lyrics")
+    entry, dropped = kept
+    # has_lyrics is kept in the registry, as the lookup's is.
+    if not had_lyrics:
+        await asyncio.to_thread(registry_persist, JOBS_DIR)
+    # Untimed lines a partly timed file lost, for the tab to say so: an added
+    # key, only when there were any, which older clients ignore.
+    answer = {**entry, "dropped_lines": dropped} if dropped else entry
+    return JSONResponse(answer, headers={"Cache-Control": "no-cache"})
+
+
 @router.post("/{job_id}/lyrics/offset")
 async def set_lyrics_offset_route(job_id: str, request: Request) -> dict:
     """Keep the user's alignment of the track's synced lyrics (the Lyrics
@@ -2113,11 +2403,25 @@ async def set_lyrics_offset_route(job_id: str, request: Request) -> dict:
     is never rewritten, and applied by the page. Answers the offset kept."""
     job, job_dir = _lyrics_job(job_id)
     body = await _lyrics_body(request, LyricsOffsetBody)
-    await asyncio.to_thread(_synced_lyrics, job_dir)
-    entry = await asyncio.to_thread(set_lyrics_offset, job, job_dir, body.offset_sec)
-    if entry is None:
-        raise HTTPException(status_code=500, detail="could not save lyrics")
+    synced = (await asyncio.to_thread(_synced_lyrics, job_dir))["synced"]
+    entry = await _keep_offset(job, job_dir, body.offset_sec, synced)
     return {"offset_sec": entry["offset_sec"]}
+
+
+async def _keep_offset(job: Job, job_dir: Path, offset: float, synced: str) -> dict:
+    """set_lyrics_offset for the lyrics whose synced text is ``synced``,
+    read before: 409 when other lyrics are kept by the time it writes (a file
+    imported meanwhile, plain or timed), 404 when none are, 500 when they
+    could not be written."""
+    try:
+        entry = await asyncio.to_thread(set_lyrics_offset, job, job_dir, offset, synced)
+    except LyricsChanged:
+        raise HTTPException(status_code=409, detail="the lyrics changed meanwhile") from None
+    if entry is None:
+        if not await asyncio.to_thread(lyrics_path(job_dir).is_file):
+            raise HTTPException(status_code=404, detail="no lyrics")
+        raise HTTPException(status_code=500, detail="could not save lyrics")
+    return entry
 
 
 @router.post("/{job_id}/lyrics/align")
@@ -2154,10 +2458,9 @@ async def align_lyrics_route(job_id: str, request: Request) -> dict:
     if shift is None or abs(shift) > LYRICS_OFFSET_MAX_SEC:
         return {"confident": False, "offset_sec": None}
     if kept_here:
-        entry = await asyncio.to_thread(set_lyrics_offset, job, job_dir, shift)
-        if entry is None:
-            raise HTTPException(status_code=500, detail="could not save lyrics")
-        shift = entry["offset_sec"]
+        # Measured on `synced`, outside any lock (it reads a stem): kept only
+        # if those are still the lyrics, never on a file imported meanwhile.
+        shift = (await _keep_offset(job, job_dir, shift, synced))["offset_sec"]
     return {"confident": True, "offset_sec": shift}
 
 
@@ -2422,7 +2725,13 @@ def get_failure(job_id: str) -> dict:
 
 @router.get("/{job_id}/beats")
 def get_beats(job_id: str) -> Response:
-    """Return the beat grid, preferring the user's edits over the detected one.
+    """Return the song's beat grid: the user's when there is one, the detected
+    one otherwise (app/core/beat_grid.read_grid), with `edited` saying which.
+
+    The user's grid keeps the detected onsets, which the editor snaps to and
+    which editing never changes. On a song where detection found no grid, a
+    grid the user made is served on its own, with no onsets: that is how such
+    a song gets a click (#1095). 404 when the song has neither.
 
     Deliberately separate from the immutable `stems/beats.json`: that file is
     a computed artifact and is cached forever, while this response changes
@@ -2434,29 +2743,13 @@ def get_beats(job_id: str) -> Response:
     if job is None or job.status != "done":
         raise HTTPException(status_code=404, detail="job not ready")
 
-    computed_path, user_path = _beats_paths(job_id)
-    if not computed_path.is_file():
+    computed_path, _user_path = _beats_paths(job_id)
+    grid, edited = read_beat_grid(computed_path.parent)
+    if grid is None:
         raise HTTPException(status_code=404, detail="beat grid not found")
-    try:
-        grid = json.loads(computed_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
-        logger.exception("unreadable beat grid for %s", job_id)
-        raise HTTPException(status_code=404, detail="beat grid not found") from exc
-
-    # User edits override the detected beats but keep the computed onsets,
-    # which the editor still needs for snapping and which editing never changes.
-    if user_path.is_file():
-        try:
-            edits = json.loads(user_path.read_text(encoding="utf-8"))
-            if isinstance(edits.get("beats"), list) and edits["beats"]:
-                grid["beats"] = edits["beats"]
-                grid["bars"] = edits.get("bars") or []
-                grid["edited"] = True
-        except (OSError, json.JSONDecodeError):
-            logger.warning("ignoring unreadable beat edits for %s", job_id)
-
+    grid["edited"] = edited
     grid.setdefault("bars", [])
-    grid.setdefault("edited", False)
+    grid.setdefault("onsets", [])
     return JSONResponse(grid, headers={"Cache-Control": "no-store"})
 
 
@@ -2491,10 +2784,12 @@ async def _parse_beats_body(request: Request) -> BeatsBody:
 
 @router.patch("/{job_id}/beats")
 async def update_beats(job_id: str, request: Request) -> dict:
-    """Persist an edited beat grid.
+    """Persist the user's beat grid.
 
     Written to a separate file from the detected grid so re-running analysis
-    can never silently discard a user's corrections.
+    can never silently discard a user's corrections. A song where detection
+    found no grid takes one too: the user made it from nothing, at a tempo
+    they typed in the grid editor (#1095).
     """
     if not JOB_ID_RE.match(job_id):
         raise HTTPException(status_code=404, detail="job not found")
@@ -2503,9 +2798,9 @@ async def update_beats(job_id: str, request: Request) -> dict:
     if job is None or job.status != "done":
         raise HTTPException(status_code=404, detail="job not ready")
 
-    computed_path, user_path = _beats_paths(job_id)
-    if not computed_path.is_file():
-        raise HTTPException(status_code=404, detail="beat grid not found")
+    _computed_path, user_path = _beats_paths(job_id)
+    if not user_path.parent.is_dir():
+        raise HTTPException(status_code=404, detail="job not found")
 
     payload = {
         "version": 1,
@@ -2513,9 +2808,7 @@ async def update_beats(job_id: str, request: Request) -> dict:
         "bars": [b.model_dump() for b in body.bars],
     }
     try:
-        tmp = user_path.with_suffix(".json.tmp")
-        tmp.write_text(json.dumps(payload), encoding="utf-8")
-        tmp.replace(user_path)
+        await asyncio.to_thread(_write_json_atomic, user_path, payload)
     except OSError as exc:
         logger.exception("failed to write beat edits for %s", job_id)
         raise HTTPException(status_code=500, detail="failed to save beat grid") from exc
@@ -2525,7 +2818,8 @@ async def update_beats(job_id: str, request: Request) -> dict:
 
 @router.delete("/{job_id}/beats")
 def reset_beats(job_id: str) -> dict:
-    """Discard user edits and fall back to the detected grid."""
+    """Discard the user's grid: the detected one is used again, or none on a
+    song where detection found none. Idempotent."""
     if not JOB_ID_RE.match(job_id):
         raise HTTPException(status_code=404, detail="job not found")
     job = registry_get(job_id)

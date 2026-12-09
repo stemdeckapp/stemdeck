@@ -24,6 +24,7 @@ import {
 import {
   firstSampleSongSec, endSongSec, interleave, perfMsAtCtx, keepUnplacedTake, estimatedMapping,
 } from "./takeMath.js";
+import { sidecarLatencySource } from "./latencyMath.js";
 
 const listeners = new Set();
 const audioListeners = new Set();
@@ -94,6 +95,28 @@ async function collectParticipants(takeId) {
   return results.find((r) => r && typeof r === "object") || null;
 }
 
+/**
+ * The take a video track's picture is measured against, once it is saved.
+ *
+ * A video track's take records silence, so the server compares the camera's
+ * sound with the take recorded beside it in the same pass (`ref`, a session
+ * from startTake, or null), and names it in video.syncRef. That take's sound
+ * must be on the server first, so this waits for it to be saved or to fail
+ * (`ref.settled`), at most `timeoutMs`. `ref` never waits for `self`, so the
+ * wait always ends. Resolves its take id, or null (none, not saved: the
+ * server then keeps the estimate and says why).
+ */
+export async function referenceTakeId(ref, self, timeoutMs = PARTICIPANT_TIMEOUT_MS) {
+  if (!ref || ref === self || !ref.settled) return null;
+  let timer = null;
+  const timeout = new Promise((r) => { timer = setTimeout(r, timeoutMs); });
+  await Promise.race([ref.settled, timeout]);
+  clearTimeout(timer);
+  if ((ref.state === "review" || ref.state === "kept") && ref.takeId) return ref.takeId;
+  console.warn("[takes] the take beside this one was not saved; its picture keeps the estimate");
+  return null;
+}
+
 const finiteOrUndef = (v) => (Number.isFinite(v) ? v : undefined);
 const round = (v, d = 6) => (Number.isFinite(v) ? Math.round(v * 10 ** d) / 10 ** d : undefined);
 
@@ -119,7 +142,8 @@ export function buildSidecar({
     },
     latency: {
       round_trip_ms: round(rt * 1000, 2),
-      source: capture.calibrated ? "calibrated" : "estimated",
+      // "calibrated" (the latency test), "manual" (set by hand) or "estimated".
+      source: sidecarLatencySource(capture.latencySource),
       output_latency_ms: round(finiteOrUndef(capture.estimate?.outputLatencyMs), 2),
       base_latency_ms: round(finiteOrUndef(capture.estimate?.baseLatencyMs), 2),
       input_latency_ms_reported: round(finiteOrUndef(capture.estimate?.inputLatencyMs), 2),
@@ -132,6 +156,9 @@ export function buildSidecar({
       channels: capture.channels,
       device_label: (capture.deviceLabel || "").slice(0, 200),
       dropped_quanta: dropped | 0,
+      // A capture with no input (a video track's take): its sound is
+      // silence, which the server does not measure a picture against.
+      ...(capture.silent ? { silent: true } : {}),
     },
   };
   if (video) sidecar.video = video;
@@ -155,13 +182,23 @@ export function buildSidecar({
  */
 export function startTake({
   engine, capture, jobId, label, trackId, recorder, primary = true, startSongSec = 0,
-  startPlayback, stopPlayback, onAutoStop,
+  startPlayback, stopPlayback, onAutoStop, syncReference = null,
 }) {
   const ctx = capture.ctx;
   // One recorder per track: a channel or a pair of the shared device stream.
   const rec = recorder || capture.recorder;
   const channels = rec.channels || capture.channels;
   const queue = new AudioPartQueue({ channels });
+  // The latency this take is placed with, read once as it starts. Settings
+  // can change the input's figure at any time (the hand-set field, or a test
+  // run once playback stopped while this take still finishes), and that
+  // reaches the shared capture; it applies to the next take, never to part
+  // of this one (the live waveform and the sidecar use this copy).
+  const latency = {
+    roundTripSeconds: capture.roundTripSeconds,
+    latencySource: capture.latencySource,
+    calibration: capture.calibration,
+  };
   const session = {
     state: "starting",
     jobId,
@@ -175,10 +212,17 @@ export function startTake({
     error: null,
     placement: null,
     engineLost: false,
+    // The latency this take is placed with (below), for the panel's line.
+    latency: null,
     stop,
     keep,
     discard,
   };
+  session.latency = Object.freeze({ ...latency });
+  // Resolves once the take is saved (review) or has failed: another take's
+  // finish can wait for it (syncReference).
+  let settle;
+  session.settled = new Promise((resolve) => { settle = resolve; });
   let epoch = null;
   let armedSent = false;
 
@@ -252,7 +296,7 @@ export function startTake({
       channels: m.channels,
       sampleRate: capture.sampleRate,
       mapping: session.mapping,
-      roundTripSec: capture.roundTripSeconds || 0,
+      roundTripSec: latency.roundTripSeconds || 0,
     };
     for (const cb of audioListeners) {
       try { cb(ev); } catch (e) { console.warn("[takes] take audio listener failed:", e); }
@@ -298,6 +342,7 @@ export function startTake({
       deleteTake(jobId, session.takeId).catch((e) => console.warn("[takes] cleanup delete failed:", e));
     }
     emit({ type: "failed", jobId, takeId: session.takeId, trackId, reason });
+    settle();
   }
 
   async function stop({ fromTransport = false } = {}) {
@@ -331,7 +376,7 @@ export function startTake({
         return session;
       }
       console.warn(`[takes] take ${session.takeId} has no song clock; keeping ${(session.frames / capture.sampleRate).toFixed(1)} s at an estimated place`);
-      session.mapping = estimatedMapping(session.ctxTimeAtFrame0, startSongSec, capture.roundTripSeconds);
+      session.mapping = estimatedMapping(session.ctxTimeAtFrame0, startSongSec, latency.roundTripSeconds);
     }
     session.placement = session.mapping.estimated ? "estimated" : "clock";
     const video = await collectParticipants(session.takeId);
@@ -341,13 +386,14 @@ export function startTake({
       await fail("upload", e);
       return session;
     }
+    if (video) await referenceSound(video);
     const sidecar = buildSidecar({
       label,
       mapping: session.mapping,
       ctxTimeAtFrame0: session.ctxTimeAtFrame0,
       perfMsAtFrame0: session.perfMsAtFrame0,
       frames: session.frames,
-      capture: { ...capture, channels },
+      capture: { ...capture, ...latency, channels },
       dropped: session.dropped,
       video,
     });
@@ -359,7 +405,16 @@ export function startTake({
       return session;
     }
     session.state = "review";
+    settle();
     return session;
+  }
+
+  // A video track's take records silence: its picture is measured against
+  // the take recorded beside it (referenceTakeId).
+  async function referenceSound(video) {
+    const ref = typeof syncReference === "function" ? syncReference() : null;
+    const refId = await referenceTakeId(ref, session);
+    if (refId) video.syncRef = refId;
   }
 
   async function keep() {

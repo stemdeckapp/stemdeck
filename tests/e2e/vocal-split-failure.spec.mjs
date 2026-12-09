@@ -7,7 +7,7 @@
 // split fails (app/api/jobs.py start_vocal_split). The backend side, the real
 // worker failing in each way it can, is tests/test_vocal_split_outcome.py.
 import { test, expect } from "@playwright/test";
-import { openStudio, stubVocalSplitHealth, JOB_ID, TRACK_TITLE, chooseMode } from "./helpers.mjs";
+import { openStudio, stubVocalSplitHealth, JOB_ID, TRACK_TITLE, chooseMode, fulfillFromServer } from "./helpers.mjs";
 
 const SPLIT_URL = `**/api/jobs/${JOB_ID}/vocal-split`;
 
@@ -111,9 +111,9 @@ test.describe("a Lead + Backing split that did not work", () => {
     // a song reads it fresh (catalog.js loadTrackIntoStudio).
     await page.route(`**/api/jobs/${JOB_ID}`, async (route) => {
       if (route.request().method() !== "GET") return route.fallback();
-      const response = await route.fetch();
-      const body = await response.json();
-      await route.fulfill({ response, json: { ...body, vocal_split: "error", vocal_split_reason: "timeout" } });
+      await fulfillFromServer(route, (body, response) => (
+        { response, json: { ...body, vocal_split: "error", vocal_split_reason: "timeout" } }
+      ));
     });
     await openStudio(page);
     await page.locator("#laneStemsBtn").click();
