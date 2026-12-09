@@ -328,7 +328,10 @@ export function createQueue({ deck, load, lastDeck, autoState, nextJoin, onAuto 
     else if (a?.phase === "loading") text = t("dj.queue.loading", { title: a.track.title });
     else {
       const out = outgoing();
-      const song = nextSong();
+      // A song waiting on the other deck (the set's, or one put there by
+      // hand) is the one Auto-mix brings in, and `plan` is the join into it.
+      const waiting = a?.track && (a.phase === "ready" || a.phase === "armed");
+      const song = waiting ? a.track : nextSong();
       if (!song) {
         const ids = setIds();
         text = t(!ids.length ? "dj.queue.nothing" : out && ids.includes(out.track.id) ? "dj.queue.end" : "dj.queue.noneLeft");
