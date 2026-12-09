@@ -50,7 +50,14 @@ function stemFields(machine, saved) {
     stem_models_resolved: resolved,
     stem_models_recommended: recommended,
     stem_models_reason: reason,
-    stem_model_catalog: { stems: CATALOG_STEMS, models, min_vram_mb: 4096 },
+    stem_model_catalog: {
+      // machine.leadBacking: { available, reason } as /api/health gives it.
+      stems: machine.leadBacking
+        ? CATALOG_STEMS.map((s) => (s.stem === "lead_backing" ? { ...s, ...machine.leadBacking } : s))
+        : CATALOG_STEMS,
+      models,
+      min_vram_mb: 4096,
+    },
   };
 }
 
@@ -284,3 +291,22 @@ test("at phone width the rows stack and nothing runs off the side", async ({ pag
   expect(reset.x).toBeGreaterThanOrEqual(0);
   expect(reset.x + reset.width).toBeLessThanOrEqual(375);
 });
+
+// The Lead + Backing line says why it cannot be made, with the reason
+// /api/health gives: the Intel build on an Apple Silicon Mac (Rosetta) is told
+// to download the Apple Silicon build, not that the Mac is Intel, and a
+// missing part is told to update.
+for (const [reason, key] of [
+  ["rosetta", "split.reason.rosetta"],
+  ["unsupported_platform", "split.reason.unsupported_platform"],
+  ["dependency_missing", "split.unavailable"],
+]) {
+  test(`the Lead + Backing line says why it is off (${reason})`, async ({ page }) => {
+    await stubMachine(page, { device: "cpu", leadBacking: { available: false, reason } });
+    await openSeparation(page);
+    const warn = page.locator('.set-stem-model-warn[data-stem="lead_backing"]');
+    await expect(warn).toBeVisible();
+    const why = await page.evaluate(async (k) => (await import("/js/i18n.js")).t(k), key);
+    await expect(warn).toHaveText(why);
+  });
+}

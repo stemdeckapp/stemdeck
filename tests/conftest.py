@@ -349,12 +349,17 @@ def online_sources_on(_isolate_network_settings):
 def _isolate_vocal_split_status(tmp_path, monkeypatch):
     """Every split a test runs records its outcome (#832): never in the real
     data folder, and never carried from one test into the next."""
+    from app.core import mac_hardware as _mac_hardware
     from app.pipeline import vocal_split_status as _vss
 
     monkeypatch.setattr(_vss, "_status_path", tmp_path / "vocal-split-status.json")
     _vss.reset_state()
+    # The hardware answer is cached per process; a test that fakes a Mac
+    # must not leave its answer for the next one.
+    _mac_hardware.apple_silicon_hardware.cache_clear()
     yield
     _vss.reset_state()
+    _mac_hardware.apple_silicon_hardware.cache_clear()
 
 
 @pytest.fixture(autouse=True)
