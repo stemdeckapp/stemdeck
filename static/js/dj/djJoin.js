@@ -13,7 +13,9 @@
 // join to 8 s after it, as a run plays it). The Playlist's join button and
 // the Timeline's transition both open it. A change is saved with the set
 // at once (djStore.setJoinAt, djSet.js); Close, Escape or a press outside
-// it closes it and gives the focus back to what opened it.
+// it closes it and gives the focus back to what opened it. A change of the
+// set draws the Playlist and the Timeline again, so what opened it may be
+// gone by then: the view says how to find its button for the join again.
 //
 // It follows the song it brings in: moved, the dialog shows its new join;
 // taken out of the set, or now first, the dialog closes.
@@ -25,9 +27,11 @@ import { JOIN_BARS, JOIN_STYLES, JOIN_CURVES, FADE_STYLES, BEATS_PER_BAR, JOIN_B
 import { stepBar, SPEED_RANGE } from "./djPlan.js";
 
 let ui = null;
-// The song the open dialog's join brings in, and what opened it.
+// The song the open dialog's join brings in, what opened it, and how its
+// view finds that button again for the join at index i (null: it cannot).
 let inId = null;
 let opener = null;
+let findOpener = null;
 
 function build() {
   const host = document.getElementById("djMode");
@@ -110,7 +114,7 @@ function build() {
   curveGroup.append(fadeReset);
   const fadeNote = el("p", "dj-join-note dj-join-fade-note");
 
-  const lasts = el("p", "dj-join-note");
+  const lasts = el("p", "dj-join-note dj-join-lasts");
   // Audition: the set around this join, as a run plays it; pressed again, it stops.
   const audition = button("dj-btn dj-join-audition", () => { const i = indexNow(); if (i >= 0) auditionJoin(i); });
   const auditionIcon = el("span", "dj-join-audition-icon");
@@ -307,11 +311,26 @@ function place(anchor) {
   ui.root.style.top = `${Math.round(top)}px`;
 }
 
-/** Open the editor for the join between song i and song i + 1, beside `anchor`. */
-export function openJoinEditor(i, anchor) {
+// What opened the dialog, now: the same element, or the one its view drew
+// in its place for this join (where the join is now). Null when there is none.
+function openerNow() {
+  if (opener?.isConnected) return opener;
+  const i = indexNow();
+  const again = i >= 0 ? findOpener?.(i) ?? null : null;
+  opener = again;
+  return again;
+}
+
+/**
+ * Open the editor for the join between song i and song i + 1, beside
+ * `anchor`. `find(i)` gives the view's button for join i once the view has
+ * drawn it again (the focus goes back to it on close).
+ */
+export function openJoinEditor(i, anchor, find = null) {
   if (!ensureJoinEditor() || !dj.set[i] || !dj.set[i + 1]) return;
   inId = dj.set[i + 1].id;
   opener = anchor || null;
+  findOpener = find;
   paint();
   ui.root.hidden = false;
   if (anchor) place(anchor);
@@ -322,17 +341,18 @@ export function openJoinEditor(i, anchor) {
 /** Close the editor; the focus goes back to what opened it unless `refocus` is false. */
 export function closeJoinEditor(refocus = true) {
   if (!ui || ui.root.hidden) return;
+  const back = openerNow();
   ui.root.hidden = true;
   inId = null;
-  const back = opener;
   opener = null;
-  if (refocus && back?.isConnected) back.focus({ preventScroll: true });
+  findOpener = null;
+  if (refocus && back) back.focus({ preventScroll: true });
 }
 
 /** A join button's press: open the editor on join i, or close it when it shows that join. */
-export function toggleJoinEditor(i, anchor) {
+export function toggleJoinEditor(i, anchor, find = null) {
   if (joinEditorOpen() === i) closeJoinEditor();
-  else openJoinEditor(i, anchor);
+  else openJoinEditor(i, anchor, find);
 }
 
 /** Whether the editor is open, and on which join (for the views and tests). */
@@ -361,6 +381,6 @@ function onOutside(e) {
   if (!(e.target instanceof Element) || ui.root.contains(e.target)) return;
   // A press on what opened it is left to it (it opens and closes the
   // editor); a press anywhere else closes it.
-  if (opener && opener.contains(e.target)) return;
+  if (openerNow()?.contains(e.target)) return;
   closeJoinEditor(false);
 }
