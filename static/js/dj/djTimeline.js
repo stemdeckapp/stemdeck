@@ -489,7 +489,7 @@ export function createTimelineView() {
     r.addEventListener("click", (e) => {
       // The click that ends a drag is the drag's.
       if (dragged) { dragged = false; e.preventDefault(); return; }
-      toggleJoinEditor(i, r);
+      toggleJoinEditor(i, r, (j) => content.querySelector(`.dj-tl-region[data-join="${j}"]`));
       for (const x of content.querySelectorAll(".dj-tl-region")) x.classList.toggle("is-selected", joinEditorOpen() === Number(x.dataset.join));
     });
     r.addEventListener("keydown", (e) => {

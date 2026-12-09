@@ -1029,7 +1029,11 @@ test.describe("DJ Mode decks", () => {
   test("a song put by hand on the deck Auto-mix waits on is blended in, at its own matched speed", async ({ page, request }) => {
     // Auto-mix kept the speed it matched for the Queue's song and blended
     // the hand-loaded song in at it. The MP3 here is given a 125 BPM grid,
-    // so against deck A's 120 its own match is 0.96x, not the Queue song's 1x.
+    // so against deck A's 120 its own match is about 0.96x, not the Queue
+    // song's 1x. The deck waits at the speed the join's tempo glide starts
+    // it at (djPlan.planJoin, the first step's speed: the mean of a curve
+    // over its first beat, already gliding towards its own tempo), so the
+    // exact speed is the plan's, read in the page.
     await page.route(`**/api/jobs/${MP3_JOB_ID}/beats`, (r) => {
       const beats = Array.from({ length: 12 }, (_, i) => Math.round(i * 0.48 * 1000) / 1000);
       return r.fulfill({ json: { beats, bars: [{ beat: 0, beats_per_bar: 4 }], bpm: 125 } });
@@ -1057,9 +1061,24 @@ test.describe("DJ Mode decks", () => {
         const { mix, decks } = window.__dj.decksDebug();
         return mix.auto?.phase === "ready" && mix.auto.track.id === id && decks.B.track?.id === id && !decks.B.loading;
       }, MP3_JOB_ID, { timeout: 15000 });
-      const b = await deckState(page, "B");
-      expect(Math.abs(b.rate - 0.96)).toBeLessThan(0.002);
-      expect(Math.abs(b.pct + 4)).toBeLessThan(0.2);
+      // The join Auto-mix plans from A into the MP3, as it plans it: the
+      // default join (the MP3 is not in the set), from where it may start
+      // in A, at A's speed.
+      const waiting = () => ev(page, async () => {
+        const { decks, mix } = window.__dj.decksDebug();
+        const { planJoin, songBeats } = await import("/js/dj/djPlan.js");
+        const side = (d) => ({ id: d.track.id, g: songBeats({ duration: d.track.duration, bpm: d.track.bpm, grid: d.grid }), sections: d.track.sections });
+        const pj = planJoin(side(decks.A), side(decks.B), { bars: 16, style: "blend" }, { outMin: mix.auto.outMin, outRate: 1 + decks.A.pct / 100 });
+        return { rate: decks.B.engine.getRate(), pct: decks.B.pct, glide: pj.glide, start: pj.steps[0]?.inRate };
+      });
+      // Auto-mix sets the waiting speed on its next tick after the load.
+      await expect.poll(async () => { const w = await waiting(); return Math.abs(w.rate - w.start); }).toBeLessThan(1e-4);
+      const b = await waiting();
+      expect(b.glide).toBe(true);
+      expect(Math.abs(b.pct - (b.start - 1) * 100)).toBeLessThan(0.01);
+      // Its own match: the MP3's 125 BPM brought to A's 120, within the
+      // glide's first beat, and not the Queue song's 1x (125 BPM, 4 percent off).
+      expect(Math.abs((b.start * 125) / 120 - 1)).toBeLessThan(0.01);
       await expect(dj(page, ".dj-qbox-next")).toContainText("E2E MP3 Track");
     } finally {
       await page.mouse.up();

@@ -253,7 +253,7 @@ export function createPlaylistView() {
       : t("dj.tempo.unknown");
     tempoHint.append(icon("sync", 13), el("span", "", jumpText));
     // The transition here: its button opens the join editor.
-    const plan = button("dj-btn dj-btn-quiet dj-join-plan dj-pl-join-edit", () => toggleJoinEditor(i, plan));
+    const plan = button("dj-btn dj-btn-quiet dj-join-plan dj-pl-join-edit", () => toggleJoinEditor(i, plan, (j) => list.querySelector(`.dj-pl-join-edit[data-join="${j}"]`)));
     plan.dataset.join = String(i);
     // Its length: the bars chosen, or a Free length as the plan plays it.
     const pj = layout().joins[i];
