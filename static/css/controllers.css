@@ -98,10 +98,26 @@ body.ctl-learn .ctl-learn-selected { outline: 2px solid var(--accent) !important
   border: 0; border-radius: 50%; width: 16px; height: 16px; padding: 0; cursor: pointer;
   background: var(--bg); color: var(--fg); font-size: 10px; line-height: 16px;
 }
+/* The dock (#1251): the pill, and the toast above it, in a strip at the bottom
+   of the window. learn.js measures the strip into --ctl-learn-h and the Studio
+   is made that much shorter, so nothing it asks the person to click can sit
+   under the pill at any window size. The strip itself takes no pointer: only
+   the pill and the toast do. */
+.ctl-learn-dock {
+  position: fixed; left: 0; right: 0; bottom: 0; z-index: 9001;
+  display: flex; flex-direction: column; align-items: center; gap: 8px;
+  padding: 8px 16px 18px; pointer-events: none;
+}
+.ctl-learn-dock > * { pointer-events: auto; }
+/* .daw is the whole Studio (daw.css sets it to 100vh); everything in it,
+   footer included, now ends where the dock begins. */
+body.ctl-learn .daw { height: calc(100vh - var(--ctl-learn-h, 0px)); }
+/* DJ Mode's layer is fixed to the window's bottom edge rather than inside
+   .daw (dj.css), so it is lifted by the same amount. */
+body.ctl-learn .dj { bottom: var(--ctl-learn-h, 0px); }
 .ctl-learn-pill {
-  position: fixed; left: 50%; bottom: 18px; transform: translateX(-50%); z-index: 9001;
   display: flex; align-items: center; gap: 10px; flex-wrap: wrap; justify-content: center;
-  max-width: min(760px, calc(100vw - 32px)); padding: 10px 14px; border-radius: 12px;
+  max-width: min(760px, 100%); padding: 10px 14px; border-radius: 12px;
   border: 1px solid var(--accent); background: var(--panel-2); color: var(--fg); font-size: 13px;
   box-shadow: 0 8px 28px rgba(0, 0, 0, 0.45);
 }
@@ -113,10 +129,11 @@ body.ctl-learn .ctl-learn-selected { outline: 2px solid var(--accent) !important
 .ctl-learn-pill .ctl-learn-done { border-color: var(--accent); color: var(--accent); }
 .ctl-learn-pill .ctl-learn-selected { border-color: var(--accent); }
 .ctl-toast {
-  position: fixed; left: 50%; bottom: 76px; transform: translateX(-50%); z-index: 9002;
   display: flex; align-items: center; gap: 12px; padding: 8px 12px; border-radius: 10px;
   background: var(--panel-3); border: 1px solid var(--border-strong); color: var(--fg); font-size: 13px;
 }
+/* A toast still showing after Learn ended: on its own, where it always was. */
+.ctl-toast-float { position: fixed; left: 50%; bottom: 76px; transform: translateX(-50%); z-index: 9002; }
 .ctl-toast-undo {
   border: 0; background: none; color: var(--accent); font: inherit; font-weight: 600; cursor: pointer; padding: 2px 4px;
 }
