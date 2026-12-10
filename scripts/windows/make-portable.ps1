@@ -4,6 +4,7 @@ param(
   [string]$PackageName   = "StemDeck-Windows-x64",
   [string]$PackageVersion,
   [switch]$SkipTauriBuild,
+  [string]$PrebuiltExe,
   [switch]$CpuOnly,
   [switch]$PublishUpdaterAssets
 )
@@ -38,6 +39,35 @@ $BackendDir = Join-Path $Stage "backend"
 $DesktopDir = Join-Path $Root "desktop"
 $TauriDir = Join-Path $DesktopDir "src-tauri"
 $TargetExe = Join-Path $TauriDir "target\$Configuration\stemdeck.exe"
+
+function Assert-ValidSignature([string]$Path) {
+  # Only Valid is accepted: signed, unmodified since signing, and chained to
+  # a certificate this machine trusts. NotSigned, HashMismatch (changed after
+  # signing), NotTrusted and UnknownError (an untrusted root, such as a test
+  # certificate) all stop the build before the file reaches a zip.
+  $Signature = Get-AuthenticodeSignature -LiteralPath $Path
+  $Signer = if ($Signature.SignerCertificate) { $Signature.SignerCertificate.Subject } else { "(none)" }
+  Write-Host "Signature   : $($Signature.Status), signed by $Signer"
+  if ($Signature.Status -ne "Valid") {
+    throw "Refusing to package $Path. Its Authenticode status is $($Signature.Status), expected Valid. $($Signature.StatusMessage)"
+  }
+}
+
+# -PrebuiltExe packages an executable an earlier job built and SignPath signed
+# (windows-sign-exe.yml, #1264) instead of building one here. The release uses
+# it so the CPU and NVIDIA packages ship the same signed file, and Rust is not
+# compiled on the packaging runner. Its signature is checked here, before
+# minutes of bundling, and again on the staged copy that goes into the zip.
+if ($PrebuiltExe) {
+  if ($SkipTauriBuild) {
+    throw "-PrebuiltExe and -SkipTauriBuild cannot be used together."
+  }
+  if (-not (Test-Path -LiteralPath $PrebuiltExe -PathType Leaf)) {
+    throw "Prebuilt executable not found: $PrebuiltExe"
+  }
+  $TargetExe = (Resolve-Path -LiteralPath $PrebuiltExe).Path
+  Assert-ValidSignature $TargetExe
+}
 
 function Require-Command([string]$Name) {
   if (-not (Get-Command $Name -ErrorAction SilentlyContinue)) {
@@ -159,9 +189,11 @@ Remove -SkipTauriBuild or run the NVIDIA package build first so the CPU package 
   }
 }
 
-Require-Command "node"
-Require-Command "npm"
-Require-Command "cargo"
+if (-not $PrebuiltExe) {
+  Require-Command "node"
+  Require-Command "npm"
+  Require-Command "cargo"
+}
 
 if (-not (Get-Command "py" -ErrorAction SilentlyContinue) -and -not (Get-Command "python" -ErrorAction SilentlyContinue)) {
   throw "Python launcher not found. Install Python 3.12 on the Windows build agent."
@@ -417,30 +449,37 @@ Write-Host "Runtime id  : $RuntimeId"
 Get-ChildItem -Path $PythonDir -Filter "__pycache__" -Recurse -Directory -Force |
   Remove-Item -Recurse -Force
 
-Push-Location $DesktopDir
-try {
-  if (Test-Path "package-lock.json") {
-    npm ci --include=dev
-  } else {
-    npm install --include=dev
-  }
+if (-not $PrebuiltExe) {
+  Push-Location $DesktopDir
+  try {
+    if (Test-Path "package-lock.json") {
+      npm ci --include=dev
+    } else {
+      npm install --include=dev
+    }
 
-  if (-not $SkipTauriBuild) {
-    $env:CI = "true"  # Tauri only accepts true/false; some CI services set other values
-    rustup default stable
-    Invoke-TauriBuild
-  } else {
-    Assert-Fresh-TauriBuild
+    if (-not $SkipTauriBuild) {
+      $env:CI = "true"  # Tauri only accepts true/false; some CI services set other values
+      rustup default stable
+      Invoke-TauriBuild
+    } else {
+      Assert-Fresh-TauriBuild
+    }
+  } finally {
+    Pop-Location
   }
-} finally {
-  Pop-Location
 }
 
 if (-not (Test-Path $TargetExe)) {
   throw "Tauri executable not found at $TargetExe"
 }
 
-Copy-Item -Force $TargetExe (Join-Path $Stage "StemDeck.exe")
+$StagedExe = Join-Path $Stage "StemDeck.exe"
+Copy-Item -Force $TargetExe $StagedExe
+if ($PrebuiltExe) {
+  # Checked again on the staged copy, the exact file the zip takes.
+  Assert-ValidSignature $StagedExe
+}
 
 Compress-Archive -Path (Join-Path $Stage "*") -DestinationPath $ZipPath -Force
 $Hash = Get-FileHash -Algorithm SHA256 $ZipPath

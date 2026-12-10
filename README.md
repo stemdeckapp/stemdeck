@@ -58,7 +58,7 @@ StemDeck splits a song into up to six stems, vocals, drums, bass, guitar, piano 
 
 ## <img src="imgs/readme/download.svg" width="26" align="top" alt=""> Download
 
-Each link downloads the latest release. [Release notes](https://github.com/stemdeckapp/stemdeck/releases/latest) · [Every version](https://github.com/stemdeckapp/stemdeck/releases)
+Each link downloads the latest release. [Release notes](https://github.com/stemdeckapp/stemdeck/releases/latest) · [Every version](https://github.com/stemdeckapp/stemdeck/releases) · [Code signing policy](#code-signing-policy)
 
 | Platform | NVIDIA, AMD (Linux) or Apple Silicon | Everything else |
 |---|---|---|
@@ -270,6 +270,23 @@ StemDeck is built on **[Python 3.12](https://python.org)** managed via **[uv](ht
 Your audio, stems, recordings and library stay on the machine that runs StemDeck. The one thing StemDeck can send about itself is a crash report, and only from the desktop app, only after you turn on **Settings, Privacy, Send crash reports**. It is off on every install. A report holds the error message, with paths, file and song names, addresses and names taken out first, and the names of the StemDeck functions that were running with their line numbers (never a file name or a path), plus the app version, the operating system and the processor type. It holds no ID that points to you. Turning it off stops reports at once. The Docker image, the Unraid template and any server never send crash reports.
 
 What is sent, where it goes and how to have it deleted: [privacy notice](docs/privacy.md).
+
+<a name="code-signing-policy"></a>
+
+## <img src="imgs/readme/shield.svg" width="26" align="top" alt=""> Code signing policy
+
+Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org).
+
+What is signed: `StemDeck.exe`, the Windows program inside `StemDeck-Windows-x64.zip`, `StemDeck-Windows-x64.NVIDIA.zip` and the in-app update. The zip files themselves are not signed; each has a `.sha256` file beside it on the release page. The macOS app is signed and notarized through Apple, not SignPath, and the Linux builds are not signed.
+
+How it is signed: the [Windows release workflow](.github/workflows/windows-release.yml) builds `StemDeck.exe` from this repository on a GitHub-hosted runner, and SignPath checks that origin before it signs. Every signing request for a release is approved by hand.
+
+Team roles:
+
+- Committers and reviewers: [thcp](https://github.com/thcp), the maintainer. Every change from anyone else arrives as a pull request and is reviewed before it is merged.
+- Approvers: [thcp](https://github.com/thcp).
+
+Privacy: see [Privacy](#privacy) above and the [privacy notice](docs/privacy.md). StemDeck sends nothing about itself unless crash reports are turned on. Song names are sent to the song detail and lyrics services named in Settings, as the [Disclaimer](#disclaimer) describes.
 
 <a name="disclaimer"></a>
 
