@@ -150,13 +150,12 @@ def test_the_real_system_list_names_the_systems_own_folders():
 
 
 def _real_system_folders() -> set[str]:
+    code = (
+        "from app.core.models_location import _system_folders;"
+        + "print('\\n'.join(p.as_posix().lower() for p in _system_folders()))"
+    )
     out = subprocess.run(
-        [
-            sys.executable,
-            "-c",
-            "from app.core.models_location import _system_folders;"
-            "print('\\n'.join(p.as_posix().lower() for p in _system_folders()))",
-        ],
+        [sys.executable, "-c", code],
         cwd=str(REPO),
         capture_output=True,
         text=True,
