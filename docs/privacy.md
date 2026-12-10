@@ -9,11 +9,10 @@ feature, described in the [README](../README.md#disclaimer).
 
 ## Who is responsible
 
-TODO-MAINTAINER: name of the person responsible for this data (the controller), a postal
-address, and an email address for privacy requests. Do not publish this notice, or ship a
-build that links to it, until this is filled in.
-
 StemDeck is made and run by one person. "The developer" below means that person.
+
+For any privacy request, such as seeing or deleting a crash report, write to
+stemdeck [at] proton [dot] me (replace [at] with @ and [dot] with a full stop).
 
 ## What crash reports are for
 
