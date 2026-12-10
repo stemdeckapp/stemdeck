@@ -14,8 +14,9 @@ Two jobs, both small:
   the data folder, and /api/health reports it, the way it reports an OGG
   encoder that is missing (#824).
 
-Only a missing dependency, or a platform the split is not built for (Intel
-macOS), makes the split unavailable. A missing dependency cannot fix itself
+Only a missing dependency, or a platform the split is not built for (the
+Intel macOS build, on an Intel Mac or through Rosetta on an Apple Silicon
+one), makes the split unavailable. A missing dependency cannot fix itself
 on this install: the next attempt fails the same way until StemDeck is
 updated or repaired. A model that did not download can still download on the
 next attempt, and memory, a crash or a stall belong to one run, not to the
@@ -32,18 +33,18 @@ from __future__ import annotations
 import json
 import logging
 import os
-import platform
-import sys
 import threading
 import time
 import uuid
 from importlib import metadata
 
+from app.core import mac_hardware
 from app.core.config import DATA_DIR
 from app.core.vocal_split_outcome import (
     DEPENDENCY_MISSING,
     MODEL_UNAVAILABLE,
     OUT_OF_MEMORY,
+    ROSETTA,
     UNSUPPORTED_PLATFORM,
     WORKER_FAILED,
 )
@@ -92,16 +93,25 @@ _state: dict | None = None
 _fingerprint_cache: dict[str, str | None] | None = None
 
 
-def _unsupported_platform() -> bool:
-    """Intel macOS, where audio-separator is not installed (pyproject.toml)."""
-    return sys.platform == "darwin" and platform.machine() == "x86_64"
+def _platform_code() -> str | None:
+    """The code when this build has no split at all, else None.
+
+    The Intel macOS build does not install audio-separator (pyproject.toml).
+    On an Intel Mac that is the end of it; on an Apple Silicon Mac running
+    that build through Rosetta, the Apple Silicon build has the split, so it
+    gets its own code. The hardware is read once per process
+    (mac_hardware.apple_silicon_hardware), so a health poll stays cheap."""
+    if not mac_hardware.intel_mac_build():
+        return None
+    return ROSETTA if mac_hardware.apple_silicon_hardware() else UNSUPPORTED_PLATFORM
 
 
 def failure_code(phase: str, exc: BaseException | None = None, text: str = "") -> str:
     """The code for a failure in ``phase`` ("import", "load", "separate", or
     "unknown" when the caller cannot tell), from the exception or its text."""
-    if _unsupported_platform():
-        return UNSUPPORTED_PLATFORM
+    platform_code = _platform_code()
+    if platform_code is not None:
+        return platform_code
     words = f"{type(exc).__name__}: {exc}" if exc is not None else text
     low = words.lower()
     if isinstance(exc, MemoryError) or classify_failure(low) == "out-of-memory":
@@ -185,12 +195,14 @@ def record(ok: bool, code: str | None = None, *, source: str) -> None:
 def capability() -> dict[str, object]:
     """{"available": bool, "reason": code or None} for /api/health.
 
-    Unavailable on Intel macOS, or when the last outcome on this exact set of
+    Unavailable in the Intel macOS build (UNSUPPORTED_PLATFORM, or ROSETTA on
+    an Apple Silicon Mac), or when the last outcome on this exact set of
     packages was a missing dependency. Anything else, a record from other
     package versions included, reads as available: a split is then tried as
     it always was."""
-    if _unsupported_platform():
-        return {"available": False, "reason": UNSUPPORTED_PLATFORM}
+    platform_code = _platform_code()
+    if platform_code is not None:
+        return {"available": False, "reason": platform_code}
     with _lock:
         data = dict(_load())
     if (

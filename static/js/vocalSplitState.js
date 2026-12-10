@@ -22,8 +22,21 @@ export const SPLIT_REASONS = Object.freeze([
   "cancelled",
   "interrupted",
   "unsupported_platform",
+  "rosetta",
 ]);
 const KNOWN = new Set(SPLIT_REASONS);
+
+// The Intel macOS build has no split at all: on an Intel Mac
+// ("unsupported_platform"), and on an Apple Silicon Mac running it through
+// Rosetta ("rosetta"), where the Apple Silicon download has it. No update and
+// no retry brings it to this build, so neither says "Update StemDeck" or
+// offers Try again.
+const NOT_IN_THIS_BUILD = new Set(["unsupported_platform", "rosetta"]);
+
+/** True when ``code`` says this build has no split, whatever is retried. */
+export function splitNotInThisBuild(code) {
+  return NOT_IN_THIS_BUILD.has(code);
+}
 
 /** A code the server sent, or "worker_failed" for anything else. */
 export function splitReason(code) {
@@ -65,12 +78,16 @@ export function vocalSplitUnavailable() {
   return unavailable;
 }
 
-/** Why Lead + Backing cannot be made here. "Update StemDeck" is right for a
- * missing part, and wrong on an Intel Mac, which no update brings it to. */
+/** Why Lead + Backing cannot be made for ``reason``. "Update StemDeck" is
+ * right for a missing part, and wrong for the Intel macOS build, which no
+ * update brings it to. */
+export function unavailableTextFor(reason) {
+  return splitNotInThisBuild(reason) ? splitReasonText(reason) : t("split.unavailable");
+}
+
+/** Why Lead + Backing cannot be made here. */
 export function vocalSplitUnavailableText() {
-  return unavailable === "unsupported_platform"
-    ? splitReasonText(unavailable)
-    : t("split.unavailable");
+  return unavailableTextFor(unavailable);
 }
 
 /** Called with the new reason (or null) whenever availability changes. */
@@ -91,7 +108,7 @@ export function applyVocalSplitHealth(health) {
  * changes nothing. */
 export function noteSplitOutcome(code) {
   if (code === null) setUnavailable(null);
-  else if (code === "dependency_missing" || code === "unsupported_platform") setUnavailable(code);
+  else if (code === "dependency_missing" || splitNotInThisBuild(code)) setUnavailable(code);
 }
 
 /** The Vocals mode an import will actually ask for: "all" while Lead +

@@ -1,0 +1,250 @@
+name: Windows Sign Executable
+
+# Builds StemDeck.exe and has SignPath sign it (#1264). Called by two
+# workflows, and by nothing else:
+#
+#   windows-release.yml      release-signing, after its guard or draft job
+#                            validated the tag. The self-hosted job then
+#                            downloads the signed executable and packages the
+#                            CPU and NVIDIA zips around it.
+#   windows-sign-test.yml    test-signing, by hand or on a pull request that
+#                            changes this file. Signs and stops: it has no
+#                            write permission and touches no release.
+#
+# Why a GitHub-hosted runner: SignPath's open source tier checks that every job
+# leading up to a signing request ran on a GitHub-hosted runner, and refuses
+# the request otherwise. The Windows release packages on a self-hosted runner,
+# so the executable is built and signed here, before that job starts.
+#
+# Why the version is stamped before the build: SignPath restricts Foundation
+# projects on the executable's product name and version, and Tauri writes both
+# into the executable's version resource from Cargo.toml and tauri.conf.json.
+#
+# A failed build, a refused or timed-out signing request, or a signature that
+# does not check out fails this job, and the release build that needs it does
+# not start. Nothing unsigned leaves this workflow under the signed name.
+
+on:
+  workflow_call:
+    inputs:
+      version:
+        description: "Version to stamp, e.g. 0.22.1 or v0.22.1-rc.1. A leading v is dropped."
+        required: true
+        type: string
+      commit:
+        description: "Full SHA of the commit to build. The checkout must be exactly this commit."
+        required: true
+        type: string
+      signing_policy:
+        description: "SignPath signing policy slug: release-signing or test-signing"
+        required: true
+        type: string
+    secrets:
+      SIGNPATH_API_TOKEN:
+        required: true
+      # The crash report address, compiled into the executable
+      # (desktop/src-tauri/src/telemetry.rs). Optional: a build without it has
+      # no crash reports at all.
+      STEMDECK_SENTRY_DSN:
+        required: false
+    outputs:
+      artifact_name:
+        description: "Name of the workflow artifact holding the signed stemdeck.exe"
+        value: ${{ jobs.sign-exe.outputs.artifact_name }}
+
+permissions: {}
+
+jobs:
+  sign-exe:
+    runs-on: windows-latest
+    # The Rust build takes about 15 to 25 minutes on a cold runner. A
+    # release-signing request then waits for a person to approve it in
+    # SignPath, for up to an hour (the timeout on the signing step).
+    timeout-minutes: 120
+    permissions:
+      contents: read
+      # The SignPath action reads this run's job details and downloads the
+      # unsigned artifact with the job token.
+      actions: read
+    outputs:
+      artifact_name: ${{ steps.names.outputs.signed }}
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      # release-signing is for a real release build only. In a called
+      # workflow the github context is the caller's, so github.workflow_ref
+      # names the workflow that asked for the signature. The test workflow
+      # never passes release-signing; this check makes sure no other
+      # workflow can either.
+      - name: check the signing request is allowed
+        env:
+          POLICY: ${{ inputs.signing_policy }}
+          VERSION: ${{ inputs.version }}
+          COMMIT: ${{ inputs.commit }}
+          CALLER: ${{ github.workflow_ref }}
+          EVENT: ${{ github.event_name }}
+          GH_REF: ${{ github.ref }}
+          REPO: ${{ github.repository }}
+        run: |
+          $version = ([string]$env:VERSION) -replace '^v', ''
+          if ($version -notmatch '^[0-9]+\.[0-9]+\.[0-9]+(-(rc|beta|alpha)\.[0-9]+)?$') {
+            throw "Refusing to build: '$env:VERSION' is not a version of the form X.Y.Z or X.Y.Z-rc.N."
+          }
+          if ($env:COMMIT -notmatch '^[0-9a-f]{40}$') {
+            throw "Refusing to build: '$env:COMMIT' is not a full commit SHA."
+          }
+          switch ($env:POLICY) {
+            "test-signing" { }
+            "release-signing" {
+              $releaseWorkflow = "$env:REPO/.github/workflows/windows-release.yml@"
+              if (-not ([string]$env:CALLER).StartsWith($releaseWorkflow)) {
+                throw "Refusing release-signing: only windows-release.yml may ask for it, and this run is $env:CALLER."
+              }
+              $tagPush = ($env:EVENT -eq "push") -and ([string]$env:GH_REF).StartsWith("refs/tags/")
+              if (-not ($tagPush -or $env:EVENT -eq "workflow_dispatch")) {
+                throw "Refusing release-signing: event '$env:EVENT' on '$env:GH_REF' is neither a tag push nor a manual tag build."
+              }
+            }
+            default { throw "Refusing to sign: unknown signing policy '$env:POLICY'." }
+          }
+          Write-Host "Signing policy: $env:POLICY, version $version, commit $env:COMMIT"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The release job packages a different checkout of the same run. Both
+      # must be the commit the guard or draft job validated.
+      - name: check the checkout is the validated commit
+        env:
+          COMMIT: ${{ inputs.commit }}
+        run: |
+          $head = git rev-parse HEAD
+          if ($LASTEXITCODE -ne 0) { throw "git rev-parse failed with exit code $LASTEXITCODE" }
+          if ("$head".Trim() -ne $env:COMMIT) {
+            throw "The checkout is $head, but this run was validated for $env:COMMIT."
+          }
+
+      - name: write version files
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          $version = ([string]$env:VERSION) -replace '^v', ''
+          (Get-Content "desktop/src-tauri/Cargo.toml") -replace '^version = ".*"', "version = `"$version`"" |
+            Set-Content "desktop/src-tauri/Cargo.toml"
+          (Get-Content "desktop/src-tauri/tauri.conf.json") -replace '"version": "[^"]*"', "`"version`": `"$version`"" |
+            Set-Content "desktop/src-tauri/tauri.conf.json"
+          (Get-Content "desktop/package.json") -replace '"version": "[^"]*"', "`"version`": `"$version`"" |
+            Set-Content "desktop/package.json"
+          Write-Host "Building StemDeck.exe version $version"
+
+      - name: build executable
+        working-directory: desktop
+        # The crash report address (desktop/src-tauri/src/telemetry.rs reads it
+        # at compile time). A DSN only allows sending reports, never reading
+        # them. Set on this step alone, never echoed.
+        env:
+          CI: "true"  # Tauri only accepts true or false here
+          STEMDECK_SENTRY_DSN: ${{ secrets.STEMDECK_SENTRY_DSN }}
+        run: |
+          rustup default stable
+          if ($LASTEXITCODE -ne 0) { throw "rustup default stable failed with exit code $LASTEXITCODE" }
+          npm ci --include=dev
+          if ($LASTEXITCODE -ne 0) { throw "npm ci failed with exit code $LASTEXITCODE" }
+          node node_modules/@tauri-apps/cli/tauri.js build
+          if ($LASTEXITCODE -ne 0) { throw "tauri build failed with exit code $LASTEXITCODE" }
+
+      # Checked here, before the request, so a wrong product name or version
+      # fails with a plain message instead of a SignPath metadata refusal.
+      - name: stage unsigned executable
+        id: names
+        env:
+          VERSION: ${{ inputs.version }}
+          ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          $exe = "desktop/src-tauri/target/release/stemdeck.exe"
+          if (-not (Test-Path -LiteralPath $exe)) { throw "Tauri executable not found at $exe" }
+          $info = (Get-Item -LiteralPath $exe).VersionInfo
+          Write-Host "ProductName    : $($info.ProductName)"
+          Write-Host "ProductVersion : $($info.ProductVersion)"
+          Write-Host "FileVersion    : $($info.FileVersion)"
+          if ($info.ProductName -ne "StemDeck") {
+            throw "ProductName is '$($info.ProductName)', expected 'StemDeck'."
+          }
+          $numeric = ((([string]$env:VERSION) -replace '^v', '') -split '-')[0]
+          if (-not $info.ProductVersion -or -not $info.ProductVersion.StartsWith($numeric)) {
+            throw "ProductVersion is '$($info.ProductVersion)', expected it to start with $numeric."
+          }
+          New-Item -ItemType Directory -Force unsigned | Out-Null
+          Copy-Item -Force $exe unsigned/stemdeck.exe
+          # Names carry the attempt, so a re-run of this job uploads beside
+          # the earlier attempt's files instead of colliding with them.
+          "unsigned=stemdeck-exe-unsigned-$env:ATTEMPT" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "signed=stemdeck-exe-signed-$env:ATTEMPT" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      # The SignPath connector only takes artifacts stored on GitHub. The
+      # default zip upload is kept, so the SignPath artifact configuration's
+      # root element is <zip-file> with stemdeck.exe inside it.
+      - name: upload unsigned executable
+        id: upload-unsigned
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: ${{ steps.names.outputs.unsigned }}
+          path: unsigned/stemdeck.exe
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: submit signing request
+        id: sign
+        uses: signpath/github-action-submit-signing-request@a2c5b60d9c75f073142b653c354b632eedce097b  # v3.2
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: stemdeck
+          signing-policy-slug: ${{ inputs.signing_policy }}
+          github-artifact-id: ${{ steps.upload-unsigned.outputs.artifact-id }}
+          wait-for-completion: true
+          # A release-signing request waits for a person to approve it in
+          # SignPath. The 600 second default runs out before that.
+          wait-for-completion-timeout-in-seconds: 3600
+          output-artifact-directory: signed
+
+      # release-signing must give a signature Windows trusts (Valid).
+      # test-signing uses SignPath's test certificate, which this runner does
+      # not trust, so it may read UnknownError; it must still be signed and
+      # its hash must match (NotSigned and HashMismatch fail both).
+      - name: check the signature
+        env:
+          POLICY: ${{ inputs.signing_policy }}
+          REQUEST_URL: ${{ steps.sign.outputs.signing-request-web-url }}
+        run: |
+          $exe = "signed/stemdeck.exe"
+          if (-not (Test-Path -LiteralPath $exe)) { throw "SignPath returned no signed/stemdeck.exe" }
+          $sig = Get-AuthenticodeSignature -LiteralPath $exe
+          $subject = if ($sig.SignerCertificate) { $sig.SignerCertificate.Subject } else { "(none)" }
+          $issuer = if ($sig.SignerCertificate) { $sig.SignerCertificate.Issuer } else { "(none)" }
+          Write-Host "Signing request : $env:REQUEST_URL"
+          Write-Host "Status          : $($sig.Status)"
+          Write-Host "Status message  : $($sig.StatusMessage)"
+          Write-Host "Signer subject  : $subject"
+          Write-Host "Signer issuer   : $issuer"
+          Write-Host "Timestamped     : $([bool]$sig.TimeStamperCertificate)"
+          $info = (Get-Item -LiteralPath $exe).VersionInfo
+          Write-Host "ProductName     : $($info.ProductName)"
+          Write-Host "ProductVersion  : $($info.ProductVersion)"
+          if ($env:POLICY -eq "release-signing") {
+            if ($sig.Status -ne "Valid") {
+              throw "release-signing returned a signature with status $($sig.Status), expected Valid."
+            }
+          } elseif (-not $sig.SignerCertificate -or $sig.Status -in @("NotSigned", "HashMismatch", "Incompatible")) {
+            throw "test-signing returned no usable signature (status $($sig.Status))."
+          }
+
+      - name: upload signed executable
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: ${{ steps.names.outputs.signed }}
+          path: signed/stemdeck.exe
+          if-no-files-found: error
+          retention-days: 7

@@ -106,6 +106,16 @@ test.describe("a Lead + Backing split that did not work", () => {
     await expect(box.locator(".split-retry-btn")).toHaveCount(0);
   });
 
+  test("the Intel build on an Apple Silicon Mac is told to download the Apple Silicon build", async ({ page }) => {
+    await failSplit(page, ["rosetta"]);
+    await openStudio(page);
+    await finishImportWithSplit(page);
+
+    const box = page.locator("#error");
+    await expect(box).toContainText(await tr(page, "split.reason.rosetta"));
+    await expect(box.locator(".split-retry-btn")).toHaveCount(0);
+  });
+
   test("the Stems popover says why the last split did not work", async ({ page }) => {
     // The song's own state carries the failure, as after a restart. Opening
     // a song reads it fresh (catalog.js loadTrackIntoStudio).
@@ -133,11 +143,13 @@ test.describe("a Lead + Backing split that did not work", () => {
 test.describe("Lead + Backing on an install that cannot make it", () => {
   const split = (page) => page.locator('#vocalModeToggle .vocal-mode-btn[data-mode="split"]');
 
-  // A missing part says to update StemDeck. An Intel Mac build has no split
-  // to update to, so it says that instead.
+  // A missing part says to update StemDeck. The Intel Mac build has no split
+  // to update to, so it says that instead: on an Intel Mac, and through
+  // Rosetta on an Apple Silicon Mac, where the Apple Silicon build has it.
   for (const [reason, key] of [
     ["dependency_missing", "split.unavailable"],
     ["unsupported_platform", "split.reason.unsupported_platform"],
+    ["rosetta", "split.reason.rosetta"],
   ]) {
     test(`is shown off, with the reason, before anyone picks it (${reason})`, async ({ page }) => {
       await stubVocalSplitHealth(page, { available: false, reason });
@@ -178,7 +190,7 @@ test.describe("Lead + Backing on an install that cannot make it", () => {
     await expect(split(page)).toHaveAttribute("aria-pressed", "true");
   });
 
-  for (const reason of ["dependency_missing", "unsupported_platform"]) {
+  for (const reason of ["dependency_missing", "unsupported_platform", "rosetta"]) {
     test(`a split that fails with ${reason} switches it off at once`, async ({ page }) => {
       await stubVocalSplitHealth(page, { available: true, reason: null });
       await failSplit(page, [reason]);

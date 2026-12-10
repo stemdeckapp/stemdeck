@@ -90,6 +90,11 @@
       "specs": ["reset-app-data", "job-busy", "settings-nav"]
     },
     {
+      "why": "The Models location row (Settings > Models, #1252): its pure view, the row in catalog.js, the move and its refusals, and the codes the page says for the writes refused until the restart",
+      "paths": ["static/js/modelsLocationView.js", "static/js/catalog.js", "static/js/errorReason.js", "app/core/models_location.py"],
+      "specs": ["settings-models-location", "help-mode"]
+    },
+    {
       "why": "The StemData location row (catalog.js): the browser move, and the desktop move the shell makes with the library list's saves held (#1167)",
       "paths": ["static/js/catalog.js", "app/core/stems_location.py"],
       "specs": ["settings-storage", "job-busy"]

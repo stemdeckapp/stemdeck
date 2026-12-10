@@ -559,6 +559,7 @@ def passes(plan: Mapping[str, str]) -> list[tuple[str, PassInput, tuple[str, ...
 def catalog(
     *,
     lead_backing_available: bool,
+    lead_backing_reason: str | None = None,
     available: Callable[[str], bool] | None = None,
     downloaded: Callable[[str], bool] | None = None,
     include_user: bool = True,
@@ -571,6 +572,9 @@ def catalog(
     default to model_available and model_downloaded, looked up when called.
     ``include_user`` False leaves the models the person added out: the
     payload Settings falls back to when working out the models failed.
+    ``lead_backing_reason`` is the code /api/health gives for a Lead + Backing
+    that cannot be made (app.core.vocal_split_outcome), so the row says the
+    same reason; None when it can, or when the reason is not known.
 
     A model the person added is listed while it is usable, after the built-in
     choices of each stem it declares; one being checked or refused is in the
@@ -593,7 +597,12 @@ def catalog(
     for stem in ("vocals", "lead_backing", "drums", "bass", "guitar", "piano", "other"):
         if stem == "lead_backing":
             stems.append(
-                {"stem": stem, "fixed": FIXED[stem], "available": bool(lead_backing_available)}
+                {
+                    "stem": stem,
+                    "fixed": FIXED[stem],
+                    "available": bool(lead_backing_available),
+                    "reason": None if lead_backing_available else lead_backing_reason,
+                }
             )
         elif stem == "other":
             stems.append({"stem": stem, "fixed": FIXED[stem]})

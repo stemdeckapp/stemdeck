@@ -31,6 +31,7 @@
 // device row shows it too. A server without the routes: the group stays hidden.
 
 import { t, getLanguage } from "./i18n.js";
+import { unavailableTextFor } from "./vocalSplitState.js";
 import {
   STEM_LABEL,
   estimateLine,
@@ -229,7 +230,7 @@ function wireStemModels(overlay, answers, { addOption = () => false, onPaint = (
       const warn = node.querySelector(".set-stem-model-warn");
       if (warn) {
         warn.hidden = row.available !== false;
-        warn.textContent = row.available === false ? t("split.reason.unsupported_platform") : "";
+        warn.textContent = row.available === false ? unavailableTextFor(row.reason) : "";
       }
     }
     if (why) {

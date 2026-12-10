@@ -52,13 +52,42 @@ jobs:
       # Windows is the one caller that creates the draft; macOS waits for it.
       may_create: true
 
-  build-and-upload:
+  # Builds StemDeck.exe on a GitHub-hosted runner and has SignPath sign it
+  # with release-signing (#1264). SignPath's open source tier refuses a
+  # request unless every job before it ran on a GitHub-hosted runner, so the
+  # executable cannot be built on the self-hosted runner below. It runs under
+  # the same condition as the build, after the guard or draft job validated
+  # the tag, and builds the commit that job validated. If it fails, the build
+  # below does not start and nothing is uploaded.
+  sign-exe:
     needs: [guard, draft]
-    # Exactly one of the two jobs runs; the build needs that one to pass. On a
-    # tag push whose release is already published the draft job passes with
-    # build=false (nothing to upload), and this job is skipped.
     if: >-
       ${{ !cancelled() && (
+        (github.event_name == 'push' && needs.draft.result == 'success' && needs.draft.outputs.build == 'true') ||
+        (github.event_name == 'workflow_dispatch' && needs.guard.result == 'success')
+      ) }}
+    uses: ./.github/workflows/windows-sign-exe.yml
+    permissions:
+      contents: read
+      actions: read
+    with:
+      # The validated tag, e.g. v0.22.1; the signing workflow drops the v.
+      version: ${{ github.event_name == 'push' && needs.draft.outputs.tag || needs.guard.outputs.tag }}
+      commit: ${{ github.event_name == 'push' && needs.draft.outputs.commit || github.sha }}
+      signing_policy: release-signing
+    secrets:
+      SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+      STEMDECK_SENTRY_DSN: ${{ secrets.STEMDECK_SENTRY_DSN }}
+
+  build-and-upload:
+    needs: [guard, draft, sign-exe]
+    # Exactly one of the two jobs runs; the build needs that one to pass, and
+    # it needs the signed executable. On a tag push whose release is already
+    # published the draft job passes with build=false (nothing to upload), and
+    # sign-exe and this job are skipped. A failed or skipped sign-exe stops
+    # this job, so an unsigned executable is never packaged.
+    if: >-
+      ${{ !cancelled() && needs.sign-exe.result == 'success' && (
         (github.event_name == 'push' && needs.draft.result == 'success' && needs.draft.outputs.build == 'true') ||
         (github.event_name == 'workflow_dispatch' && needs.guard.result == 'success')
       ) }}
@@ -87,9 +116,18 @@ jobs:
     steps:
       - name: clean workspace
         run: |
-          Remove-Item -Recurse -Force .build, dist -ErrorAction SilentlyContinue
+          Remove-Item -Recurse -Force .build, dist, signed -ErrorAction SilentlyContinue
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
+      # The executable sign-exe built from the same commit and SignPath
+      # signed with release-signing. The name carries sign-exe's attempt, so
+      # a re-run of this job alone takes the file that job produced.
+      - name: download signed executable
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: ${{ needs.sign-exe.outputs.artifact_name }}
+          path: signed
 
       - name: write version files
         run: |
@@ -106,27 +144,23 @@ jobs:
             Set-Content "desktop/package.json"
           Write-Host "Wrote version $version to all version files"
 
+      # Both packages ship the one executable sign-exe built and SignPath
+      # signed, so Rust is not compiled on this runner, and the crash report
+      # address is compiled in there (sign-exe's build step). make-portable.ps1
+      # refuses the executable unless its Authenticode status is Valid.
       - name: build Windows NVIDIA
-        # The crash report address (desktop/src-tauri/src/telemetry.rs reads it
-        # at compile time). A DSN only allows sending reports, never reading
-        # them. Set on this step alone, never echoed, never in PR checks.
-        env:
-          STEMDECK_SENTRY_DSN: ${{ secrets.STEMDECK_SENTRY_DSN }}
         run: |
           powershell -NoProfile -ExecutionPolicy Bypass -File scripts/windows/make-portable.ps1 `
             -PackageName StemDeck-Windows-x64.NVIDIA `
-            -PackageVersion "$env:REF_NAME"
+            -PackageVersion "$env:REF_NAME" `
+            -PrebuiltExe "$PWD\signed\stemdeck.exe"
 
       - name: build Windows CPU
-        # The crash report address (desktop/src-tauri/src/telemetry.rs reads it
-        # at compile time). A DSN only allows sending reports, never reading
-        # them. Set on this step alone, never echoed, never in PR checks.
-        env:
-          STEMDECK_SENTRY_DSN: ${{ secrets.STEMDECK_SENTRY_DSN }}
         run: |
           powershell -NoProfile -ExecutionPolicy Bypass -File scripts/windows/make-portable.ps1 `
             -PackageName StemDeck-Windows-x64 `
             -PackageVersion "$env:REF_NAME" `
+            -PrebuiltExe "$PWD\signed\stemdeck.exe" `
             -CpuOnly `
             -PublishUpdaterAssets
 
@@ -147,6 +181,20 @@ jobs:
               $hash = Get-FileHash -Algorithm SHA256 $_.FullName
               Write-Host "  $($hash.Hash)  $($_.Name)"
             }
+
+          # The staged StemDeck.exe of each package is the file that went into
+          # its zip; the CPU one is also the one in the updater app zip.
+          Write-Host "Authenticode signatures on the packaged executables:"
+          foreach ($package in @("StemDeck-Windows-x64.NVIDIA", "StemDeck-Windows-x64")) {
+            $exe = "dist/$package/StemDeck.exe"
+            if (-not (Test-Path -LiteralPath $exe)) { throw "missing packaged executable: $exe" }
+            $sig = Get-AuthenticodeSignature -LiteralPath $exe
+            $subject = if ($sig.SignerCertificate) { $sig.SignerCertificate.Subject } else { "(none)" }
+            Write-Host "  ${package}: $($sig.Status), signed by $subject"
+            if ($sig.Status -ne "Valid") {
+              throw "$exe is not validly signed (status $($sig.Status)). Refusing to upload."
+            }
+          }
 
           Write-Host "Pulling latest ClamAV scanner image..."
           docker pull clamav/clamav:latest

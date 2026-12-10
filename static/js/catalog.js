@@ -28,6 +28,15 @@ import { SETTINGS_ANSWER_EVENT, SETTINGS_APPLIED_EVENT, wireSeparationSettings }
 import { wireTranscriptionSettings } from "./transcriptionSettings.js";
 import { ENGINES, MIDI_LANES } from "./laneMidiView.js";
 import { wireModelsSettings } from "./modelsSettings.js";
+import {
+  MODELS_MOVING,
+  MODELS_RESTART_REQUIRED,
+  isLocationAnswer,
+  locationNote,
+  locationSize,
+  movedNote,
+  refusedNote,
+} from "./modelsLocationView.js";
 import { wireDonateDialog } from "./donate.js";
 import { isDevVersion, isNewerRelease } from "./releaseVersion.js";
 import { searchSettings, countBySection, highlightParts, nextTabIndex } from "./settingsNav.js";
@@ -1205,6 +1214,8 @@ function syncTrashToServer(trackId, trashed) {
  * Unlike the Trash, a refused heart is not sent again: the server's answer wins
  * the next sync. Between a stems folder move and the restart the server refuses
  * every write, so that refusal is shown, or the heart would quietly come undone.
+ * A models folder move refuses every write the same way, while it runs and
+ * until the restart (#1252).
  */
 function syncFavoriteToServer(trackId, favorite) {
   fetch(`/api/jobs/${encodeURIComponent(trackId)}/favorite`, {
@@ -1214,7 +1225,9 @@ function syncFavoriteToServer(trackId, favorite) {
   })
     .then(async (res) => {
       const data = res.status === 409 ? await res.json().catch(() => null) : null;
-      if (data?.code === RESTART_REQUIRED) showError(responseErrorMessage(res, data), null, { retry: false });
+      if ([RESTART_REQUIRED, MODELS_RESTART_REQUIRED, MODELS_MOVING].includes(data?.code)) {
+        showError(responseErrorMessage(res, data), null, { retry: false });
+      }
     })
     .catch((e) => console.warn(`[catalog] could not save the favourite for ${trackId}`, e));
 }
@@ -5338,6 +5351,100 @@ async function wireStemsLocation(overlay) {
   });
 }
 
+// Where the models are kept (#1252). The backend decides whether the row
+// exists (desktop app, no STEMDECK_MODELS_DIR, torch's folder inside the
+// models folder), checks the folder picked, moves the models and saves the
+// choice; this side picks the folder and says what happened.
+async function wireModelsLocation(overlay) {
+  const group = overlay.querySelector(".models-location-group");
+  const pathEl = overlay.querySelector(".models-location-path");
+  const sizeEl = overlay.querySelector(".models-location-size");
+  const btn = overlay.querySelector(".set-models-location");
+  const msg = overlay.querySelector(".models-location-msg");
+  if (!group || !pathEl || !btn) return;
+
+  const removeRow = () => group.remove();
+  const setMessage = ({ text, kind }) => {
+    if (!msg) return;
+    msg.textContent = text || "";
+    msg.className = `models-location-msg${kind ? " " + kind : ""}`;
+  };
+  const apply = (d) => {
+    pathEl.textContent = shortenPath(d.path);
+    pathEl.title = d.path;
+    if (sizeEl) sizeEl.textContent = locationSize(d, i18nT, getLanguage());
+    setMessage(locationNote(d, i18nT));
+    // After a move only the restart helps: a second move is refused anyway.
+    btn.disabled = Boolean(d.restart_required || d.moving);
+  };
+  const read = async () => {
+    const r = await fetch("/api/settings/models-location", { cache: "no-store" });
+    if (!r.ok) return null;
+    const d = await r.json();
+    return isLocationAnswer(d) ? d : null;
+  };
+
+  // The folder picker is the shell's, and so is the only window the backend
+  // takes a move from. With no shell there is nothing to offer.
+  const invoke = window.__TAURI__?.core?.invoke;
+  if (!invoke) {
+    removeRow();
+    return;
+  }
+  try {
+    const d = await read();
+    if (!d?.editable) {
+      removeRow();
+      return;
+    }
+    apply(d);
+    group.hidden = false;
+  } catch (e) {
+    console.warn("[settings] could not read the models location:", e);
+    removeRow();
+    return;
+  }
+
+  btn.addEventListener("click", async () => {
+    let picked = null;
+    try {
+      picked = await invoke("pick_models_folder");
+    } catch (e) {
+      console.warn("[settings] folder picker failed:", e);
+      setMessage({ text: i18nT("settings.stemsLocation.pickerFailed"), kind: "error" });
+      return;
+    }
+    if (!picked) return; // cancelled
+
+    btn.disabled = true;
+    setMessage({ text: i18nT("settings.modelsLocation.moving"), kind: "" });
+    let note;
+    try {
+      const r = await fetch("/api/settings/models-location", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ path: picked }),
+      });
+      const body = await r.json().catch(() => ({}));
+      note = r.ok ? movedNote(body, i18nT) : refusedNote(body, i18nT, getLanguage());
+    } catch (e) {
+      console.warn("[settings] moving the models failed:", e);
+      note = { text: i18nT("settings.stemsLocation.serverUnreachable"), kind: "error" };
+    }
+    // Read where the models are again rather than trust the answer: the GET
+    // has the size, and keeps Change shut until the restart after a move.
+    try {
+      const again = await read();
+      if (again) apply(again);
+      else btn.disabled = false;
+    } catch (e) {
+      console.warn("[settings] refresh failed:", e);
+      btn.disabled = false;
+    }
+    setMessage(note);
+  });
+}
+
 // Language picker: purely a client-side/cosmetic preference (no server
 // behavior depends on it), so it's read/written via setLanguage() (i18n.js,
 // storeGet/storeSet under "stemdeck.language") rather than the /api/settings
@@ -6774,6 +6881,24 @@ ${transcriptionLaneRows()}
       <!-- Models: every built-in model by purpose, drawn by static/js/modelsSettings.js
            from GET /api/models (hidden on a server without the route), then My models. -->
       <div class="settings-pane hidden" data-pane="models" id="settings-pane-models" role="tabpanel" aria-labelledby="settings-tab-models">
+        <!-- Where the models are kept (#1252), wired by wireModelsLocation.
+             Removed unless the desktop app's backend says it may move them. -->
+        <div class="settings-group models-location-group" hidden>
+          <div class="settings-section">
+            <div class="settings-row settings-row-stack">
+              <div class="settings-row-text">
+                <div class="settings-row-title" data-i18n="settings.modelsLocation.title">Models location</div>
+                <div class="settings-row-desc" data-i18n="settings.modelsLocation.desc">Where the models are kept. Change moves them to a folder you choose, for example on a drive with more room. StemDeck uses the new folder after a restart.</div>
+              </div>
+              <div class="models-location">
+                <code class="models-location-path" title=""></code>
+                <span class="models-location-size"></span>
+                <button class="settings-btn set-models-location" type="button" data-i18n="settings.stemsLocation.change">Change…</button>
+              </div>
+              <div class="models-location-msg" role="status" aria-live="polite"></div>
+            </div>
+          </div>
+        </div>
         <div class="settings-group models-builtin-group" hidden>
           <h4 class="settings-group-title" data-i18n="settings.models.builtIn.title">Built-in models</h4>
           <p class="settings-group-desc" data-i18n="settings.models.builtIn.desc">The models StemDeck comes with. Each one downloads the first time a track needs it and stays on this computer.</p>
@@ -7388,6 +7513,7 @@ ${transcriptionLaneRows()}
   wireSeparationSettings(overlay);
   wireTranscriptionSettings(overlay);
   wireModelsSettings(overlay);
+  wireModelsLocation(overlay);
   wireOnlineSources(overlay);
   wirePrivacySettings(overlay);
   wireVideoEncoderSetting(overlay, showError);

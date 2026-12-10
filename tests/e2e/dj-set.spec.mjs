@@ -70,6 +70,24 @@ async function loadA(page, id) {
   }, id, { timeout: 20000 });
 }
 
+// The Timeline draws again after a drop, so a block can be seen and then replaced
+// before it is measured. Poll until the box is there and the same twice running.
+async function settledBox(locator, what) {
+  let previous = null;
+  await expect
+    .poll(
+      async () => {
+        const box = await locator.boundingBox();
+        const same = box && previous && box.x === previous.x && box.y === previous.y && box.width === previous.width;
+        previous = box;
+        return Boolean(same);
+      },
+      { message: `${what} has a steady box`, timeout: 10000 },
+    )
+    .toBe(true);
+  return locator.boundingBox();
+}
+
 test.describe("DJ Mode's set", () => {
   test.beforeEach(async ({ request }) => {
     await request.put("/api/dj/queue", { data: { songs: [], joins: {} } });
@@ -253,12 +271,12 @@ test.describe("DJ Mode's set", () => {
     await expect(dj(page, ".dj-tl-insert")).toBeHidden();
     // Let go over the first song's left edge: before it.
     const first = dj(page, '.dj-tl-block[data-i="0"] .dj-tl-block-body');
-    const fb = await first.boundingBox();
+    const fb = await settledBox(first, "the first song's block");
     await libraryRow(page, SIBLING_JOB_ID).dragTo(first, { targetPosition: { x: 3, y: fb.height / 2 } });
     await expect.poll(async () => (await stored(request)).songs).toEqual([SIBLING_JOB_ID, JOB_ID]);
     // Let go past the last song's middle: the end.
     const last = dj(page, '.dj-tl-block[data-i="1"] .dj-tl-block-body');
-    const lb = await last.boundingBox();
+    const lb = await settledBox(last, "the last song's block");
     await libraryRow(page, MP3_JOB_ID).dragTo(last, { targetPosition: { x: lb.width - 3, y: lb.height / 2 } });
     await expect.poll(async () => (await stored(request)).songs).toEqual([SIBLING_JOB_ID, JOB_ID, MP3_JOB_ID]);
     await expect(dj(page, ".dj-tl-block")).toHaveCount(3);

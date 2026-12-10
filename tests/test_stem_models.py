@@ -337,6 +337,7 @@ def test_the_catalog_lists_every_row_in_order_and_every_model(monkeypatch, tmp_p
         "stem": "lead_backing",
         "fixed": "uvr_karaoke_2",
         "available": False,
+        "reason": None,
     }
     assert rows["other"] == {"stem": "other", "fixed": "residual"}
     assert set(catalog["models"]) == set(MODELS)
@@ -365,6 +366,25 @@ def test_the_catalog_lists_every_row_in_order_and_every_model(monkeypatch, tmp_p
     assert kim["note_key"] == "settings.stemModels.note.kim_mel_roformer"
     assert catalog["min_vram_mb"] == 4096
     assert catalog["deployment"] is None
+
+
+@pytest.mark.parametrize(
+    ("available", "reason", "row_reason"),
+    [
+        (False, "rosetta", "rosetta"),
+        (False, "unsupported_platform", "unsupported_platform"),
+        (False, "dependency_missing", "dependency_missing"),
+        # A Lead + Backing that can be made has no reason, whatever is passed.
+        (True, None, None),
+        (True, "rosetta", None),
+    ],
+)
+def test_the_lead_backing_row_says_why_it_cannot_be_made(available, reason, row_reason):
+    """Settings, Separation says the same reason /api/health gives: the Intel
+    build under Rosetta was told it was on an Intel Mac."""
+    catalog = stem_models.catalog(lead_backing_available=available, lead_backing_reason=reason)
+    row = next(r for r in catalog["stems"] if r["stem"] == "lead_backing")
+    assert (row["available"], row["reason"]) == (available, row_reason)
 
 
 def test_the_hub_checkpoint_names_match_demucs_own_list():

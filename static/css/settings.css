@@ -304,22 +304,22 @@
 /* ── Library ── */
 /* Wraps when its buttons do not fit beside the path, as on a phone with
    "Cancel the move" shown beside "Change". */
-.stems-location { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 12px; }
-.stems-location-path, .exports-location-path, .reaper-app-path {
+.stems-location, .models-location { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 12px; }
+.stems-location-path, .models-location-path, .exports-location-path, .reaper-app-path {
   flex: 1; min-width: 0; height: var(--set-control-h); box-sizing: border-box;
   display: flex; align-items: center; padding: 0 12px;
   border-radius: 8px; background: var(--bg-2); border: 1px solid var(--border);
   color: var(--fg-2); font-family: var(--font-mono); font-size: 12.5px;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
-.stems-location-size { flex-shrink: 0; font-size: 12.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
-.stems-location-msg, .exports-location-msg, .reaper-app-msg, .cookies-file-msg, .acoustid-key-msg, .discogs-token-msg, .idle-unload-msg {
+.stems-location-size, .models-location-size { flex-shrink: 0; font-size: 12.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.stems-location-msg, .models-location-msg, .exports-location-msg, .reaper-app-msg, .cookies-file-msg, .acoustid-key-msg, .discogs-token-msg, .idle-unload-msg {
   margin-top: 8px; font-size: 13px; line-height: 1.45; color: var(--muted);
 }
-.stems-location-msg:empty, .exports-location-msg:empty, .reaper-app-msg:empty, .cookies-file-msg:empty, .idle-unload-msg:empty { display: none; }
-.stems-location-msg.error, .exports-location-msg.error, .reaper-app-msg.error, .cookies-file-msg,
+.stems-location-msg:empty, .models-location-msg:empty, .exports-location-msg:empty, .reaper-app-msg:empty, .cookies-file-msg:empty, .idle-unload-msg:empty { display: none; }
+.stems-location-msg.error, .models-location-msg.error, .exports-location-msg.error, .reaper-app-msg.error, .cookies-file-msg,
 .acoustid-key-msg.error, .discogs-token-msg.error, .idle-unload-msg.error { color: var(--danger); }
-.stems-location-msg.ok { color: var(--accent); }
+.stems-location-msg.ok, .models-location-msg.ok { color: var(--accent); }
 
 /* Settings, Experimental (#1089): the responsibility text is always shown,
    and the box under it is ticked before Online search and link import can
