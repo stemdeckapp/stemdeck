@@ -312,15 +312,32 @@ test.describe("MIDI Learn in a small window", () => {
   });
 
   test("the wheel scrolls the lanes, and never moves a fader", async ({ page, request }) => {
-    // Short enough that the four fixture lanes do not fit.
-    await page.setViewportSize({ width: 1024, height: 560 });
+    // A window where the lanes show about two and a half rows: enough to see
+    // a lane's name and a fader, too few for the four fixture lanes, so they
+    // scroll. Sized from measurement, not a guess: everything in the Studio
+    // but the lanes (the analysis panel, the ribbons, the footer, the Learn
+    // dock) keeps its height, and the lanes get what is left. A fixed
+    // 1024x560 left them almost none in CI, so they "overflowed" a mixer
+    // with no room to show a row at all.
+    await page.setViewportSize({ width: 1024, height: 900 });
     await learnOn(page, request);
     const mixer = page.locator("#mixer");
     const scrollTop = () => mixer.evaluate((m) => m.scrollTop);
-    await expect.poll(
-      () => mixer.evaluate((m) => m.scrollHeight - m.clientHeight),
-      { message: "the lanes must overflow for this test to mean anything" },
-    ).toBeGreaterThan(0);
+    const mixerBox = () => mixer.evaluate((m) => ({
+      shown: m.clientHeight,
+      overflow: m.scrollHeight - m.clientHeight,
+      row: parseFloat(getComputedStyle(m.querySelector('.mx-row[data-stem="vocals"]')).minHeight),
+      window: window.innerHeight,
+    }));
+    const tall = await mixerBox();
+    expect(tall.row, `a lane row has a minimum height (${JSON.stringify(tall)})`).toBeGreaterThan(0);
+    await page.setViewportSize({ width: 1024, height: Math.ceil(tall.window - tall.shown + tall.row * 2.5) });
+    await expect(async () => {
+      const now = await mixerBox();
+      const seen = JSON.stringify({ before: tall, after: now });
+      expect(now.shown, `the lanes must show two rows: ${seen}`).toBeGreaterThanOrEqual(now.row * 2);
+      expect(now.overflow, `the lanes must still scroll: ${seen}`).toBeGreaterThan(0);
+    }).toPass();
 
     // Every wheel event, seen before Learn's own listener on the document, so
     // the test knows when one has been handled and whether the browser was
