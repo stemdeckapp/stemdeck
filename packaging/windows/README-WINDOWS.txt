@@ -9,6 +9,15 @@ Run
 2. Double-click StemDeck.exe.
 3. Let first-run setup prepare local runtime assets.
 
+Code signing policy
+-------------------
+
+StemDeck.exe is signed. Free code signing provided by SignPath.io, certificate
+by SignPath Foundation. The zip itself is not signed; check it against the
+.sha256 file next to it on the release page. The full policy, with team roles
+and privacy:
+https://github.com/stemdeckapp/stemdeck#code-signing-policy
+
 Notes
 -----
 

@@ -1,0 +1,41 @@
+name: Windows Sign Test
+
+# Exercises the Windows signing job without a release (#1264). It runs the
+# same job the release uses (windows-sign-exe.yml), with SignPath's
+# test-signing policy, and stops there: the signed executable is kept as a
+# workflow artifact for 7 days and nothing else happens.
+#
+# It cannot touch a release. No job here has contents: write, there is no
+# release, tag or upload step, and the signing policy is fixed to
+# test-signing (windows-sign-exe.yml also refuses release-signing from any
+# workflow but windows-release.yml).
+#
+# Run it from the branch to test:
+#   gh workflow run windows-sign-test.yml --ref <branch>
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to stamp into the test executable, e.g. 0.22.1 or 0.22.1-rc.1"
+        required: true
+        default: "0.0.0"
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  sign:
+    uses: ./.github/workflows/windows-sign-exe.yml
+    permissions:
+      contents: read
+      actions: read
+    with:
+      version: ${{ inputs.version }}
+      commit: ${{ github.sha }}
+      signing_policy: test-signing
+    secrets:
+      SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
