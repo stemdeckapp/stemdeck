@@ -69,5 +69,17 @@ test("a reset the shell finished loads the page again", async ({ page }) => {
   await stubTauri(page);
   await answerReset(page, "ok");
   await startReset(page);
-  await expect.poll(() => page.evaluate(() => window.__e2eNotReloaded ?? false)).toBe(false);
+  // The page loading again is what this waits for, and it can destroy the
+  // context a poll is reading from. That error is the reload itself, so it
+  // counts as "gone"; any other error is a real failure.
+  await expect
+    .poll(async () => {
+      try {
+        return await page.evaluate(() => window.__e2eNotReloaded ?? false);
+      } catch (err) {
+        if (String(err?.message).includes("Execution context was destroyed")) return false;
+        throw err;
+      }
+    })
+    .toBe(false);
 });
