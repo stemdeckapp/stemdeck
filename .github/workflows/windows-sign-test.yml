@@ -10,9 +10,16 @@ name: Windows Sign Test
 # test-signing (windows-sign-exe.yml also refuses release-signing from any
 # workflow but windows-release.yml).
 #
-# Run it from the branch to test:
+# It runs on a pull request that changes the signing workflow, and by hand:
 #   gh workflow run windows-sign-test.yml --ref <branch>
+# The pull request trigger is what makes a change testable before release:
+# GitHub only starts a manual run of a workflow it already knows, and a new
+# workflow file is not known until it reaches main or has run once.
 on:
+  pull_request:
+    paths:
+      - ".github/workflows/windows-sign-exe.yml"
+      - ".github/workflows/windows-sign-test.yml"
   workflow_dispatch:
     inputs:
       version:
@@ -29,12 +36,20 @@ concurrency:
 
 jobs:
   sign:
+    # Pull requests from forks and from Dependabot get no SIGNPATH_API_TOKEN,
+    # so the request could only fail. They are skipped; run it by hand on the
+    # branch instead.
+    if: >-
+      github.event_name == 'workflow_dispatch' || (
+        github.event.pull_request.head.repo.full_name == github.repository &&
+        github.actor != 'dependabot[bot]'
+      )
     uses: ./.github/workflows/windows-sign-exe.yml
     permissions:
       contents: read
       actions: read
     with:
-      version: ${{ inputs.version }}
+      version: ${{ inputs.version || '0.0.0' }}
       commit: ${{ github.sha }}
       signing_policy: test-signing
     secrets:

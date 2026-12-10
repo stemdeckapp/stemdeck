@@ -7,7 +7,8 @@ name: Windows Sign Executable
 #                            validated the tag. The self-hosted job then
 #                            downloads the signed executable and packages the
 #                            CPU and NVIDIA zips around it.
-#   windows-sign-test.yml    test-signing, by hand. Signs and stops: it has no
+#   windows-sign-test.yml    test-signing, by hand or on a pull request that
+#                            changes this file. Signs and stops: it has no
 #                            write permission and touches no release.
 #
 # Why a GitHub-hosted runner: SignPath's open source tier checks that every job
