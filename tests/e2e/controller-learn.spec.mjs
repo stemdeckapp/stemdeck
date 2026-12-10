@@ -118,6 +118,17 @@ test.describe("MIDI Learn", () => {
     await expect.poll(async () => (await lane(page, "vocals")).muted).toBe(true);
   });
 
+  test("a chip in the pill (no button on screen) is picked like a control", async ({ page, request }) => {
+    await learnOn(page, request);
+    const chip = page.locator(".ctl-learn-chip", { hasText: "Jump back 5 s" });
+    await chip.click();
+    await expect(chip).toHaveClass(/ctl-learn-selected/);
+    await expect(page.locator(".ctl-learn-pill")).toContainText("Waiting for your controller");
+    await send(page, [0x90, 41, 127]);
+    await send(page, [0x80, 41, 0]);
+    await expect.poll(async () => (await bindings(request))[0]?.target).toBe("studio.transport.back");
+  });
+
   test("Learn starts from Settings, Controllers too", async ({ page, request }) => {
     await seedControllers(request, deviceDoc([]));
     await stubWebMidi(page, { devices: [DEVICE] });
@@ -127,5 +138,159 @@ test.describe("MIDI Learn", () => {
     await page.locator(".ctl-learn-start").click();
     await expect(page.locator(".library-editor")).toHaveCount(0);
     await expect(page.locator("body")).toHaveClass(/ctl-learn/);
+  });
+});
+
+// #1251: in a short window the pill covered the Transport row, so Play and
+// Stop could not be picked. The pill now sits in a dock the Studio is made
+// shorter for; the library fold and the panel toggles work during Learn; and
+// the wheel scrolls the lanes without ever reaching a fader.
+test.describe("MIDI Learn in a small window", () => {
+  test.afterEach(async ({ request }) => {
+    await resetControllers(request);
+  });
+
+  /**
+   * Every outlined control whose visible part (clipped by the boxes that
+   * scroll or hide it) meets the dock, the pill or the toast. Also how many
+   * controls are visible at all, so an empty screen cannot pass.
+   */
+  const coverage = (page) => page.evaluate(() => {
+    const clipped = (n) => {
+      const r = n.getBoundingClientRect();
+      let a = { l: r.left, t: r.top, r: r.right, b: r.bottom };
+      for (let p = n.parentElement; p; p = p.parentElement) {
+        const cs = getComputedStyle(p);
+        if (cs.overflowX === "visible" && cs.overflowY === "visible") continue;
+        const q = p.getBoundingClientRect();
+        a = { l: Math.max(a.l, q.left), t: Math.max(a.t, q.top), r: Math.min(a.r, q.right), b: Math.min(a.b, q.bottom) };
+      }
+      a = { l: Math.max(a.l, 0), t: Math.max(a.t, 0), r: Math.min(a.r, innerWidth), b: Math.min(a.b, innerHeight) };
+      return a.r - a.l >= 1 && a.b - a.t >= 1 ? a : null;
+    };
+    const overlays = [".ctl-learn-dock", ".ctl-learn-pill", ".ctl-toast"]
+      .flatMap((sel) => [...document.querySelectorAll(sel)])
+      .map((n) => n.getBoundingClientRect());
+    const visible = [...document.querySelectorAll(".ctl-learn-target")]
+      .map((n) => ({ id: n.dataset.ctlTarget, box: clipped(n) }))
+      .filter((x) => x.box);
+    const covered = visible
+      .filter(({ box }) => overlays.some((o) => box.l < o.right && box.r > o.left && box.t < o.bottom && box.b > o.top))
+      .map((x) => x.id);
+    const dock = document.querySelector(".ctl-learn-dock")?.getBoundingClientRect();
+    const studio = document.querySelector(".daw").getBoundingClientRect();
+    return { covered, visible: visible.length, studioClearsDock: Boolean(dock) && studio.bottom <= dock.top + 0.5 };
+  });
+
+  const expectNothingCovered = async (page) => {
+    await expect.poll(async () => (await coverage(page)).covered).toEqual([]);
+    const c = await coverage(page);
+    expect(c.visible).toBeGreaterThan(0);
+    expect(c.studioClearsDock).toBe(true);
+  };
+
+  test("the pill covers no control, whatever it says and however wide the window", async ({ page, request }) => {
+    // Wide: the footer is one short row, and a floating pill sat right on the
+    // Transport row (measured: Stop, Play, the position and Loop all under it).
+    await page.setViewportSize({ width: 1600, height: 800 });
+    await learnOn(page, request);
+    await expectNothingCovered(page);
+    // The reporter's window.
+    await page.setViewportSize({ width: 904, height: 407 });
+    await expectNothingCovered(page);
+    // The reporter's buttons, by name, on top of the generic check.
+    await expect(page.locator("#t-play")).toHaveClass(/ctl-learn-target/);
+    await expect(page.locator("#t-stop")).toHaveClass(/ctl-learn-target/);
+
+    // Picking a control makes the pill say more, onto a second line.
+    const before = (await page.locator(".ctl-learn-dock").boundingBox()).height;
+    await page.locator("#t-play").click();
+    await expect(page.locator(".ctl-learn-pill")).toContainText("Waiting for your controller");
+    await expectNothingCovered(page);
+
+    // The binding's toast joins the dock above the pill.
+    await send(page, [0x90, 42, 127]);
+    await send(page, [0x80, 42, 0]);
+    await expect(page.locator(".ctl-toast")).toBeVisible();
+    await expect.poll(async () => (await page.locator(".ctl-learn-dock").boundingBox()).height).toBeGreaterThan(before);
+    await expectNothingCovered(page);
+
+    // A narrower window wraps the pill further.
+    await page.setViewportSize({ width: 640, height: 407 });
+    await expectNothingCovered(page);
+
+    // Done gives the Studio its full height back.
+    await page.locator(".ctl-learn-done").click();
+    await expect(page.locator(".ctl-learn-dock")).toHaveCount(0);
+    const studio = await page.locator(".daw").boundingBox();
+    expect(studio.height).toBe(407);
+    expect(await page.evaluate(() => document.documentElement.style.getPropertyValue("--ctl-learn-h"))).toBe("");
+  });
+
+  test("the library fold and the panel toggles work during Learn; Mode does not", async ({ page, request }) => {
+    await page.setViewportSize({ width: 904, height: 407 });
+    await learnOn(page, request);
+    const fold = page.locator("#sidebarCollapseBtn");
+    await expect(fold).toHaveAttribute("aria-expanded", "true");
+    await fold.click();
+    await expect(fold).toHaveAttribute("aria-expanded", "false");
+    await expect(page.locator("body")).toHaveClass(/ctl-learn/);
+    await expectNothingCovered(page);
+    await fold.click();
+    await expect(fold).toHaveAttribute("aria-expanded", "true");
+
+    const analysis = page.locator('.daw-panel-toggle[data-panel="analysis"]');
+    await expect(analysis).toHaveAttribute("aria-pressed", "true");
+    await analysis.click();
+    await expect(analysis).toHaveAttribute("aria-pressed", "false");
+    await analysis.click();
+    await expect(analysis).toHaveAttribute("aria-pressed", "true");
+
+    // Not view chrome: still taken while Learn is on.
+    await page.locator("#modeBtn").click();
+    await expect(page.locator("#modeBtn")).toHaveAttribute("aria-expanded", "false");
+    await expect(page.locator("body")).toHaveClass(/ctl-learn/);
+  });
+
+  test("the wheel scrolls the lanes, and never moves a fader", async ({ page, request }) => {
+    // Short enough that the four fixture lanes do not fit.
+    await page.setViewportSize({ width: 1024, height: 560 });
+    await learnOn(page, request);
+    const mixer = page.locator("#mixer");
+    const sizes = await mixer.evaluate((m) => ({ sh: m.scrollHeight, ch: m.clientHeight }));
+    expect(sizes.sh, "the lanes must overflow for this test to mean anything").toBeGreaterThan(sizes.ch);
+
+    // Over a lane's name, which is no control: the lanes scroll.
+    await mixer.evaluate((m) => { m.scrollTop = 0; });
+    const head = page.locator(".mx-row .mx-head").first();
+    const hb = await head.boundingBox();
+    const hx = hb.x + hb.width / 2;
+    const hy = hb.y + Math.min(hb.height / 2, 8);
+    expect(await page.evaluate(([x, y]) => !document.elementFromPoint(x, y)?.closest(".ctl-learn-target"), [hx, hy])).toBe(true);
+    await page.mouse.move(hx, hy);
+    await page.mouse.wheel(0, 120);
+    await expect.poll(() => mixer.evaluate((m) => m.scrollTop)).toBeGreaterThan(0);
+
+    // Over a fader: no volume change and no scroll.
+    const knob = fader(page, "drums");
+    await knob.evaluate((k) => k.scrollIntoView({ block: "nearest" }));
+    const kb = await knob.boundingBox();
+    const kx = kb.x + kb.width / 2;
+    const ky = kb.y + kb.height / 2;
+    expect(await page.evaluate(([x, y]) => Boolean(document.elementFromPoint(x, y)?.closest(".lane-knob")), [kx, ky])).toBe(true);
+    const top = await mixer.evaluate((m) => m.scrollTop);
+    await page.mouse.move(kx, ky);
+    await page.mouse.wheel(0, -240);
+    await page.waitForTimeout(400);
+    expect((await lane(page, "drums")).volume).toBe(1);
+    expect(await mixer.evaluate((m) => m.scrollTop)).toBe(top);
+
+    // The same wheel after Learn does reach the fader, so the check above can fail.
+    await page.keyboard.press("Escape");
+    await expect(page.locator("body")).not.toHaveClass(/ctl-learn/);
+    const kb2 = await knob.boundingBox();
+    await page.mouse.move(kb2.x + kb2.width / 2, kb2.y + kb2.height / 2);
+    await page.mouse.wheel(0, 240);
+    await expect.poll(async () => (await lane(page, "drums")).volume).toBeLessThan(1);
   });
 });

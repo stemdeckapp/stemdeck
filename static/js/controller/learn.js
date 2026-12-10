@@ -14,6 +14,11 @@
 //
 // Keyboard: Tab moves between the outlined controls, Enter or Space selects,
 // Esc leaves. The pill and the toast are aria-live.
+//
+// The pill and the toast sit in a dock at the bottom of the window, and the
+// Studio is shorter by the dock's height while Learn is on, so the pill never
+// covers a control it asks the person to click (#1251). What gets through to
+// the page (view chrome, the wheel's scrolling) is learnInput.js.
 
 import { t } from "../i18n.js";
 import { GESTURE_MAX_MS, GESTURE_QUIET_MS, bindingFor, classifyGesture, resolveDirection } from "./learnClassify.js";
@@ -22,10 +27,17 @@ import { newId } from "./mappingSchema.js";
 import { resolveTarget, listTargets } from "./targets.js";
 import { targetLabel } from "./studioTargets.js";
 import { describeMessage } from "./describe.js";
+import { LEARN_CONTROL, learnPasses, learnWheel } from "./learnInput.js";
 
 /** How long a received gesture waits for a click on the control it is for. */
 export const PENDING_MS = 5000;
 const TOAST_MS = 8000;
+/** The dock's height, on the root element; controllers.css takes it off the Studio. */
+const DOCK_VAR = "--ctl-learn-h";
+// The boxes whose size moves a control on screen: the library (folding it
+// moves the Studio sideways), the Studio column, the lanes and the footer
+// (a bar hidden above them moves them up). Badges follow these.
+const LAYOUT_BOXES = ["#catalogPanel", ".daw-main-col", ".daw-content", ".daw-footer"];
 
 const REASON_KEY = {
   needsContinuous: "controllers.learn.needsContinuous",
@@ -66,6 +78,8 @@ export function initLearn(hub) {
   let toast = null;
   let toastTimer = null;
   let badgeLayer = null;
+  let dock = null;
+  let layoutObserver = null;
   const decorated = new Set();
   const badges = new Map(); // control element -> badge element
 
@@ -82,6 +96,7 @@ export function initLearn(hub) {
     if (!pill) return;
     pillText.textContent = text;
     pillActions.replaceChildren(...actions);
+    relayout();
   }
 
   function idleText() {
@@ -104,7 +119,41 @@ export function initLearn(hub) {
     const done = button("ctl-learn-done", t("controllers.learn.done"));
     done.addEventListener("click", stop);
     pill.append(pillText, pillActions, chips, done);
-    document.body.append(pill);
+    dock = el("div", "ctl-learn-dock");
+    dock.append(pill);
+    document.body.append(dock);
+  }
+
+  // ── The dock's room ──
+  // The dock's height changes with what the pill says, with the toast, and
+  // with the window's width (the pill wraps onto more lines when narrow), so
+  // it is measured every time rather than assumed. It includes the gaps above
+  // and below the pill.
+  function reserve() {
+    if (!dock) return;
+    const h = Math.ceil(dock.getBoundingClientRect().height);
+    document.documentElement.style.setProperty(DOCK_VAR, `${h}px`);
+  }
+
+  /** Make room for the dock, then put the badges back on their controls. */
+  function relayout() {
+    if (!on) return;
+    reserve();
+    placeBadges();
+  }
+
+  // A ResizeObserver catches every change of size, a sidebar sliding shut
+  // included. Without one (an old webview), say(), the toast and a window
+  // resize still call relayout(), which keeps the dock's room right; only the
+  // badges can then lag a layout change until the next of those.
+  function watchLayout() {
+    if (typeof ResizeObserver !== "function") return;
+    layoutObserver = new ResizeObserver(relayout);
+    layoutObserver.observe(dock);
+    for (const sel of LAYOUT_BOXES) {
+      const box = document.querySelector(sel);
+      if (box) layoutObserver.observe(box);
+    }
   }
 
   // ── Outlines and badges ──
@@ -178,26 +227,37 @@ export function initLearn(hub) {
   }
 
   // ── Toast with Undo ──
-  function showToast(text, undo) {
-    toast?.remove();
+  function dropToast() {
     clearTimeout(toastTimer);
+    toast?.remove();
+    toast = null;
+    relayout();
+  }
+
+  // In the dock above the pill while Learn is on, so it covers nothing either.
+  // A binding saved after Learn ended (Done pressed while it was saving) shows
+  // it on its own, where it always was.
+  function showToast(text, undo) {
+    dropToast();
     toast = el("div", "ctl-toast");
     toast.setAttribute("role", "status");
     toast.setAttribute("aria-live", "polite");
     toast.append(el("span", "ctl-toast-text", text));
     const u = button("ctl-toast-undo", t("controllers.learn.undo"));
     u.addEventListener("click", async () => {
-      toast?.remove();
-      toast = null;
+      dropToast();
       await undo();
       decorate();
     });
     toast.append(u);
-    document.body.append(toast);
-    toastTimer = setTimeout(() => {
-      toast?.remove();
-      toast = null;
-    }, TOAST_MS);
+    if (dock) {
+      dock.prepend(toast);
+      relayout();
+    } else {
+      toast.classList.add("ctl-toast-float");
+      document.body.append(toast);
+    }
+    toastTimer = setTimeout(dropToast, TOAST_MS);
   }
 
   // ── Binding ──
@@ -333,7 +393,7 @@ export function initLearn(hub) {
   // ── Taking the page's input ──
   function controlOf(target) {
     if (!(target instanceof Element)) return null;
-    const node = target.closest(".ctl-learn-target, .ctl-learn-chip");
+    const node = target.closest(LEARN_CONTROL);
     return node?.dataset.ctlTarget ? node : null;
   }
 
@@ -351,8 +411,7 @@ export function initLearn(hub) {
     say(t("controllers.learn.waiting"));
   }
 
-  const passes = (e) => e.target instanceof Element
-    && Boolean(e.target.closest(".ctl-learn-pill button, .ctl-toast, .ctl-badge-remove, #helpModeBtn"));
+  const passes = (e) => e.target instanceof Element && learnPasses(e.target);
 
   function onPointer(e) {
     if (!on || document.body.classList.contains("help-mode") || passes(e)) return;
@@ -364,10 +423,15 @@ export function initLearn(hub) {
     }
   }
 
+  // Registered on the document in the capture phase, before every wheel
+  // handler on the page (faders, knobs, the lanes' zoom, the speed and loop
+  // fields): none of them sees a wheel while Learn is on, so none can change
+  // a lane or the mix. Only the browser's own scrolling is left, and that is
+  // kept wherever it cannot move a control (learnWheel).
   function onWheel(e) {
-    if (!on || passes(e)) return;
-    e.preventDefault();
+    if (!on) return;
     e.stopPropagation();
+    if (learnWheel(e) === "block") e.preventDefault();
   }
 
   function onKey(e) {
@@ -402,8 +466,10 @@ export function initLearn(hub) {
     buildPill();
     badgeLayer = el("div", "ctl-badges");
     document.body.append(badgeLayer);
+    reserve();
+    watchLayout();
     window.addEventListener("scroll", placeBadges, true);
-    window.addEventListener("resize", placeBadges);
+    window.addEventListener("resize", relayout);
     for (const type of POINTER) document.addEventListener(type, onPointer, true);
     document.addEventListener("wheel", onWheel, { capture: true, passive: false });
     document.addEventListener("keydown", onKey, true);
@@ -437,11 +503,20 @@ export function initLearn(hub) {
     document.body.classList.remove("ctl-learn");
     decorate();
     window.removeEventListener("scroll", placeBadges, true);
-    window.removeEventListener("resize", placeBadges);
+    window.removeEventListener("resize", relayout);
+    layoutObserver?.disconnect();
+    layoutObserver = null;
     badgeLayer?.remove();
     badgeLayer = null;
-    pill?.remove();
+    // The Undo of the last binding keeps its full time, on its own now.
+    if (toast) {
+      toast.classList.add("ctl-toast-float");
+      document.body.append(toast);
+    }
+    dock?.remove();
+    dock = null;
     pill = null;
+    document.documentElement.style.removeProperty(DOCK_VAR);
   }
 
   document.addEventListener("ctl:learn", () => {
