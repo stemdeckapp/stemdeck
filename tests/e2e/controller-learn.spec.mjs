@@ -23,24 +23,35 @@ const fader = (page, name = "vocals") => page.locator(`.mx-row[data-stem="${name
 const muteBtn = (page, name = "vocals") => page.locator(`.mx-row[data-stem="${name}"] .mx-btn.mute`);
 
 /**
- * The centre of an element on screen, as [x, y]. Fails with `what` in the
+ * The centre of an element on screen, as [x, y], scrolled into view first
+ * (through every box that scrolls or clips it). Fails with `what` in the
  * message when the element is hidden or has no box, rather than with a
- * TypeError on a null box. `scroll: false` keeps a scroll box where it is.
+ * TypeError on a null box.
  */
-async function centreOf(page, locator, what, { scroll = true } = {}) {
+async function centreOf(page, locator, what) {
   await expect(locator, `${what} must be shown`).toBeVisible();
-  if (scroll) await locator.scrollIntoViewIfNeeded();
+  await locator.scrollIntoViewIfNeeded();
   const box = await locator.boundingBox();
   expect(box, `${what} must have a box on screen`).not.toBeNull();
   return [box.x + box.width / 2, box.y + box.height / 2];
 }
 
-/** What the element under a point is inside of, for each selector. */
-const hitAt = (page, [x, y], selectors) =>
-  page.evaluate(([px, py, sels]) => {
+/**
+ * Checks what the element under a point is inside of, one selector each, and
+ * names that element in the failure message.
+ */
+async function expectHit(page, [x, y], expected, message) {
+  const { inside, what } = await page.evaluate(([px, py, sels]) => {
     const hit = document.elementFromPoint(px, py);
-    return Object.fromEntries(sels.map((s) => [s, Boolean(hit?.closest(s))]));
-  }, [x, y, selectors]);
+    const name = (n) => (n ? `${n.tagName.toLowerCase()}${n.id ? `#${n.id}` : ""}${[...n.classList].map((c) => `.${c}`).join("")}` : "nothing");
+    const row = hit?.closest("[data-stem]");
+    return {
+      inside: Object.fromEntries(sels.map((s) => [s, Boolean(hit?.closest(s))])),
+      what: `${name(hit)}${row ? ` in ${name(row)}[data-stem=${row.dataset.stem}]` : ""} at ${Math.round(px)},${Math.round(py)}`,
+    };
+  }, [x, y, Object.keys(expected)]);
+  expect(inside, `${message}; under the pointer: ${what}`).toEqual(expected);
+}
 
 test.describe("MIDI Learn", () => {
   test.afterEach(async ({ request }) => {
@@ -286,10 +297,7 @@ test.describe("MIDI Learn in a small window", () => {
     // the pointer leaves.
     await mode.click();
     const away = await centreOf(page, analysis, "the Analysis toggle");
-    expect(
-      await hitAt(page, away, ["#modeBtn", "#modeMenu"]),
-      "the point the pointer leaves to must be off Mode and its menu",
-    ).toEqual({ "#modeBtn": false, "#modeMenu": false });
+    await expectHit(page, away, { "#modeBtn": false, "#modeMenu": false }, "the point the pointer leaves to must be off Mode and its menu");
     await page.mouse.move(...away);
     await expect(mode).toHaveAttribute("aria-expanded", "false");
     await expect(page.locator("body")).toHaveClass(/ctl-learn/);
@@ -329,27 +337,30 @@ test.describe("MIDI Learn in a small window", () => {
       return page.evaluate((n) => window.__learnWheels.slice(n).every((e) => e.defaultPrevented), before);
     };
 
+    // Each wheel goes the way the lanes have room to scroll, so a scroll shows
+    // (or a scroll Learn let through would show) whatever the lanes' place.
+    const roomDown = () => mixer.evaluate((m) => m.scrollTop < m.scrollHeight - m.clientHeight - 1);
+
     // Over a lane's name, which is no control: the lanes scroll. A lane by
     // its stem: the mixer also holds a row for every stem this song does
-    // not have (Original first of all), hidden, with no box.
-    await mixer.evaluate((m) => { m.scrollTop = 0; });
-    const head = mixer.locator('.mx-row[data-stem="vocals"] .mx-head');
-    const atHead = await centreOf(page, head, "the Vocals lane's name", { scroll: false });
-    expect(
-      await hitAt(page, atHead, ['.mx-row[data-stem="vocals"] .mx-head', ".ctl-learn-target"]),
-      "the pointer must be on the lane's name, and on no control",
-    ).toEqual({ '.mx-row[data-stem="vocals"] .mx-head': true, ".ctl-learn-target": false });
-    expect(await wheelAt(atHead, 120), "a wheel over a lane's name may scroll").toBe(false);
-    await expect.poll(scrollTop).toBeGreaterThan(0);
+    // not have (Original first of all), hidden, with no box. Bass, a lane
+    // away from the mixer's top edge.
+    const bassHead = '#mixer .mx-row[data-stem="bass"] .mx-head';
+    const atHead = await centreOf(page, page.locator(bassHead), "the Bass lane's name");
+    await expectHit(page, atHead, { [bassHead]: true, ".ctl-learn-target": false }, "the pointer must be on the lane's name, and on no control");
+    const before = await scrollTop();
+    const down = await roomDown();
+    expect(await wheelAt(atHead, down ? 120 : -120), "a wheel over a lane's name may scroll").toBe(false);
+    if (down) await expect.poll(scrollTop).toBeGreaterThan(before);
+    else await expect.poll(scrollTop).toBeLessThan(before);
 
-    // Over a fader: no volume change and no scroll. The wheel goes the way the
-    // lanes have room to scroll, so a scroll Learn let through would show.
+    // Over a fader: no volume change and no scroll.
     const knob = fader(page, "drums");
     const atKnob = await centreOf(page, knob, "the Drums fader");
     const drumsKnob = '#mixer .mx-row[data-stem="drums"] .lane-knob';
-    expect(await hitAt(page, atKnob, [drumsKnob]), "the pointer must be on the Drums fader").toEqual({ [drumsKnob]: true });
+    await expectHit(page, atKnob, { [drumsKnob]: true }, "the pointer must be on the Drums fader");
     const top = await scrollTop();
-    expect(await wheelAt(atKnob, top > 0 ? -240 : 240), "a wheel over a fader must not scroll").toBe(true);
+    expect(await wheelAt(atKnob, (await roomDown()) ? 240 : -240), "a wheel over a fader must not scroll").toBe(true);
     expect((await lane(page, "drums")).volume).toBe(1);
     expect(await scrollTop()).toBe(top);
 
@@ -361,7 +372,7 @@ test.describe("MIDI Learn in a small window", () => {
     let atKnobAfter;
     await expect(async () => {
       atKnobAfter = await centreOf(page, knob, "the Drums fader");
-      expect(await hitAt(page, atKnobAfter, [drumsKnob])).toEqual({ [drumsKnob]: true });
+      await expectHit(page, atKnobAfter, { [drumsKnob]: true }, "the pointer must be on the Drums fader");
     }).toPass();
     await wheelAt(atKnobAfter, 240);
     await expect.poll(async () => (await lane(page, "drums")).volume).toBeLessThan(1);
