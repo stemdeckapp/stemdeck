@@ -733,6 +733,7 @@ fn main() {
             pick_reaper_app,
             reset_reaper_app,
             pick_stems_folder,
+            pick_models_folder,
             move_stems_location,
             stems_move_close_now,
             pick_exports_folder,
@@ -1019,6 +1020,27 @@ async fn pick_stems_folder(app: tauri::AppHandle) -> Result<Option<String>, Stri
     app.dialog()
         .file()
         .set_title("Choose where StemDeck stores extracted stems")
+        .pick_folder(move |path| {
+            let _ = tx.send(path);
+        });
+    let picked = rx.recv().map_err(|e| e.to_string())?;
+    Ok(picked.map(|p| p.to_string()))
+}
+
+/// Native folder picker for the models location (Settings, Models, #1252).
+/// Returns None when the user cancels. The move itself is the backend's
+/// (POST /api/settings/models-location): it checks the folder, copies the
+/// models and saves the choice. Nothing in the shell has to be held while it
+/// runs, unlike the stems move's library list, so the page asks the backend
+/// itself.
+#[tauri::command]
+async fn pick_models_folder(app: tauri::AppHandle) -> Result<Option<String>, String> {
+    use tauri_plugin_dialog::DialogExt;
+
+    let (tx, rx) = std::sync::mpsc::channel();
+    app.dialog()
+        .file()
+        .set_title("Choose where StemDeck keeps its models")
         .pick_folder(move |path| {
             let _ = tx.send(path);
         });
@@ -3115,7 +3137,9 @@ fn run_model_warmup(
         .env("STEMDECK_DATA_DIR", &data_dir)
         .env("PYTHONUNBUFFERED", "1")
         // Same cache locations start_backend uses, so a model downloaded here
-        // is found (not re-downloaded) by the real backend later.
+        // is found (not re-downloaded) by the real backend later. TORCH_HOME
+        // is the default models folder's; a folder chosen in Settings, Models
+        // wins over it in both (align_torch_home in app/core/config.py, #1252).
         .env("XDG_CACHE_HOME", data_dir.join("cache"))
         .env("TORCH_HOME", data_dir.join("models").join("torch"))
         .stdout(Stdio::piped())
@@ -3511,6 +3535,8 @@ fn spawn_backend(
         .env("STEMDECK_SHELL_SECRET", shell_secret())
         .env("PYTHONUNBUFFERED", "1")
         .env("XDG_CACHE_HOME", data_dir.join("cache"))
+        // The default models folder's torch/, as a default: a folder chosen
+        // in Settings, Models wins (align_torch_home in app/core/config.py).
         .env("TORCH_HOME", data_dir.join("models").join("torch"))
         .stdout(stdout)
         .stderr(stderr);

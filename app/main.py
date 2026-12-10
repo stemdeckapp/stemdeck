@@ -13,6 +13,7 @@ import re
 import shutil
 import signal
 import socket
+import sys
 import time
 import zipfile
 from collections.abc import AsyncIterator
@@ -26,7 +27,8 @@ from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Str
 from fastapi.staticfiles import StaticFiles
 
 from app.api.router import router
-from app.core import csrf, stem_models, tls_listener
+from app.core import config as app_config
+from app.core import csrf, models_location, stem_models, tls_listener
 from app.core.compression import COMPRESS_LEVEL, MINIMUM_SIZE, TextGZipMiddleware
 from app.core.config import (
     ACOUSTID_CHECK_KEY,
@@ -87,6 +89,7 @@ from app.core.settings import (
     get_idle_unload_minutes,
     get_jobs_dir,
     get_max_duration_sec,
+    get_models_dir,
     get_online_sources,
     get_playlist_max_items,
     get_port,
@@ -1299,6 +1302,237 @@ async def cancel_stems_location() -> object:
     return {"cancelled": True, "path": str(JOBS_DIR)}
 
 
+# ── models location (#1252) ──────────────────────────────────────────────────
+
+
+def _models_location_editable() -> bool:
+    """Whether Settings, Models may move the models folder here.
+
+    The desktop app only, as for the stems folder: a server, Docker or Unraid
+    deployment gets its storage from a mount or the environment, decided by
+    whoever runs it. Never when STEMDECK_MODELS_DIR pins the folder. And only
+    while TORCH_HOME is the models folder's own torch/ (the desktop shell
+    passes exactly that): torch.hub's Demucs and beat checkpoints and Whisper
+    live there, and a TORCH_HOME somewhere else would not move with the
+    folder, so after the restart they would be looked for where they never
+    were and downloaded again."""
+    if not _is_desktop_shell() or app_config.MODELS_DIR_PINNED is not None:
+        return False
+    torch_home = os.environ.get("TORCH_HOME", "").strip()
+    if not torch_home:
+        return False
+    try:
+        return (
+            Path(torch_home).expanduser().resolve()
+            == (app_config.MODELS_DIR / "torch").expanduser().resolve()
+        )
+    except (OSError, RuntimeError):
+        return False
+
+
+def _models_work_running() -> bool:
+    """Anything that reads or writes the models folder: a song queued or
+    separating, a stem fill, a vocal split, a re-extract or a MIDI run, the
+    pipeline lock, the speed test, a Download button's download, or a model
+    being added in My models. A move under any of them would hand it a folder
+    that is emptying, and the next one would download the models again."""
+    from app.api import my_models
+    from app.api.speed_test import is_running as speed_test_running
+    from app.core import model_get
+    from app.pipeline import jobqueue
+    from app.pipeline.runner import _pipeline_lock
+
+    jobs = list(registry_all_jobs().values())
+    running, waiting = jobqueue.snapshot()
+    return (
+        any(j.status in _ACTIVE_JOB_STATUSES for j in jobs)
+        or any(j.post_hoc_running() for j in jobs)
+        or running is not None
+        or bool(waiting)
+        or _pipeline_lock.locked()
+        or speed_test_running()
+        or model_get.is_running()
+        or my_models.busy()
+    )
+
+
+def _models_own_folders() -> list[Path]:
+    """StemDeck's own folders, which never hold the models: the stems
+    library, the cache, downloads and logs (swept), FFmpeg, and the app and
+    its Python, which an update or a reinstall replaces."""
+    folders = [
+        JOBS_DIR,
+        app_config.CACHE_DIR,
+        app_config.DOWNLOADS_DIR,
+        app_config.LOGS_DIR,
+        app_config.FFMPEG_DIR,
+        app_config.STATIC_DIR,
+        app_config.ROOT / "app",
+        Path(sys.prefix),
+        Path(sys.base_prefix),
+    ]
+    # A desktop package's backend/ is what its updater replaces. A source
+    # checkout's root is not, and holds the git-ignored data/ a developer
+    # tests with.
+    if app_config.ROOT.name == "backend":
+        folders.append(app_config.ROOT)
+    return folders
+
+
+_MODELS_REFUSAL_STATUS = {
+    models_location.BUSY_CODE: 409,
+    models_location.MOVE_FAILED_CODE: 500,
+    models_location.NOT_SAVED_CODE: 500,
+}
+
+
+@app.get("/api/settings/models-location", tags=["settings"])
+def get_models_location() -> dict[str, object]:
+    """Where the models are kept now, how much is there, and whether Settings
+    may move them (`editable`, which is how the page knows to offer the row).
+
+    After a move, before the restart, the folder saved and the one this
+    process reads differ: the new one is reported, as that is where the
+    models are. A saved folder that is not there (a drive not plugged in) is
+    `missing`: the models are read from the default folder until it is back,
+    and the page says so."""
+    editable = _models_location_editable()
+    current = app_config.MODELS_DIR
+    configured = None if app_config.MODELS_DIR_PINNED is not None else get_models_dir()
+    chosen = Path(configured) if configured else None
+    # config.py ignores a relative folder; so does this, or it would ask for
+    # a restart that never changes anything.
+    if chosen is not None and not chosen.is_absolute():
+        chosen = None
+    missing = chosen is not None and not chosen.is_dir()
+    moved = models_location.state() == "moved"
+    differs = (
+        chosen is not None
+        and not missing
+        and chosen.expanduser().resolve() != current.expanduser().resolve()
+    )
+    restart_required = moved or differs
+    path = chosen if chosen is not None and restart_required else current
+    return {
+        "path": str(path),
+        "bytes": directory_size(path) if path.is_dir() else 0,
+        "editable": editable,
+        "is_default": configured is None,
+        "restart_required": restart_required,
+        "missing": str(chosen) if missing else None,
+        "moving": models_location.state() == "moving",
+        "busy": _models_work_running(),
+    }
+
+
+@app.post("/api/settings/models-location", tags=["settings"])
+async def set_models_location(request: Request) -> object:
+    """Move the models to the folder `path` names, then save it (#1252).
+
+    Copied (or, on one drive, given a second name), checked, saved, and only
+    then removed from the old folder: see app/core/models_location.py for why
+    that order cannot lose a model. Takes effect on the next start; from the
+    moment it begins this process refuses every write
+    (refuse_writes_until_restart).
+
+    The path comes from the desktop's folder picker, and is checked as
+    untrusted (validate_target). Only the desktop app, from the computer it
+    runs on: another device on the network could otherwise send the models,
+    and every download after them, to any folder it names."""
+    if not _models_location_editable():
+        raise HTTPException(
+            status_code=403,
+            detail="The models folder is set by this deployment.",
+        )
+    if not _is_host_request(request.client.host if request.client else None):
+        raise HTTPException(
+            status_code=403,
+            detail="Only the computer StemDeck runs on can move the models folder.",
+        )
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    raw = body.get("path") if isinstance(body, dict) else None
+    if not isinstance(raw, str) or not raw.strip():
+        raise HTTPException(status_code=422, detail="path is required")
+    if "\x00" in raw:
+        raise HTTPException(status_code=422, detail="That is not a folder path.")
+    if is_relocating() or cleanup_running() is not None:
+        # The stems move works in the stems folder and may be reading the
+        # cache; one move at a time.
+        return JSONResponse(
+            {
+                "detail": "Wait until the stems folder has finished moving.",
+                "code": models_location.BUSY_CODE,
+            },
+            status_code=409,
+        )
+    # Close the door before anything else: a separation or a download
+    # accepted while this checks and copies would read the folder that is
+    # about to empty. Every refusal below opens it again.
+    if not models_location.begin_move():
+        moving = models_location.state() == "moving"
+        return JSONResponse(
+            {
+                "detail": "The models folder is moving right now."
+                if moving
+                else "Restart StemDeck before moving the models folder again.",
+                "code": models_location.MOVING_CODE if moving else models_location.RESTART_CODE,
+            },
+            status_code=409,
+        )
+    plan = None
+    try:
+        if _models_work_running():
+            raise models_location.ModelsLocationError(
+                "Wait until the songs, separations and downloads that are running have finished.",
+                models_location.BUSY_CODE,
+            )
+        current = app_config.MODELS_DIR
+        target = models_location.validate_target(raw, current, _models_own_folders())
+        plan = await asyncio.to_thread(models_location.plan_move, current, target)
+        await asyncio.to_thread(models_location.prepare_target, plan)
+        await asyncio.to_thread(
+            models_location.check_space, plan, app_config.MODELS_MOVE_SPACE_MARGIN
+        )
+        # The workers that hold models open let go of them first: a loaded
+        # worker would keep the old folder's files open and serve until the
+        # restart from models that are no longer there.
+        from app.pipeline import idle_unload
+
+        await asyncio.to_thread(idle_unload.unload_all)
+        result = await asyncio.to_thread(models_location.run_move, plan)
+    except models_location.ModelsLocationError as e:
+        if plan is not None and models_location.state() == "moving":
+            await asyncio.to_thread(models_location.undo_copies, plan)
+        models_location.abandon_move()
+        return JSONResponse(
+            {"detail": str(e), "code": e.code, **e.extra},
+            status_code=_MODELS_REFUSAL_STATUS.get(e.code, 422),
+        )
+    except Exception:
+        _log.exception("moving the models folder failed")
+        if plan is not None and models_location.state() == "moving":
+            await asyncio.to_thread(models_location.undo_copies, plan)
+        models_location.abandon_move()
+        return JSONResponse(
+            {
+                "detail": "Could not move the models. They are still in the old folder.",
+                "code": models_location.MOVE_FAILED_CODE,
+            },
+            status_code=500,
+        )
+    return {
+        "path": result.path,
+        "files": result.files,
+        "bytes_moved": result.bytes_moved,
+        "kept": result.kept,
+        "old_path": str(app_config.MODELS_DIR),
+        "restart_required": True,
+    }
+
+
 @app.post("/api/reset", tags=["settings"])
 def reset_app_data() -> dict[str, object]:
     """Factory reset (Settings -> General -> "Reset app data"): delete every
@@ -1728,7 +1962,43 @@ async def refuse_writes_until_restart(request: Request, call_next):
             },
             status_code=409,
         )
+    # From the moment a models move begins until the restart (#1252): this
+    # process reads MODELS_DIR and TORCH_HOME as they were at its start, and
+    # so do the workers it spawned. A separation, a download, a transcription
+    # or a My models add accepted now would find the old folder emptying or
+    # empty and download the models there again, on the drive the move was
+    # meant to free. Which writes reach a model is not a list to keep by hand,
+    # so every write is refused, as after a stems move; the settings and the
+    # lookups that POST only to carry a body are let through.
+    models_state = models_location.state()
+    if (
+        models_state != "idle"
+        and request.method in csrf.UNSAFE_METHODS
+        and path.startswith("/api/")
+        and path not in _WRITES_ALLOWED_DURING_MODELS_MOVE
+    ):
+        if models_state == "moving":
+            return JSONResponse(
+                {
+                    "detail": "The models folder is moving. Try again when it has finished.",
+                    "code": models_location.MOVING_CODE,
+                },
+                status_code=409,
+            )
+        return JSONResponse(
+            {
+                "detail": "Restart StemDeck to use the models in their new folder. "
+                "Until then, changes are not saved.",
+                "code": models_location.RESTART_CODE,
+            },
+            status_code=409,
+        )
     return await call_next(request)
+
+
+_WRITES_ALLOWED_DURING_MODELS_MOVE = frozenset(
+    {"/api/settings", "/api/search", "/api/playlist/preview"}
+)
 
 
 # A delete, a library move or a reset refused while a stem fill or a vocal split

@@ -119,6 +119,13 @@ def _busy_locked() -> bool:
     return any(e["status"] in um.WORKING for e in um.list_models())
 
 
+def busy() -> bool:
+    """A model being added, downloaded or checked: it writes into the models
+    folder, which a models folder move (#1252) must not do meanwhile."""
+    with _lock:
+        return _busy_locked()
+
+
 def _admit_new(**entry: object) -> str:
     """Make a new entry and its work slot, atomically against another add.
     Raises Refused("busy") or Refused("limit")."""

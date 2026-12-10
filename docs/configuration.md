@@ -10,7 +10,7 @@
 | `STEMDECK_DATA_DIR` | (none) | Portable mode root; sets all sub-dirs below to live inside it. |
 | `STEMDECK_CACHE_DIR` | `<data>/cache` | Torch model cache directory. |
 | `STEMDECK_DOWNLOADS_DIR` | `<data>/downloads` | yt-dlp download scratch space. |
-| `STEMDECK_MODELS_DIR` | `<data>/models` | Demucs model weights directory. |
+| `STEMDECK_MODELS_DIR` | `<data>/models` | Where model weights are kept. Set, it wins over the folder chosen in Settings > Models > Models location, and that setting is not offered. |
 | `STEMDECK_LOGS_DIR` | `<data>/logs` | Log file output directory. |
 | `STEMDECK_FFMPEG_DIR` | (none) | Directory containing a bundled ffmpeg binary. |
 | `STEMDECK_FFMPEG` | `ffmpeg` | Path to the ffmpeg executable. |
