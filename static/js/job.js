@@ -12,7 +12,7 @@ import { showTrackNote } from "./capture/takeLanes.js";
 import { notifyFailure, dismissFailuresByJobId } from "./notifications.js";
 import { getStagePhrases } from "./phrases.js";
 import { getCurrentTrackInfo, findDoneTrackBySource, openTrackInStudio, addTrackToLibrary, setCurrentTrack, updateTrackStatus, applyStemPresenceCards, paintTrackLoudnessNote, libraryAudioTags, libraryArtist, libraryIdentity, libraryWork, paintFinishedTrackNames, armAutoOpen, setTrackVocalSplit, trackSourceUrl } from "./catalog.js";
-import { splitReason, splitReasonText, noteSplitOutcome, effectiveVocalSplitMode } from "./vocalSplitState.js";
+import { splitReason, splitReasonText, splitNotInThisBuild, noteSplitOutcome, effectiveVocalSplitMode } from "./vocalSplitState.js";
 import { reloadKeepingPlace } from "./reloadPlace.js";
 import { initSections } from "./sections.js";
 import { initTimelineTags } from "./timelineTags.js";
@@ -122,8 +122,9 @@ export function followVocalSplit(jobId) {
  * The song is done and keeps one Vocals stem; this says that, why in one line,
  * and offers Try again, which runs the split on the same song without an
  * import. The card in the notification centre keeps it after the box is
- * closed. A cancel is the person's own doing, so it gets neither. An Intel
- * Mac gets no Try again: the split does not exist in that build.
+ * closed. A cancel is the person's own doing, so it gets neither. The Intel
+ * macOS build gets no Try again, on an Intel Mac or through Rosetta: the split
+ * does not exist in that build.
  */
 export function reportSplitFailure(state, code) {
   const jobId = state.job_id;
@@ -139,7 +140,7 @@ export function reportSplitFailure(state, code) {
   showError(message, detail, {
     retry: false,
     action:
-      reason === "unsupported_platform"
+      splitNotInThisBuild(reason)
         ? null
         : { label: t("job.tryAgain"), className: "split-retry-btn", run: () => retryVocalSplit(jobId) },
   });

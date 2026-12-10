@@ -27,5 +27,6 @@ Uninstall:
 Notes:
 
 - Internet access is required for first-run setup.
-- Public releases should be signed and notarized.
+- Releases are signed and notarized, so macOS opens StemDeck with no extra
+  step.
 - Unsigned local builds are for development and internal testing only.

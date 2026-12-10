@@ -104,7 +104,7 @@ eq("rows in the pane's order", stemRows(gpu).map((r) => r.stem), ["vocals", "lea
 // model the user adds, and "Add a model...", need somewhere to show.
 eq("all five stems with a model are selects", stemRows(gpu).filter((r) => r.kind === "select").map((r) => r.stem), ["vocals", "drums", "bass", "guitar", "piano"]);
 eq("guitar is a select of its one model", stemRows(gpu).find((r) => r.stem === "guitar"), { stem: "guitar", kind: "select", choices: ["htdemucs_6s"] });
-eq("lead and backing is the karaoke line", stemRows(gpu).find((r) => r.stem === "lead_backing"), { stem: "lead_backing", kind: "fixed", fixed: "karaoke", available: true });
+eq("lead and backing is the karaoke line", stemRows(gpu).find((r) => r.stem === "lead_backing"), { stem: "lead_backing", kind: "fixed", fixed: "karaoke", available: true, reason: null });
 eq("other is the residual line", stemRows(gpu).find((r) => r.stem === "other"), { stem: "other", kind: "fixed", fixed: "residual" });
 eq("the fixed lines read as written", stemRows(gpu).filter((r) => r.kind === "fixed").map((r) => fixedLine(gpu, r, t)), [
   en["settings.stemModels.fixed.karaoke"],

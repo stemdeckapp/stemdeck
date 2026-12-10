@@ -24,6 +24,10 @@ INTERRUPTED = "interrupted"
 # This build has no split at all: audio-separator is not installed on Intel
 # macOS (pyproject.toml), so no update or retry brings it.
 UNSUPPORTED_PLATFORM = "unsupported_platform"
+# The same Intel build, running on an Apple Silicon Mac through Rosetta
+# (app/core/mac_hardware.py). No update brings the split to it either, but
+# the Apple Silicon build has it, so the person is told to download that.
+ROSETTA = "rosetta"
 
 MESSAGES: dict[str, str] = {
     DEPENDENCY_MISSING: (
@@ -42,6 +46,11 @@ MESSAGES: dict[str, str] = {
     CANCELLED: "The split was cancelled.",
     INTERRUPTED: "StemDeck closed before the split finished. Try again.",
     UNSUPPORTED_PLATFORM: "Lead + Backing is not available on Macs with an Intel processor.",
+    ROSETTA: (
+        "This is the Intel version of StemDeck, running on an Apple Silicon Mac. "
+        "Download the Apple Silicon version (StemDeck-macOS-arm64.dmg) and "
+        "Lead + Backing will be available."
+    ),
 }
 
 CODES = frozenset(MESSAGES)

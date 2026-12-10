@@ -80,7 +80,8 @@ export function isDemucs(d, id) {
  * The rows to draw, in ROW_ORDER, only for stems the catalog lists:
  *   { stem, kind: "select", choices }            a list of models, even of one
  *   { stem, kind: "fixed", fixed: "only", model } a deployment pins this model
- *   { stem, kind: "fixed", fixed: "karaoke", available }  Lead + Backing
+ *   { stem, kind: "fixed", fixed: "karaoke", available, reason }  Lead + Backing,
+ *                                                reason the /api/health code or null
  *   { stem, kind: "fixed", fixed: "residual" }    Other
  */
 export function stemRows(d) {
@@ -96,7 +97,8 @@ export function stemRows(d) {
     if (Array.isArray(entry.choices) && entry.choices.length > 0) {
       rows.push({ stem, kind: "select", choices: entry.choices.map(String) });
     } else if (stem === "lead_backing") {
-      rows.push({ stem, kind: "fixed", fixed: "karaoke", available: entry.available !== false });
+      const reason = entry.available === false && typeof entry.reason === "string" ? entry.reason : null;
+      rows.push({ stem, kind: "fixed", fixed: "karaoke", available: entry.available !== false, reason });
     } else if (stem === "other" || entry.fixed === "residual") {
       rows.push({ stem, kind: "fixed", fixed: "residual" });
     } else if (typeof entry.fixed === "string") {

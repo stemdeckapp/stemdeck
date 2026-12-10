@@ -545,7 +545,11 @@ def _stem_models_payload(device: str) -> dict[str, object]:
     choices = {stem: "auto" for stem in stem_models.SELECTABLE_STEMS}
     try:
         choices = get_stem_model_choices()
-        catalog = stem_models.catalog(lead_backing_available=vocal_split_capability()["available"])
+        lead_backing = vocal_split_capability()
+        catalog = stem_models.catalog(
+            lead_backing_available=lead_backing["available"],
+            lead_backing_reason=lead_backing["reason"],
+        )
         return {
             "stem_models": choices,
             # Both follow a saved speed test that still describes this
