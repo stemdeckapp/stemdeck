@@ -207,6 +207,17 @@ def _isolate_jobs_dir(tmp_path, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _isolate_models_location():
+    """A models folder move closes every write until the restart (#1252),
+    module-wide. One test's move must not refuse the next test's writes."""
+    from app.core import models_location as _models_location
+
+    _models_location.reset_state()
+    yield
+    _models_location.reset_state()
+
+
+@pytest.fixture(autouse=True)
 def _isolate_job_queue():
     """The queue is module-global, so a job left waiting by one test would be
     picked up by the next test's worker."""

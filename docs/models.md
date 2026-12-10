@@ -35,6 +35,16 @@ the size, and a SHA-256 measured on 2026-11-26, cross-checked against what
 each host publishes: UVR's own model index for Karaoke 2, the file share's
 SHA-1 for beat_this, the SHA-256 in Whisper's own addresses).
 
+**Models location.** In the desktop app, Settings > Models > Models
+location shows where the models are kept and how much space they take, and
+**Change** moves them to a folder you choose, for example on a drive with
+more room (#1252). Every model is copied and checked byte for byte before the
+new folder is saved, and only then removed from the old one, so a failed move
+leaves them where they were. StemDeck uses the new folder after a restart, and
+until then saves no changes. The song sections model (11 MB) stays in the
+cache folder, which does not move. Docker, Unraid and any install that sets
+`STEMDECK_MODELS_DIR` keep the folder the deployment gives them.
+
 A model a deployment swapped in through the environment
 (`STEMDECK_KARAOKE_MODEL`, `STEMDECK_BEAT_MODEL`) says **Source: not
 verified**, with no link and no licence: StemDeck knows it only by its name. A

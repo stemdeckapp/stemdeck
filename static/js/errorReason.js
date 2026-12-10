@@ -6,7 +6,8 @@
 // (HTTP/2 and HTTP/3 never send one). A rejected fetch can carry no message
 // either. Each of those showed "Failed to restore track:" with nothing after it.
 
-import { t } from "./i18n.js";
+import { getLanguage, t } from "./i18n.js";
+import { modelsCodeMessage } from "./modelsLocationView.js";
 
 // The server's code for a write it refuses after the stems folder moved and
 // before the restart (refuse_writes_until_restart in app/main.py).
@@ -60,7 +61,9 @@ export function codeMessage(data) {
   if (data?.code === MOVE_TARGET_UNREADABLE) {
     return t("settings.stemsLocation.targetUnreadable", { source: data.source ?? "", target: data.target ?? "" });
   }
-  return "";
+  // A models folder move and the restart after it (#1252): every write is
+  // refused meanwhile, so any caller of this says why.
+  return modelsCodeMessage(data, t, getLanguage());
 }
 
 /**

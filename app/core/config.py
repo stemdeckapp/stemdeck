@@ -154,20 +154,20 @@ PORTABLE_DATA_DIR_ENABLED = bool(
 DATA_DIR = _env_path("STEMDECK_DATA_DIR", _PACKAGED_DATA_DIR or ROOT)
 
 
-def _stored_jobs_dir() -> Path | None:
-    """The stems location the user picked in Settings, if any.
+def _stored_dir(key: str) -> Path | None:
+    """A folder the user picked in Settings (`jobs_dir`, `models_dir`), if any.
 
     Read straight out of settings.json rather than through app.core.settings,
-    which imports this module -- and it has to happen here because JOBS_DIR is
-    bound at import time across the app. Any problem reading it falls through to
-    the default: a library that quietly moves is far worse than one that ignores
-    a corrupt preference.
+    which imports this module -- and it has to happen here because JOBS_DIR and
+    MODELS_DIR are bound at import time across the app. Any problem reading it
+    falls through to the default: a library that quietly moves is far worse
+    than one that ignores a corrupt preference.
     """
     try:
         raw = json.loads((DATA_DIR / "settings.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
-    value = raw.get("jobs_dir") if isinstance(raw, dict) else None
+    value = raw.get(key) if isinstance(raw, dict) else None
     if not isinstance(value, str) or not value.strip():
         return None
     path = Path(value).expanduser()
@@ -176,8 +176,13 @@ def _stored_jobs_dir() -> Path | None:
     # and ensure_runtime_dirs would otherwise happily mkdir it, which on macOS
     # creates a real directory at the mount point on the boot disk and can stop
     # the drive mounting under its own name later. Falling back to the default
-    # leaves the library findable again as soon as the disk is plugged in.
+    # leaves the folder findable again as soon as the disk is plugged in.
     return path if path.is_dir() else None
+
+
+def _stored_jobs_dir() -> Path | None:
+    """The stems location the user picked in Settings, if any."""
+    return _stored_dir("jobs_dir")
 
 
 # Where extracted stems live. Precedence, most explicit first:
@@ -202,7 +207,34 @@ JOBS_DIR = _env_path(
 )
 CACHE_DIR = _env_path("STEMDECK_CACHE_DIR", DATA_DIR / "cache")
 DOWNLOADS_DIR = _env_path("STEMDECK_DOWNLOADS_DIR", DATA_DIR / "downloads")
-MODELS_DIR = _env_path("STEMDECK_MODELS_DIR", DATA_DIR / "models")
+# Where model weights live (#1252). Precedence, most explicit first:
+#   1. STEMDECK_MODELS_DIR -- a deployment that pinned it. Wins over everything,
+#                             and Settings then offers no way to move it.
+#   2. settings.json       -- what the user chose in Settings, Models
+#                             (models_dir). Desktop only, like jobs_dir: the
+#                             endpoint that writes it refuses to run anywhere
+#                             else. A folder that is not there (a drive not
+#                             plugged in) falls back to 3, never created.
+#   3. DATA_DIR/models     -- the default.
+# Bound at import time across the app, like JOBS_DIR, so a change takes effect
+# on the next start: app/core/models_location.py refuses every write until then.
+MODELS_DIR_PINNED = _env_path_opt("STEMDECK_MODELS_DIR")
+_stored_models = None if MODELS_DIR_PINNED else _stored_dir("models_dir")
+if _stored_models is not None and not _stored_models.is_absolute():
+    # The setting is always written resolved, so a relative one was not
+    # written by StemDeck, and relative to what would be a guess.
+    _stored_models = None
+# Whether MODELS_DIR is the user's own choice, which TORCH_HOME then follows
+# (align_torch_home).
+MODELS_DIR_CHOSEN = _stored_models is not None
+MODELS_DIR = MODELS_DIR_PINNED or (
+    _stored_models.resolve() if _stored_models is not None else DATA_DIR / "models"
+)
+# Free space a models move leaves on the new folder's drive beyond the copies
+# (app/core/models_location.py). A drive filled to its last byte fails the next
+# write of every program on it, StemDeck's own log and settings among them;
+# this is more than those need, and small next to the models themselves.
+MODELS_MOVE_SPACE_MARGIN = 200 * 1024 * 1024
 LOGS_DIR = _env_path("STEMDECK_LOGS_DIR", DATA_DIR / "logs")
 FFMPEG_DIR = _env_path("STEMDECK_FFMPEG_DIR", DATA_DIR / "ffmpeg")
 
@@ -1901,9 +1933,39 @@ def configure_portable_environment() -> None:
             directory or "whatever PATH resolves",
         )
 
+    align_torch_home()
     if PORTABLE_DATA_DIR_ENABLED:
         os.environ.setdefault("XDG_CACHE_HOME", str(CACHE_DIR))
         os.environ.setdefault("TORCH_HOME", str(MODELS_DIR / "torch"))
+
+
+def torch_home_in_models_dir() -> Path:
+    """Where torch's own folder (torch.hub's Demucs and beat checkpoints,
+    Whisper's weights) sits inside the models folder."""
+    return MODELS_DIR / "torch"
+
+
+def align_torch_home() -> None:
+    """Point TORCH_HOME into a models folder the user chose (#1252).
+
+    torch.hub, and Whisper through transcribe.whisper_models_dir(), find their
+    files under TORCH_HOME, not MODELS_DIR. The desktop shell passes
+    TORCH_HOME=<data>/models/torch to the backend and to the setup's model
+    warmup (desktop/src-tauri/src/main.rs): the default models folder, as a
+    default, like STEMDECK_DEFAULT_JOBS_DIR. Only the backend knows the folder
+    the user chose, so it overrides that default here. Left alone otherwise,
+    so a TORCH_HOME a deployment or a developer set keeps winning.
+
+    Without this, a moved models folder would hold the Demucs checkpoints
+    while every separation looked for them in the old folder and downloaded
+    them there again: several GB on the drive the move was meant to free.
+
+    Called before anything imports torch: by configure_portable_environment
+    in the server, and by app.pipeline.warmup, which the shell starts on its
+    own. Every worker the server starts inherits the result (they copy
+    os.environ)."""
+    if MODELS_DIR_CHOSEN:
+        os.environ["TORCH_HOME"] = str(torch_home_in_models_dir())
 
 
 def ensure_runtime_dirs() -> None:

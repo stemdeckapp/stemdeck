@@ -705,6 +705,9 @@ const SETTINGS = [
   // then My models (myModels.js): the section, its form, and each model's
   // buttons. "Add a model..." in a stem's list is in the stem sentences.
   ["settings.tab.models", [
+    // Where the models are kept and Change, which moves them (#1252). Desktop
+    // app only; the row is removed elsewhere.
+    ["settings.modelsLocation.title", "help.set.modelsLocation"],
     ["settings.models.builtIn.title", "help.set.modelsBuiltIn"],
     // Each row's "Source" line, built-in and added alike, and its link.
     ["settings.models.sourceName", "help.set.modelsSource"],

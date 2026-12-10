@@ -55,6 +55,8 @@ The endpoints the web app itself uses. They are not a stable public interface an
 | GET | `/api/models` | Every built-in model (Settings > Models): its purpose, licence, source, and state and size on disk, with the Download button's run. See [Built-in models](#built-in-models) |
 | POST | `/api/models/{id}/download` | Download one built-in model now: `202 {state: "running"}`, or `404`/`409` `{detail, code}` |
 | GET | `/api/models/download` | The Download button's run: state, model, phase, bytes, total, error code |
+| GET | `/api/settings/models-location` | Where the models are kept, their size, and whether Settings may move them. See [Models location](#models-location) |
+| POST | `/api/settings/models-location` | Move the models to another folder: JSON `{path}` → `200 {path, files, bytes_moved, kept, old_path, restart_required: true}`, or a refusal `{detail, code}` |
 | POST | `/api/models/download/cancel` | Stop the download: `200` and its state |
 | GET | `/api/my-models` | The models you added (Settings > Models > My models). See [My models](#my-models) |
 | POST | `/api/my-models/link` | Add a model from a Hugging Face link: `202` and the new entry |
@@ -449,6 +451,54 @@ meanwhile waits for it, and a MIDI run of an engine whose weights are
 downloading is refused with `409 model_downloading`.
 `POST /api/models/download/cancel` stops the process, removes what it left,
 and answers with the state, `cancelled` once it has settled.
+
+## Models location
+
+Settings > Models > Models location (#1252). The models folder is, most
+explicit first: `STEMDECK_MODELS_DIR` when a deployment sets it, then the
+folder chosen here (`models_dir` in `settings.json`), then `models` in the
+data folder. A chosen folder that is not there when StemDeck starts (a drive
+not plugged in) is not used and never created: the default is read until it is
+back. `TORCH_HOME` follows a chosen folder (`<models>/torch`), so torch.hub's
+checkpoints and Whisper move with it.
+
+`GET /api/settings/models-location`:
+
+```
+{"path": "<where the models are>", "bytes": 1234, "editable": true | false,
+ "is_default": true | false, "restart_required": true | false,
+ "missing": null | "<the chosen folder, not there>", "moving": false, "busy": false}
+```
+
+`editable` is true only in the desktop app, without `STEMDECK_MODELS_DIR`,
+and while `TORCH_HOME` is the models folder's own `torch` folder. After a move,
+before the restart, `path` is the new folder and `restart_required` is true.
+
+`POST /api/settings/models-location` with `{"path": "<absolute folder>"}`
+moves the models there, from the computer StemDeck runs on only (`403`
+otherwise, and outside the desktop app). Every file is copied and checked byte
+for byte (on the same drive, a hard link is made instead), then the folder is
+saved, then each original is removed. A copy or a save that fails removes the
+copies and changes nothing. An original that cannot be removed stays as a
+spare and is counted in `kept`. The move takes effect on the next start: from
+the moment it begins, every other write is refused with `409` and
+`code: "models_moving"`, then `"models_restart_required"` until the restart.
+The settings (`POST /api/settings`) and the lookups that only POST a body stay
+open. A `muscriptor_dir` inside the old models folder is moved with it.
+
+Refusals, each `{detail, code}`:
+
+| Status | Code | When |
+|---|---|---|
+| `409` | `models_busy` | A song is queued or separating, a stem fill, split, re-extract or MIDI run, the benchmark, a Download button's download or a My models add is running, or the stems folder is moving |
+| `422` | `models_bad_folder` | Not an absolute path (`~` is not expanded), a file, the top of a drive, the home folder, a system folder, or one of StemDeck's own folders (the stems library, cache, downloads, logs, FFmpeg, the app and its Python) |
+| `422` | `models_same_folder` | The current models folder, or one inside or around it, under any name |
+| `422` | `models_not_empty` | A folder with files in it that StemDeck did not put there (it marks a folder it keeps models in with `.stemdeck-models`) |
+| `422` | `models_not_writable` | The folder cannot be made or written to |
+| `422` | `models_no_space` | The copies do not fit with 200 MB to spare; the body adds `needed_bytes` and `free_bytes` |
+| `500` | `models_move_failed` | A copy failed or did not match; the copies were removed |
+| `500` | `models_not_saved` | `settings.json` could not be written; the copies were removed |
+| `409` | `models_moving`, `models_restart_required` | A move is running, or one is done and waits for the restart |
 
 ## My models
 

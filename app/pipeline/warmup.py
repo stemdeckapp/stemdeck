@@ -63,6 +63,7 @@ from app.core.config import (
     TRANSCRIBE_MODEL_CPU,
     TRANSCRIBE_MODEL_GPU,
     VOCAL_SPLIT_MODEL,
+    align_torch_home,
 )
 from app.core.model_download import bounded_downloads
 
@@ -292,6 +293,10 @@ def _unreachable(error: BaseException) -> bool:
 
 
 def main() -> int:
+    # The shell starts this with TORCH_HOME in the default models folder; a
+    # folder the user chose in Settings, Models wins (#1252), or this would
+    # download the separation models where the backend no longer looks.
+    align_torch_home()
     if not _enough_space():
         return 0
     with bounded_downloads(TIMEOUT_MODEL_DOWNLOAD_READ, MODEL_DOWNLOAD_ATTEMPTS):

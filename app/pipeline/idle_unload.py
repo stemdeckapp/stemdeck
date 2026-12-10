@@ -120,6 +120,22 @@ def register(resource: IdleResource) -> IdleResource:
     return resource
 
 
+def unload_all() -> list[str]:
+    """Unload every resource now, whatever its idle time: a models folder
+    move (#1252) is about to take their files away, and a worker left loaded
+    would hold the old folder's files open (Windows then refuses to remove
+    them) and serve from models that are no longer there. The next use after
+    the restart loads them from the new folder. Returns the names unloaded."""
+    done = []
+    for resource in _resources:
+        try:
+            resource.unload_now()
+            done.append(resource.name)
+        except Exception:
+            logger.exception("could not unload %s", resource.name)
+    return done
+
+
 def _pipeline_busy() -> bool:
     """A job running, a job waiting in a queue that is not paused, anything
     holding the pipeline lock, or the server stopping. Read on the event loop,

@@ -6,6 +6,7 @@ at startup), so the Settings UI can change them without a restart:
 - `allow_network`     — whether StemDeck answers requests from other devices.
 - `max_duration_sec`  — longest track accepted for processing.
 - `jobs_dir`          — where extracted stems are written (needs a restart).
+- `models_dir`        - where model weights are kept (needs a restart, #1252).
 - `playlist_max_items` — how many tracks one playlist import may queue.
 - `video_max_height`  — max video resolution for MP4 export / YouTube pulls.
 - `export_sample_rate` — sample rate for exported mixes/regions (WAV/FLAC/MP3).
@@ -416,6 +417,52 @@ def set_jobs_dir(value: str | None) -> tuple[str | None, bool]:
         resolved = str(Path(str(value)).expanduser().resolve())
         _ensure()["jobs_dir"] = resolved
         return resolved, _save()
+
+
+# ── models_dir ──
+# Where model weights are kept (#1252). Read by config.py at import time, like
+# jobs_dir, so a change takes effect on the next start. Written only by
+# POST /api/settings/models-location, after the models were copied there and
+# checked (app/core/models_location.py). Absent means DATA_DIR/models.
+def get_models_dir() -> str | None:
+    with _LOCK:
+        value = _ensure().get("models_dir")
+        return value if isinstance(value, str) and value.strip() else None
+
+
+def set_models_dir(target: Path, *, moved_from: Path) -> bool:
+    """Keep `target` as the models folder, in one write with every other
+    setting that names a folder inside `moved_from`, the folder the models
+    were copied out of. Returns whether settings.json took it.
+
+    That other setting is muscriptor_dir: Settings suggests a folder inside
+    the models folder for the MuScriptor weights the person brings, and the
+    move copies it with the rest. Left naming the old folder, which the move
+    then empties, MuScriptor would stop working after the restart.
+
+    One write, so a failure leaves both as they were: the caller then keeps
+    the old folder whole and removes the copies (#403 is why the result is
+    returned rather than swallowed)."""
+    target = target.expanduser().resolve()
+    moved_from = moved_from.expanduser().resolve()
+    with _LOCK:
+        state = _ensure()
+        before = dict(state)
+        state["models_dir"] = str(target)
+        muscriptor = state.get("muscriptor_dir")
+        if isinstance(muscriptor, str) and muscriptor.strip():
+            try:
+                inside = Path(muscriptor).expanduser().resolve().relative_to(moved_from)
+            except (OSError, ValueError, RuntimeError):
+                inside = None
+            if inside is not None:
+                state["muscriptor_dir"] = str(target / inside)
+        if _save():
+            return True
+        # Not on the disk: this process must not act on it either.
+        state.clear()
+        state.update(before)
+        return False
 
 
 # ── cookies_file ──
