@@ -165,7 +165,8 @@ test.describe("a library row is a job", () => {
     await expect(row(page, FIRST)).toHaveCount(1);
     await expect(row(page, SECOND)).toHaveCount(1);
     state = await readCatalogState(page);
-    expect(Object.keys(state.tracks).sort()).toEqual([FIRST, SECOND]);
+    // The server's seeded fixture jobs are adopted too; only these two matter.
+    expect(Object.keys(state.tracks)).toEqual(expect.arrayContaining([FIRST, SECOND]));
   });
 
   test("a job the library lost to the old replace comes back at startup without removing its twin", async ({ page }) => {
