@@ -4,8 +4,8 @@
                                        "registry_reset", "available"}
   POST   /api/my-models/link          add from a Hugging Face link: 202 the entry
   POST   /api/my-models/upload        add from two files (multipart "model",
-                                       "config", "stems" JSON, "name", "licence"):
-                                       202 the entry
+                                       "config" .yaml/.yml/.json, "stems" JSON,
+                                       "name", "licence"): 202 the entry
   POST   /api/my-models/{id}/check    check again: 202 the entry
   POST   /api/my-models/{id}/cancel   stop a download or a check: 200
   DELETE /api/my-models/{id}          remove: 200 {"removed": id}
@@ -15,10 +15,12 @@ another add or check answers 409 "busy". The work runs in a daemon thread;
 the page polls GET. A link download is 0..80 of the entry's pct and the test
 run 80..100; an upload's test run is 0..100.
 
-The link route makes network calls, so it is refused while online sources
-are off (403 "online_sources_off", app/core/online_sources.py); an upload is
-not. Every refusal is {"detail": <fixed sentence>, "code": <code>}: never a
-path, an exception, or the link that was sent. Paths come from
+The link route and a check that downloads again reach huggingface.co only
+(app/core/hf_fetch.py). "Online search and link import" (Settings,
+Experimental; app/core/online_sources.py) covers the yt-dlp features (search,
+playlists, importing a song from a link) and nothing here: a model is added
+by link with it on or off. Every refusal is {"detail": <fixed sentence>,
+"code": <code>}: never a path, an exception, or the link that was sent. Paths come from
 user_models.model_dir(), which checks the id and that the folder resolves
 directly under the models folder.
 
@@ -43,7 +45,7 @@ import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 from starlette.datastructures import UploadFile
 
@@ -51,12 +53,12 @@ from app.core import config, settings, stem_models
 from app.core import hf_fetch as hf
 from app.core import user_model_check as checker
 from app.core import user_models as um
-from app.core.online_sources import require_online_sources
 from app.core.user_model_format import (
     Refused,
     clean_config,
+    config_kind,
     display_text,
-    parse_config,
+    read_config,
     sniff_format,
 )
 
@@ -66,7 +68,6 @@ router = APIRouter(tags=["settings"])
 
 MAX_NAME_CHARS = 60
 MODEL_EXTS = (".safetensors", ".ckpt", ".pth", ".pt")
-CONFIG_EXTS = (".yaml", ".yml")
 # A request body over this is refused before it is read.
 MAX_UPLOAD_BODY = config.MAX_USER_MODEL_BYTES + config.MAX_USER_MODEL_CONFIG_BYTES + 64 * 1024
 _CANCEL_SETTLE_SEC = 20.0
@@ -86,6 +87,7 @@ DETAILS: dict[str, str] = {
     "config_missing": "The model's config file is required.",
     "bad_format": "The model file is not a safetensors file or a PyTorch checkpoint.",
     "bad_config": "The config file is not a RoFormer config StemDeck can use.",
+    "config_type": "The config file must be a .yaml or .json file.",
     "disk_full": "There is not enough free space for this model.",
     "in_use": "A song is being separated with this model. Try again when it has finished.",
     "changed": "This model's files are gone or changed. Remove it and add it again.",
@@ -303,8 +305,8 @@ def _run_check(model_id: str, work: _Work, base: int) -> None:
 
 
 def _clean_from_disk(model_id: str, stems: list[str]):
-    data = um.config_file_path(model_id).read_bytes()
-    return clean_config(parse_config(data), stems)
+    path, kind = um.config_file_path(model_id)
+    return clean_config(read_config(path.read_bytes(), kind), stems)
 
 
 # ── by link ──
@@ -334,25 +336,29 @@ def _link_work(model_id: str, link: hf.HfLink, stems: list[str], work: _Work) ->
         um.set_status(model_id, "downloading", source=source)
 
         um.set_progress(model_id, step="config")
+        cfg_kind = config_kind(cfg.path)
+        if cfg_kind is None:  # choose_files picks only a .yaml, .yml or .json
+            raise Refused("bad_config")
+        config_name = um.CONFIG_FILES[cfg_kind]
         tmp, size, sha = hf.download(
             hf.file_url(link, info.commit, cfg.path),
             folder,
-            um.CONFIG_FILE,
+            config_name,
             max_bytes=config.MAX_USER_MODEL_CONFIG_BYTES,
             cancel=work.cancel,
             expected_size=cfg.size,
             expected_sha256=cfg.sha256,
         )
         try:
-            cleaned = clean_config(parse_config(tmp.read_bytes()), stems)
+            cleaned = clean_config(read_config(tmp.read_bytes(), cfg_kind), stems)
         except BaseException:
             tmp.unlink(missing_ok=True)
             raise
-        _finish_file(tmp, folder / um.CONFIG_FILE)
+        _finish_file(tmp, folder / config_name)
         um.set_status(
             model_id,
             "downloading",
-            config={"name": um.CONFIG_FILE, "size": size, "sha256": sha},
+            config={"name": config_name, "size": size, "sha256": sha},
             arch=cleaned.arch,
             kwargs=cleaned.kwargs,
             audio=cleaned.audio,
@@ -410,7 +416,7 @@ def _link_work(model_id: str, link: hf.HfLink, stems: list[str], work: _Work) ->
         _end_work(model_id)
 
 
-@router.post("/my-models/link", status_code=202, dependencies=[Depends(require_online_sources)])
+@router.post("/my-models/link", status_code=202)
 async def add_by_link(request: Request) -> JSONResponse:
     try:
         raw = await request.json()
@@ -498,9 +504,12 @@ def _ext(name: str | None) -> str:
     return name[name.rfind(".") :] if "." in name else ""
 
 
-def _store_upload(model_id: str, model: UploadFile, config_bytes: bytes, cleaned) -> None:
-    """The two files into the entry's folder under their fixed names, then
-    the entry to "checking". Raises Refused (the caller drops the entry)."""
+def _store_upload(
+    model_id: str, model: UploadFile, config_bytes: bytes, config_name: str, cleaned
+) -> None:
+    """The two files into the entry's folder under their fixed names (the
+    config's per its kind, um.CONFIG_FILES), then the entry to "checking".
+    Raises Refused (the caller drops the entry)."""
     folder = um.model_dir(model_id)
     tmp, size, sha = _copy_capped(
         model.file, folder, um.MODEL_STAGING_NAME, config.MAX_USER_MODEL_BYTES
@@ -514,13 +523,13 @@ def _store_upload(model_id: str, model: UploadFile, config_bytes: bytes, cleaned
     except BaseException:
         tmp.unlink(missing_ok=True)
         raise
-    cfg_tmp = folder / f"{um.CONFIG_FILE}.{uuid.uuid4().hex}.partial"
+    cfg_tmp = folder / f"{config_name}.{uuid.uuid4().hex}.partial"
     try:
         with open(cfg_tmp, "xb") as out:
             out.write(config_bytes)
             out.flush()
             os.fsync(out.fileno())
-        _finish_file(cfg_tmp, folder / um.CONFIG_FILE)
+        _finish_file(cfg_tmp, folder / config_name)
     except OSError as exc:
         cfg_tmp.unlink(missing_ok=True)
         raise Refused("disk_full") from exc
@@ -535,7 +544,7 @@ def _store_upload(model_id: str, model: UploadFile, config_bytes: bytes, cleaned
             "mtime_ns": final.stat().st_mtime_ns,
         },
         config={
-            "name": um.CONFIG_FILE,
+            "name": config_name,
             "size": len(config_bytes),
             "sha256": hashlib.sha256(config_bytes).hexdigest(),
         },
@@ -600,8 +609,9 @@ async def _add_from_form(form) -> JSONResponse:
         return _refusal("licence", 422)
     if _ext(model.filename) not in MODEL_EXTS:
         return _refusal("bad_format", 422)
-    if _ext(cfg.filename) not in CONFIG_EXTS:
-        return _refusal("bad_config", 422)
+    cfg_kind = config_kind(cfg.filename)
+    if cfg_kind is None:
+        return _refusal("config_type", 422)
     model_size = await asyncio.to_thread(_part_size, model)
     cfg_size = await asyncio.to_thread(_part_size, cfg)
     if model_size == 0 or cfg_size == 0:
@@ -612,7 +622,9 @@ async def _add_from_form(form) -> JSONResponse:
         return _refusal("disk_full", 422)
     config_bytes = await asyncio.to_thread(cfg.file.read, config.MAX_USER_MODEL_CONFIG_BYTES + 1)
     try:
-        cleaned = await asyncio.to_thread(lambda: clean_config(parse_config(config_bytes), stems))
+        cleaned = await asyncio.to_thread(
+            lambda: clean_config(read_config(config_bytes, cfg_kind), stems)
+        )
     except Refused as exc:
         return _refusal(exc.code, 422)
     filename = (model.filename or "").replace("\\", "/").rsplit("/", 1)[-1]
@@ -632,7 +644,9 @@ async def _add_from_form(form) -> JSONResponse:
     except Refused as exc:
         return _refusal(exc.code, 409)
     try:
-        await asyncio.to_thread(_store_upload, model_id, model, config_bytes, cleaned)
+        await asyncio.to_thread(
+            _store_upload, model_id, model, config_bytes, um.CONFIG_FILES[cfg_kind], cleaned
+        )
     except Refused as exc:
         await asyncio.to_thread(um.drop_entry, model_id)
         _end_work(model_id)
@@ -707,7 +721,6 @@ async def check_again(model_id: str) -> JSONResponse:
         # Nothing was kept (a download that failed): a link is fetched again.
         if source.get("kind") != "hf":
             return _refusal("changed", 409)
-        require_online_sources()
         try:
             link = hf.parse_link(source.get("link"))
         except Refused:

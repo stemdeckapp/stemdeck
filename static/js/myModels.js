@@ -12,8 +12,8 @@
 //   about once a second while a model downloads or is checked.
 // - Add by files sends multipart through XMLHttpRequest, because fetch cannot
 //   report upload progress; Cancel aborts it.
-// - Add by link needs online sources on (it makes network calls). Off, the link
-//   field is disabled with a line that says so, and files work either way.
+// - Add by link reaches huggingface.co only, so it works whether Online search
+//   and link import (the yt-dlp features, Settings, Experimental) is on or off.
 // - A model that became usable, or went, changes the stem selects: the caller's
 //   onModelsChanged reads the settings again so they repaint.
 // - "Used for" on each row is the stems the next job separates with it, from
@@ -22,7 +22,6 @@
 //   model name is the user's own text.
 
 import { t, getLanguage } from "./i18n.js";
-import { onOnlineSourcesChange, onlineSourcesFrom, onlineSourcesOn } from "./onlineSources.js";
 import { usedForLine } from "./modelsView.js";
 import { linkedLine } from "./sourceLink.js";
 import {
@@ -90,7 +89,6 @@ export function wireMyModels(overlay, { onModelsChanged, onOffered } = {}) {
   const body = $(".my-models-body");
   const form = $(".my-models-form");
   const link = $(".my-models-link");
-  const linkOff = $(".my-models-link-off");
   const fileInput = $(".my-models-file-input");
   const fileBtn = $(".my-models-file-btn");
   const fileName = $("#myModelsFileName");
@@ -121,7 +119,6 @@ export function wireMyModels(overlay, { onModelsChanged, onOffered } = {}) {
   let polling = false;
   let pollLost = false;
   let upload = null;
-  let linkAllowed = onlineSourcesOn();
   // This install can run a model the user adds (GET says "available").
   let runnable = true;
   let signature = null;
@@ -154,7 +151,6 @@ export function wireMyModels(overlay, { onModelsChanged, onOffered } = {}) {
     configName: cfgInput?.files?.[0]?.name || "",
     stems: [...group.querySelectorAll(".my-models-stem:checked")].map((b) => b.value),
     licence: lic?.checked === true,
-    linkAllowed,
   });
   const refreshAdd = () => {
     const s = formState();
@@ -164,24 +160,6 @@ export function wireMyModels(overlay, { onModelsChanged, onOffered } = {}) {
   };
   form.addEventListener("input", refreshAdd);
   form.addEventListener("change", refreshAdd);
-
-  const paintLinkAllowed = () => {
-    if (link) link.disabled = !linkAllowed || upload !== null;
-    if (linkOff) linkOff.hidden = linkAllowed;
-    refreshAdd();
-    // A row whose Check again downloads follows the switch too.
-    if (entries.some(needsDownload)) render();
-  };
-  // The switch lives in another tab of the same dialog; follow it while this
-  // dialog is open, and stop listening once it has closed.
-  const stopOnline = onOnlineSourcesChange((on) => {
-    if (!overlay.isConnected) {
-      stopOnline();
-      return;
-    }
-    linkAllowed = on;
-    paintLinkAllowed();
-  });
 
   // The chosen file's name, or "No ... chosen". Only the second one is a
   // translated text: a language switch must not write over a file name.
@@ -252,8 +230,7 @@ export function wireMyModels(overlay, { onModelsChanged, onOffered } = {}) {
     }
     if (view.reason) status.append(el("span", "settings-row-desc my-model-reason", view.reason));
     main.append(status);
-    // A link entry with no files: Check again fetches it again, which needs
-    // online sources on. Said here, and Check again is off while they are off.
+    // A link entry with no files: Check again fetches it again. Said here.
     // What the next job separates with it; nothing while it is not usable.
     const used = el("div", "settings-row-desc my-model-used", view.status === "ready" ? usedForLine({ id: m.id, use: "stems" }, plan, t, locale) : "");
     main.append(used);
@@ -271,7 +248,7 @@ export function wireMyModels(overlay, { onModelsChanged, onOffered } = {}) {
     }
     const again = el("button", "settings-btn my-model-check", t("settings.myModels.check"));
     again.type = "button";
-    again.disabled = view.active || (redownload && !linkAllowed);
+    again.disabled = view.active;
     again.setAttribute("aria-label", t("settings.myModels.checkLabel", { name }));
     again.addEventListener("click", () => act(m, "check", again));
     const rm = el("button", "settings-btn my-model-remove", t("settings.myModels.remove"));
@@ -434,7 +411,6 @@ export function wireMyModels(overlay, { onModelsChanged, onOffered } = {}) {
     for (const node of [link, fileBtn, cfgBtn, lic, ...group.querySelectorAll(".my-models-stem")]) {
       if (node) node.disabled = on;
     }
-    if (!on) paintLinkAllowed();
     refreshAdd();
   };
 
@@ -451,11 +427,6 @@ export function wireMyModels(overlay, { onModelsChanged, onOffered } = {}) {
     const code = refusalCode(status, data);
     console.warn(`[my models] add refused: HTTP ${status} ${code}`);
     say(t("settings.myModels.addRefused", { reason: reasonText(code, t) }), true);
-    // The server saw online sources off: show the link field as it is.
-    if (code === "online_sources_off") {
-      linkAllowed = false;
-      paintLinkAllowed();
-    }
   };
 
   const addByLink = async (s) => {
@@ -565,18 +536,13 @@ export function wireMyModels(overlay, { onModelsChanged, onOffered } = {}) {
     if (entries.length) render();
   };
 
-  paintLinkAllowed();
   refreshAdd();
 
   return {
     /** Whether this server has the routes (the section shows). */
     offered: () => offered,
-    /** Online sources and a deployment's pinned model, from a settings answer. */
+    /** A deployment's pinned model, and the plan, from a settings answer. */
     fromSettings(d) {
-      if (d && typeof d === "object" && "online_sources" in d) {
-        linkAllowed = onlineSourcesFrom(d);
-        paintLinkAllowed();
-      }
       if (pinnedNote) pinnedNote.hidden = !d?.stem_model_catalog?.deployment;
       fromPlan(d);
     },

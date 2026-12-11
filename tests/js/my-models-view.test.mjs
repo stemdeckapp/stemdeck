@@ -119,10 +119,10 @@ check("a link that is not Hugging Face: off", !canAdd({ link: "https://example.c
 check("a bad link but both files: on", canAdd({ link: "nope", fileName: "m.ckpt", configName: "c.yaml", stems: ["bass"], licence: true }));
 check("a blank file name is no file", !canAdd({ fileName: "  ", configName: "c.yaml", stems: ["bass"], licence: true }));
 check("empty form: off", !canAdd());
-check("online sources off: a link does not count", !canAdd({ link: LINK, stems: ["vocals"], licence: true, linkAllowed: false }));
-check("online sources off: files still work", canAdd({ link: LINK, fileName: "m.ckpt", configName: "c.yaml", stems: ["vocals"], licence: true, linkAllowed: false }));
+// Online search and link import (yt-dlp) has no say over a model link.
+check("a stale linkAllowed: false is ignored", canAdd({ link: LINK, stems: ["vocals"], licence: true, linkAllowed: false }));
 eq("a link and files: the link is used", addRoute({ link: LINK, fileName: "m.ckpt", configName: "c.yaml" }), "link");
-eq("a link and files with link import off: the files", addRoute({ link: LINK, fileName: "m.ckpt", configName: "c.yaml", linkAllowed: false }), "files");
+eq("a link with a stale linkAllowed: false: still the link", addRoute({ link: LINK, linkAllowed: false }), "link");
 eq("neither: no route", addRoute({ link: "x" }), null);
 
 // What is still missing, in words.
@@ -131,7 +131,7 @@ eq("a link typed wrong", missingLine({ link: "huggingface.co/x", stems: ["vocals
   "Still needed: a Hugging Face link like https://huggingface.co/owner/repo.");
 eq("a file without its config", missingLine({ fileName: "m.ckpt", stems: ["vocals"], licence: true }, t, "en"), "Still needed: the config file.");
 eq("a config without its file", missingLine({ configName: "c.yaml", stems: ["vocals"], licence: true }, t, "en"), "Still needed: the model file.");
-eq("link import off: both files", missingKeys({ link: LINK, stems: ["vocals"], licence: true, linkAllowed: false }), ["settings.myModels.missing.files"]);
+eq("a link is enough whatever online sources say", missingKeys({ link: LINK, stems: ["vocals"], licence: true, linkAllowed: false }), []);
 eq("nothing missing", missingLine({ link: LINK, stems: ["vocals"], licence: true }, t, "en"), "");
 eq("the list joins in the reader's language", missingLine({}, tableT(TRANSLATIONS.de), "de"),
   "Es fehlt noch: ein Link oder eine Datei, mindestens ein Stem und das Lizenzkästchen.");
@@ -148,7 +148,9 @@ eq("the link body", linkBody({ link: ` ${LINK} `, stems: ["bass", "vocals", "bas
 check("the link body always confirms the licence as true", linkBody({ link: LINK, stems: ["vocals"] }).licence_confirmed === true);
 eq("the upload fields", uploadFields({ fileName: "drums.safetensors", stems: ["piano", "drums", "nope"] }),
   [["stems", "[\"drums\",\"piano\"]"], ["licence", "true"], ["name", "drums"]]);
-eq("the pickers: no ONNX, no JSON config", [MODEL_ACCEPT, CONFIG_ACCEPT], [".safetensors,.ckpt,.pth,.pt", ".yaml,.yml"]);
+eq("the pickers: no ONNX; a YAML or JSON config", [MODEL_ACCEPT, CONFIG_ACCEPT], [".safetensors,.ckpt,.pth,.pt", ".yaml,.yml,.json"]);
+check("a JSON config counts as the config", canAdd({ fileName: "m.safetensors", configName: "m_config.json", stems: ["bass"], licence: true }));
+check("the server's config_type is a known reason", REASON_CODES.includes("config_type"));
 eq("the stems a model can declare", ADD_STEMS, ["vocals", "drums", "bass", "guitar", "piano"]);
 check("the Add option's value is not an id the server makes", !/^user_/.test(ADD_MODEL_VALUE));
 

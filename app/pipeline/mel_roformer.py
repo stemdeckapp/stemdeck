@@ -469,12 +469,17 @@ def read_user_state(file: UserFile) -> dict[str, Any]:
 def into_user_model(model: Any, state: Mapping[str, Any]) -> Any:
     """``model`` holding ``state``, strictly: exactly the keys the class
     builds, each the shape it builds, every value finite. Nothing is renamed,
-    stripped or adapted. On the CPU, in eval mode."""
+    stripped or adapted; a rotary frequency table the file lacks, never
+    trained, is rebuilt from the class (the dry run's rule,
+    user_model_format.with_rotary_freqs). On the CPU, in eval mode."""
     import torch
+
+    from app.core.user_model_format import Refused, rebuilt_keys, with_rotary_freqs
 
     expected = set(model.state_dict())
     got = set(state)
     missing, unexpected = expected - got, got - expected
+    missing -= rebuilt_keys(missing)
     if missing or unexpected:
         if not unexpected and all(k.endswith(_GATE_SUFFIXES) for k in missing):
             raise GatesMissing()
@@ -486,6 +491,10 @@ def into_user_model(model: Any, state: Mapping[str, Any]) -> Any:
     for value in state.values():
         if value.is_floating_point() and not bool(torch.isfinite(value).all()):
             raise UserModelError("non_finite", "the model file holds weights that are not numbers")
+    try:
+        state = with_rotary_freqs(model, dict(state))
+    except Refused as e:
+        raise UserModelError("key_mismatch", "a learned rotary table is missing") from e
     try:
         model.load_state_dict(state, strict=True)
     except RuntimeError as e:

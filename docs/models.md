@@ -216,12 +216,48 @@ full Python pickle, and loading one runs whatever code it holds.
 - *Option 1, a Hugging Face link* (`https://huggingface.co/<owner>/<repo>`, or
   a `tree`, `blob` or `resolve` address in it). StemDeck downloads the model
   file and its config file, pinned to the repository's commit at that moment.
-  It needs Online search and link import (Settings > Experimental) to be on,
-  because it makes network calls. A model that needs a Hugging Face account
-  cannot be fetched: download it yourself and use Option 2.
+  It reaches huggingface.co only, and works whether Online search and link
+  import (Settings > Experimental) is on or off: that setting covers the
+  yt-dlp features (search, playlists, importing a song from a link), not
+  model downloads. A model that needs a Hugging Face account cannot be
+  fetched: download it yourself and use Option 2.
 - *Option 2, files from your computer*: the model file (`.safetensors`,
-  `.ckpt`, `.pth` or `.pt`) **and** its config file (`.yaml`). The config is
-  required: it says how the model is built, and the weights alone cannot.
+  `.ckpt`, `.pth` or `.pt`) **and** its config file (`.yaml`, `.yml` or
+  `.json`). The config is required: it says how the model is built, and the
+  weights alone cannot.
+
+**Which config a link takes.** A `.yaml` or `.yml` always comes first: the
+one named like the model file, else the only one, else the only `config.yaml`.
+Only a repository with no `.yaml` at all is searched for a `.json`, and only
+for one whose name says it is a config: `config.json`, the model file's own
+name (`<model>.json`), or a name ending in `_config`, `-config` or `.config`
+(`<model>_config.json` first). Two that fit equally are refused as
+"ambiguous" rather than guessed. A `.json` whose name says nothing is never
+fetched. For example, `https://huggingface.co/lumabeat/bs-roformer-sw` gives
+`bs_roformer_sw.safetensors` and `bs_roformer_sw_config.json`.
+
+**A JSON config** is one flat object (the layout that repository uses), read
+with Python's own JSON reader: a repeated key, `NaN` or `Infinity` refuses it.
+It is translated, key by key, into the YAML config's blocks, so every check
+below is the same for both:
+
+| JSON key | Becomes |
+|---|---|
+| `architecture` | `bs_roformer` or `mel_band_roformer`, and it must be the one the keys build; any other is "not supported" |
+| `chunk_size`, `num_channels`, `sample_rate` | `audio.*` (a Mel-Band RoFormer also gets `model.sample_rate`) |
+| `instruments`, `target_instrument` | `training.*` |
+| `num_overlap`, `batch_size` | `inference.*` |
+| `normalize` | must be `false`: StemDeck gives the model the mix as it is |
+| `rotary_base` | must be 10000, the only RoPE base the RoFormer code has |
+| `weights_dtype` | `float32`, `float16` or `bfloat16`; dropped, the file's header gives the real type |
+| every other key | `model.*`, under the same whitelist; a key it does not know refuses the config |
+
+For the BS-Roformer-SW model, the lumabeat JSON and the original
+`BS-Roformer-SW.yaml` give the RoFormer class the same arguments
+(`tests/test_user_model_format.py` checks it): equal wherever both name a
+value, and where only one does (`flash_attn`, `dim_freqs_in`,
+`use_torch_checkpoint` and `skip_connection` in the YAML, `zero_dc` in the
+JSON) the value is the class's own default.
 
 You tick the stems the model separates, and the box that says you have read its
 licence and may use it. **Add model** stays off, with a line saying what is
@@ -235,10 +271,18 @@ still needed, until both are done.
 - Format, from the file's own bytes, not its name: safetensors (preferred), or
   a PyTorch checkpoint loaded with `weights_only=True`, whose keys must match
   the model exactly. Anything else, a legacy pickle included, is refused
-  unopened.
+  unopened. A safetensors file may hold float32, float16 or bfloat16 tensors;
+  StemDeck's own reader turns each into float32 as it loads it. One kind of key
+  may be absent: the rotary position tables (`...rotary_embed.freqs`), which
+  are computed from the config and never trained. Some exports leave them out
+  (lumabeat/bs-roformer-sw's float16 file has none of its 24), and StemDeck
+  rebuilds them; the rebuilt tables are equal to the ones in the original
+  checkpoint. A table marked as learned is never rebuilt: missing, it is a
+  `key_mismatch`.
 - The config is read as plain YAML (one inert tag, `!!python/tuple`, is read as
-  a list; no other tag is ever built), then every key is checked against a
-  whitelist with ranges. An unknown key under `model:` is refused, never ignored.
+  a list; no other tag is ever built) or as JSON (translated as above), then
+  every key is checked against a whitelist with ranges. An unknown key under
+  `model:` is refused, never ignored.
 - A declared stem must be one of the config's `training.instruments`.
 - Linear attention (`linear_transformer_depth` above 0) is refused: the
   RoFormer code StemDeck uses cannot build it. A checkpoint trained without the

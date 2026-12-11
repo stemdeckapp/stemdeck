@@ -37,8 +37,8 @@ const DRAGGED = "e2e0f00dface";
 const MINE = '.folder[data-id="f-mine"] > .folder-head';
 const row = (page, id) => page.locator(`.cat-item[data-id="${id}"]`).first();
 
-// The MP3 song is the one dragged: its source is its own, so the import, which
-// shares the sibling's source, folds into the sibling (#542) and never into it.
+// The MP3 song is the one dragged: its source is its own, so it is told apart
+// from the fixture jobs, which share one.
 async function open(page) {
   await seedCatalogState(page, {
     folders: [

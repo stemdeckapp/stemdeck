@@ -213,13 +213,30 @@ def test_reconcile_sweeps_old_partials_only():
     model_id = _ready()
     folder = um.model_dir(model_id)
     old = folder / "model.0123456789abcdef0123456789abcdef.partial"
+    old_json = folder / "config.json.0123456789abcdef0123456789abcdef.partial"
     young = folder / "config.yaml.fedcba9876543210fedcba9876543210.partial"
-    old.write_bytes(b"x")
-    young.write_bytes(b"x")
+    for path in (old, old_json, young):
+        path.write_bytes(b"x")
     past = time.time() - 3600
     os.utime(old, (past, past))
+    os.utime(old_json, (past, past))
     um.reconcile()
-    assert not old.exists() and young.exists()
+    assert not old.exists() and not old_json.exists() and young.exists()
+
+
+def test_the_config_is_the_one_config_name_the_folder_holds():
+    model_id = _ready()
+    folder = um.model_dir(model_id)
+    for path, _kind in um.config_files(folder):
+        path.unlink()
+    with pytest.raises(FileNotFoundError):
+        um.config_file_path(model_id)
+    (folder / "config.json").write_bytes(b"{}")
+    assert um.config_file_path(model_id) == (folder / "config.json", "json")
+    (folder / "config.yaml").write_bytes(b"a: 1\n")
+    # Both: which one was checked cannot be told, so neither is read.
+    with pytest.raises(FileNotFoundError):
+        um.config_file_path(model_id)
 
 
 def test_reconcile_never_raises(monkeypatch):

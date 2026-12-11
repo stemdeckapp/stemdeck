@@ -88,6 +88,10 @@ _RESERVED_OWNERS = frozenset(
 WEIGHTS_PREFERRED = (".safetensors",)
 WEIGHTS_TORCH = (".ckpt", ".pth", ".pt")
 CONFIG_EXTS = (".yaml", ".yml")
+JSON_CONFIG_EXT = ".json"
+# How a .json file's name says it is a model's config: "config", the weights'
+# own name, or a name ending in one of these.
+_JSON_CONFIG_ENDINGS = ("_config", "-config", ".config")
 
 
 class Cancelled(Exception):
@@ -360,7 +364,9 @@ def choose_files(info: RepoInfo, link: HfLink) -> tuple[RemoteFile, RemoteFile]:
     """(weights, config) to download. The link's own file when it names one;
     otherwise the one .safetensors file, else the one torch checkpoint. The
     config is the .yaml named like the weights, else the only .yaml, else
-    the only config.*; several give "ambiguous", none "config_missing"."""
+    the only config.*. A repository with no .yaml at all may have a JSON
+    config (choose_json_config). Several give "ambiguous", none
+    "config_missing"."""
     files = info.files
     if link.file is not None:
         weights = files.get(link.file)
@@ -380,12 +386,41 @@ def choose_files(info: RepoInfo, link: HfLink) -> tuple[RemoteFile, RemoteFile]:
         if weights is None:
             raise Refused("not_found")
     configs = [f for f in files.values() if _ext(f.path) in CONFIG_EXTS]
+    if not configs:
+        return weights, choose_json_config(info, weights)
     same = [f for f in configs if _stem(f.path) == _stem(weights.path)]
     named = [f for f in configs if _stem(f.path).lower() == "config"]
     for group in (same, configs, named):
         if len(group) == 1:
             return weights, group[0]
-    if not configs:
+    raise Refused("ambiguous")
+
+
+def choose_json_config(info: RepoInfo, weights: RemoteFile) -> RemoteFile:
+    """The JSON config of ``weights`` in a repository with no .yaml: among
+    the .json files whose name says they are a config (named "config", like
+    the weights, or ending in "_config", "-config" or ".config"), the one
+    named after the weights ("<weights>_config.json", "<weights>.json"), else
+    the only one. Several give "ambiguous", none "config_missing". What the
+    chosen file holds is judged when it is read: it must name a RoFormer
+    architecture (user_model_format.translate_json)."""
+    own = _stem(weights.path).lower()
+    candidates: list[RemoteFile] = []
+    for f in info.files.values():
+        stem = _stem(f.path).lower()
+        if _ext(f.path) != JSON_CONFIG_EXT:
+            continue
+        if stem in ("config", own) or stem.endswith(_JSON_CONFIG_ENDINGS):
+            candidates.append(f)
+    same = [
+        f
+        for f in candidates
+        if _stem(f.path).lower() in {own, *(own + end for end in _JSON_CONFIG_ENDINGS)}
+    ]
+    for group in (same, candidates):
+        if len(group) == 1:
+            return group[0]
+    if not candidates:
         raise Refused("config_missing")
     raise Refused("ambiguous")
 

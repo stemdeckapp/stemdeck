@@ -36,9 +36,8 @@ async function open(page) {
 }
 
 // Both fixture jobs, as seedLibrary has them, with the first one changed.
-// Seeding only the first would not work: the startup sync adopts the second
-// from the server, and as they share a source the catalog's dedup (#542)
-// replaces the first with it.
+// Seeding only the first would add the second as a row at startup, when the
+// startup sync adopts it from the server.
 function withTracks(first) {
   const tracks = {
     [JOB_ID]: first,

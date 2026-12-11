@@ -671,3 +671,274 @@ def test_build_model_honours_the_mask_estimator_factor():
     # becruily/mel-band-roformer-guitar: its checkpoint holds 22,435,332 values,
     # 192 of them the rotary frequency tables that are not parameters.
     assert fmt.estimate_params("mel_band_roformer", guitar) == 22_435_332 - 192
+
+
+# ── the JSON config ──
+
+_SW_BANDS = [2] * 24 + [4] * 12 + [12] * 8 + [24] * 8 + [48] * 8 + [128, 129]
+# lumabeat/bs-roformer-sw's bs_roformer_sw_config.json, rebuilt byte for byte
+# (its README publishes the hash checked below).
+SW_JSON_DOC = {
+    "architecture": "bs_roformer",
+    "chunk_size": 588800,
+    "depth": 12,
+    "dim": 256,
+    "dim_head": 64,
+    "freq_transformer_depth": 1,
+    "freqs_per_bands": _SW_BANDS,
+    "heads": 8,
+    "instruments": ["bass", "drums", "other", "vocals", "guitar", "piano"],
+    "linear_transformer_depth": 0,
+    "mask_estimator_depth": 2,
+    "mlp_expansion_factor": 4,
+    "normalize": False,
+    "num_overlap": 2,
+    "num_stems": 6,
+    "rotary_base": 10000.0,
+    "sample_rate": 44100,
+    "stereo": True,
+    "stft_hop_length": 512,
+    "stft_n_fft": 2048,
+    "stft_normalized": False,
+    "stft_win_length": 2048,
+    "time_transformer_depth": 1,
+    "weights_dtype": "float16",
+    "zero_dc": True,
+}
+SW_JSON = (json.dumps(SW_JSON_DOC, indent=2) + "\n").encode()
+SW_JSON_SHA256 = "193f6ef7fcd03f6144eac5017b2b3ec4b1808dbc5ee8dd94f484b72b1e014fdd"
+# The same model's BS-Roformer-SW.yaml (the original .ckpt's config): every
+# block clean_config reads, with its training-only keys and tuple tags.
+_SW_YAML = (
+    """
+audio:
+  chunk_size: 588800
+  dim_f: 1024
+  dim_t: 801
+  hop_length: 441
+  n_fft: 2048
+  num_channels: 2
+  sample_rate: 44100
+  min_mean_abs: 0.000
+model:
+  dim: 256
+  depth: 12
+  stereo: true
+  num_stems: 6
+  time_transformer_depth: 1
+  freq_transformer_depth: 1
+  linear_transformer_depth: 0
+  freqs_per_bands: !!python/tuple """
+    + json.dumps(_SW_BANDS)
+    + """
+  dim_head: 64
+  heads: 8
+  attn_dropout: 0.1
+  ff_dropout: 0.1
+  flash_attn: true
+  dim_freqs_in: 1025
+  stft_n_fft: 2048
+  stft_hop_length: 512
+  stft_win_length: 2048
+  stft_normalized: false
+  mask_estimator_depth: 2
+  multi_stft_resolution_loss_weight: 1.0
+  multi_stft_resolutions_window_sizes: !!python/tuple [4096, 2048, 1024, 512, 256]
+  multi_stft_hop_size: 147
+  multi_stft_normalized: False
+  mlp_expansion_factor: 4
+  use_torch_checkpoint: False
+  skip_connection: False
+training:
+  batch_size: 2
+  instruments: ['bass', 'drums', 'other', 'vocals', 'guitar', 'piano']
+  target_instrument: null
+inference:
+  batch_size: 1
+  dim_t: 801
+  num_overlap: 2
+  normalize: false
+"""
+).encode()
+_ALL_STEMS = ["vocals", "drums", "bass", "guitar", "piano"]
+
+
+def _sw_json(**changes) -> bytes:
+    """The SW config with ``changes``; a value of ... removes the key."""
+    doc = {**SW_JSON_DOC, **changes}
+    return json.dumps({k: v for k, v in doc.items() if v is not ...}).encode()
+
+
+def test_the_sw_json_is_the_published_file():
+    import hashlib
+
+    assert len(SW_JSON) == 1145
+    assert hashlib.sha256(SW_JSON).hexdigest() == SW_JSON_SHA256
+
+
+def test_the_sw_json_translates_into_the_yaml_layout():
+    doc = fmt.read_config(SW_JSON, "json")
+    assert set(doc) == {"model", "audio", "training", "inference"}
+    assert doc["audio"] == {"chunk_size": 588_800, "sample_rate": 44_100}
+    assert doc["training"] == {"instruments": SW_JSON_DOC["instruments"]}
+    assert doc["inference"] == {"num_overlap": 2}
+    # Checked, then dropped: they describe the file, not the network.
+    for key in ("architecture", "normalize", "rotary_base", "weights_dtype", "sample_rate"):
+        assert key not in doc["model"]
+
+
+def test_the_sw_json_cleans_to_what_its_yaml_cleans_to():
+    """The JSON path builds the model the YAML path builds: every value both
+    name is equal, and the ones only one names are the class's own defaults
+    (the next test checks that against the class)."""
+    from_yaml = fmt.clean_config(fmt.read_config(_SW_YAML, "yaml"), _ALL_STEMS)
+    from_json = fmt.clean_config(fmt.read_config(SW_JSON, "json"), _ALL_STEMS)
+    assert from_json.arch == from_yaml.arch == "bs_roformer"
+    assert from_json.audio == from_yaml.audio == {"chunk": 588_800, "overlap": 2, "batch": 1}
+    assert from_json.outputs == from_yaml.outputs
+    assert from_json.outputs == {"vocals": 3, "drums": 1, "bass": 0, "guitar": 4, "piano": 5}
+    assert from_json.params == from_yaml.params == 174_656_564
+    shared = set(from_yaml.kwargs) & set(from_json.kwargs)
+    assert {k: from_json.kwargs[k] for k in shared} == {k: from_yaml.kwargs[k] for k in shared}
+    for key in ("stft_n_fft", "stft_hop_length", "stft_win_length", "stft_normalized"):
+        assert key in shared
+    only_yaml = {k: from_yaml.kwargs[k] for k in set(from_yaml.kwargs) - shared}
+    only_json = {k: from_json.kwargs[k] for k in set(from_json.kwargs) - shared}
+    assert only_yaml == {
+        "flash_attn": True,
+        "dim_freqs_in": 1025,
+        "use_torch_checkpoint": False,
+        "skip_connection": False,
+    }
+    assert only_json == {"zero_dc": True}
+
+
+@pytest.mark.skipif(not HAS_SEPARATOR, reason="audio-separator is not installed")
+def test_the_sw_json_and_yaml_give_the_class_the_same_arguments():
+    from audio_separator.separator.uvr_lib_v5.roformer.bs_roformer import BSRoformer
+
+    defaults = {
+        k: p.default
+        for k, p in inspect.signature(BSRoformer.__init__).parameters.items()
+        if p.default is not inspect.Parameter.empty
+    }
+    effective = []
+    for data, kind in ((_SW_YAML, "yaml"), (SW_JSON, "json")):
+        cleaned = fmt.clean_config(fmt.read_config(data, kind), _ALL_STEMS)
+        effective.append({**defaults, **fmt.constructor_kwargs(cleaned.arch, cleaned.kwargs)})
+    assert effective[0] == effective[1]
+
+
+def test_a_mel_band_json_translates_too():
+    doc = {
+        "architecture": "mel_band_roformer",
+        "chunk_size": 352_800,
+        "num_channels": 2,
+        "instruments": ["vocals", "other"],
+        "target_instrument": "vocals",
+        "num_overlap": 2,
+        "batch_size": 2,
+        **_kim_model(),
+    }
+    from_json = fmt.clean_config(fmt.read_config(json.dumps(doc).encode(), "json"), ["vocals"])
+    from_yaml = fmt.clean_config(_kim_doc(), ["vocals"])
+    assert from_json == from_yaml
+    assert from_json.params == KIM_PARAMS
+
+
+@pytest.mark.parametrize(
+    ("name", "kind"),
+    [
+        ("config.yaml", "yaml"),
+        ("C:\\m\\Model.YML", "yaml"),
+        ("bs_roformer_sw_config.json", "json"),
+        ("a/b/config.JSON", "json"),
+        ("config.txt", None),
+        ("config", None),
+        ("config.json.exe", None),
+        ("", None),
+        (None, None),
+    ],
+)
+def test_the_config_kind_comes_from_the_extension(name, kind):
+    assert fmt.config_kind(name) == kind
+
+
+def test_an_unknown_kind_is_refused():
+    _refused("bad_config", fmt.read_config, SW_JSON, "toml")
+
+
+@pytest.mark.parametrize(
+    ("data", "code"),
+    [
+        (_sw_json(extra_key=1), "bad_config"),  # unknown keys are refused, not ignored
+        (_sw_json(architecture=...), "bad_config"),
+        (_sw_json(architecture="htdemucs"), "unsupported_arch"),
+        (_sw_json(architecture="mdx23c"), "unsupported_arch"),
+        (_sw_json(architecture=["bs_roformer"]), "unsupported_arch"),
+        (_sw_json(freqs_per_bands=...), "unsupported_arch"),
+        (_sw_json(num_bands=60), "bad_config"),  # a Mel-Band key in a BS config
+        (_sw_json(architecture="mel_band_roformer"), "bad_config"),  # BS bands in a Mel one
+        (_sw_json(normalize=True), "bad_config"),
+        (_sw_json(rotary_base=500000.0), "bad_config"),
+        (_sw_json(rotary_base=True), "bad_config"),
+        (_sw_json(weights_dtype="int8"), "bad_config"),
+        (_sw_json(linear_transformer_depth=1), "bad_config"),
+        (_sw_json(sage_attention=True), "bad_config"),
+        (_sw_json(dim=256.0), "bad_config"),
+        (_sw_json(depth=99), "bad_config"),
+        (_sw_json(chunk_size=...), "bad_config"),
+        (_sw_json(num_overlap=9), "bad_config"),
+        (_sw_json(instruments=["bass"]), "bad_config"),  # 1 name for 6 outputs
+        (_sw_json(stereo=False), "unsupported_audio"),
+        (_sw_json(sample_rate=48000), "unsupported_audio"),
+        (_sw_json(num_channels=1), "unsupported_audio"),
+        (_sw_json(model={"dim": 256}), "bad_config"),  # the YAML nesting is not this layout
+        (_sw_json(num_stems=7), "bad_config"),
+        (json.dumps(SW_JSON_DOC)[:-1].encode(), "bad_config"),  # torn
+        (b'{"architecture": "bs_roformer", "architecture": "bs_roformer"}', "bad_config"),
+        (b'{"architecture": "bs_roformer", "rotary_base": NaN}', "bad_config"),
+        (b'{"architecture": "bs_roformer", "dim": Infinity}', "bad_config"),
+        (b"[1, 2]", "bad_config"),
+        (b'"bs_roformer"', "bad_config"),
+        (b"architecture: bs_roformer\n", "bad_config"),  # YAML is not JSON
+        (b'{"a": 1}\x00', "bad_config"),
+        (b'{"a": "\xff"}', "bad_config"),
+        (b"[" * 5000 + b"]" * 5000, "bad_config"),
+        (b"  \n", "empty"),
+        (b" " * (256 * 1024 + 1), "too_large"),
+    ],
+    # The code as the id; the bytes would make ids too long for Windows' env.
+    ids=lambda v: v if isinstance(v, str) else "",
+)
+def test_a_bad_json_config_is_refused(data, code):
+    with pytest.raises(fmt.Refused) as info:
+        fmt.clean_config(fmt.read_config(data, "json"), ["vocals"])
+    assert info.value.code == code
+
+
+def test_a_json_config_with_a_byte_order_mark_is_read():
+    cleaned = fmt.clean_config(fmt.read_config(b"\xef\xbb\xbf" + SW_JSON, "json"), ["bass"])
+    assert cleaned.outputs == {"bass": 0}
+
+
+def test_a_json_config_never_needs_pyyaml(monkeypatch):
+    import sys
+
+    monkeypatch.setitem(sys.modules, "yaml", None)
+    assert fmt.clean_config(fmt.read_config(SW_JSON, "json"), ["piano"]).outputs == {"piano": 5}
+    _refused("unavailable", fmt.read_config, _SW_YAML, "yaml")
+
+
+def test_a_json_declared_stem_the_model_lacks_is_refused():
+    _refused(
+        "stem_not_in_model",
+        fmt.clean_config,
+        fmt.read_config(_sw_json(instruments=["a", "b", "other", "c", "d", "e"]), "json"),
+        ["vocals"],
+    )
+
+
+def test_a_stored_record_from_json_passes_the_stored_check():
+    cleaned = fmt.clean_config(fmt.read_config(SW_JSON, "json"), ["drums"])
+    fmt.check_stored(cleaned.arch, cleaned.kwargs, cleaned.audio, cleaned.outputs, ["drums"])

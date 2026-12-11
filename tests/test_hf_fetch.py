@@ -303,6 +303,20 @@ def _info(*names: str) -> hf.RepoInfo:
         (("a.ckpt", "b.ckpt", "a.yaml", "b.yaml"), "b.ckpt", ("b.ckpt", "b.yaml")),
         (("m.ckpt", "x.yaml", "config.yaml"), None, ("m.ckpt", "config.yaml")),
         (("m.pth", "s/c.yaml"), None, ("m.pth", "s/c.yaml")),
+        # No .yaml: a .json whose name says it is the model's config.
+        (
+            ("README.md", "bs_roformer_sw.safetensors", "bs_roformer_sw_config.json"),
+            None,
+            ("bs_roformer_sw.safetensors", "bs_roformer_sw_config.json"),
+        ),
+        (("m.safetensors", "config.json"), None, ("m.safetensors", "config.json")),
+        (("m.safetensors", "m.json"), None, ("m.safetensors", "m.json")),
+        (("m.ckpt", "x-config.json", "notes.json"), None, ("m.ckpt", "x-config.json")),
+        # The one named after the weights wins over another config name.
+        (("m.ckpt", "config.json", "m_config.json"), None, ("m.ckpt", "m_config.json")),
+        (("a.ckpt", "b.ckpt", "a.json", "b.json"), "b.ckpt", ("b.ckpt", "b.json")),
+        # A .yaml always wins: the JSON path is only for a repository without one.
+        (("m.safetensors", "m_config.json", "c.yaml"), None, ("m.safetensors", "c.yaml")),
     ],
 )
 def test_the_files_chosen(names, file, expected):
@@ -320,6 +334,12 @@ def test_the_files_chosen(names, file, expected):
         (("m.onnx", "c.yaml"), None, "not_found"),
         (("c.yaml",), "m.ckpt", "not_found"),
         (("m.onnx", "c.yaml"), "m.onnx", "bad_format"),
+        # JSON files whose name does not say config are never chosen.
+        (("m.safetensors", "tokenizer.json", "notes.json"), None, "config_missing"),
+        (("m.safetensors", "myconfig.json"), None, "config_missing"),
+        (("m.safetensors", "config.txt"), None, "config_missing"),
+        (("m.safetensors", "a_config.json", "b_config.json"), None, "ambiguous"),
+        (("m.safetensors", "config.json", "x_config.json"), None, "ambiguous"),
     ],
 )
 def test_a_choice_that_cannot_be_made_is_refused(names, file, code):

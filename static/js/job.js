@@ -434,7 +434,8 @@ function retryImportAction(url, options, failedJobId = null) {
     className: "import-retry-btn",
     run: () => {
       dismissFailuresByJobId(failedJobId);
-      importFromUrl(url, options);
+      // The new job takes over the failed row (it is the same song again).
+      importFromUrl(url, failedJobId ? { ...options, replaces: failedJobId } : options);
     },
   };
 }
@@ -914,7 +915,7 @@ function sanitizeFilename(name) {
 // the studio like a normal import. Returns the new job id, or null on failure.
 // `onRefused` hears the sentence shown when the server would not take it, so
 // Resync can say why a track did not come back.
-export async function importFromUrl(url, { title, stems, vocalSplit = false, onRefused = null } = {}) {
+export async function importFromUrl(url, { title, stems, vocalSplit = false, onRefused = null, replaces = null } = {}) {
   if (!url || url.startsWith("local:")) return null; // local files can't auto-restore
   // Fetching a link waits for online sources (#1089). Known to be off, the
   // refusal is said before reset(), which would tear down the song that is
@@ -954,7 +955,7 @@ export async function importFromUrl(url, { title, stems, vocalSplit = false, onR
     console.error("[job] import for restore failed:", err);
     const reason = errorReason(err);
     const message = reason ? t("job.restoreFailed", { message: reason }) : t("job.restoreFailedNoReason");
-    showError(message, null, { retry: false, action: retryImportAction(url, { title, stems, vocalSplit }) });
+    showError(message, null, { retry: false, action: retryImportAction(url, { title, stems, vocalSplit, replaces }) });
     onRefused?.(message);
     setSubmitProcessing(false);
     return null;
@@ -964,8 +965,9 @@ export async function importFromUrl(url, { title, stems, vocalSplit = false, onR
   setCurrentJobId(jobId);
   setForegroundJobId(jobId);
   jobSources.set(jobId, url);
-  // Merges into the existing library entry by sourceUrl (replaceTrackId),
-  // preserving its folder placement; status updates as SSE frames arrive.
+  // A restore takes over the row it brings back (`replaces`), keeping its
+  // folder, favourite and tags; any other import is a row of its own. Status
+  // updates as SSE frames arrive.
   addTrackToLibrary({
     id: jobId,
     title: title || url || t("job.processingTrackTitle"),
@@ -981,7 +983,7 @@ export async function importFromUrl(url, { title, stems, vocalSplit = false, onR
     lufs: null,
     peakDb: null,
     sourceUrl: url,
-  });
+  }, { replaces });
   setCurrentTrack(jobId);
 
   jobBox.classList.add("hidden");
@@ -1189,10 +1191,10 @@ export function wireJobForm() {
     }
 
     let jobId;
-    // A re-split's source is deliberately not the one it was asked with: the
-    // library replaces any existing track sharing a sourceUrl, so reusing it
-    // would delete the track this was made from. The server decides the new
-    // one and says so here, because nothing on this side can derive it.
+    // A re-split's source is deliberately not the one it was asked with, so
+    // the new row is told apart from the track it was made from by its source
+    // as well as its id. The server decides the new one and says so here,
+    // because nothing on this side can derive it.
     let newSourceUrl = sourceUrl;
     try {
       const res = await fetch(endpoint, fetchInit);

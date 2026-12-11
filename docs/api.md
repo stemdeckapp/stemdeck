@@ -504,8 +504,9 @@ Refusals, each `{detail, code}`:
 
 Models you add yourself (Settings > Models > My models). StemDeck ships
 none and checks no licence: see [Models](models.md#my-models-bring-your-own).
-The routes are refused from another site like every other write, and a link
-add makes network calls, so it is refused while online sources are off.
+The routes are refused from another site like every other write. A link add
+reaches huggingface.co only; it does not depend on online sources (Settings,
+Experimental), which cover the yt-dlp features alone.
 
 `GET /api/my-models` answers
 
@@ -547,15 +548,19 @@ Poll `GET` about once a second while an entry is `staging`, `downloading` or
 The link must be `https://huggingface.co/<owner>/<repo>`, optionally followed
 by `/tree/<rev>`, `/blob/<rev>/<file>` or `/resolve/<rev>/<file>`; it is parsed,
 never fetched as sent. `POST /api/my-models/upload` takes multipart `model`
-(`.safetensors`, `.ckpt`, `.pth` or `.pt`), `config` (`.yaml` or `.yml`,
-required), `stems` (a JSON list), `name` and `licence` (`"true"`).
+(`.safetensors`, `.ckpt`, `.pth` or `.pt`), `config` (`.yaml`, `.yml` or
+`.json`, required; the extension decides which reader reads it, see
+[My models](models.md#my-models-bring-your-own)), `stems` (a JSON list), `name`
+and `licence` (`"true"`). A link to a repository with no `.yaml` takes a `.json`
+whose name says it is a config.
 
 Every refusal is `{"detail": <fixed sentence>, "code": <code>}` and never
 carries a path, an exception or the link that was sent: `422` for the request
 (`bad_link`, `stem_not_in_model`, `licence`, `too_large`, `empty`,
-`config_missing`, `bad_format`, `bad_config`, `disk_full`), `409` for the state
-(`busy`, `limit`, `duplicate`, `in_use`, `changed`), `403` `online_sources_off`
-for a link while online sources are off, `404` for an unknown or malformed id.
+`config_missing`, `config_type` (a config that is not `.yaml`, `.yml` or
+`.json`), `bad_format`, `bad_config`, `disk_full`), `409` for the state
+(`busy`, `limit`, `duplicate`, `in_use`, `changed`), `404` for an unknown or
+malformed id.
 A model that was added and then refused has one of `too_large`, `empty`,
 `bad_format`, `bad_config`, `config_missing`, `unsupported_arch`,
 `unsupported_audio`, `stem_not_in_model`, `too_big_model`, `key_mismatch`,
@@ -566,8 +571,7 @@ A model that was added and then refused has one of `too_large`, `empty`,
 as its `code`.
 
 `POST .../check` on a link entry that kept no files (its download failed)
-downloads it again, so it is refused with `403 online_sources_off` while
-online sources are off; the page says so on that row.
+downloads it again from Hugging Face; the page says so on that row.
 
 `DELETE` refuses `409 in_use` while the song being separated uses the model.
 Removing it sets every stem whose saved choice was that model back to `"auto"`.

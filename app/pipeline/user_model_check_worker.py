@@ -6,8 +6,9 @@ separation worker on purpose: whatever this model does, it ends only this
 process, on the CPU, and the separation worker's state is never touched.
 
 What it does, in this order, refusing at the first failure:
-1. reads the folder's model file and config.yaml again, with the same checks
-   the server made (app/core/user_model_format.py), on the same bytes;
+1. reads the folder's model file and its one config (config.yaml, or
+   config.json read by the JSON reader) again, with the same checks the
+   server made (app/core/user_model_format.py), on the same bytes;
 2. requires torch 2.6 or newer, read from its package metadata before torch
    is imported (weights_only loading is only trusted from there);
 3. builds the class on the "meta" device, which allocates nothing, and takes
@@ -17,7 +18,9 @@ What it does, in this order, refusing at the first failure:
    torch.load(weights_only=True), which refuses anything but tensors and
    plain containers. Names are compared exactly, no prefix stripped and
    nothing renamed. A checkpoint that differs only by the attention gates
-   (to_gates) is refused as "gates_missing", never adapted;
+   (to_gates) is refused as "gates_missing", never adapted. The one thing a
+   file may lack is a rotary frequency table, which is never trained and is
+   rebuilt from the class (user_model_format.with_rotary_freqs);
 5. refuses any weight that is not finite, builds the model on the CPU and
    loads the weights strictly;
 6. runs it once on a deterministic synthetic clip of
@@ -60,7 +63,6 @@ MIN_TORCH = (2, 6)
 _GATE_SUFFIXES = (".to_gates.weight", ".to_gates.bias")
 SAMPLE_RATE = fmt.SAMPLE_RATE
 MODEL_NAMES = user_models.MODEL_FILES
-CONFIG_NAME = user_models.CONFIG_FILE
 
 
 def _emit(mark: str, value: object) -> None:
@@ -103,17 +105,19 @@ def _package_version(name: str) -> str | None:
 
 
 def compare_keys(expected: dict[str, tuple], got: dict[str, tuple]) -> str | None:
-    """None when ``got`` has exactly the expected names and shapes; otherwise
-    "gates_missing" when the only difference is absent attention gates, else
-    "key_mismatch"."""
+    """None when ``got`` has exactly the expected names and shapes (absent
+    rotary frequency tables aside: fmt.with_rotary_freqs rebuilds them);
+    otherwise "gates_missing" when the only difference is absent attention
+    gates, else "key_mismatch"."""
     missing = set(expected) - set(got)
+    missing -= fmt.rebuilt_keys(missing)
     unexpected = set(got) - set(expected)
     if missing or unexpected:
         if not unexpected and missing and all(k.endswith(_GATE_SUFFIXES) for k in missing):
             return "gates_missing"
         return "key_mismatch"
     for name, shape in expected.items():
-        if tuple(got[name]) != tuple(shape):
+        if name in got and tuple(got[name]) != tuple(shape):
             return "key_mismatch"
     return None
 
@@ -161,7 +165,12 @@ def check(folder: Path, stems: list[str]) -> dict:
     path, kind = _model_file(folder)
     if fmt.sniff_format(path) != kind:
         raise fmt.Refused("bad_format")
-    config_path = folder / CONFIG_NAME
+    configs = user_models.config_files(folder)
+    if not configs:
+        raise fmt.Refused("config_missing")
+    if len(configs) != 1:
+        raise fmt.Refused("load_failed")
+    config_path, config_kind = configs[0]
     try:
         if config_path.stat().st_size > MAX_USER_MODEL_CONFIG_BYTES:
             raise fmt.Refused("too_large")
@@ -170,7 +179,7 @@ def check(folder: Path, stems: list[str]) -> dict:
         raise fmt.Refused("config_missing") from exc
     except OSError as exc:
         raise fmt.Refused("load_failed") from exc
-    cleaned = fmt.clean_config(fmt.parse_config(raw), stems)
+    cleaned = fmt.clean_config(fmt.read_config(raw, config_kind), stems)
 
     torch_version = _package_version("torch")
     if torch_version is None:
@@ -218,7 +227,9 @@ def check(folder: Path, stems: list[str]) -> dict:
             raise fmt.Refused("non_finite")
     try:
         model = fmt.build_model(cls, cleaned.arch, cleaned.kwargs)
-        model.load_state_dict(state, strict=True)
+        model.load_state_dict(fmt.with_rotary_freqs(model, state), strict=True)
+    except fmt.Refused:
+        raise
     except RuntimeError as exc:
         raise fmt.Refused("key_mismatch") from exc
     except Exception as exc:  # noqa: BLE001

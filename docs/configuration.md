@@ -129,7 +129,7 @@ A model you add in Settings > Separation > My models (see
 ```
 <models>/user/models.json          the list, written atomically
 <models>/user/<id>/model.safetensors or model.ckpt
-<models>/user/<id>/config.yaml
+<models>/user/<id>/config.yaml or config.json (the config's own kind)
 ```
 
 The file names are fixed; the name of the file you picked is only shown. A

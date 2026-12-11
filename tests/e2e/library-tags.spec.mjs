@@ -14,9 +14,8 @@ import {
 
 test.beforeEach(async ({ page }) => {
   // Both fixture jobs, as seedLibrary has them, each with tags of its own.
-  // Seeding only one would not work: the startup sync adopts the other from
-  // the server, and as they share a source the catalog's dedup (#542)
-  // replaces the first with it.
+  // Seeding only one would add the other as a row at startup, when the
+  // startup sync adopts it from the server.
   await seedCatalogState(page, {
     folders: [
       { id: "f-unsorted", name: "Unsorted", items: [JOB_ID, SIBLING_JOB_ID], color: null },

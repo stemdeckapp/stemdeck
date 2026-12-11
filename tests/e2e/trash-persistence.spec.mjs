@@ -10,6 +10,8 @@
 //
 // The condition is two jobs sharing one source_url, which tests/e2e/seed.py now
 // builds. That is not an exotic state: processing the same link twice is enough.
+// Since #1273 a job never evicts a row because of its source, so this spec is
+// the guard that nothing brings that eviction back for a trashed row.
 //
 // The trap in writing this is the barrier. Assertions about what did *not*
 // happen have to be made after the startup sync, or they pass on a page that
