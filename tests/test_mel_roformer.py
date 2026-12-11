@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import struct
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -621,6 +622,53 @@ def test_a_file_without_the_attention_gates_is_named_and_not_adapted(tmp_path):
         _load(path)
     assert exc_info.value.code == "gates_missing"
     assert "to_gates" in str(exc_info.value)
+
+
+class _Rope(torch.nn.Module):
+    """rotary_embedding_torch's RotaryEmbedding as far as loading sees it:
+    a "freqs" parameter computed at build, learned only when asked."""
+
+    def __init__(self, learned: bool):
+        super().__init__()
+        self.freqs = torch.nn.Parameter(torch.arange(1.0, 5.0), requires_grad=learned)
+        self.learned_freq = learned
+
+
+class _SmallRope(torch.nn.Module):
+    def __init__(self, learned: bool = False):
+        super().__init__()
+        self.w = torch.nn.Parameter(torch.zeros(3))
+        self.layers = torch.nn.ModuleList([torch.nn.Module()])
+        self.layers[0].rotary_embed = _Rope(learned)
+
+
+@pytest.mark.parametrize("fmt", ["torch", "safetensors"])
+def test_a_missing_rotary_table_is_rebuilt_from_the_class(tmp_path, monkeypatch, fmt):
+    """lumabeat/bs-roformer-sw's float16 file has no rotary_embed.freqs: the
+    table is never trained, so the class's own one is used."""
+    monkeypatch.setattr(mel_roformer, "build_user_model", lambda spec: _SmallRope())
+    monkeypatch.setattr(mel_roformer, "_verified", set())
+    monkeypatch.setattr(mel_roformer, "_torch_new_enough", lambda: True)
+    if fmt == "torch":
+        path = tmp_path / "model.ckpt"
+        torch.save({"w": torch.full((3,), 0.5)}, path)
+    else:
+        path = tmp_path / "model.safetensors"
+        raw = torch.full((3,), 0.5, dtype=torch.float16).numpy().tobytes()
+        head = json.dumps({"w": {"dtype": "F16", "shape": [3], "data_offsets": [0, 6]}}).encode()
+        path.write_bytes(struct.pack("<Q", len(head)) + head + raw)
+    model = _load(path, fmt)
+    torch.testing.assert_close(model.layers[0].rotary_embed.freqs.detach(), torch.arange(1.0, 5.0))
+    torch.testing.assert_close(model.w.detach(), torch.full((3,), 0.5))
+
+
+def test_a_missing_learned_rotary_table_is_a_key_mismatch(tmp_path, monkeypatch):
+    monkeypatch.setattr(mel_roformer, "build_user_model", lambda spec: _SmallRope(learned=True))
+    monkeypatch.setattr(mel_roformer, "_verified", set())
+    monkeypatch.setattr(mel_roformer, "_torch_new_enough", lambda: True)
+    path = tmp_path / "model.ckpt"
+    torch.save({"w": torch.full((3,), 0.5)}, path)
+    assert _code(path) == "key_mismatch"
 
 
 @pytest.mark.usefixtures("small")

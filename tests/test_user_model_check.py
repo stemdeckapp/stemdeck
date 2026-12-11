@@ -204,6 +204,13 @@ def test_the_worker_env_hides_the_gpu_and_arms_the_watchdog():
 # ── the worker's own pieces ──
 
 
+def test_compare_keys_lets_only_the_rotary_tables_be_absent():
+    expected = {"a.rotary_embed.freqs": (4,), "b.weight": (2,)}
+    assert worker.compare_keys(expected, {"b.weight": (2,)}) is None
+    assert worker.compare_keys(expected, {"a.rotary_embed.freqs": (4,)}) == "key_mismatch"
+    assert worker.compare_keys(expected, {"b.weight": (3,)}) == "key_mismatch"
+
+
 def test_compare_keys():
     expected = {"a.weight": (2, 2), "l.to_gates.weight": (1, 2), "l.to_gates.bias": (1,)}
     assert worker.compare_keys(expected, dict(expected)) is None
@@ -384,3 +391,162 @@ def test_a_declared_stem_the_model_lacks_is_refused_in_the_worker_too(tmp_path):
 def test_a_file_whose_name_lies_about_its_format_is_refused(tmp_path):
     raw = _safetensors(_tiny_state())
     assert _real(tmp_path, _folder(tmp_path, raw=raw)).code == "bad_format"
+
+
+# ── a BS-RoFormer with a JSON config and float16 weights ──
+
+# The layout of lumabeat/bs-roformer-sw's config, at a size that runs in a
+# second: the bands add up to 256 // 2 + 1 = 129 bins.
+TINY_BS_JSON = {
+    "architecture": "bs_roformer",
+    "chunk_size": 44_100,
+    "depth": 1,
+    "dim": 16,
+    "dim_head": 8,
+    "freq_transformer_depth": 1,
+    "freqs_per_bands": [32, 32, 32, 33],
+    "heads": 1,
+    "instruments": ["bass", "drums"],
+    "linear_transformer_depth": 0,
+    "mask_estimator_depth": 2,
+    "mlp_expansion_factor": 4,
+    "normalize": False,
+    "num_overlap": 2,
+    "num_stems": 2,
+    "rotary_base": 10000.0,
+    "sample_rate": 44_100,
+    "stereo": True,
+    "stft_hop_length": 64,
+    "stft_n_fft": 256,
+    "stft_normalized": False,
+    "stft_win_length": 256,
+    "time_transformer_depth": 1,
+    "weights_dtype": "float16",
+    "zero_dc": True,
+}
+
+
+def _tiny_bs_state():
+    import torch
+    from audio_separator.separator.uvr_lib_v5.roformer.bs_roformer import BSRoformer
+
+    torch.manual_seed(0)
+    doc = fmt.read_config(json.dumps(TINY_BS_JSON).encode(), "json")
+    arch, kwargs = fmt.clean_model(doc["model"])
+    return BSRoformer(**fmt.constructor_kwargs(arch, kwargs)).state_dict()
+
+
+def _f16_safetensors(state) -> bytes:
+    """``state`` as a safetensors file of float16 tensors, as lumabeat ships."""
+    header: dict = {}
+    data = b""
+    for name, tensor in state.items():
+        raw = tensor.detach().half().contiguous().numpy().tobytes()
+        header[name] = {
+            "dtype": "F16",
+            "shape": list(tensor.shape),
+            "data_offsets": [len(data), len(data) + len(raw)],
+        }
+        data += raw
+    blob = json.dumps(header).encode()
+    return struct.pack("<Q", len(blob)) + blob + data
+
+
+def _json_folder(tmp_path, config: dict | None = None, *, also_yaml: bool = False, state=None):
+    folder = tmp_path / "user_0123456789ab"
+    folder.mkdir()
+    (folder / "config.json").write_text(json.dumps(TINY_BS_JSON if config is None else config))
+    if also_yaml:
+        import yaml
+
+        (folder / "config.yaml").write_text(yaml.safe_dump(TINY))
+    state = _tiny_bs_state() if state is None else state
+    (folder / "model.safetensors").write_bytes(_f16_safetensors(state))
+    return folder
+
+
+@needs_separator
+def test_a_file_without_the_rotary_tables_passes_as_lumabeat_ships_it(tmp_path):
+    """lumabeat/bs-roformer-sw's float16 file has none of the rotary_embed.freqs
+    tables (24 for its 12 layers): they are never trained and are rebuilt."""
+    state = {k: v for k, v in _tiny_bs_state().items() if not k.endswith(".rotary_embed.freqs")}
+    assert len(state) < len(_tiny_bs_state())
+    run = _real(tmp_path, _json_folder(tmp_path, state=state), stems=("bass",))
+    assert run.code is None, run.tail
+
+
+@needs_separator
+def test_a_file_missing_a_trained_weight_besides_the_rotary_tables_is_refused(tmp_path):
+    state = {k: v for k, v in _tiny_bs_state().items() if not k.endswith(".rotary_embed.freqs")}
+    del state["final_norm.gamma"]
+    run = _real(tmp_path, _json_folder(tmp_path, state=state), stems=("bass",))
+    assert run.code == "key_mismatch"
+
+
+@needs_separator
+def test_with_rotary_freqs_fills_only_untrained_tables():
+    import torch
+    from audio_separator.separator.uvr_lib_v5.roformer.bs_roformer import BSRoformer
+
+    doc = fmt.read_config(json.dumps(TINY_BS_JSON).encode(), "json")
+    arch, kwargs = fmt.clean_model(doc["model"])
+    model = fmt.build_model(BSRoformer, arch, kwargs)
+    state = {k: v for k, v in model.state_dict().items() if not k.endswith(".rotary_embed.freqs")}
+    filled = fmt.with_rotary_freqs(model, state)
+    assert set(filled) == set(model.state_dict())
+    rope = 1.0 / (fmt.ROTARY_BASE ** (torch.arange(0, 8, 2).float() / 8))
+    for key in set(filled) - set(state):
+        torch.testing.assert_close(filled[key], rope)
+    model.layers[0][0].layers[0][0].rotary_embed.learned_freq = True
+    with pytest.raises(fmt.Refused) as info:
+        fmt.with_rotary_freqs(model, state)
+    assert info.value.code == "key_mismatch"
+
+
+@needs_separator
+def test_a_float16_safetensors_file_with_a_json_config_passes(tmp_path):
+    folder = _json_folder(tmp_path)
+    header, _start = fmt.read_safetensors_header(folder / "model.safetensors")
+    assert {info.dtype for info in header.values()} == {"F16"}
+    run = _real(tmp_path, folder, stems=("drums", "bass"))
+    assert run.code is None, run.tail
+    doc = fmt.read_config(json.dumps(TINY_BS_JSON).encode(), "json")
+    assert run.result["params"] == fmt.estimate_params(*fmt.clean_model(doc["model"]))
+    assert run.result["keys"] == len(header)
+
+
+@needs_separator
+def test_float16_weights_load_as_float32_into_the_model(tmp_path):
+    import torch
+
+    folder = _json_folder(tmp_path)
+    state = fmt.load_safetensors(folder / "model.safetensors")
+    assert {t.dtype for t in state.values()} == {torch.float32}
+    doc = fmt.read_config(json.dumps(TINY_BS_JSON).encode(), "json")
+    cleaned = fmt.clean_config(doc, ["bass"])
+    from audio_separator.separator.uvr_lib_v5.roformer.bs_roformer import BSRoformer
+
+    model = fmt.build_model(BSRoformer, cleaned.arch, cleaned.kwargs)
+    model.load_state_dict(state, strict=True)
+    original = _tiny_bs_state()
+    for name, tensor in model.state_dict().items():
+        assert torch.equal(tensor, original[name].half().float()), name
+
+
+@needs_separator
+def test_a_json_config_the_whitelist_refuses_is_refused_in_the_worker_too(tmp_path):
+    folder = _json_folder(tmp_path, {**TINY_BS_JSON, "normalize": True})
+    assert _real(tmp_path, folder, stems=("bass",)).code == "bad_config"
+
+
+@needs_separator
+def test_a_folder_with_both_config_kinds_is_refused(tmp_path):
+    folder = _json_folder(tmp_path, also_yaml=True)
+    assert _real(tmp_path, folder, stems=("bass",)).code == "load_failed"
+
+
+@needs_separator
+def test_a_folder_with_no_config_is_config_missing(tmp_path):
+    folder = _json_folder(tmp_path)
+    (folder / "config.json").unlink()
+    assert _real(tmp_path, folder, stems=("bass",)).code == "config_missing"

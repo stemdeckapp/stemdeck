@@ -8,7 +8,8 @@ in its own folder under ``root()``:
   <root>/<id>/model.safetensors          or model.ckpt: the name comes from the
                                          format read from the bytes, never from
                                          the name the file arrived with
-  <root>/<id>/config.yaml                the config as received
+  <root>/<id>/config.yaml                the config as received, or config.json
+                                         for a JSON one (never both)
   <root>/<id>/<name>.<32 hex>.partial    a write in progress
 
 An id is "user_" and 12 hex (config.USER_MODEL_ID_RE), random. File names in
@@ -51,7 +52,9 @@ logger = logging.getLogger("stemdeck.user_models")
 
 VERSION = 1
 REGISTRY_FILE = "models.json"
-CONFIG_FILE = "config.yaml"
+# The config's name per kind (user_model_format.config_kind): the kind decides
+# which reader reads it again, so the name keeps it.
+CONFIG_FILES: dict[str, str] = {"yaml": "config.yaml", "json": "config.json"}
 # The model file's name per format (user_model_format.sniff_format).
 MODEL_FILES: dict[str, str] = {"safetensors": "model.safetensors", "torch": "model.ckpt"}
 # The name a model file is written under before its format is known.
@@ -126,8 +129,22 @@ def model_file_path(model_id: str, rec: dict | None = None) -> Path | None:
     return model_dir(model_id) / name
 
 
-def config_file_path(model_id: str) -> Path:
-    return model_dir(model_id) / CONFIG_FILE
+def config_files(folder: Path) -> list[tuple[Path, str]]:
+    """(path, kind) of each config name ``folder`` holds: exactly one for a
+    model that was stored whole."""
+    return [
+        (folder / name, kind) for kind, name in CONFIG_FILES.items() if (folder / name).is_file()
+    ]
+
+
+def config_file_path(model_id: str) -> tuple[Path, str]:
+    """The config of ``model_id`` and its kind ("yaml" or "json"). Raises
+    FileNotFoundError when its folder holds no config, or both kinds (edited
+    by hand: which one was checked cannot be told)."""
+    found = config_files(model_dir(model_id))
+    if len(found) != 1:
+        raise FileNotFoundError("not one config file")
+    return found[0]
 
 
 # ── the registry file ──
@@ -634,7 +651,7 @@ def _holds_model_file(folder: Path) -> bool:
 def _sweep_partials(folder: Path) -> None:
     from app.core.model_download import sweep_partials
 
-    for name in (MODEL_STAGING_NAME, CONFIG_FILE, *MODEL_FILES.values()):
+    for name in (MODEL_STAGING_NAME, *CONFIG_FILES.values(), *MODEL_FILES.values()):
         sweep_partials(folder, name)
 
 

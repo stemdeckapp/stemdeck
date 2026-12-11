@@ -53,6 +53,16 @@ CONFIG = {
     "training": {"instruments": ["vocals", "drums"]},
 }
 CONFIG_BYTES = yaml.safe_dump(CONFIG).encode()
+# The same model as one flat JSON object (lumabeat/bs-roformer-sw's layout).
+JSON_CONFIG = {
+    "architecture": "mel_band_roformer",
+    **CONFIG["model"],
+    "chunk_size": 44_100,
+    "instruments": ["vocals", "drums"],
+    "weights_dtype": "float16",
+}
+JSON_CONFIG_BYTES = json.dumps(JSON_CONFIG).encode()
+JSON_UNKNOWN_KEY = json.dumps({**JSON_CONFIG, "os.system": "echo"}).encode()
 RESULT = {"params": 4321, "cpu_rtf": 0.2, "torch": "2.6.0", "separator": "0.44.5", "keys": 9}
 
 
@@ -227,7 +237,7 @@ def test_the_list_starts_empty_with_its_limits(client):
 # ── by link ──
 
 
-def test_a_link_downloads_checks_and_is_ready(client, hub, online_sources_on, check):
+def test_a_link_downloads_checks_and_is_ready(client, hub, check):
     weights = _weights()
     hub["repo"](
         {"model.safetensors": weights, "config.yaml": CONFIG_BYTES}, cardData={"license": "mit"}
@@ -256,10 +266,69 @@ def test_a_link_downloads_checks_and_is_ready(client, hub, online_sources_on, ch
     assert rec["outputs"] == {"vocals": 0, "drums": 1} and rec["arch"] == "mel_band_roformer"
 
 
-def test_a_link_is_refused_while_online_sources_are_off(client, hub):
+def test_a_link_with_only_a_json_config_downloads_it_and_is_ready(client, hub, check):
+    """lumabeat/bs-roformer-sw's shape: <name>.safetensors beside
+    <name>_config.json, no .yaml."""
+    weights = _weights()
+    hub["repo"](
+        {
+            "README.md": b"# a card",
+            "bs_roformer_sw.safetensors": weights,
+            "bs_roformer_sw_config.json": JSON_CONFIG_BYTES,
+        },
+        cardData={"license": "other"},
+    )
+    r = client.post("/api/my-models/link", json=_link_body(stems=["drums"]))
+    assert r.status_code == 202
+    entry = _wait(client, r.json()["id"])
+    assert entry["status"] == "ready" and entry["usable"] is True
+    folder = um.model_dir(entry["id"])
+    assert sorted(p.name for p in folder.iterdir()) == ["config.json", "model.safetensors"]
+    assert (folder / "config.json").read_bytes() == JSON_CONFIG_BYTES
+    rec = um.record(entry["id"])
+    assert rec["config"]["name"] == "config.json"
+    assert rec["outputs"] == {"drums": 1}
+    # Both files pinned to the commit; the README was never fetched.
+    files = [u for u in hub["asked"] if "/resolve/" in u]
+    assert files == [
+        f"https://huggingface.co/o/r/resolve/{COMMIT}/bs_roformer_sw_config.json",
+        f"https://huggingface.co/o/r/resolve/{COMMIT}/bs_roformer_sw.safetensors",
+    ]
+
+
+def test_a_link_whose_json_config_is_refused_keeps_nothing(client, hub):
+    hub["repo"]({"m.safetensors": _weights(), "m_config.json": JSON_UNKNOWN_KEY})
+    entry = _wait(client, client.post("/api/my-models/link", json=_link_body()).json()["id"])
+    assert entry["status"] == "refused" and entry["code"] == "bad_config"
+    assert list(um.model_dir(entry["id"]).iterdir()) == []
+    assert not any(u.endswith("m.safetensors") for u in hub["asked"])
+
+
+def test_a_link_and_its_check_again_work_while_online_sources_are_off(client, hub, check):
+    """Online search and link import covers the yt-dlp features only: a model
+    link reaches huggingface.co, so it works with the setting off (the
+    default), while the song routes it covers still answer 403."""
+    from app.core.settings import get_online_sources
+
+    assert get_online_sources() is False
     r = client.post("/api/my-models/link", json=_link_body())
-    assert r.status_code == 403 and r.json()["code"] == "online_sources_off"
-    assert hub["asked"] == []
+    assert r.status_code == 202
+    model_id = r.json()["id"]
+    assert _wait(client, model_id)["code"] == "not_found"
+    hub["repo"]({"model.safetensors": _weights(), "config.yaml": CONFIG_BYTES})
+    assert client.post(f"/api/my-models/{model_id}/check").status_code == 202
+    assert _wait(client, model_id)["status"] == "ready"
+    for method, path, kwargs in (
+        ("post", "/api/search", {"json": {"query": "a song"}}),
+        ("post", "/api/jobs", {"json": {"url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ"}}),
+        (
+            "post",
+            "/api/playlist/preview",
+            {"json": {"url": "https://www.youtube.com/playlist?list=PLx"}},
+        ),
+    ):
+        r = getattr(client, method)(path, **kwargs)
+        assert r.status_code == 403 and r.json()["code"] == "online_sources_off", path
 
 
 @pytest.mark.parametrize(
@@ -277,14 +346,14 @@ def test_a_link_is_refused_while_online_sources_are_off(client, hub):
         ([1, 2], "bad_link"),
     ],
 )
-def test_a_bad_link_body_is_422_and_echoes_nothing(client, hub, online_sources_on, body, code):
+def test_a_bad_link_body_is_422_and_echoes_nothing(client, hub, body, code):
     r = client.post("/api/my-models/link", json=body)
     assert r.status_code == 422 and r.json()["code"] == code
     _assert_clean(r, "SECRET", "evil", "flute")
     assert um.count() == 0 and hub["asked"] == []
 
 
-def test_a_body_that_is_not_json_is_422(client, online_sources_on):
+def test_a_body_that_is_not_json_is_422(client):
     r = client.post(
         "/api/my-models/link", content=b"{", headers={"Content-Type": "application/json"}
     )
@@ -318,9 +387,7 @@ def test_a_body_that_is_not_json_is_422(client, online_sources_on):
         ),
     ],
 )
-def test_a_link_that_fails_is_refused_with_its_code(
-    client, hub, online_sources_on, files, routes, code
-):
+def test_a_link_that_fails_is_refused_with_its_code(client, hub, files, routes, code):
     if files is not None:
         hub["repo"](files)
     hub["routes"].update(routes)
@@ -331,9 +398,7 @@ def test_a_link_that_fails_is_refused_with_its_code(
     assert list(um.model_dir(entry["id"]).iterdir()) == []
 
 
-def test_a_declared_stem_the_config_lacks_is_refused_before_the_big_download(
-    client, hub, online_sources_on
-):
+def test_a_declared_stem_the_config_lacks_is_refused_before_the_big_download(client, hub):
     hub["repo"]({"model.safetensors": _weights(), "config.yaml": CONFIG_BYTES})
     r = client.post("/api/my-models/link", json=_link_body(stems=["bass"]))
     entry = _wait(client, r.json()["id"])
@@ -341,7 +406,7 @@ def test_a_declared_stem_the_config_lacks_is_refused_before_the_big_download(
     assert not any(u.endswith("model.safetensors") for u in hub["asked"])
 
 
-def test_the_same_file_twice_is_a_duplicate_before_it_downloads(client, hub, online_sources_on):
+def test_the_same_file_twice_is_a_duplicate_before_it_downloads(client, hub):
     hub["repo"]({"model.safetensors": _weights(), "config.yaml": CONFIG_BYTES})
     first = _wait(client, client.post("/api/my-models/link", json=_link_body()).json()["id"])
     assert first["status"] == "ready"
@@ -351,7 +416,7 @@ def test_the_same_file_twice_is_a_duplicate_before_it_downloads(client, hub, onl
     assert not any(u.endswith("model.safetensors") for u in hub["asked"])
 
 
-def test_cancel_during_a_download_removes_the_entry(client, hub, online_sources_on):
+def test_cancel_during_a_download_removes_the_entry(client, hub):
     hub["repo"]({"model.safetensors": _weights(), "config.yaml": CONFIG_BYTES})
     hub["slow"].add(f"/o/r/resolve/{COMMIT}/model.safetensors")
     hub["slow"].add("/api/models/o/r/revision/main?blobs=true")
@@ -383,6 +448,25 @@ def test_an_upload_is_stored_under_fixed_names_and_checked(client, check):
     assert check["calls"][0][1] == ["vocals", "drums"]
 
 
+def test_an_upload_with_a_json_config_keeps_it_as_config_json(client, check):
+    r = _upload(client, config=JSON_CONFIG_BYTES, config_name="bs_roformer_sw_config.json")
+    assert r.status_code == 202, r.text
+    model_id = r.json()["id"]
+    assert _wait(client, model_id)["status"] == "ready"
+    folder = um.model_dir(model_id)
+    assert sorted(p.name for p in folder.iterdir()) == ["config.json", "model.safetensors"]
+    assert (folder / "config.json").read_bytes() == JSON_CONFIG_BYTES
+    rec = um.record(model_id)
+    assert rec["config"]["name"] == "config.json"
+    assert rec["outputs"] == {"vocals": 0, "drums": 1}
+    # The same record a YAML config of the same model makes.
+    yaml_id = _upload(client, model=_weights(b"y")).json()["id"]
+    _wait(client, yaml_id)
+    other = um.record(yaml_id)
+    for key in ("arch", "kwargs", "audio", "outputs", "params"):
+        assert rec[key] == other[key], key
+
+
 @pytest.mark.parametrize(
     ("kwargs", "code"),
     [
@@ -390,7 +474,12 @@ def test_an_upload_is_stored_under_fixed_names_and_checked(client, check):
         ({"model": False}, "empty"),
         ({"model": b""}, "empty"),
         ({"model_name": "m.onnx"}, "bad_format"),
+        ({"config_name": "config.txt"}, "config_type"),
+        ({"config_name": "config"}, "config_type"),
+        # A YAML file named .json is read as JSON, and refused.
         ({"config_name": "config.json"}, "bad_config"),
+        ({"config_name": "c.json", "config": JSON_CONFIG_BYTES[:-1]}, "bad_config"),
+        ({"config_name": "c.json", "config": JSON_UNKNOWN_KEY}, "bad_config"),
         ({"stems": "vocals"}, "stem_not_in_model"),
         ({"stems": '["flute"]'}, "stem_not_in_model"),
         ({"licence": "false"}, "licence"),
@@ -494,7 +583,26 @@ def test_check_again_finds_a_changed_file(client, check):
     assert len(check["calls"]) == 1
 
 
-def test_check_again_fetches_a_failed_link_again(client, hub, online_sources_on):
+def test_check_again_reads_a_json_config_with_the_json_reader(client, check):
+    model_id = _upload(client, config=JSON_CONFIG_BYTES, config_name="c.json").json()["id"]
+    assert _wait(client, model_id)["status"] == "ready"
+    r = client.post(f"/api/my-models/{model_id}/check")
+    assert r.status_code == 202
+    assert _wait(client, model_id)["status"] == "ready"
+    assert len(check["calls"]) == 2
+
+
+def test_check_again_refuses_a_folder_holding_both_config_kinds(client, check):
+    model_id = _upload(client, config=JSON_CONFIG_BYTES, config_name="c.json").json()["id"]
+    _wait(client, model_id)
+    (um.model_dir(model_id) / "config.yaml").write_bytes(CONFIG_BYTES)
+    client.post(f"/api/my-models/{model_id}/check")
+    entry = _wait(client, model_id)
+    assert entry["status"] == "refused" and entry["code"] == "changed"
+    assert len(check["calls"]) == 1
+
+
+def test_check_again_fetches_a_failed_link_again(client, hub):
     model_id = client.post("/api/my-models/link", json=_link_body()).json()["id"]
     assert _wait(client, model_id)["code"] == "not_found"
     hub["repo"]({"model.safetensors": _weights(), "config.yaml": CONFIG_BYTES})
