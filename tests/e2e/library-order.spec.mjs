@@ -16,7 +16,7 @@ const A = "0d0d0d0d0d01";
 const B = "0d0d0d0d0d02";
 const C = "0d0d0d0d0d03";
 
-/** A track with its own source, so the startup dedup-by-source (#542) leaves it alone. */
+/** A track with its own source, as a real upload has. */
 const track = (id, title, createdAt) => ({
   ...fixtureTrack(id, title),
   sourceUrl: `local:${title}`,
@@ -81,7 +81,7 @@ test("a song stamped by a skewed browser clock takes the server's time on startu
     ],
     tracks: {
       [JOB_ID]: { ...fixtureTrack(JOB_ID, TRACK_TITLE), createdAt: 500 },
-      // Its sibling shares its source; without it the startup dedup renames JOB_ID.
+      // Its sibling, which the startup sync would add as a row if it were left out.
       [SIBLING_JOB_ID]: fixtureTrack(SIBLING_JOB_ID, SIBLING_TITLE),
       [A]: track(A, "Song 1", 1000),
     },

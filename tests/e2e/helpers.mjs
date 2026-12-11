@@ -16,8 +16,8 @@ export const JOB_ID = "e2e0deadbeef";
 export const TRACK_TITLE = "E2E Fixture Track";
 
 // The second job seed.py writes, a re-extraction of the same source. Its
-// source_url is identical to the fixture track's, which is what makes the
-// catalog's dedup-by-source branch reachable (#542).
+// source_url is identical to the fixture track's: two jobs sharing a source
+// are two library rows (#1273), and a trashed one stays trashed (#542).
 export const SIBLING_JOB_ID = "e2e0cafebabe";
 export const SIBLING_TITLE = "E2E Fixture Track (again)";
 export const SOURCE_URL = "local:e2e-fixture";
@@ -74,11 +74,8 @@ export async function readCatalogState(page) {
  * Put both fixture tracks in the library so the sidebar renders them.
  *
  * Both, not just one. syncWithServer imports any server job the store does not
- * already know, and the sibling shares the fixture track's source_url, so
- * leaving it out would send every page load in the suite through
- * addTrackToLibrary's dedup branch. That branch renames the existing entry to
- * the incoming job's id, and `.cat-item[data-id="e2e0deadbeef"]` -- which most
- * specs here click -- would stop existing.
+ * already know, so leaving the sibling out would add its row on every page
+ * load, and specs that count rows or open the first one would see it.
  */
 export async function seedLibrary(page) {
   await seedCatalogState(page, {
