@@ -116,6 +116,19 @@ test.describe("DJ Mode's golden ring", () => {
     });
     expect(style).toEqual({ property: "opacity", duration: "0.3s", willChange: "opacity" });
     await expect.poll(() => ev(page, () => getComputedStyle(document.querySelector("#djMode .dj-deck.dj-side-b .dj-platter-ring")).opacity)).toBe("1");
+  });
+
+  test("Match beat leaves B following A, and B's own fader takes it back until Match beat again", async ({ page }) => {
+    // Its own test, started near the song's start: the fixture songs are 6 s
+    // long, a deck that reaches the end stops playing, and a stopped deck
+    // never wears the ring. This was the second half of the test above,
+    // started from 1.0 s with 5 s of song left, and the whole sequence took
+    // 3 to 5 s, so on a slow runner A (at +4%) ended before the last Match
+    // beat and the ring could not come back (#1269).
+    await openWithBoth(page);
+    await playBoth(page, 0.2, 0.4);
+    await dj(page, ".dj-deck.dj-side-b .dj-pad-sync").click();
+    await expect.poll(() => rings(page)).toEqual([true, true]);
     // Match beat leaves B following A (djDecks.js setSpeed: "a deck following
     // it keeps following"): A at +4% takes B with it, still in step.
     await setSpeed(page, "A", 4);
@@ -126,6 +139,12 @@ test.describe("DJ Mode's golden ring", () => {
     await setSpeed(page, "B", -4);
     await expect.poll(() => rings(page)).toEqual([false, false]);
     expect(await shown(page)).toEqual(["124.8", "115.2"]);
+    // Both still playing with song left, or the ring is off for a reason
+    // that is not the one under test.
+    expect(await ev(page, () => {
+      const d = window.__dj.decksDebug().decks;
+      return [d.A, d.B].map((x) => x.engine.isPlaying() && x.engine.getDuration() - x.engine.getPosition() > 1);
+    })).toEqual([true, true]);
     await dj(page, ".dj-deck.dj-side-b .dj-pad-sync").click();
     await expect.poll(() => rings(page)).toEqual([true, true]);
     await expect.poll(() => shown(page)).toEqual(["124.8", "124.8"]);
