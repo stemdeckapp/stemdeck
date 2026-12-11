@@ -27,7 +27,7 @@ test.use({ viewport: { width: 1600, height: 900 } });
 const FIRST = "e2e0a0000001";
 const SECOND = "e2e0a0000002";
 const SOURCE = "local:my song";
-const STEMS = { [FIRST]: ["vocals", "drums", "bass"], [SECOND]: ["vocals", "drums", "bass", "guitar"] };
+const STEMS = { [FIRST]: ["vocals"], [SECOND]: ["vocals", "drums"] };
 
 // A real, empty WAV: the extension is what the drop filter reads.
 const WAV = Buffer.concat([
@@ -125,14 +125,16 @@ test.describe("a library row is a job", () => {
     await page.goto("/", { waitUntil: "domcontentloaded" });
     await page.waitForSelector(".url-wrap");
 
-    const guitar = page.locator('#stemChips .stem-choice[data-stem="guitar"]');
-    // The first upload, with Guitar off; the second, with it on.
-    if ((await guitar.getAttribute("aria-pressed")) === "true") await guitar.evaluate((el) => el.click());
+    // All stems are on at first, so a press on one chip narrows the row to
+    // that stem (main.js handleStemChoiceClick). The first upload is Vocals
+    // alone; the second adds Drums.
+    const chip = (stem) => page.locator(`#stemChips .stem-choice[data-stem="${stem}"]`);
+    await chip("vocals").evaluate((el) => el.click());
     await drop(page, "my song.wav");
     await page.locator("#submit").click();
     await expect(row(page, FIRST).first()).toBeVisible();
 
-    await guitar.evaluate((el) => el.click());
+    await chip("drums").evaluate((el) => el.click());
     await drop(page, "my song.wav");
     await page.locator("#submit").click();
     await expect(row(page, SECOND).first()).toBeVisible();
