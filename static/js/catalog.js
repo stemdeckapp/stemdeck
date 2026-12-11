@@ -630,27 +630,30 @@ export function libraryIdentity(identity) {
   };
 }
 
-export function addTrackToLibrary(track) {
+/**
+ * Add a job to the library, or update its row. A row is a job: a new job id
+ * always gets a row of its own, whatever its source link or file name (#1273).
+ * The source is how a person recognises a song, not its identity: two uploads
+ * of one file with different stems are two jobs on the server and two rows
+ * here, and one finishing must not remove the other.
+ *
+ * `replaces` names the row this job takes over, for the flows that really
+ * bring the same song back (Sync again, Try again, a restore of an unavailable
+ * song). The old row's folder, favourite and tags move to the new id and the
+ * old id goes. Nothing else ever removes a row by itself.
+ */
+export function addTrackToLibrary(track, { replaces = null } = {}) {
   // track: { id, title, thumb, stems, status, sourceUrl }
-  const existingId = findTrackBySource(track.sourceUrl, track.id);
-  // A match already in the Trash is left exactly where it is. It is a distinct
-  // job with its own files on disk, and the user is the only one who decides
-  // when those go. The new track is in no folder yet, so the placement below
-  // still lands it in the library; evicting the old one was never what put it
-  // there.
-  //
-  // Evicting it did real damage: it dropped the catalog entry without deleting
-  // the job, so the directory and its registry record outlived their only
-  // reference. syncWithServer then found a job with no track, no trash entry
-  // and no tombstone, and re-adopted it into the library on the next launch.
-  // One extra job sharing the source URL was enough to reach this, so trashing
-  // a track and restarting brought it back.
-  if (existingId && !getTrashFolder()?.items.includes(existingId)) {
-    replaceTrackId(existingId, track.id);
+  // A row in the Trash is left exactly where it is, even when named: it is a
+  // distinct job with its own files on disk, and only the user decides when
+  // those go. Evicting it dropped the catalog entry without deleting the job,
+  // so syncWithServer re-adopted it on the next launch (#542).
+  if (replaces && replaces !== track.id && tracks[replaces]
+    && !getTrashFolder()?.items.includes(replaces)) {
+    replaceTrackId(replaces, track.id);
     // The old track is gone, so any failure notification tied to it is moot
-    // now (#401). A trashed match keeps the dismissal moveTrackToTrash already
-    // did, and nothing here revives it.
-    dismissFailuresByJobId(existingId);
+    // now (#401).
+    dismissFailuresByJobId(replaces);
   }
   const existing = tracks[track.id] || {};
   tracks[track.id] = {
@@ -1311,7 +1314,7 @@ function hadVocalSplit(track) {
 function reimportUnavailableTrack(trackId, track) {
   updateTrackStatus(trackId, "unavailable");
   if (isReimportableSource(track.sourceUrl)) {
-    importFromUrl(track.sourceUrl, { title: track.title, stems: track.selectedStems, vocalSplit: hadVocalSplit(track) });
+    importFromUrl(track.sourceUrl, { title: track.title, stems: track.selectedStems, vocalSplit: hadVocalSplit(track), replaces: trackId });
     return;
   }
   showError(i18nT("track.audioUnavailableError"));
@@ -2495,7 +2498,7 @@ function extractButtonHtml(track) {
 /**
  * A failed import can be tried again. A link: the server quarantines a failed
  * job and forgets it on restart, so this is a new import of the same link,
- * which takes over the failed row (addTrackToLibrary, by source). An upload
+ * which takes over the failed row (addTrackToLibrary, `replaces`). An upload
  * cannot be fetched again, so Extract runs its job again from the file the
  * quarantine kept (jobs/failed/<id>).
  */
@@ -2511,7 +2514,7 @@ function retryFailedImport(trackId) {
     return;
   }
   dismissFailuresByJobId(trackId);
-  importFromUrl(track.sourceUrl, { title: track.title, stems: track.selectedStems });
+  importFromUrl(track.sourceUrl, { title: track.title, stems: track.selectedStems, replaces: trackId });
 }
 
 async function extractStoppedTrack(trackId) {
@@ -7882,7 +7885,7 @@ async function resyncLibrary() {
     const trashIds = new Set(getTrashFolder()?.items || []);
     const unavailable = Object.entries(tracks)
       .filter(([id, t]) => !trashIds.has(id) && t.status === "unavailable")
-      .map(([, t]) => t);
+      .map(([id, t]) => ({ ...t, id }));
     const restorable = unavailable.filter((t) => isReimportableSource(t.sourceUrl));
     const localOnly = unavailable.length - restorable.length;
 
@@ -7898,6 +7901,7 @@ async function resyncLibrary() {
           title: t.title,
           stems: t.selectedStems,
           vocalSplit: hadVocalSplit(t),
+          replaces: t.id,
           onRefused: (message) => { refused = message; },
         });
         const end = jobId ? await waitForJobTerminal(jobId) : null;
