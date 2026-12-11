@@ -6925,8 +6925,7 @@ ${transcriptionLaneRows()}
               <div class="my-models-field">
                 <label class="my-models-label" for="myModelsLink" data-i18n="settings.myModels.link.label">Option 1: a Hugging Face link</label>
                 <p class="settings-row-desc my-models-hint" id="myModelsLinkHint" data-i18n="settings.myModels.link.hint">Paste the address of the model's page. StemDeck downloads the model file and its config file for you.</p>
-                <p class="settings-row-desc my-models-link-off" id="myModelsLinkOff" hidden data-i18n="settings.myModels.link.off">Adding by link needs Online search and link import, which is off. Turn it on in Settings, Experimental. Files from your computer work either way.</p>
-                <input class="settings-text-input my-models-link" id="myModelsLink" type="url" inputmode="url" autocomplete="off" spellcheck="false" maxlength="300" placeholder="https://huggingface.co/owner/repo" aria-describedby="myModelsLinkHint myModelsLinkOff" />
+                <input class="settings-text-input my-models-link" id="myModelsLink" type="url" inputmode="url" autocomplete="off" spellcheck="false" maxlength="300" placeholder="https://huggingface.co/owner/repo" aria-describedby="myModelsLinkHint" />
               </div>
               <div class="my-models-or" aria-hidden="true" data-i18n="settings.myModels.or">or</div>
               <div class="my-models-label" data-i18n="settings.myModels.disk.label">Option 2: files from your computer</div>
@@ -6940,9 +6939,9 @@ ${transcriptionLaneRows()}
               <div class="my-models-field my-models-pick">
                 <button class="settings-btn my-models-config-btn" type="button" aria-describedby="myModelsConfigName myModelsConfigHint" data-i18n="settings.myModels.config.choose">Choose config file...</button>
                 <span class="my-models-file-name my-models-config-name" id="myModelsConfigName" data-i18n="settings.myModels.config.none">No config file chosen</span>
-                <input class="my-models-config-input" id="myModelsConfig" type="file" accept=".yaml,.yml" hidden />
+                <input class="my-models-config-input" id="myModelsConfig" type="file" accept=".yaml,.yml,.json" hidden />
               </div>
-              <p class="settings-row-desc my-models-hint" id="myModelsConfigHint" data-i18n="settings.myModels.config.hint">The small .yaml file published with the model. It is required: it describes how the model is built.</p>
+              <p class="settings-row-desc my-models-hint" id="myModelsConfigHint" data-i18n="settings.myModels.config.hint">The small .yaml or .json file published with the model. It is required: it describes how the model is built.</p>
               <fieldset class="my-models-stems">
                 <legend class="my-models-label" data-i18n="settings.myModels.stems.legend">Which stems does this model separate?</legend>
                 <p class="settings-row-desc my-models-stems-hint" data-i18n="settings.myModels.stems.hint">Tap every stem the model can extract.</p>

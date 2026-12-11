@@ -6,7 +6,7 @@
 // Server (app/api/my_models.py):
 //   GET    /api/my-models               { models: [entry], limits, registry_reset, available }
 //   POST   /api/my-models/link          { link, stems, licence_confirmed: true, name? }   202 entry
-//                                       (403 "online_sources_off" while online sources are off)
+//                                       (huggingface.co only; online sources do not apply)
 //   POST   /api/my-models/upload        multipart: model, config, stems (JSON), name, licence "true"   202 entry
 //   POST   /api/my-models/{id}/check    202 entry
 //   POST   /api/my-models/{id}/cancel   200 { id, model }
@@ -36,15 +36,15 @@ export const MAX_NAME = 60;
 export const MAX_LINK = 300;
 /** What the file pickers offer. The server decides by the bytes, not the name. */
 export const MODEL_ACCEPT = ".safetensors,.ckpt,.pth,.pt";
-export const CONFIG_ACCEPT = ".yaml,.yml";
+export const CONFIG_ACCEPT = ".yaml,.yml,.json";
 
 /** Every reason the server can give, each with its sentence. */
 export const REASON_CODES = [
-  "too_large", "empty", "bad_format", "bad_config", "config_missing", "unsupported_arch",
+  "too_large", "empty", "bad_format", "bad_config", "config_type", "config_missing", "unsupported_arch",
   "unsupported_audio", "stem_not_in_model", "too_big_model", "key_mismatch", "non_finite",
   "load_failed", "forward_failed", "timeout", "torch_missing", "torch_too_old", "unavailable",
   "duplicate", "limit", "disk_full", "network", "not_found", "gated", "ambiguous",
-  "bad_download", "bad_link", "interrupted", "changed", "busy", "in_use", "online_sources_off",
+  "bad_download", "bad_link", "interrupted", "changed", "busy", "in_use",
   "licence", "gates_missing",
 ];
 
@@ -102,9 +102,10 @@ export function isHfLink(link) {
 const filled = (v) => String(v ?? "").trim() !== "";
 
 /** Which way the form adds: "link", "files", or null when neither is complete.
- *  A link counts only while link import is allowed (online sources on). */
-export function addRoute({ link = "", fileName = "", configName = "", linkAllowed = true } = {}) {
-  if (linkAllowed && isHfLink(link)) return "link";
+ *  Online search and link import (yt-dlp) has no say: a model link reaches
+ *  huggingface.co only. */
+export function addRoute({ link = "", fileName = "", configName = "" } = {}) {
+  if (isHfLink(link)) return "link";
   if (filled(fileName) && filled(configName)) return "files";
   return null;
 }
@@ -126,14 +127,13 @@ export function listText(items, locale) {
 }
 
 /** The keys of what is still missing, in the order the form asks for them. */
-export function missingKeys({ link = "", fileName = "", configName = "", stems = [], licence = false, linkAllowed = true } = {}) {
+export function missingKeys({ link = "", fileName = "", configName = "", stems = [], licence = false } = {}) {
   const keys = [];
-  if (addRoute({ link, fileName, configName, linkAllowed }) === null) {
+  if (addRoute({ link, fileName, configName }) === null) {
     const hasFile = filled(fileName);
     const hasConfig = filled(configName);
     if (hasFile && !hasConfig) keys.push("settings.myModels.missing.config");
     else if (!hasFile && hasConfig) keys.push("settings.myModels.missing.file");
-    else if (!linkAllowed) keys.push("settings.myModels.missing.files");
     else if (filled(link)) keys.push("settings.myModels.missing.badLink");
     else keys.push("settings.myModels.missing.link");
   }
@@ -305,7 +305,7 @@ export function metaLine(entry, t, locale) {
 }
 
 /** Whether Check again downloads the model again: a link entry whose files
- *  were never kept (its download failed). That needs online sources on. */
+ *  were never kept (its download failed). */
 export function needsDownload(entry) {
   return entry?.source?.kind === "hf" && !entry?.sha256 && !isActive(entry);
 }

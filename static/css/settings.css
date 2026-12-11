@@ -475,7 +475,6 @@
 .my-models-label { font-size: 13px; font-weight: 600; color: var(--fg-2); padding: 0; }
 .my-models-link { width: 100%; max-width: 520px; box-sizing: border-box; }
 .my-models-link:disabled { opacity: 0.55; cursor: not-allowed; }
-.my-models-link-off { margin: 0; max-width: 520px; color: var(--fg-2); }
 .my-models-pinned, .my-models-registry-reset, .my-models-unavailable { margin: 0; color: var(--fg-2); }
 .my-models-or { font-size: 12px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); }
 .my-models-pick { flex-direction: row; flex-wrap: wrap; align-items: center; gap: 10px; }

@@ -31,6 +31,16 @@ another network. A closed-form parameter count (exact for audio-separator
 0.44.5's classes; tests/test_user_model_format.py checks it against a real
 build) must be at most MAX_USER_MODEL_PARAMS before any model is built.
 
+A config may also be JSON (CONFIG_KINDS, picked by the file's extension): one
+flat object, the layout lumabeat/bs-roformer-sw publishes beside its
+safetensors file. parse_json_config() reads it with the json module (no tags,
+no aliases; a repeated key or NaN is refused), then TRANSLATES it into the
+same {"model", "audio", "training", "inference"} dict parse_config() makes
+from a YAML config (_JSON_AUDIO, _JSON_TRAINING, _JSON_INFERENCE, the model
+whitelist), so clean_config() and every check after it are the same for
+both. A key it does not know refuses the config; the few keys that only
+describe the file (_JSON_CHECKED) are checked, then dropped.
+
 Every refusal is Refused(code), a code from REASONS. No message carries a
 path or the file's own text.
 """
@@ -343,6 +353,28 @@ def _scan_events(yaml: Any, text: str) -> None:
             depth -= 1
 
 
+# The config's kind, from its extension. The model file's format is read from
+# its bytes; a config's text cannot say which of the two it is (JSON is
+# nearly YAML), so its name decides which reader runs, and that reader alone.
+CONFIG_KINDS: dict[str, str] = {".yaml": "yaml", ".yml": "yaml", ".json": "json"}
+
+
+def config_kind(name: str | None) -> str | None:
+    """ "yaml" or "json" for a config's file name, None for any other."""
+    base = (name or "").replace("\\", "/").rsplit("/", 1)[-1].lower()
+    return CONFIG_KINDS.get(base[base.rfind(".") :]) if "." in base else None
+
+
+def read_config(data: bytes, kind: str) -> dict:
+    """A config of ``kind`` ("yaml" or "json") as the dict clean_config()
+    takes. Raises Refused."""
+    if kind == "yaml":
+        return parse_config(data)
+    if kind == "json":
+        return parse_json_config(data)
+    raise Refused("bad_config")
+
+
 # ── the whitelist ──
 
 SAMPLE_RATE = 44100
@@ -594,6 +626,158 @@ def build_model(cls: type, arch: str, kwargs: dict) -> object:
                 for _ in range(eff["num_stems"])
             )
     return model
+
+
+# ── the rotary frequency tables ──
+
+# rotary_embedding_torch keeps each RotaryEmbedding's frequency table as a
+# parameter that is never trained (learned_freq=False in both RoFormer
+# classes): 1 / base ** (2i / dim_head), computed when the class is built,
+# with base ROTARY_BASE. A file converted without these tables (lumabeat's
+# bs-roformer-sw float16 file drops all 24; its README says they were checked
+# to be the defaults first) loses nothing: they are rebuilt from the class,
+# and nothing else is ever filled in.
+ROTARY_FREQS_SUFFIX = ".rotary_embed.freqs"
+
+
+def rebuilt_keys(missing: set[str]) -> set[str]:
+    """The names in ``missing`` that with_rotary_freqs() rebuilds."""
+    return {k for k in missing if k.endswith(ROTARY_FREQS_SUFFIX)}
+
+
+def with_rotary_freqs(model: Any, state: dict[str, Any]) -> dict[str, Any]:
+    """``state`` with the model's own frequency table for each one it lacks.
+    Raises Refused("key_mismatch") when such a table belongs to an embedding
+    whose frequencies are learned: those carry trained values that only the
+    file can give."""
+    own = model.state_dict()
+    out = dict(state)
+    for key in rebuilt_keys(set(own) - set(state)):
+        module = model.get_submodule(key[: -len(".freqs")])
+        if getattr(module, "learned_freq", True) is not False:
+            raise Refused("key_mismatch")
+        out[key] = own[key].detach().clone()
+    return out
+
+
+# ── the config as JSON ──
+
+# Flat JSON key -> the key it is in the YAML layout's other blocks. Every
+# other key but "architecture" and _JSON_CHECKED's is a "model" key, from the
+# same whitelist as a YAML config's model block.
+_JSON_AUDIO = {"chunk_size": "chunk_size", "num_channels": "num_channels"}
+_JSON_TRAINING = {"instruments": "instruments", "target_instrument": "target_instrument"}
+_JSON_INFERENCE = {"num_overlap": "num_overlap", "batch_size": "batch_size"}
+# The RoPE base of audio-separator's RotaryEmbedding (rotary_embedding_torch's
+# default theta): the RoFormer classes take no other.
+ROTARY_BASE = 10000
+
+
+def _rotary_base(value: object) -> None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or value != ROTARY_BASE:
+        raise Refused("bad_config")
+
+
+def _weights_dtype(value: object) -> None:
+    # Only what the file says; its header is read for the real dtypes.
+    if value not in ("float32", "float16", "bfloat16"):
+        raise Refused("bad_config")
+
+
+# Keys that describe the file or a step StemDeck does not take: checked, then
+# dropped. "normalize" must be false: StemDeck hands the model the mix as it
+# is, so a model that expects a normalised mix would run on other input.
+_JSON_CHECKED: dict[str, Any] = {
+    "normalize": _false,
+    "rotary_base": _rotary_base,
+    "weights_dtype": _weights_dtype,
+}
+
+
+def _no_duplicates(pairs: list[tuple[str, Any]]) -> dict:
+    out: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in out:
+            raise Refused("bad_config")
+        out[key] = value
+    return out
+
+
+def _no_constant(_name: str) -> None:
+    raise Refused("bad_config")  # NaN, Infinity, -Infinity
+
+
+def parse_json_config(data: bytes) -> dict:
+    """A flat JSON config, translated into the dict parse_config() makes from
+    a YAML one. Raises Refused ("bad_config", "too_large", "empty",
+    "unsupported_arch")."""
+    if len(data) > MAX_USER_MODEL_CONFIG_BYTES:
+        raise Refused("too_large")
+    if not data.strip():
+        raise Refused("empty")
+    if b"\x00" in data:
+        raise Refused("bad_config")
+    try:
+        # utf-8-sig: a byte order mark, as a Windows editor writes, is dropped.
+        text = data.decode("utf-8-sig", errors="strict")
+    except UnicodeDecodeError as exc:
+        raise Refused("bad_config") from exc
+    try:
+        doc = json.loads(text, object_pairs_hook=_no_duplicates, parse_constant=_no_constant)
+    except Refused:
+        raise
+    except (ValueError, RecursionError) as exc:
+        raise Refused("bad_config") from exc
+    return translate_json(doc)
+
+
+def translate_json(doc: object) -> dict:
+    """{"model", "audio", "training"?, "inference"?} from a flat JSON
+    config's object. Every key is placed where the YAML layout has it, or
+    checked and dropped (_JSON_CHECKED); an unknown key refuses the config.
+    The values are not judged here: clean_config() does that, for both
+    kinds alike."""
+    if not isinstance(doc, dict) or not all(isinstance(k, str) for k in doc):
+        raise Refused("bad_config")
+    arch = doc.get("architecture")
+    if arch is None:
+        raise Refused("bad_config")
+    if arch not in ARCHES:
+        raise Refused("unsupported_arch")
+    # sample_rate is an audio key here; MelBandRoformer also takes it.
+    model_keys = (set(_PASSED[arch]) | set(_INERT)) - {"sample_rate"}
+    model: dict[str, Any] = {}
+    audio: dict[str, Any] = {}
+    training: dict[str, Any] = {}
+    inference: dict[str, Any] = {}
+    for key, value in doc.items():
+        if key == "architecture":
+            continue
+        if key == "sample_rate":
+            audio["sample_rate"] = value
+            if arch == "mel_band_roformer":
+                model["sample_rate"] = value
+        elif key in _JSON_AUDIO:
+            audio[_JSON_AUDIO[key]] = value
+        elif key in _JSON_TRAINING:
+            training[_JSON_TRAINING[key]] = value
+        elif key in _JSON_INFERENCE:
+            inference[_JSON_INFERENCE[key]] = value
+        elif key in _JSON_CHECKED:
+            _JSON_CHECKED[key](value)
+        elif key in model_keys:
+            model[key] = value
+        else:
+            raise Refused("bad_config")
+    # The architecture it names is the one its keys build.
+    if not model or _arch_of(model) != arch:
+        raise Refused("unsupported_arch")
+    out: dict[str, Any] = {"model": model, "audio": audio}
+    if training:
+        out["training"] = training
+    if inference:
+        out["inference"] = inference
+    return out
 
 
 # ── the audio and output blocks ──

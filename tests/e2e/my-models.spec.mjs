@@ -40,7 +40,7 @@ function readyEntry(id, name, stems, extra = {}) {
  * a test changes it to move an entry along. Every request is logged.
  */
 async function stubMyModels(page, { models = [], online = true, available = true, routes = true } = {}) {
-  const state = { models: [...models], online, available, saved: {}, base: {}, log: { link: [], upload: [], check: [], cancel: [], remove: [], settingsPosts: [] }, nextLink: null };
+  const state = { models: [...models], online, available, saved: {}, base: {}, log: { link: [], upload: [], check: [], cancel: [], remove: [], settingsPosts: [] }, nextLink: null, nextUpload: null };
   await page.route(/\/api\/my-models(\/.*)?$/, async (route) => {
     if (!routes) return route.fulfill({ status: 404, json: { detail: "Not Found" } });
     const req = route.request();
@@ -51,8 +51,8 @@ async function stubMyModels(page, { models = [], online = true, available = true
     }
     if (method === "POST" && path === "/link") {
       const body = JSON.parse(req.postData() || "{}");
+      // As the server: online sources (yt-dlp) have no say over a model link.
       state.log.link.push(body);
-      if (!state.online) return route.fulfill({ status: 403, json: { detail: "off", code: "online_sources_off" } });
       if (state.nextLink) {
         const refusal = state.nextLink;
         state.nextLink = null;
@@ -64,6 +64,11 @@ async function stubMyModels(page, { models = [], online = true, available = true
     }
     if (method === "POST" && path === "/upload") {
       state.log.upload.push({ type: req.headers()["content-type"] || "", body: req.postData() || "" });
+      if (state.nextUpload) {
+        const refusal = state.nextUpload;
+        state.nextUpload = null;
+        return route.fulfill(refusal);
+      }
       const entry = { ...readyEntry("user_cccccccccccc", "drums", ["drums"]), status: "checking", pct: 10, usable: false, source: { kind: "upload", label: "drums.safetensors", license_declared: null } };
       state.models.push(entry);
       return route.fulfill({ status: 202, json: entry });
@@ -175,7 +180,41 @@ test("the section is closed at first, and opens on the notice and the form", asy
   await expect(page.locator(".my-models-licence-input")).toHaveAttribute("aria-describedby", "myModelsNotice");
   await expect(page.locator(".my-models-empty")).toHaveText("No models yet. Add one above.");
   await expect(page.locator(".my-models-file-input")).toHaveAttribute("accept", ".safetensors,.ckpt,.pth,.pt");
-  await expect(page.locator(".my-models-config-input")).toHaveAttribute("accept", ".yaml,.yml");
+  await expect(page.locator(".my-models-config-input")).toHaveAttribute("accept", ".yaml,.yml,.json");
+  await expect(page.locator("#myModelsConfigHint")).toHaveText(
+    "The small .yaml or .json file published with the model. It is required: it describes how the model is built.",
+  );
+});
+
+test("a JSON config is sent as it is", async ({ page }) => {
+  const state = await stubMyModels(page);
+  await openMyModels(page);
+  await page.locator('.my-models-stem[value="bass"]').check();
+  await page.locator(".my-models-licence-input").check();
+  await page.locator(".my-models-file-input").setInputFiles({ name: "bs_roformer_sw.safetensors", mimeType: "application/octet-stream", buffer: Buffer.from("not a real model") });
+  await page.locator(".my-models-config-input").setInputFiles({ name: "bs_roformer_sw_config.json", mimeType: "application/json", buffer: Buffer.from('{"architecture": "bs_roformer"}') });
+  await expect(page.locator(".my-models-config-name")).toHaveText("bs_roformer_sw_config.json");
+  await expect(add(page)).toBeEnabled();
+  await add(page).click();
+  await expect.poll(() => state.log.upload.length).toBe(1);
+  expect(state.log.upload[0].body).toContain('name="config"; filename="bs_roformer_sw_config.json"');
+});
+
+test("a config that is not .yaml or .json is refused in the page's own words", async ({ page }) => {
+  const state = await stubMyModels(page);
+  // A file the picker was told to show anyway ("All files"): the server's
+  // config_type refusal.
+  state.nextUpload = { status: 422, json: { detail: "The config file must be a .yaml or .json file.", code: "config_type" } };
+  await openMyModels(page);
+  await page.locator('.my-models-stem[value="bass"]').check();
+  await page.locator(".my-models-licence-input").check();
+  await page.locator(".my-models-file-input").setInputFiles({ name: "m.safetensors", mimeType: "application/octet-stream", buffer: Buffer.from("x") });
+  await page.locator(".my-models-config-input").setInputFiles({ name: "config.txt", mimeType: "text/plain", buffer: Buffer.from("x") });
+  await add(page).click();
+  await expect.poll(() => state.log.upload.length).toBe(1);
+  const msg = page.locator(".my-models-msg");
+  await expect(msg).toHaveText("Not added. The config file must be a .yaml or .json file.");
+  await expect(msg).toHaveClass(/error/);
 });
 
 test("Add model stays off until a link, a stem and the licence box, and says what is missing", async ({ page }) => {
@@ -305,16 +344,16 @@ test("a model of yours is offered for its stems only, never recommended, and pos
   await expect(page.locator('.set-stem-model-hint[data-stem="guitar"]')).toHaveText("Added by you. Licence declared by its source: MIT.");
 });
 
-test("a link entry with no files says Check again downloads, and needs online sources", async ({ page }) => {
+test("a link entry with no files says Check again downloads, and it works with online sources off", async ({ page }) => {
   const id = "user_dddddddddddd";
   const entry = { ...readyEntry(id, "Lost download", ["vocals"]), status: "refused", code: "network", usable: false, size: null, sha256: null };
-  await stubMyModels(page, { models: [entry], online: false });
+  const state = await stubMyModels(page, { models: [entry], online: false });
   await openMyModels(page);
   await expect(row(page, id).locator(".my-model-reason")).toHaveText("Hugging Face could not be reached. Check the connection and try again.");
-  await expect(row(page, id).locator(".my-model-redownload")).toHaveText(
-    "Check again downloads it again from Hugging Face, which needs Online search and link import turned on.",
-  );
-  await expect(row(page, id).locator(".my-model-check")).toBeDisabled();
+  await expect(row(page, id).locator(".my-model-redownload")).toHaveText("Check again downloads it again from Hugging Face.");
+  await expect(row(page, id).locator(".my-model-check")).toBeEnabled();
+  await row(page, id).locator(".my-model-check").click();
+  await expect.poll(() => state.log.check).toEqual([id]);
 });
 
 test("a ready model whose file changed, and one whose file went, both say so", async ({ page }) => {
@@ -347,26 +386,25 @@ test("Add a model... opens the Models tab at the link field and is never posted"
   expect(state.log.settingsPosts).toEqual([]);
 });
 
-test("with online sources off, the link field is off and says why; files still work", async ({ page }) => {
+test("with online sources off, a model is still added by link", async ({ page }) => {
+  // Online search and link import covers the yt-dlp features only.
   const state = await stubMyModels(page, { online: false });
   await openMyModels(page);
-  await expect(page.locator(".my-models-link")).toBeDisabled();
-  await expect(page.locator(".my-models-link-off")).toHaveText(
-    "Adding by link needs Online search and link import, which is off. Turn it on in Settings, Experimental. Files from your computer work either way.",
-  );
+  await expect(page.locator(".my-models-link")).toBeEnabled();
+  await expect(page.locator(".my-models-link-off")).toHaveCount(0);
+  await page.locator(".my-models-link").fill("https://huggingface.co/owner/bass-roformer");
   await page.locator('.my-models-stem[value="bass"]').check();
   await page.locator(".my-models-licence-input").check();
-  await expect(page.locator(".my-models-missing")).toHaveText("Still needed: the model file and its config file.");
-  await page.locator(".my-models-file-input").setInputFiles({ name: "bass.ckpt", mimeType: "application/octet-stream", buffer: Buffer.from("PK") });
-  await page.locator(".my-models-config-input").setInputFiles({ name: "config.yml", mimeType: "text/yaml", buffer: Buffer.from("a: 1\n") });
-  await expect(add(page)).toBeEnabled();
-  // "Add a model..." lands on the file button, the first control that works.
+  await expect(page.locator(".my-models-missing")).toHaveText("");
+  await add(page).click();
+  await expect.poll(() => state.log.link).toEqual([{ link: "https://huggingface.co/owner/bass-roformer", stems: ["bass"], licence_confirmed: true, name: "bass-roformer" }]);
+  await expect(row(page, "user_bbbbbbbbbbbb").locator(".my-model-status")).toHaveText("Downloading 0%");
+  // "Add a model..." lands on the link field, which works either way.
   await page.locator(".my-models-toggle").click();
   await toSeparation(page);
   await select(page, "bass").selectOption({ label: "Add a model..." });
   await expect(page.locator(".settings-tab.active")).toHaveAttribute("data-tab", "models");
-  await expect(page.locator(".my-models-file-btn")).toBeFocused();
-  expect(state.log.link).toEqual([]);
+  await expect(page.locator(".my-models-link")).toBeFocused();
 });
 
 test("an install that cannot run models says so and keeps Add off", async ({ page }) => {
