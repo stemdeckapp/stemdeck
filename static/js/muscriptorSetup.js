@@ -186,11 +186,9 @@ export function buildMuscriptorSetup({ overlay = null, onChanged } = {}) {
     const invoke = tauriInvoke();
     if (!invoke) return;
     try {
-      // tauri-plugin-dialog's own command (the window may use it:
-      // capabilities/default.json, dialog:allow-open). Null when cancelled.
-      const picked = await invoke("plugin:dialog|open", {
-        options: { directory: true, multiple: false, title: t("settings.models.muscriptor.folder.choose") },
-      });
+      // StemDeck's own command, not the dialog plugin's: plugin permissions
+      // do not reach this page's origin (#1283). Null when cancelled.
+      const picked = await invoke("pick_muscriptor_folder");
       if (typeof picked === "string" && picked) {
         input.value = picked;
         said = null;

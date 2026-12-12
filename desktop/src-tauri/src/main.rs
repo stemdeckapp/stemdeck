@@ -734,6 +734,7 @@ fn main() {
             reset_reaper_app,
             pick_stems_folder,
             pick_models_folder,
+            pick_muscriptor_folder,
             move_stems_location,
             stems_move_close_now,
             pick_exports_folder,
@@ -1041,6 +1042,27 @@ async fn pick_models_folder(app: tauri::AppHandle) -> Result<Option<String>, Str
     app.dialog()
         .file()
         .set_title("Choose where StemDeck keeps its models")
+        .pick_folder(move |path| {
+            let _ = tx.send(path);
+        });
+    let picked = rx.recv().map_err(|e| e.to_string())?;
+    Ok(picked.map(|p| p.to_string()))
+}
+
+/// Native folder picker for the MuScriptor weights folder (Settings, Models).
+/// Returns None when the user cancels. The page checks and saves the folder
+/// itself (POST to the backend), so the shell only hands back the path. It is
+/// a StemDeck command, not the dialog plugin's own `plugin:dialog|open`: the
+/// page is served from the backend's address, and plugin permissions in
+/// capabilities/default.json reach local app content only (#1283).
+#[tauri::command]
+async fn pick_muscriptor_folder(app: tauri::AppHandle) -> Result<Option<String>, String> {
+    use tauri_plugin_dialog::DialogExt;
+
+    let (tx, rx) = std::sync::mpsc::channel();
+    app.dialog()
+        .file()
+        .set_title("Choose the MuScriptor weights folder")
         .pick_folder(move |path| {
             let _ = tx.send(path);
         });
