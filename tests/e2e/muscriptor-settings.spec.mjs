@@ -154,7 +154,7 @@ test("the desktop app's Choose folder fills the field from the system's picker",
   await page.addInitScript(() => {
     const invoke = window.__TAURI__.core.invoke;
     window.__TAURI__.core.invoke = (cmd, args) => {
-      if (cmd === "plugin:dialog|open") {
+      if (cmd === "pick_muscriptor_folder") {
         window.__e2e.calls.push({ cmd, args });
         return Promise.resolve("C:\\Models\\muscriptor-medium");
       }
@@ -167,7 +167,6 @@ test("the desktop app's Choose folder fills the field from the system's picker",
   await expect(choose).toBeVisible();
   await choose.click();
   await expect(row.locator(".models-muscriptor-folder")).toHaveValue("C:\\Models\\muscriptor-medium");
-  const calls = await page.evaluate(() => window.__e2e.callsFor("plugin:dialog|open"));
+  const calls = await page.evaluate(() => window.__e2e.callsFor("pick_muscriptor_folder"));
   expect(calls).toHaveLength(1);
-  expect(calls[0].args.options.directory).toBe(true);
 });
