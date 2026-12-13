@@ -387,7 +387,7 @@
     },
     {
       "why": "Notifications, failure reports and release cards",
-      "paths": ["static/js/notifications.js", "static/js/releaseVersion.js"],
+      "paths": ["static/js/notifications.js", "static/js/releaseVersion.js", "static/js/releaseNotes.js"],
       "specs": ["report-failure", "release-full-download", "update-check", "error-banner"]
     },
     {
