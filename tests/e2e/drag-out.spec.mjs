@@ -362,6 +362,28 @@ test.describe("dragging audio out", () => {
     expect(laneNames((await dragCalls(page))[1].args.url)).toEqual([chosen]);
   });
 
+  // A drag of selected text fires dragstart on the Text node, which has no
+  // closest(). The listener must not throw on it (STEMDECK-4).
+  test("dragging selected text does not throw", async ({ page }) => {
+    const errors = [];
+    page.on("pageerror", (err) => errors.push(err.message));
+    await openStudio(page, { tauri: true });
+
+    const cancelled = await page.evaluate(() => {
+      const text = document.createTextNode("selected text");
+      document.body.appendChild(text);
+      const ev = new DragEvent("dragstart", { bubbles: true, cancelable: true });
+      text.dispatchEvent(ev);
+      text.remove();
+      return ev.defaultPrevented;
+    });
+
+    expect(errors).toEqual([]);
+    // Outside any lane or grip, the browser's own text drag is left alone.
+    expect(cancelled).toBe(false);
+    expect(await dragCalls(page)).toHaveLength(0);
+  });
+
   test("no loop, no drag", async ({ page }) => {
     await openStudio(page, { tauri: true });
     // The grip is inside the region, which is hidden until a loop is marked,
