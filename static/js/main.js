@@ -1395,9 +1395,14 @@ function exportFormat() {
 
 if (canDragOut) {
   document.addEventListener("dragstart", (e) => {
-    const grip = e.target.closest("[data-loop-drag-out]");
-    const nugget = e.target.closest("[data-lane-drag-out]");
-    const lane = e.target.closest("a.lane-dl");
+    // A drag of selected text targets the Text node, which has no closest().
+    // Resolve to its parent element so a text drag inside a lane is still
+    // handled (and cancelled) like a drag of the lane itself.
+    const el = e.target instanceof Element ? e.target : e.target?.parentElement;
+    if (!el) return;
+    const grip = el.closest("[data-loop-drag-out]");
+    const nugget = el.closest("[data-lane-drag-out]");
+    const lane = el.closest("a.lane-dl");
     if (!grip && !nugget && !lane) return;
 
     let payload = null;
