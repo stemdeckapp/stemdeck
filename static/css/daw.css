@@ -1097,8 +1097,11 @@ input, textarea { font-family: inherit; }
   padding: 0 10px; outline: none; box-sizing: border-box;
 }
 .reset-confirm-input:focus { border-color: rgba(214,90,74,0.5); box-shadow: 0 0 0 2px rgba(214,90,74,0.14); }
-.reset-confirm-msg { color: var(--danger); font-size: 11px; margin-top: 8px; min-height: 1em; }
-.reset-confirm-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
+/* The message line takes no room until there is something to say: an empty
+   line with its own height and margin left a gap above the buttons (#1289). */
+.reset-confirm-msg { color: var(--danger); font-size: 11px; line-height: 1.4; margin-top: 8px; }
+.reset-confirm-msg:empty { display: none; }
+.reset-confirm-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
 .reset-confirm-actions button { min-height: 30px; border-radius: 7px; font-family: var(--font-mono); font-size: 11px; cursor: pointer; padding: 0 12px; }
 .reset-confirm-cancel { border: 1px solid var(--border); background: rgba(21,31,39,0.52); color: var(--muted); }
 .reset-confirm-go { border: 1px solid rgba(214,90,74,0.4); background: rgba(214,90,74,0.18); color: var(--danger); font-weight: 600; }
@@ -4586,8 +4589,28 @@ input, textarea { font-family: inherit; }
 }
 .release-notes h4:first-child { margin-top: 0; }
 .release-notes p { margin: 0 0 8px; }
-.release-notes ul { margin: 0 0 8px; padding-left: 18px; }
+.release-notes ul,
+.release-notes ol { margin: 0 0 8px; padding-left: 18px; }
 .release-notes li { margin: 2px 0; }
+.release-notes li > ul,
+.release-notes li > ol { margin: 2px 0 0; }
+.release-notes hr { border: 0; border-top: 1px solid var(--border); margin: 12px 0; }
+/* A table scrolls sideways inside the notes when it is wider than the dialog. */
+.release-table { overflow-x: auto; margin: 0 0 8px; }
+.release-table table { border-collapse: collapse; width: 100%; }
+.release-table th,
+.release-table td {
+  padding: 4px 8px;
+  border: 1px solid var(--border);
+  text-align: left;
+  vertical-align: top;
+}
+.release-table th { background: var(--panel-2); color: var(--fg); font-weight: 700; }
+/* A file name in a cell stays on one line; the table scrolls instead. */
+.release-table code { white-space: nowrap; }
+.release-table a { overflow-wrap: normal; }
+/* shields.io priority badges in the Issues table. */
+.release-badge { height: 16px; vertical-align: middle; }
 .release-notes a { color: var(--accent); text-decoration: none; overflow-wrap: anywhere; }
 .release-notes a:hover { text-decoration: underline; }
 .release-notes code {

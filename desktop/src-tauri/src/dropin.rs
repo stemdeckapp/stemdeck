@@ -159,6 +159,21 @@ impl DropInbox {
     /// on the latest drop, so older paths would sit here for the life of the
     /// app, still readable, for no reason.
     pub fn drop_paths(&self, paths: &[PathBuf]) -> Vec<DroppedFile> {
+        self.register(paths, true)
+    }
+
+    /// Records files the user chose in the native picker, without publishing a
+    /// drop signal.
+    ///
+    /// The page asked for these and gets them as the command's answer. A
+    /// signal as well would reach the Linux drop watcher, which would stage
+    /// the same files a second time. Same ids, same read-once rule and same
+    /// replace-the-last-batch rule as a drop.
+    pub fn pick_paths(&self, paths: &[PathBuf]) -> Vec<DroppedFile> {
+        self.register(paths, false)
+    }
+
+    fn register(&self, paths: &[PathBuf], publish: bool) -> Vec<DroppedFile> {
         // Looked at before taking the lock: a stat can be slow on a network
         // mount, and nothing else needs to wait for it.
         let described: Vec<(String, u64)> = paths
@@ -186,12 +201,14 @@ impl DropInbox {
             inner.pending.insert(id, path.clone());
             files.push(DroppedFile { id, name, size });
         }
-        self.publish(
-            &mut inner,
-            DropSignal::Drop {
-                files: files.clone(),
-            },
-        );
+        if publish {
+            self.publish(
+                &mut inner,
+                DropSignal::Drop {
+                    files: files.clone(),
+                },
+            );
+        }
         files
     }
 
@@ -314,6 +331,28 @@ mod tests {
             b"RIFF"
         );
         assert!(inbox.take(id).is_none(), "a second read is not");
+    }
+
+    #[test]
+    fn a_picked_file_is_read_once_and_raises_no_drop_signal() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = file_with(dir.path(), "pick.mp3", b"ID3");
+        let inbox = DropInbox::default();
+
+        let files = inbox.pick_paths(&[a]);
+
+        assert_eq!(files[0].name, "pick.mp3");
+        assert_eq!(files[0].size, 3);
+        let json = serde_json::to_string(&files).unwrap();
+        assert!(!json.contains(dir.path().to_str().unwrap()), "{json}");
+        // No signal, or the Linux drop watcher would stage it a second time.
+        assert_eq!(
+            inbox.next_signal(Some(0), Duration::from_millis(1)).signal,
+            None
+        );
+        let path = inbox.take(files[0].id).expect("first read is allowed");
+        assert_eq!(read_dropped(&path, MAX_DROPPED_FILE_BYTES).unwrap(), b"ID3");
+        assert!(inbox.take(files[0].id).is_none(), "a second read is not");
     }
 
     #[test]

@@ -1,5 +1,6 @@
 // The studio mode first: it sets the class the DAW controls are hidden by.
 import "./mode.js";
+import { pickNativeAudio } from "./nativePick.js";
 import {
   loopBtn, loopEnabled, loopStart, loopEnd,
   setLoopStart, setLoopEnd, selectedStems, saveSelectedStems, stemSelectionReady,
@@ -1130,6 +1131,18 @@ function wireFileDrop() {
   // happily import the same file twice.
   fileInput._clear = clearFile;
 
+  // The Upload button in the desktop app (#1288): the shell opens the file
+  // dialog, and what it returns is staged exactly like a dropped file. Answers
+  // true when it handled the click (including a cancel), false when the caller
+  // should use the hidden input instead. ui-chrome.js owns the button.
+  fileInput._pickNative = async () => {
+    const invoke = window.__TAURI__?.core?.invoke;
+    const picked = await pickNativeAudio(invoke);
+    if (picked === null) return false;
+    if (picked.length) await applyNativeDrop(invoke, picked);
+    return true;
+  };
+
   const draggingFiles = (e) => !!e.dataTransfer?.types?.includes("Files");
 
   // The URL zone keeps its own hover affordance. It is no longer the only place
@@ -1382,9 +1395,14 @@ function exportFormat() {
 
 if (canDragOut) {
   document.addEventListener("dragstart", (e) => {
-    const grip = e.target.closest("[data-loop-drag-out]");
-    const nugget = e.target.closest("[data-lane-drag-out]");
-    const lane = e.target.closest("a.lane-dl");
+    // A drag of selected text targets the Text node, which has no closest().
+    // Resolve to its parent element so a text drag inside a lane is still
+    // handled (and cancelled) like a drag of the lane itself.
+    const el = e.target instanceof Element ? e.target : e.target?.parentElement;
+    if (!el) return;
+    const grip = el.closest("[data-loop-drag-out]");
+    const nugget = el.closest("[data-lane-drag-out]");
+    const lane = el.closest("a.lane-dl");
     if (!grip && !nugget && !lane) return;
 
     let payload = null;

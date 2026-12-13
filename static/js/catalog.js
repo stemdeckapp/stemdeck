@@ -39,12 +39,13 @@ import {
 } from "./modelsLocationView.js";
 import { wireDonateDialog } from "./donate.js";
 import { isDevVersion, isNewerRelease } from "./releaseVersion.js";
+import { renderReleaseNotes, showBadgeTextOnError } from "./releaseNotes.js";
 import { searchSettings, countBySection, highlightParts, nextTabIndex } from "./settingsNav.js";
 import { isOnlineSourcesRefusal, onlineSourcesFrom, onlineSourcesOn, setOnlineSourcesState } from "./onlineSources.js";
 import { crashReportsAvailable, readCrashReportExample, readCrashReports, saveCrashReports } from "./crashReports.js";
 import { FEATURED_ARTISTS, findFriendCard, groupsWithout, imageShape, pickFeatured, previousFaces } from "./featuredArtist.js";
 import { keepTabInside } from "./dialogFocus.js";
-import { t as i18nT, hasKey as i18nHasKey, plural as i18nPlural, LANGUAGES, getLanguage, setLanguage, onLanguageChange, applyTranslations } from "./i18n.js";
+import { t as i18nT, hasKey as i18nHasKey, plural as i18nPlural, LANGUAGES, getLanguage, setLanguage, onLanguageChange, applyTranslations, fillTranslation } from "./i18n.js";
 
 // Escape user-supplied strings before inserting into innerHTML.
 function esc(s) {
@@ -3711,112 +3712,6 @@ export async function collectDiagnostics() {
   };
 }
 
-function escapeHtml(value) {
-  return String(value == null ? "" : value)
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#39;");
-}
-
-// Inline markdown, applied AFTER escapeHtml so the markers (`* [ ] ( )`) are
-// still literal characters and never HTML. Links are restricted to http(s) to
-// block javascript:/data: URIs; label and URL are already entity-escaped.
-function renderInlineMd(text) {
-  return text
-    .replace(/`([^`]+)`/g, (_, code) => `<code>${code}</code>`)
-    .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
-    .replace(
-      /\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g,
-      (_, label, url) => `<a href="${url}" target="_blank" rel="noopener noreferrer">${label}</a>`,
-    );
-}
-
-// Minimal, XSS-safe markdown subset for GitHub release bodies: headings, bullet
-// lists, fenced code blocks, paragraphs, and the inline set above. Everything is
-// HTML-escaped first; only a fixed whitelist of tags is ever emitted.
-function renderReleaseNotes(markdown) {
-  const lines = escapeHtml(markdown).split(/\r?\n/);
-  const out = [];
-  let inList = false;
-  let inCode = false;
-  let inQuote = false;
-  const code = [];
-  const closeList = () => {
-    if (inList) {
-      out.push("</ul>");
-      inList = false;
-    }
-  };
-  const closeQuote = () => {
-    if (inQuote) {
-      out.push("</blockquote>");
-      inQuote = false;
-    }
-  };
-  for (const raw of lines) {
-    let line = raw.replace(/\s+$/, "");
-    // Blockquote prefix — GitHub admonitions (macOS block) use `> [!IMPORTANT]`
-    // and `> ...` lines, and can wrap a fenced code block. escapeHtml already
-    // ran, so the marker is `&gt;`. Strip it unconditionally (so a blockquoted
-    // closing fence is still recognised), but only open/close the <blockquote>
-    // wrapper when not mid-fence, to avoid toggling it inside a code block.
-    const quoted = /^&gt;\s?/.test(line);
-    if (quoted) line = line.replace(/^&gt;\s?/, "");
-    if (!inCode) {
-      if (quoted && !inQuote) {
-        closeList();
-        out.push("<blockquote>");
-        inQuote = true;
-      } else if (!quoted && inQuote) {
-        closeList();
-        closeQuote();
-      }
-    }
-
-    if (/^```/.test(line)) {
-      if (inCode) {
-        out.push(`<pre><code>${code.join("\n")}</code></pre>`);
-        code.length = 0;
-        inCode = false;
-      } else {
-        closeList();
-        inCode = true;
-      }
-      continue;
-    }
-    if (inCode) {
-      code.push(line);
-      continue;
-    }
-    let m;
-    if ((m = /^\[!(\w+)\]/.exec(line))) {
-      // GitHub admonition label ([!IMPORTANT] -> "Important").
-      const label = m[1].charAt(0) + m[1].slice(1).toLowerCase();
-      out.push(`<p class="release-callout">${label}</p>`);
-    } else if ((m = /^#{1,6}\s+(.*)$/.exec(line))) {
-      closeList();
-      out.push(`<h4>${renderInlineMd(m[1])}</h4>`);
-    } else if ((m = /^\s*[-*]\s+(.*)$/.exec(line))) {
-      if (!inList) {
-        out.push("<ul>");
-        inList = true;
-      }
-      out.push(`<li>${renderInlineMd(m[1])}</li>`);
-    } else if (line.trim() === "") {
-      closeList();
-    } else {
-      closeList();
-      out.push(`<p>${renderInlineMd(line)}</p>`);
-    }
-  }
-  if (inCode) out.push(`<pre><code>${code.join("\n")}</code></pre>`);
-  closeList();
-  closeQuote();
-  return out.join("\n");
-}
-
 // Resolve the running build's OS/arch/GPU variant. On desktop this is exact
 // (Rust build_target); on web/server there is no reliable signal, so guess the
 // OS from the user agent and leave the variant as CPU.
@@ -4074,6 +3969,7 @@ async function openReleaseDialog() {
     notes.innerHTML = body
       ? renderReleaseNotes(body)
       : `<p>No release notes provided. See the full release on GitHub.</p>`;
+    showBadgeTextOnError(notes);
   }
 
   // Server/Docker mode has no Tauri: updating is an image pull, not a file
@@ -6468,6 +6364,9 @@ async function exportLogs(btn) {
 }
 
 let resetConfirmOverlay = null;
+// What the Reset dialog asks to be typed. The same in every language, because
+// the check below compares against it.
+const RESET_WORD = "RESET";
 
 function closeResetConfirm() {
   resetConfirmOverlay?.remove();
@@ -6481,8 +6380,8 @@ function openResetConfirm() {
   overlay.innerHTML = `
     <div class="reset-confirm-card" role="dialog" aria-modal="true" aria-label="Reset app data" data-i18n-aria-label="resetConfirm.ariaLabel">
       <div class="reset-confirm-title" data-i18n="resetConfirm.title">Reset app data?</div>
-      <p class="reset-confirm-body" data-i18n="resetConfirm.body">This permanently deletes every track, job, and library entry. On a shared server this affects everyone who uses it. This cannot be undone.</p>
-      <p class="reset-confirm-hint" data-i18n="resetConfirm.hint">Type <strong>RESET</strong> to confirm.</p>
+      <p class="reset-confirm-body" data-i18n="resetConfirm.body">This permanently deletes every song and recording, and empties your library. On a shared server this affects everyone who uses it. This cannot be undone. "Reset app data" and "Empty trash" do not delete files you exported. Those stay where they were saved, for example in your Exports folder, until you delete them yourself.</p>
+      <p class="reset-confirm-hint"></p>
       <input class="reset-confirm-input" type="text" autocomplete="off" spellcheck="false" aria-label="Type RESET to confirm" data-i18n-aria-label="resetConfirm.typeToConfirmAria" />
       <div class="reset-confirm-msg" role="alert" aria-live="polite"></div>
       <div class="reset-confirm-actions">
@@ -6492,13 +6391,19 @@ function openResetConfirm() {
     </div>
   `;
   applyTranslations(overlay);
+  // The word to type, in bold inside the translated sentence. Built as an
+  // element, not markup in the string: applyTranslations writes text, so a tag
+  // in a table showed as literal <strong>RESET</strong> (#1289).
+  const word = document.createElement("strong");
+  word.textContent = RESET_WORD;
+  fillTranslation(overlay.querySelector(".reset-confirm-hint"), "resetConfirm.hint", { word });
 
   const input = overlay.querySelector(".reset-confirm-input");
   const goBtn = overlay.querySelector(".reset-confirm-go");
   const msg = overlay.querySelector(".reset-confirm-msg");
 
   input.addEventListener("input", () => {
-    goBtn.disabled = input.value.trim() !== "RESET";
+    goBtn.disabled = input.value.trim() !== RESET_WORD;
   });
   overlay.querySelector(".reset-confirm-cancel").addEventListener("click", closeResetConfirm);
   overlay.addEventListener("mousedown", (e) => { if (e.target === overlay) closeResetConfirm(); });
@@ -7090,7 +6995,7 @@ ${transcriptionLaneRows()}
             <div class="settings-row">
               <div class="settings-row-text">
                 <div class="settings-row-title" data-i18n="settings.resetData.title">Reset app data</div>
-                <div class="settings-row-desc" data-i18n="settings.resetData.desc">Permanently deletes every track, job, and library entry. On a shared server this affects everyone who uses it. Cannot be undone.</div>
+                <div class="settings-row-desc" data-i18n="settings.resetData.desc">Permanently deletes every song and recording, and empties your library. On a shared server this affects everyone who uses it. Cannot be undone. "Reset app data" and "Empty trash" do not delete files you exported. Those stay where they were saved, for example in your Exports folder, until you delete them yourself.</div>
               </div>
               <button class="settings-reset-btn" type="button" data-i18n="settings.resetData.button">Reset app data…</button>
             </div>

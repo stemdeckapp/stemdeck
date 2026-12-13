@@ -1,6 +1,6 @@
 {
   "comment": [
-    "Seconds each spec file took in the e2e-full run 47340072025 (next-release fixes, December 2026), every attempt counted. Read by scripts/ci/shard-e2e.mjs to split the suite across CI shards by time (#1204).",
+    "Seconds each spec file took in the e2e-full run 47340072025 (release branch fixes, December 2026), every attempt counted. Read by scripts/ci/shard-e2e.mjs to split the suite across CI shards by time (#1204).",
     "Refresh from a full run: gh run view <run id> --log > run.log, then node scripts/ci/shard-e2e.mjs --measure run.log > tests/e2e/durations.json. A spec missing here counts as the median."
   ],
   "seconds": {
