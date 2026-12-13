@@ -49,6 +49,25 @@ async function startReset(page) {
   return resets;
 }
 
+// The hint showed literal <strong>RESET</strong> tags, and an empty message
+// line left a gap above the buttons (#1289).
+test("the dialog shows RESET in bold, no tags, and no empty message line", async ({ page }) => {
+  await seedLibrary(page);
+  await page.goto("/", { waitUntil: "domcontentloaded" });
+  await page.locator("#settingsBtn").click();
+  await page.locator('.settings-tab[data-tab="library"]').click();
+  await page.locator(".settings-reset-btn").click();
+
+  const hint = page.locator(".reset-confirm-hint");
+  await expect(hint).toHaveText("Type RESET to confirm.");
+  await expect(hint.locator("strong")).toHaveText("RESET");
+  await expect(page.locator(".reset-confirm-msg")).toBeHidden();
+  await expect(page.locator(".reset-confirm-body")).toContainText("do not delete files you exported");
+  await expect(page.locator(".reset-confirm-go")).toBeDisabled();
+  await page.locator(".reset-confirm-input").fill("RESET");
+  await expect(page.locator(".reset-confirm-go")).toBeEnabled();
+});
+
 test("a library list the shell could not clear says the reset is not finished", async ({ page }) => {
   await stubTauri(page);
   await answerReset(page, "fail");

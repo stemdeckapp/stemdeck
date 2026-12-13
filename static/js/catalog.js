@@ -44,7 +44,7 @@ import { isOnlineSourcesRefusal, onlineSourcesFrom, onlineSourcesOn, setOnlineSo
 import { crashReportsAvailable, readCrashReportExample, readCrashReports, saveCrashReports } from "./crashReports.js";
 import { FEATURED_ARTISTS, findFriendCard, groupsWithout, imageShape, pickFeatured, previousFaces } from "./featuredArtist.js";
 import { keepTabInside } from "./dialogFocus.js";
-import { t as i18nT, hasKey as i18nHasKey, plural as i18nPlural, LANGUAGES, getLanguage, setLanguage, onLanguageChange, applyTranslations } from "./i18n.js";
+import { t as i18nT, hasKey as i18nHasKey, plural as i18nPlural, LANGUAGES, getLanguage, setLanguage, onLanguageChange, applyTranslations, fillTranslation } from "./i18n.js";
 
 // Escape user-supplied strings before inserting into innerHTML.
 function esc(s) {
@@ -6468,6 +6468,9 @@ async function exportLogs(btn) {
 }
 
 let resetConfirmOverlay = null;
+// What the Reset dialog asks to be typed. The same in every language, because
+// the check below compares against it.
+const RESET_WORD = "RESET";
 
 function closeResetConfirm() {
   resetConfirmOverlay?.remove();
@@ -6481,8 +6484,8 @@ function openResetConfirm() {
   overlay.innerHTML = `
     <div class="reset-confirm-card" role="dialog" aria-modal="true" aria-label="Reset app data" data-i18n-aria-label="resetConfirm.ariaLabel">
       <div class="reset-confirm-title" data-i18n="resetConfirm.title">Reset app data?</div>
-      <p class="reset-confirm-body" data-i18n="resetConfirm.body">This permanently deletes every track, job, and library entry. On a shared server this affects everyone who uses it. This cannot be undone.</p>
-      <p class="reset-confirm-hint" data-i18n="resetConfirm.hint">Type <strong>RESET</strong> to confirm.</p>
+      <p class="reset-confirm-body" data-i18n="resetConfirm.body">This permanently deletes every song and recording, and empties your library. On a shared server this affects everyone who uses it. This cannot be undone. "Reset app data" and "Empty trash" do not delete files you exported. Those stay where they were saved, for example in your Exports folder, until you delete them yourself.</p>
+      <p class="reset-confirm-hint"></p>
       <input class="reset-confirm-input" type="text" autocomplete="off" spellcheck="false" aria-label="Type RESET to confirm" data-i18n-aria-label="resetConfirm.typeToConfirmAria" />
       <div class="reset-confirm-msg" role="alert" aria-live="polite"></div>
       <div class="reset-confirm-actions">
@@ -6492,13 +6495,19 @@ function openResetConfirm() {
     </div>
   `;
   applyTranslations(overlay);
+  // The word to type, in bold inside the translated sentence. Built as an
+  // element, not markup in the string: applyTranslations writes text, so a tag
+  // in a table showed as literal <strong>RESET</strong> (#1289).
+  const word = document.createElement("strong");
+  word.textContent = RESET_WORD;
+  fillTranslation(overlay.querySelector(".reset-confirm-hint"), "resetConfirm.hint", { word });
 
   const input = overlay.querySelector(".reset-confirm-input");
   const goBtn = overlay.querySelector(".reset-confirm-go");
   const msg = overlay.querySelector(".reset-confirm-msg");
 
   input.addEventListener("input", () => {
-    goBtn.disabled = input.value.trim() !== "RESET";
+    goBtn.disabled = input.value.trim() !== RESET_WORD;
   });
   overlay.querySelector(".reset-confirm-cancel").addEventListener("click", closeResetConfirm);
   overlay.addEventListener("mousedown", (e) => { if (e.target === overlay) closeResetConfirm(); });
@@ -7090,7 +7099,7 @@ ${transcriptionLaneRows()}
             <div class="settings-row">
               <div class="settings-row-text">
                 <div class="settings-row-title" data-i18n="settings.resetData.title">Reset app data</div>
-                <div class="settings-row-desc" data-i18n="settings.resetData.desc">Permanently deletes every track, job, and library entry. On a shared server this affects everyone who uses it. Cannot be undone.</div>
+                <div class="settings-row-desc" data-i18n="settings.resetData.desc">Permanently deletes every song and recording, and empties your library. On a shared server this affects everyone who uses it. Cannot be undone. "Reset app data" and "Empty trash" do not delete files you exported. Those stay where they were saved, for example in your Exports folder, until you delete them yourself.</div>
               </div>
               <button class="settings-reset-btn" type="button" data-i18n="settings.resetData.button">Reset app data…</button>
             </div>

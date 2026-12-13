@@ -203,6 +203,29 @@ export function applyTranslations(root) {
   applyStemRowAriaLabels(scope);
 }
 
+// Puts the string for `key` into `el`, with each {name} that `nodes` holds
+// replaced by that element and every other part as plain text. For a sentence
+// with a styled word in it, such as the bold RESET in the Reset dialog:
+// applyTranslations sets textContent, so markup in a table shows as literal
+// tags (#1289), and innerHTML with a translated string would run whatever a
+// table holds. An element given in `nodes` is placed once, at its first {name}.
+export function fillTranslation(el, key, nodes = {}, vars) {
+  const doc = el.ownerDocument || document;
+  const placed = new Set();
+  const out = [];
+  t(key, vars).split(/\{(\w+)\}/).forEach((part, i) => {
+    const isName = i % 2 === 1;
+    if (isName && nodes[part] && !placed.has(part)) {
+      placed.add(part);
+      out.push(nodes[part]);
+      return;
+    }
+    const text = isName ? `{${part}}` : part;
+    if (text) out.push(doc.createTextNode(text));
+  });
+  el.replaceChildren(...out);
+}
+
 // The stem-list rows (static/index.html's .stem-list) carry their display
 // name via a plain data-i18n span (see applyTranslations above), but their
 // Mute/Solo/Solo-only aria-labels are composed from that same name via a
@@ -1251,7 +1274,7 @@ const en = {
   "help.set.quality": "Best gives cleaner stems and takes twice as long.",
   "help.set.idleUnload": "Frees the memory the separation models hold after this many minutes with no track being separated or analyzed. The next track starts a few seconds later. 0 keeps them loaded.",
   "help.set.exportLogs": "Every log in one zip, to attach to a bug report.",
-  "help.set.resetData": "Deletes every song. It cannot be undone.",
+  "help.set.resetData": "Deletes every song and recording, and empties your library. It cannot be undone. Files you exported stay where they were saved.",
   "help.set.acoustid": "Recognises each song by its sound, with a free AcoustID key.",
   "help.set.discogs": "Band profiles and releases, with a free Discogs token.",
   "help.set.transcribe": "Writes down the words from the vocals when no lyrics are found.",
@@ -1841,7 +1864,7 @@ const en = {
   "library.loadFailed": "Your library could not be read in full, so some tracks or Stem Collections may be missing from the list. The track files on disk are not affected.",
   "library.songBusy": "A song is still being separated (missing stems or Lead + Backing). Try again when it has finished.",
   "settings.resetData.title": "Reset app data",
-  "settings.resetData.desc": "Permanently deletes every track, job, and library entry. On a shared server this affects everyone who uses it. Cannot be undone.",
+  "settings.resetData.desc": "Permanently deletes every song and recording, and empties your library. On a shared server this affects everyone who uses it. Cannot be undone. \"Reset app data\" and \"Empty trash\" do not delete files you exported. Those stay where they were saved, for example in your Exports folder, until you delete them yourself.",
   "settings.resetData.button": "Reset app data…",
 
   "settings.network.allowTitle": "Make StemDeck available on your network",
@@ -2048,11 +2071,12 @@ const en = {
   // literal word RESET the user must type is deliberately left untranslated
   // in every language -- it's a typed safety keyword, not prose, the same way
   // GitHub's repo-delete confirmation uses the repo name rather than a
-  // translated word. ──
+  // translated word. resetConfirm.hint carries it as {word}, which the dialog
+  // fills with a bold element (fillTranslation); no table holds markup (#1289). ──
   "resetConfirm.title": "Reset app data?",
   "resetConfirm.ariaLabel": "Reset app data",
-  "resetConfirm.body": "This permanently deletes every track, job, and library entry. On a shared server this affects everyone who uses it. This cannot be undone.",
-  "resetConfirm.hint": "Type <strong>RESET</strong> to confirm.",
+  "resetConfirm.body": "This permanently deletes every song and recording, and empties your library. On a shared server this affects everyone who uses it. This cannot be undone. \"Reset app data\" and \"Empty trash\" do not delete files you exported. Those stay where they were saved, for example in your Exports folder, until you delete them yourself.",
+  "resetConfirm.hint": "Type {word} to confirm.",
   "resetConfirm.typeToConfirmAria": "Type RESET to confirm",
   "resetConfirm.cancel": "Cancel",
   "resetConfirm.go": "Reset app data",
@@ -2625,7 +2649,7 @@ const en = {
   "help.folder": "A folder of songs. Click it to open or close it, and double-click it to rename it or change its color. Drag songs onto it to move them in.",
   "help.folderSub": "Makes a new folder inside this one.",
   "help.folderDelete": "Deletes this folder. The songs in it go to the Trash.",
-  "help.emptyTrash": "Deletes every song in the Trash for good. This cannot be undone. A song still being separated stays in the Trash until that has finished.",
+  "help.emptyTrash": "Deletes every song in the Trash for good. This cannot be undone. A song still being separated stays in the Trash until that has finished. Files you exported stay where they were saved.",
   "help.lyricsLine": "A line of the lyrics. Click it to jump to where it is sung.",
   "help.lyricsSync": "Fixes the timing line by line: each line gets a marker above the waveforms that you drag to where it is sung.",
   "help.lyricsAlign": "Moves all the lyrics earlier or later at once, so they start where the singing starts.",
@@ -4790,7 +4814,7 @@ const pl = {
   "help.set.quality": "Best daje czystsze ścieżki i trwa dwa razy dłużej.",
   "help.set.idleUnload": "Zwalnia pamięć zajmowaną przez modele rozdzielania po tylu minutach bez rozdzielania ani analizy utworu. Następny utwór zacznie się kilka sekund później. 0 zostawia je w pamięci.",
   "help.set.exportLogs": "Wszystkie logi w jednym zipie, do zgłoszenia błędu.",
-  "help.set.resetData": "Usuwa wszystkie utwory. Nie można tego cofnąć.",
+  "help.set.resetData": "Usuwa wszystkie utwory i nagrania oraz opróżnia bibliotekę. Nie można tego cofnąć. Wyeksportowane pliki zostają tam, gdzie je zapisano.",
   "help.set.acoustid": "Rozpoznaje każdy utwór po brzmieniu, z darmowym kluczem AcoustID.",
   "help.set.discogs": "Profile zespołów i wydania, z darmowym tokenem Discogs.",
   "help.set.transcribe": "Spisuje tekst z wokalu, gdy nie znaleziono tekstu utworu.",
@@ -5384,7 +5408,7 @@ const pl = {
   "status.unavailable": "niedostępne",
 
   "settings.resetData.title": "Zresetuj dane aplikacji",
-  "settings.resetData.desc": "Trwale usuwa każdy utwór, zadanie i wpis biblioteki. Na współdzielonym serwerze dotyczy wszystkich użytkowników. Nie można cofnąć.",
+  "settings.resetData.desc": "Trwale usuwa każdy utwór i nagranie oraz opróżnia bibliotekę. Na współdzielonym serwerze dotyczy wszystkich użytkowników. Nie można cofnąć. „Zresetuj dane aplikacji” i „Opróżnij kosz” nie usuwają wyeksportowanych plików. Zostają tam, gdzie je zapisano, na przykład w folderze eksportu, dopóki ich nie usuniesz.",
   "settings.resetData.button": "Zresetuj dane aplikacji…",
 
   "settings.network.allowTitle": "Udostępnij StemDeck w swojej sieci",
@@ -5583,8 +5607,8 @@ const pl = {
 
   "resetConfirm.title": "Zresetować dane aplikacji?",
   "resetConfirm.ariaLabel": "Resetuj dane aplikacji",
-  "resetConfirm.body": "To trwale usuwa każdy utwór, zadanie i wpis biblioteki. Na współdzielonym serwerze dotyczy wszystkich użytkowników. Nie można tego cofnąć.",
-  "resetConfirm.hint": "Wpisz <strong>RESET</strong>, aby potwierdzić.",
+  "resetConfirm.body": "To trwale usuwa każdy utwór i nagranie oraz opróżnia bibliotekę. Na współdzielonym serwerze dotyczy wszystkich użytkowników. Nie można tego cofnąć. „Zresetuj dane aplikacji” i „Opróżnij kosz” nie usuwają wyeksportowanych plików. Zostają tam, gdzie je zapisano, na przykład w folderze eksportu, dopóki ich nie usuniesz.",
+  "resetConfirm.hint": "Wpisz {word}, aby potwierdzić.",
   "resetConfirm.typeToConfirmAria": "Wpisz RESET, aby potwierdzić",
   "resetConfirm.cancel": "Anuluj",
   "resetConfirm.go": "Zresetuj dane aplikacji",
@@ -6157,7 +6181,7 @@ const pl = {
   "help.folder": "Folder z utworami. Kliknij, aby go otworzyć lub zamknąć, a kliknij dwukrotnie, aby zmienić nazwę lub kolor. Przeciągnij na niego utwory, aby je tam przenieść.",
   "help.folderSub": "Tworzy nowy folder wewnątrz tego folderu.",
   "help.folderDelete": "Usuwa ten folder. Utwory z niego trafiają do kosza.",
-  "help.emptyTrash": "Trwale usuwa wszystkie utwory z kosza. Tego nie można cofnąć. Utwór, który jest jeszcze rozdzielany, zostaje w koszu, dopóki to się nie skończy.",
+  "help.emptyTrash": "Trwale usuwa wszystkie utwory z kosza. Tego nie można cofnąć. Utwór, który jest jeszcze rozdzielany, zostaje w koszu, dopóki to się nie skończy. Wyeksportowane pliki zostają tam, gdzie je zapisano.",
   "help.lyricsLine": "Wers tekstu. Kliknij, aby przejść do miejsca, w którym jest śpiewany.",
   "help.lyricsSync": "Poprawia czas wers po wersie: każdy wers dostaje znacznik nad przebiegami, który przeciągasz tam, gdzie jest śpiewany.",
   "help.lyricsAlign": "Przesuwa cały tekst naraz wcześniej lub później, żeby zaczynał się tam, gdzie zaczyna się śpiew.",
@@ -8417,7 +8441,7 @@ const ja = {
   "help.set.quality": "Best はステムがよりきれいになり、時間が 2 倍かかります。",
   "help.set.idleUnload": "トラックの分離や解析が行われないままこの分数が過ぎると、分離モデルが使っているメモリを解放します。次のトラックは開始が数秒遅くなります。0 にすると読み込んだままにします。",
   "help.set.exportLogs": "すべてのログを 1 つの zip にまとめます。不具合の報告に添付できます。",
-  "help.set.resetData": "すべての曲を削除します。元に戻せません。",
+  "help.set.resetData": "すべての曲と録音を削除し、ライブラリを空にします。元に戻せません。書き出したファイルは保存した場所に残ります。",
   "help.set.acoustid": "無料の AcoustID キーで、音から各曲を識別します。",
   "help.set.discogs": "無料の Discogs トークンで、バンドのプロフィールとリリースを取得します。",
   "help.set.transcribe": "歌詞が見つからないとき、ボーカルから歌詞を書き起こします。",
@@ -8996,7 +9020,7 @@ const ja = {
   "status.unavailable": "利用不可",
 
   "settings.resetData.title": "アプリデータをリセット",
-  "settings.resetData.desc": "すべてのトラック、ジョブ、ライブラリ項目を完全に削除します。共有サーバーでは利用者全員に影響します。元に戻せません。",
+  "settings.resetData.desc": "すべての曲と録音を完全に削除し、ライブラリを空にします。共有サーバーでは利用者全員に影響します。元に戻せません。「アプリデータをリセット」と「ゴミ箱を空にする」では、書き出したファイルは削除されません。書き出したファイルは保存した場所 (書き出し先フォルダーなど) に残り、自分で削除するまで消えません。",
   "settings.resetData.button": "アプリデータをリセット…",
 
   "settings.network.allowTitle": "ネットワーク上でStemDeckを利用可能にする",
@@ -9179,8 +9203,8 @@ const ja = {
 
   "resetConfirm.title": "アプリデータをリセットしますか?",
   "resetConfirm.ariaLabel": "アプリデータをリセット",
-  "resetConfirm.body": "すべてのトラック、ジョブ、ライブラリ項目を完全に削除します。共有サーバーでは利用者全員に影響します。元に戻せません。",
-  "resetConfirm.hint": "確認のため <strong>RESET</strong> と入力してください。",
+  "resetConfirm.body": "すべての曲と録音を完全に削除し、ライブラリを空にします。共有サーバーでは利用者全員に影響します。元に戻せません。「アプリデータをリセット」と「ゴミ箱を空にする」では、書き出したファイルは削除されません。書き出したファイルは保存した場所 (書き出し先フォルダーなど) に残り、自分で削除するまで消えません。",
+  "resetConfirm.hint": "確認のため {word} と入力してください。",
   "resetConfirm.typeToConfirmAria": "確認のためRESETと入力",
   "resetConfirm.cancel": "キャンセル",
   "resetConfirm.go": "アプリデータをリセット",
@@ -9753,7 +9777,7 @@ const ja = {
   "help.folder": "曲のフォルダーです。クリックで開閉し、ダブルクリックで名前や色を変えます。曲をドラッグして入れられます。",
   "help.folderSub": "このフォルダーの中に新しいフォルダーを作ります。",
   "help.folderDelete": "このフォルダーを削除します。中の曲はゴミ箱に移ります。",
-  "help.emptyTrash": "ゴミ箱の曲をすべて完全に削除します。元に戻せません。分離中の曲は、終わるまでゴミ箱に残ります。",
+  "help.emptyTrash": "ゴミ箱の曲をすべて完全に削除します。元に戻せません。分離中の曲は、終わるまでゴミ箱に残ります。書き出したファイルは保存した場所に残ります。",
   "help.lyricsLine": "歌詞の 1 行です。クリックすると、その行が歌われる位置に移動します。",
   "help.lyricsSync": "タイミングを 1 行ずつ直します。各行に波形の上のマーカーが付き、歌われる位置までドラッグします。",
   "help.lyricsAlign": "歌詞全体をまとめて前後にずらし、歌い出しに合わせます。",
@@ -11995,7 +12019,7 @@ const zhHans = {
   "help.set.quality": "Best 的分离更干净，耗时是两倍。",
   "help.set.idleUnload": "在没有音轨被分离或分析的情况下经过这么多分钟后，释放分离模型占用的内存。下一首音轨的开始时间会晚几秒。设为 0 则一直保持加载。",
   "help.set.exportLogs": "把所有日志打包成一个 zip，可附在错误报告中。",
-  "help.set.resetData": "删除所有歌曲，无法撤销。",
+  "help.set.resetData": "删除所有歌曲和录音，并清空资料库。无法撤销。你导出的文件会留在保存的位置。",
   "help.set.acoustid": "使用免费的 AcoustID 密钥，按声音识别每首歌曲。",
   "help.set.discogs": "使用免费的 Discogs 令牌，获取乐队资料和发行信息。",
   "help.set.transcribe": "找不到歌词时，从人声中转写歌词。",
@@ -12574,7 +12598,7 @@ const zhHans = {
   "status.unavailable": "不可用",
 
   "settings.resetData.title": "重置应用数据",
-  "settings.resetData.desc": "永久删除每一首曲目、任务和资料库条目。在共享服务器上,这会影响所有使用者。此操作无法撤销。",
+  "settings.resetData.desc": "永久删除所有歌曲和录音，并清空资料库。在共享服务器上，这会影响所有使用者。此操作无法撤销。“重置应用数据”和“清空回收站”不会删除你导出的文件。这些文件会留在保存的位置（例如导出文件夹），直到你自己删除。",
   "settings.resetData.button": "重置应用数据…",
 
   "settings.network.allowTitle": "允许在你的网络中使用 StemDeck",
@@ -12757,8 +12781,8 @@ const zhHans = {
 
   "resetConfirm.title": "重置应用数据?",
   "resetConfirm.ariaLabel": "重置应用数据",
-  "resetConfirm.body": "此操作将永久删除每一首曲目、任务和资料库条目。在共享服务器上,这会影响所有使用者。此操作无法撤销。",
-  "resetConfirm.hint": "输入 <strong>RESET</strong> 以确认。",
+  "resetConfirm.body": "此操作将永久删除所有歌曲和录音，并清空资料库。在共享服务器上，这会影响所有使用者。此操作无法撤销。“重置应用数据”和“清空回收站”不会删除你导出的文件。这些文件会留在保存的位置（例如导出文件夹），直到你自己删除。",
+  "resetConfirm.hint": "输入 {word} 以确认。",
   "resetConfirm.typeToConfirmAria": "输入 RESET 以确认",
   "resetConfirm.cancel": "取消",
   "resetConfirm.go": "重置应用数据",
@@ -13331,7 +13355,7 @@ const zhHans = {
   "help.folder": "歌曲文件夹。点击可展开或收起，双击可重命名或更改颜色。把歌曲拖到上面即可移入。",
   "help.folderSub": "在这个文件夹里新建一个文件夹。",
   "help.folderDelete": "删除这个文件夹。里面的歌曲会移到回收站。",
-  "help.emptyTrash": "永久删除回收站中的所有歌曲。此操作无法撤销。仍在分离的歌曲会留在回收站中，直到分离完成。",
+  "help.emptyTrash": "永久删除回收站中的所有歌曲。此操作无法撤销。仍在分离的歌曲会留在回收站中，直到分离完成。你导出的文件会留在保存的位置。",
   "help.lyricsLine": "一行歌词。点击即可跳到唱这一行的位置。",
   "help.lyricsSync": "逐行修正时间：每一行在波形上方都有一个标记，把它拖到唱这一行的位置。",
   "help.lyricsAlign": "把全部歌词一起提前或推后，让它从开始演唱的地方开始。",
@@ -15574,7 +15598,7 @@ const de = {
   "help.set.quality": "Best liefert sauberere Stems und dauert doppelt so lange.",
   "help.set.idleUnload": "Gibt den Speicher der Trennmodelle nach so vielen Minuten frei, in denen kein Track getrennt oder analysiert wird. Der nächste Track startet einige Sekunden später. Bei 0 bleiben sie geladen.",
   "help.set.exportLogs": "Alle Logs in einer Zip-Datei, für einen Fehlerbericht.",
-  "help.set.resetData": "Löscht jeden Song. Lässt sich nicht rückgängig machen.",
+  "help.set.resetData": "Löscht jeden Song und jede Aufnahme und leert die Bibliothek. Lässt sich nicht rückgängig machen. Exportierte Dateien bleiben dort, wo sie gespeichert wurden.",
   "help.set.acoustid": "Erkennt jeden Song an seinem Klang, mit einem kostenlosen AcoustID-Schlüssel.",
   "help.set.discogs": "Bandprofile und Veröffentlichungen, mit einem kostenlosen Discogs-Token.",
   "help.set.transcribe": "Schreibt den Text aus dem Gesang mit, wenn kein Songtext gefunden wird.",
@@ -16161,7 +16185,7 @@ const de = {
   "status.unavailable": "nicht verfügbar",
 
   "settings.resetData.title": "App-Daten zurücksetzen",
-  "settings.resetData.desc": "Löscht dauerhaft jeden Track, Auftrag und Bibliothekseintrag. Auf einem gemeinsam genutzten Server betrifft dies alle Nutzer. Kann nicht rückgängig gemacht werden.",
+  "settings.resetData.desc": "Löscht dauerhaft jeden Song und jede Aufnahme und leert deine Bibliothek. Auf einem gemeinsam genutzten Server betrifft dies alle Nutzer. Kann nicht rückgängig gemacht werden. „App-Daten zurücksetzen“ und „Papierkorb leeren“ löschen keine Dateien, die du exportiert hast. Sie bleiben dort, wo sie gespeichert wurden, zum Beispiel im Export-Ordner, bis du sie selbst löschst.",
   "settings.resetData.button": "App-Daten zurücksetzen…",
 
   "settings.network.allowTitle": "StemDeck in deinem Netzwerk verfügbar machen",
@@ -16350,8 +16374,8 @@ const de = {
 
   "resetConfirm.title": "App-Daten zurücksetzen?",
   "resetConfirm.ariaLabel": "App-Daten zurücksetzen",
-  "resetConfirm.body": "Dies löscht dauerhaft jeden Track, Auftrag und Bibliothekseintrag. Auf einem gemeinsam genutzten Server betrifft dies alle Nutzer. Kann nicht rückgängig gemacht werden.",
-  "resetConfirm.hint": "Gib <strong>RESET</strong> ein, um zu bestätigen.",
+  "resetConfirm.body": "Dies löscht dauerhaft jeden Song und jede Aufnahme und leert deine Bibliothek. Auf einem gemeinsam genutzten Server betrifft dies alle Nutzer. Kann nicht rückgängig gemacht werden. „App-Daten zurücksetzen“ und „Papierkorb leeren“ löschen keine Dateien, die du exportiert hast. Sie bleiben dort, wo sie gespeichert wurden, zum Beispiel im Export-Ordner, bis du sie selbst löschst.",
+  "resetConfirm.hint": "Gib {word} ein, um zu bestätigen.",
   "resetConfirm.typeToConfirmAria": "RESET eingeben, um zu bestätigen",
   "resetConfirm.cancel": "Abbrechen",
   "resetConfirm.go": "App-Daten zurücksetzen",
@@ -16924,7 +16948,7 @@ const de = {
   "help.folder": "Ein Ordner mit Songs. Klick ihn an, um ihn auf- oder zuzuklappen, und doppelklick, um ihn umzubenennen oder seine Farbe zu ändern. Zieh Songs darauf, um sie hineinzulegen.",
   "help.folderSub": "Legt in diesem Ordner einen neuen Ordner an.",
   "help.folderDelete": "Löscht diesen Ordner. Die Songs darin kommen in den Papierkorb.",
-  "help.emptyTrash": "Löscht alle Songs im Papierkorb endgültig. Das lässt sich nicht rückgängig machen. Ein Song, der noch getrennt wird, bleibt im Papierkorb, bis das abgeschlossen ist.",
+  "help.emptyTrash": "Löscht alle Songs im Papierkorb endgültig. Das lässt sich nicht rückgängig machen. Ein Song, der noch getrennt wird, bleibt im Papierkorb, bis das abgeschlossen ist. Exportierte Dateien bleiben dort, wo sie gespeichert wurden.",
   "help.lyricsLine": "Eine Zeile des Songtexts. Klick sie an, um dorthin zu springen, wo sie gesungen wird.",
   "help.lyricsSync": "Korrigiert das Timing Zeile für Zeile: Jede Zeile bekommt über den Wellenformen eine Marke, die du dorthin ziehst, wo sie gesungen wird.",
   "help.lyricsAlign": "Verschiebt den ganzen Text auf einmal nach vorn oder hinten, damit er dort beginnt, wo der Gesang beginnt.",
@@ -19173,7 +19197,7 @@ const pt = {
   "help.set.quality": "Best dá faixas mais limpas e leva o dobro do tempo.",
   "help.set.idleUnload": "Libera a memória dos modelos de separação depois de tantos minutos sem nenhuma faixa sendo separada ou analisada. A próxima faixa começa alguns segundos depois. 0 os mantém carregados.",
   "help.set.exportLogs": "Todos os logs em um zip, para anexar a um relatório de bug.",
-  "help.set.resetData": "Apaga todas as músicas. Não pode ser desfeito.",
+  "help.set.resetData": "Apaga todas as músicas e gravações e esvazia a biblioteca. Não pode ser desfeito. Os arquivos que você exportou ficam onde foram salvos.",
   "help.set.acoustid": "Reconhece cada música pelo som, com uma chave grátis do AcoustID.",
   "help.set.discogs": "Perfis de bandas e lançamentos, com um token grátis do Discogs.",
   "help.set.transcribe": "Escreve a letra a partir da voz quando nenhuma é encontrada.",
@@ -19760,7 +19784,7 @@ const pt = {
   "status.unavailable": "indisponível",
 
   "settings.resetData.title": "Redefinir dados do app",
-  "settings.resetData.desc": "Exclui permanentemente cada faixa, tarefa e entrada da biblioteca. Em um servidor compartilhado, isso afeta todos que o usam. Não pode ser desfeito.",
+  "settings.resetData.desc": "Exclui permanentemente cada música e gravação e esvazia a sua biblioteca. Em um servidor compartilhado, isso afeta todos que o usam. Não pode ser desfeito. \"Redefinir dados do app\" e \"Esvaziar lixeira\" não apagam os arquivos que você exportou. Eles ficam onde foram salvos, por exemplo na pasta de exportação, até você mesmo apagá-los.",
   "settings.resetData.button": "Redefinir dados do app…",
 
   "settings.network.allowTitle": "Disponibilizar o StemDeck na sua rede",
@@ -19951,8 +19975,8 @@ const pt = {
 
   "resetConfirm.title": "Redefinir dados do app?",
   "resetConfirm.ariaLabel": "Redefinir dados do app",
-  "resetConfirm.body": "Isso exclui permanentemente cada faixa, tarefa e entrada da biblioteca. Em um servidor compartilhado, isso afeta todos que o usam. Não pode ser desfeito.",
-  "resetConfirm.hint": "Digite <strong>RESET</strong> para confirmar.",
+  "resetConfirm.body": "Isso exclui permanentemente cada música e gravação e esvazia a sua biblioteca. Em um servidor compartilhado, isso afeta todos que o usam. Não pode ser desfeito. \"Redefinir dados do app\" e \"Esvaziar lixeira\" não apagam os arquivos que você exportou. Eles ficam onde foram salvos, por exemplo na pasta de exportação, até você mesmo apagá-los.",
+  "resetConfirm.hint": "Digite {word} para confirmar.",
   "resetConfirm.typeToConfirmAria": "Digite RESET para confirmar",
   "resetConfirm.cancel": "Cancelar",
   "resetConfirm.go": "Redefinir dados do app",
@@ -20525,7 +20549,7 @@ const pt = {
   "help.folder": "Uma pasta de músicas. Clique para abrir ou fechar, e clique duas vezes para mudar o nome ou a cor. Arraste músicas para ela para colocá-las ali.",
   "help.folderSub": "Cria uma nova pasta dentro desta.",
   "help.folderDelete": "Apaga esta pasta. As músicas dela vão para a lixeira.",
-  "help.emptyTrash": "Apaga de vez todas as músicas da lixeira. Isso não pode ser desfeito. Uma música que ainda está em separação fica na lixeira até terminar.",
+  "help.emptyTrash": "Apaga de vez todas as músicas da lixeira. Isso não pode ser desfeito. Uma música que ainda está em separação fica na lixeira até terminar. Os arquivos que você exportou ficam onde foram salvos.",
   "help.lyricsLine": "Uma linha da letra. Clique para ir ao ponto onde ela é cantada.",
   "help.lyricsSync": "Corrige o tempo linha por linha: cada linha ganha um marcador acima das formas de onda, que você arrasta até onde ela é cantada.",
   "help.lyricsAlign": "Move toda a letra de uma vez, mais cedo ou mais tarde, para que comece onde o canto começa.",
@@ -22773,7 +22797,7 @@ const id = {
   "help.set.quality": "Best memberi stem yang lebih bersih dan butuh waktu dua kali lipat.",
   "help.set.idleUnload": "Mengosongkan memori yang dipakai model pemisahan setelah sekian menit tanpa trek yang dipisahkan atau dianalisis. Trek berikutnya mulai beberapa detik lebih lambat. 0 membuatnya tetap dimuat.",
   "help.set.exportLogs": "Semua log dalam satu zip, untuk dilampirkan ke laporan bug.",
-  "help.set.resetData": "Menghapus semua lagu. Tidak bisa dibatalkan.",
+  "help.set.resetData": "Menghapus semua lagu dan rekaman, serta mengosongkan pustaka. Tidak bisa dibatalkan. File yang Anda ekspor tetap di tempat penyimpanannya.",
   "help.set.acoustid": "Mengenali tiap lagu dari suaranya, dengan kunci AcoustID gratis.",
   "help.set.discogs": "Profil band dan rilisan, dengan token Discogs gratis.",
   "help.set.transcribe": "Menuliskan lirik dari vokal saat lirik tidak ditemukan.",
@@ -23352,7 +23376,7 @@ const id = {
   "status.unavailable": "tidak tersedia",
 
   "settings.resetData.title": "Atur ulang data aplikasi",
-  "settings.resetData.desc": "Menghapus permanen setiap trek, tugas, dan entri pustaka. Di server bersama, ini memengaruhi semua penggunanya. Tidak dapat dibatalkan.",
+  "settings.resetData.desc": "Menghapus permanen setiap lagu dan rekaman, serta mengosongkan pustaka Anda. Di server bersama, ini memengaruhi semua penggunanya. Tidak dapat dibatalkan. \"Atur ulang data aplikasi\" dan \"Kosongkan sampah\" tidak menghapus file yang Anda ekspor. File itu tetap di tempat penyimpanannya, misalnya di folder ekspor, sampai Anda menghapusnya sendiri.",
   "settings.resetData.button": "Atur ulang data aplikasi…",
 
   "settings.network.allowTitle": "Jadikan StemDeck tersedia di jaringan Anda",
@@ -23535,8 +23559,8 @@ const id = {
 
   "resetConfirm.title": "Atur ulang data aplikasi?",
   "resetConfirm.ariaLabel": "Atur ulang data aplikasi",
-  "resetConfirm.body": "Ini akan menghapus permanen setiap trek, tugas, dan entri pustaka. Di server bersama, ini memengaruhi semua penggunanya. Tidak dapat dibatalkan.",
-  "resetConfirm.hint": "Ketik <strong>RESET</strong> untuk konfirmasi.",
+  "resetConfirm.body": "Ini akan menghapus permanen setiap lagu dan rekaman, serta mengosongkan pustaka Anda. Di server bersama, ini memengaruhi semua penggunanya. Tidak dapat dibatalkan. \"Atur ulang data aplikasi\" dan \"Kosongkan sampah\" tidak menghapus file yang Anda ekspor. File itu tetap di tempat penyimpanannya, misalnya di folder ekspor, sampai Anda menghapusnya sendiri.",
+  "resetConfirm.hint": "Ketik {word} untuk konfirmasi.",
   "resetConfirm.typeToConfirmAria": "Ketik RESET untuk konfirmasi",
   "resetConfirm.cancel": "Batal",
   "resetConfirm.go": "Atur ulang data aplikasi",
@@ -24109,7 +24133,7 @@ const id = {
   "help.folder": "Folder lagu. Klik untuk membuka atau menutupnya, dan klik dua kali untuk mengganti nama atau warnanya. Seret lagu ke sini untuk memindahkannya.",
   "help.folderSub": "Membuat folder baru di dalam folder ini.",
   "help.folderDelete": "Menghapus folder ini. Lagu di dalamnya masuk ke Sampah.",
-  "help.emptyTrash": "Menghapus semua lagu di Sampah secara permanen. Ini tidak bisa dibatalkan. Lagu yang masih dipisahkan tetap di Sampah sampai selesai.",
+  "help.emptyTrash": "Menghapus semua lagu di Sampah secara permanen. Ini tidak bisa dibatalkan. Lagu yang masih dipisahkan tetap di Sampah sampai selesai. File yang Anda ekspor tetap di tempat penyimpanannya.",
   "help.lyricsLine": "Satu baris lirik. Klik untuk melompat ke bagian saat baris itu dinyanyikan.",
   "help.lyricsSync": "Memperbaiki waktu baris demi baris: setiap baris mendapat penanda di atas bentuk gelombang yang Anda seret ke tempat baris itu dinyanyikan.",
   "help.lyricsAlign": "Menggeser seluruh lirik sekaligus lebih awal atau lebih lambat, agar mulai tepat saat nyanyian dimulai.",
@@ -26352,7 +26376,7 @@ const fr = {
   "help.set.quality": "Best donne des pistes plus propres et prend deux fois plus de temps.",
   "help.set.idleUnload": "Libère la mémoire occupée par les modèles de séparation après ce nombre de minutes sans morceau en cours de séparation ou d’analyse. Le morceau suivant démarre quelques secondes plus tard. 0 les garde chargés.",
   "help.set.exportLogs": "Tous les journaux dans un zip, à joindre à un rapport de bug.",
-  "help.set.resetData": "Supprime tous les morceaux. Impossible à annuler.",
+  "help.set.resetData": "Supprime tous les morceaux et enregistrements, et vide la bibliothèque. Impossible à annuler. Les fichiers que vous avez exportés restent là où ils ont été enregistrés.",
   "help.set.acoustid": "Reconnaît chaque morceau à son son, avec une clé AcoustID gratuite.",
   "help.set.discogs": "Profils de groupes et sorties, avec un jeton Discogs gratuit.",
   "help.set.transcribe": "Écrit les paroles à partir du chant quand aucune n'est trouvée.",
@@ -26939,7 +26963,7 @@ const fr = {
   "status.unavailable": "indisponible",
 
   "settings.resetData.title": "Réinitialiser les données",
-  "settings.resetData.desc": "Supprime définitivement tous les morceaux, tâches et entrées de la bibliothèque. Sur un serveur partagé, cela affecte tous les utilisateurs. Action irréversible.",
+  "settings.resetData.desc": "Supprime définitivement tous les morceaux et enregistrements, et vide votre bibliothèque. Sur un serveur partagé, cela affecte tous les utilisateurs. Action irréversible. « Réinitialiser les données » et « Vider la corbeille » ne suppriment pas les fichiers que vous avez exportés. Ils restent là où ils ont été enregistrés, par exemple dans votre dossier d'export, jusqu'à ce que vous les supprimiez vous-même.",
   "settings.resetData.button": "Réinitialiser les données…",
 
   "settings.network.allowTitle": "Rendre StemDeck accessible sur votre réseau",
@@ -27130,8 +27154,8 @@ const fr = {
 
   "resetConfirm.title": "Réinitialiser les données ?",
   "resetConfirm.ariaLabel": "Réinitialiser les données",
-  "resetConfirm.body": "Cela supprime définitivement tous les morceaux, tâches et entrées de la bibliothèque. Sur un serveur partagé, cela affecte tous les utilisateurs. Action irréversible.",
-  "resetConfirm.hint": "Saisissez <strong>RESET</strong> pour confirmer.",
+  "resetConfirm.body": "Cela supprime définitivement tous les morceaux et enregistrements, et vide votre bibliothèque. Sur un serveur partagé, cela affecte tous les utilisateurs. Action irréversible. « Réinitialiser les données » et « Vider la corbeille » ne suppriment pas les fichiers que vous avez exportés. Ils restent là où ils ont été enregistrés, par exemple dans votre dossier d'export, jusqu'à ce que vous les supprimiez vous-même.",
+  "resetConfirm.hint": "Saisissez {word} pour confirmer.",
   "resetConfirm.typeToConfirmAria": "Saisissez RESET pour confirmer",
   "resetConfirm.cancel": "Annuler",
   "resetConfirm.go": "Réinitialiser les données",
@@ -27704,7 +27728,7 @@ const fr = {
   "help.folder": "Un dossier de morceaux. Cliquez pour l'ouvrir ou le fermer, double-cliquez pour le renommer ou changer sa couleur. Glissez-y des morceaux pour les y ranger.",
   "help.folderSub": "Crée un nouveau dossier dans celui-ci.",
   "help.folderDelete": "Supprime ce dossier. Ses morceaux vont dans la corbeille.",
-  "help.emptyTrash": "Supprime définitivement tous les morceaux de la corbeille. C'est irréversible. Un morceau encore en cours de séparation reste dans la corbeille jusqu'à la fin.",
+  "help.emptyTrash": "Supprime définitivement tous les morceaux de la corbeille. C'est irréversible. Un morceau encore en cours de séparation reste dans la corbeille jusqu'à la fin. Les fichiers que vous avez exportés restent là où ils ont été enregistrés.",
   "help.lyricsLine": "Une ligne des paroles. Cliquez pour aller là où elle est chantée.",
   "help.lyricsSync": "Corrige le minutage ligne par ligne : chaque ligne reçoit un repère au-dessus des formes d'onde, à faire glisser là où elle est chantée.",
   "help.lyricsAlign": "Avance ou recule toutes les paroles d'un coup, pour qu'elles commencent là où le chant commence.",
@@ -29021,6 +29045,12 @@ const fr = {
 // through pt (see FALLBACK), so the two variants cannot drift and a key
 // added to pt later is picked up here rather than reverting to English.
 const ptPT = {
+  // Reset app data and Empty trash (#1289): where European wording differs.
+  "resetConfirm.hint": "Escreva {word} para confirmar.",
+  "resetConfirm.body": "Isto apaga permanentemente cada música e gravação e esvazia a sua biblioteca. Num servidor partilhado, isto afeta todos os que o usam. Não pode ser anulado. \"Redefinir dados do app\" e \"Esvaziar lixeira\" não apagam os ficheiros que exportou. Ficam onde foram guardados, por exemplo na pasta de exportação, até os apagar.",
+  "settings.resetData.desc": "Apaga permanentemente cada música e gravação e esvazia a sua biblioteca. Num servidor partilhado, isto afeta todos os que o usam. Não pode ser anulado. \"Redefinir dados do app\" e \"Esvaziar lixeira\" não apagam os ficheiros que exportou. Ficam onde foram guardados, por exemplo na pasta de exportação, até os apagar.",
+  "help.set.resetData": "Apaga todas as músicas e gravações e esvazia a biblioteca. Não pode ser anulado. Os ficheiros que exportou ficam onde foram guardados.",
+  "help.emptyTrash": "Apaga de vez todas as músicas da lixeira. Isto não pode ser anulado. Uma música que ainda está a ser separada fica na lixeira até terminar. Os ficheiros que exportou ficam onde foram guardados.",
   "help.fxReverbDecay": "Quanto tempo a reverb demora a desaparecer, em segundos.",
   "help.fxReverbDamping": "Escurece a reverb tirando-lhe os agudos. Mais baixo soa mais quente.",
   "help.fxReverbDrip": "O carácter saltitante de uma reverb de mola. Só muda o tipo mola.",
@@ -31104,7 +31134,7 @@ const es = {
   "help.set.quality": "Best da pistas más limpias y tarda el doble.",
   "help.set.idleUnload": "Libera la memoria que ocupan los modelos de separación tras esos minutos sin ninguna pista en separación o análisis. La siguiente pista empieza unos segundos más tarde. 0 los mantiene cargados.",
   "help.set.exportLogs": "Todos los registros en un zip, para adjuntar a un informe de error.",
-  "help.set.resetData": "Borra todas las canciones. No se puede deshacer.",
+  "help.set.resetData": "Borra todas las canciones y grabaciones, y vacía la biblioteca. No se puede deshacer. Los archivos que exportaste se quedan donde se guardaron.",
   "help.set.acoustid": "Reconoce cada canción por su sonido, con una clave gratuita de AcoustID.",
   "help.set.discogs": "Perfiles de bandas y lanzamientos, con un token gratuito de Discogs.",
   "help.set.transcribe": "Escribe la letra a partir de la voz cuando no se encuentra ninguna.",
@@ -31695,7 +31725,7 @@ const es = {
   "status.unavailable": "no disponible",
 
   "settings.resetData.title": "Restablecer los datos de la aplicación",
-  "settings.resetData.desc": "Elimina de forma permanente todas las pistas, tareas y entradas de la biblioteca. En un servidor compartido esto afecta a todos los que lo usan. No se puede deshacer.",
+  "settings.resetData.desc": "Elimina de forma permanente todas las canciones y grabaciones, y vacía tu biblioteca. En un servidor compartido esto afecta a todos los que lo usan. No se puede deshacer. «Restablecer los datos» y «Vaciar papelera» no borran los archivos que exportaste. Se quedan donde se guardaron, por ejemplo en tu carpeta de exportación, hasta que los borres tú.",
   "settings.resetData.button": "Restablecer los datos…",
 
   "settings.network.allowTitle": "Hacer que StemDeck esté disponible en tu red",
@@ -31897,8 +31927,8 @@ const es = {
   // translated word. ──
   "resetConfirm.title": "¿Restablecer los datos de la aplicación?",
   "resetConfirm.ariaLabel": "Restablecer los datos de la aplicación",
-  "resetConfirm.body": "Esto elimina de forma permanente todas las pistas, tareas y entradas de la biblioteca. En un servidor compartido afecta a todos los que lo usan. No se puede deshacer.",
-  "resetConfirm.hint": "Escribe <strong>RESET</strong> para confirmar.",
+  "resetConfirm.body": "Esto elimina de forma permanente todas las canciones y grabaciones, y vacía tu biblioteca. En un servidor compartido afecta a todos los que lo usan. No se puede deshacer. «Restablecer los datos» y «Vaciar papelera» no borran los archivos que exportaste. Se quedan donde se guardaron, por ejemplo en tu carpeta de exportación, hasta que los borres tú.",
+  "resetConfirm.hint": "Escribe {word} para confirmar.",
   "resetConfirm.typeToConfirmAria": "Escribe RESET para confirmar",
   "resetConfirm.cancel": "Cancelar",
   "resetConfirm.go": "Restablecer los datos",
@@ -32471,7 +32501,7 @@ const es = {
   "help.folder": "Una carpeta de canciones. Haz clic para abrirla o cerrarla, y doble clic para cambiar su nombre o su color. Arrastra canciones encima para meterlas.",
   "help.folderSub": "Crea una carpeta nueva dentro de esta.",
   "help.folderDelete": "Borra esta carpeta. Sus canciones van a la papelera.",
-  "help.emptyTrash": "Borra para siempre todas las canciones de la papelera. No se puede deshacer. Una canción que todavía se está separando se queda en la papelera hasta que termine.",
+  "help.emptyTrash": "Borra para siempre todas las canciones de la papelera. No se puede deshacer. Una canción que todavía se está separando se queda en la papelera hasta que termine. Los archivos que exportaste se quedan donde se guardaron.",
   "help.lyricsLine": "Una línea de la letra. Haz clic para ir a donde se canta.",
   "help.lyricsSync": "Corrige el tiempo línea a línea: cada línea recibe una marca sobre las ondas que arrastras hasta donde se canta.",
   "help.lyricsAlign": "Adelanta o retrasa toda la letra a la vez, para que empiece donde empieza el canto.",
@@ -34728,7 +34758,7 @@ const ko = {
   "help.set.quality": "Best는 스템이 더 깨끗하고 시간이 두 배 걸려요.",
   "help.set.idleUnload": "트랙을 분리하거나 분석하지 않는 상태로 이 시간(분)이 지나면 분리 모델이 쓰는 메모리를 비워요. 다음 트랙은 시작이 몇 초 늦어져요. 0이면 계속 불러온 상태로 둬요.",
   "help.set.exportLogs": "모든 로그를 zip 하나로 묶어요. 버그 신고에 첨부할 수 있어요.",
-  "help.set.resetData": "모든 곡을 삭제해요. 되돌릴 수 없어요.",
+  "help.set.resetData": "모든 곡과 녹음을 삭제하고 라이브러리를 비워요. 되돌릴 수 없어요. 내보낸 파일은 저장한 곳에 남아요.",
   "help.set.acoustid": "무료 AcoustID 키로 소리를 듣고 곡을 알아봐요.",
   "help.set.discogs": "무료 Discogs 토큰으로 밴드 프로필과 발매 정보를 가져와요.",
   "help.set.transcribe": "가사를 찾지 못하면 보컬에서 가사를 받아 적어요.",
@@ -35307,7 +35337,7 @@ const ko = {
   "status.unavailable": "사용할 수 없음",
 
   "settings.resetData.title": "앱 데이터 초기화",
-  "settings.resetData.desc": "모든 트랙, 작업, 라이브러리 항목을 영구히 삭제해요. 공유 서버라면 쓰는 사람 모두에게 영향을 줘요. 되돌릴 수 없어요.",
+  "settings.resetData.desc": "모든 곡과 녹음을 영구히 삭제하고 라이브러리를 비워요. 공유 서버라면 쓰는 사람 모두에게 영향을 줘요. 되돌릴 수 없어요. \"앱 데이터 초기화\"와 \"휴지통 비우기\"는 내보낸 파일을 삭제하지 않아요. 내보낸 파일은 저장한 곳(예: 내보내기 폴더)에 남아 있고, 직접 삭제할 때까지 지워지지 않아요.",
   "settings.resetData.button": "앱 데이터 초기화…",
 
   "settings.network.allowTitle": "네트워크에서 StemDeck에 접속 허용",
@@ -35490,8 +35520,8 @@ const ko = {
 
   "resetConfirm.title": "앱 데이터를 초기화할까요?",
   "resetConfirm.ariaLabel": "앱 데이터 초기화",
-  "resetConfirm.body": "모든 트랙, 작업, 라이브러리 항목을 영구히 삭제해요. 공유 서버라면 쓰는 사람 모두에게 영향을 줘요. 되돌릴 수 없어요.",
-  "resetConfirm.hint": "확인하려면 <strong>RESET</strong>을 입력하세요.",
+  "resetConfirm.body": "모든 곡과 녹음을 영구히 삭제하고 라이브러리를 비워요. 공유 서버라면 쓰는 사람 모두에게 영향을 줘요. 되돌릴 수 없어요. \"앱 데이터 초기화\"와 \"휴지통 비우기\"는 내보낸 파일을 삭제하지 않아요. 내보낸 파일은 저장한 곳(예: 내보내기 폴더)에 남아 있고, 직접 삭제할 때까지 지워지지 않아요.",
+  "resetConfirm.hint": "확인하려면 {word}을 입력하세요.",
   "resetConfirm.typeToConfirmAria": "확인하려면 RESET을 입력하세요",
   "resetConfirm.cancel": "취소",
   "resetConfirm.go": "앱 데이터 초기화",
@@ -36064,7 +36094,7 @@ const ko = {
   "help.folder": "곡 폴더예요. 클릭하면 열리거나 닫히고, 더블클릭하면 이름이나 색을 바꿀 수 있어요. 곡을 끌어다 놓으면 폴더에 들어가요.",
   "help.folderSub": "이 폴더 안에 새 폴더를 만들어요.",
   "help.folderDelete": "이 폴더를 삭제해요. 안에 있던 곡은 휴지통으로 가요.",
-  "help.emptyTrash": "휴지통의 모든 곡을 완전히 삭제해요. 되돌릴 수 없어요. 아직 분리 중인 곡은 끝날 때까지 휴지통에 남아요.",
+  "help.emptyTrash": "휴지통의 모든 곡을 완전히 삭제해요. 되돌릴 수 없어요. 아직 분리 중인 곡은 끝날 때까지 휴지통에 남아요. 내보낸 파일은 저장한 곳에 남아요.",
   "help.lyricsLine": "가사 한 줄이에요. 클릭하면 그 줄을 부르는 곳으로 이동해요.",
   "help.lyricsSync": "타이밍을 한 줄씩 고쳐요. 줄마다 파형 위에 표시가 생기고, 그 줄을 부르는 곳으로 끌어다 놓으면 돼요.",
   "help.lyricsAlign": "가사 전체를 한꺼번에 앞뒤로 옮겨서, 노래가 시작하는 곳에서 시작하게 해요.",
