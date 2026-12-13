@@ -206,7 +206,7 @@ if (hashArg > 0) {
   process.exit(0);
 }
 
-// Taken from static/vendor/soundtouch-processor.js at origin/next-release
+// Taken from static/vendor/soundtouch-processor.js at origin/release
 // 24b6b00, before the fix, with `--hashes`.
 const BEFORE = {
   'wsola 44100 0.5x': 'c809c555',

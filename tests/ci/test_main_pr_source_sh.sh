@@ -34,6 +34,7 @@ expect() {
 }
 
 # Allowed sources.
+expect "release is allowed"                 0 "allowed: release"         release             "$REPO" "$REPO"
 expect "next-release is allowed"            0 "allowed: next-release"    next-release        "$REPO" "$REPO"
 expect "hotfix/<name> is allowed"           0 "allowed: hotfix/crash"    hotfix/crash        "$REPO" "$REPO"
 expect "nested hotfix name is allowed"      0 "allowed: hotfix/1090/a"   hotfix/1090/a       "$REPO" "$REPO"
@@ -45,10 +46,14 @@ expect "big-release is refused"             1 "cannot merge into main"   big-rel
 expect "bare hotfix/ is refused"            1 "cannot merge into main"   hotfix/             "$REPO" "$REPO"
 expect "hotfix without slash is refused"    1 "cannot merge into main"   hotfix              "$REPO" "$REPO"
 expect "prefix lookalike is refused"        1 "cannot merge into main"   next-release-2      "$REPO" "$REPO"
+expect "release-x lookalike is refused"     1 "cannot merge into main"   release-x           "$REPO" "$REPO"
+expect "releases lookalike is refused"      1 "cannot merge into main"   releases            "$REPO" "$REPO"
+expect "release/ prefix is refused"         1 "cannot merge into main"   release/1            "$REPO" "$REPO"
 expect "suffix lookalike is refused"        1 "cannot merge into main"   my/next-release     "$REPO" "$REPO"
 expect "main itself is refused"             1 "cannot merge into main"   main                "$REPO" "$REPO"
 
 # Forks: the right name from another repository proves nothing.
+expect "fork release is refused"            1 "is in someone/stemdeck"   release             someone/stemdeck "$REPO"
 expect "fork next-release is refused"       1 "is in someone/stemdeck"   next-release        someone/stemdeck "$REPO"
 expect "fork hotfix is refused"             1 "is in someone/stemdeck"   hotfix/x            someone/stemdeck "$REPO"
 

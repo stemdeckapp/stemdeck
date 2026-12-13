@@ -2,11 +2,13 @@
 #
 # Decides whether a pull request may merge into main (#1086).
 #
-# main receives released code only. Two sources are allowed:
-#   - next-release, the integration branch, at release time;
+# main receives released code only. Three sources are allowed:
+#   - release, the integration branch, at release time;
+#   - next-release, the former name of that branch, accepted until the rename
+#     is finished and then removed;
 #   - hotfix/<name>, an urgent fix to a released version.
-# Both must be branches of this repository. A fork can name its branch
-# next-release, so the branch name alone proves nothing.
+# All must be branches of this repository. A fork can name its branch
+# release, so the branch name alone proves nothing.
 #
 # Inputs, from the environment (main-pr-source.yml passes them from the event):
 #   HEAD_REF   the pull request's source branch
@@ -35,14 +37,14 @@ base_repo="${BASE_REPO:-}"
 [ -n "$base_repo" ] || refuse "BASE_REPO is empty." 2
 
 if [ "$head_repo" != "$base_repo" ]; then
-  refuse "the source branch is in $head_repo, not $base_repo. Only next-release and hotfix/* branches of $base_repo merge into main."
+  refuse "the source branch is in $head_repo, not $base_repo. Only release, next-release and hotfix/* branches of $base_repo merge into main."
 fi
 
 case "$head_ref" in
-  next-release | hotfix/?*)
+  release | next-release | hotfix/?*)
     printf 'main-pr-source: allowed: %s\n' "$head_ref"
     ;;
   *)
-    refuse "'$head_ref' cannot merge into main. Open the pull request against next-release, or use a hotfix/* branch for an urgent fix to a released version."
+    refuse "'$head_ref' cannot merge into main. Open the pull request against release, or use a hotfix/* branch for an urgent fix to a released version."
     ;;
 esac

@@ -17,7 +17,7 @@ const SPIN = 15;
 // made here rather than a surprise. Measured in CI: the controls row already
 // wraps in the narrow wave column. The BPM box and Lock tempo (#1095) take
 // one more row at 1024; at 1440 and 1280 they fit in the rows already there,
-// which next-release measured at 95 before them.
+// which the release branch measured at 95 before them.
 const HEIGHT = { 1440: 95, 1280: 95, 1024: 171 };
 
 async function measure(page, value, selector = "#bg-barlen") {
