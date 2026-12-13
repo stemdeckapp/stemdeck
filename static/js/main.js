@@ -1,5 +1,6 @@
 // The studio mode first: it sets the class the DAW controls are hidden by.
 import "./mode.js";
+import { pickNativeAudio } from "./nativePick.js";
 import {
   loopBtn, loopEnabled, loopStart, loopEnd,
   setLoopStart, setLoopEnd, selectedStems, saveSelectedStems, stemSelectionReady,
@@ -1129,6 +1130,18 @@ function wireFileDrop() {
   // chip stays armed and the (now immediately re-enabled) Process button will
   // happily import the same file twice.
   fileInput._clear = clearFile;
+
+  // The Upload button in the desktop app (#1288): the shell opens the file
+  // dialog, and what it returns is staged exactly like a dropped file. Answers
+  // true when it handled the click (including a cancel), false when the caller
+  // should use the hidden input instead. ui-chrome.js owns the button.
+  fileInput._pickNative = async () => {
+    const invoke = window.__TAURI__?.core?.invoke;
+    const picked = await pickNativeAudio(invoke);
+    if (picked === null) return false;
+    if (picked.length) await applyNativeDrop(invoke, picked);
+    return true;
+  };
 
   const draggingFiles = (e) => !!e.dataTransfer?.types?.includes("Files");
 

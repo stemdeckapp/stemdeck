@@ -724,6 +724,7 @@ fn main() {
             native_file_drop,
             next_drop_signal,
             read_dropped_file,
+            pick_audio_files,
             save_audio_file,
             pick_export_destination,
             download_to_path,
@@ -5790,6 +5791,42 @@ async fn read_dropped_file(app: tauri::AppHandle, id: u64) -> Result<tauri::ipc:
     .await
     .map_err(|e| e.to_string())??;
     Ok(tauri::ipc::Response::new(bytes))
+}
+
+/// The native "choose audio files" dialog behind the Upload button (#1288).
+///
+/// The page's hidden `<input type="file">` depends on the WebView's own file
+/// chooser, which does not open for some Windows installs. This opens the
+/// system dialog from the shell instead and answers with descriptions only:
+/// an id, a name and a size per file, never a path. The page reads each file
+/// back once with `read_dropped_file`, the same way it reads a dropped one, so
+/// a picked file is refused, sized and staged exactly as a dropped one is.
+/// An empty list means the user cancelled.
+#[tauri::command]
+async fn pick_audio_files(app: tauri::AppHandle) -> Result<Vec<dropin::DroppedFile>, String> {
+    use tauri_plugin_dialog::DialogExt;
+
+    let (tx, rx) = std::sync::mpsc::channel();
+    app.dialog()
+        .file()
+        .set_title("Choose audio files")
+        .add_filter(
+            "Audio",
+            &["mp3", "wav", "flac", "mp4", "m4a", "ogg", "opus"],
+        )
+        .pick_files(move |paths| {
+            let _ = tx.send(paths);
+        });
+    let picked = rx.recv().map_err(|e| e.to_string())?;
+    let paths: Vec<std::path::PathBuf> = picked
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|p| p.into_path().ok())
+        .collect();
+    if paths.is_empty() {
+        return Ok(Vec::new());
+    }
+    Ok(app.state::<dropin::DropInbox>().pick_paths(&paths))
 }
 
 /// Opens an http/https URL in the system browser. Rejects non-http schemes.

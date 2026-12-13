@@ -2,9 +2,21 @@
 // attributes so the Content-Security-Policy can forbid inline script (#171).
 // Loaded as a module (deferred), so the DOM is parsed before this runs.
 
-// Upload button → trigger the hidden file input.
+// Upload button → the native file dialog in the desktop app, the hidden file
+// input everywhere else, and in the app too when the native dialog fails
+// (#1288). A cancel is not a failure: it must not open a second dialog.
 document.getElementById("uploadFileBtn")?.addEventListener("click", () => {
-  document.getElementById("fileInput")?.click();
+  const input = document.getElementById("fileInput");
+  if (!input) return;
+  // A plain browser opens the input in the same click, with no await between.
+  if (typeof input._pickNative !== "function" || !window.__TAURI__?.core?.invoke) {
+    input.click();
+    return;
+  }
+  input._pickNative().then(
+    (handled) => { if (!handled) input.click(); },
+    () => input.click(),
+  );
 });
 
 // Notification panel: toggle / close / close-on-outside-click.
