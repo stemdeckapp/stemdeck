@@ -22,7 +22,7 @@ const LINUX_ASSETS = [
   "StemDeck-Linux-x64-requires.json",
 ].map((name) => ({ name, browser_download_url: `https://example.invalid/${name}` }));
 
-async function installedAppOffered(page, check, { os = "windows", assets = ASSETS } = {}) {
+async function installedAppOffered(page, check, { os = "windows", assets = ASSETS, body = "notes" } = {}) {
   await stubTauri(page);
   // After stubTauri's script: an NVIDIA install on `os`, and the updater's
   // answer for this release. Every check_app_update query is recorded.
@@ -52,7 +52,7 @@ async function installedAppOffered(page, check, { os = "windows", assets = ASSET
         tag_name: "v0.19.0",
         draft: false,
         prerelease: false,
-        body: "notes",
+        body,
         html_url: "https://example.invalid",
         assets,
       }),
@@ -90,6 +90,45 @@ test.describe("update dialog", () => {
     await expect(page.locator("#releaseDownloadApp")).toBeVisible();
     await expect(page.locator("#releaseFullDownload")).toBeHidden();
     await expect(page.locator("#releaseNeedsLibrary")).toBeHidden();
+  });
+});
+
+// The notes are GitHub markdown: the download table, the numbered index and
+// the priority badges have to render, not show as pipes and brackets (#1297).
+// The renderer itself is covered in tests/js/release-notes-render.test.mjs;
+// this checks the dialog uses it and that a badge with no network shows text.
+test.describe("update dialog notes", () => {
+  test("a table, a numbered index and a badge render in the dialog", async ({ page }) => {
+    // No test reaches the internet: the badge request fails, as it does offline.
+    await page.route("https://img.shields.io/**", (route) => route.abort());
+    await installedAppOffered(page, { supported: true, appSha256: "0".repeat(64) }, {
+      body: [
+        "1. [Which file do I download?](#which-file-do-i-download)",
+        "   - [Fixes](#fixes)",
+        "",
+        "---",
+        "",
+        "| Your setup | Download |",
+        "|---|---|",
+        "| **Windows**, NVIDIA GPU | [`StemDeck-Windows-x64.NVIDIA.zip`](https://example.invalid/StemDeck-Windows-x64.NVIDIA.zip) |",
+        "",
+        "| Priority | Issue |",
+        "|---|---|",
+        "| ![Medium](https://img.shields.io/badge/Medium-B38600?style=flat-square) | #1 |",
+      ].join("\n"),
+    });
+    const notes = page.locator("#releaseNotes");
+    await expect(notes.locator("ol > li > ul > li")).toHaveText("Fixes");
+    await expect(notes.locator("hr")).toHaveCount(1);
+    await expect(notes.locator("table")).toHaveCount(2);
+    const link = notes.locator('table a[href="https://example.invalid/StemDeck-Windows-x64.NVIDIA.zip"]');
+    await expect(link.locator("code")).toHaveText("StemDeck-Windows-x64.NVIDIA.zip");
+    await expect(notes.locator('a[href^="#"]')).toHaveCount(0);
+    await expect(notes).not.toContainText("](#");
+    await expect(notes).not.toContainText("|---|");
+    // The failed badge is replaced by its alt text.
+    await expect(notes.locator("img")).toHaveCount(0);
+    await expect(notes.locator("table").nth(1).locator("td").first()).toHaveText("Medium");
   });
 });
 

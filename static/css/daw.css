@@ -4589,8 +4589,28 @@ input, textarea { font-family: inherit; }
 }
 .release-notes h4:first-child { margin-top: 0; }
 .release-notes p { margin: 0 0 8px; }
-.release-notes ul { margin: 0 0 8px; padding-left: 18px; }
+.release-notes ul,
+.release-notes ol { margin: 0 0 8px; padding-left: 18px; }
 .release-notes li { margin: 2px 0; }
+.release-notes li > ul,
+.release-notes li > ol { margin: 2px 0 0; }
+.release-notes hr { border: 0; border-top: 1px solid var(--border); margin: 12px 0; }
+/* A table scrolls sideways inside the notes when it is wider than the dialog. */
+.release-table { overflow-x: auto; margin: 0 0 8px; }
+.release-table table { border-collapse: collapse; width: 100%; }
+.release-table th,
+.release-table td {
+  padding: 4px 8px;
+  border: 1px solid var(--border);
+  text-align: left;
+  vertical-align: top;
+}
+.release-table th { background: var(--panel-2); color: var(--fg); font-weight: 700; }
+/* A file name in a cell stays on one line; the table scrolls instead. */
+.release-table code { white-space: nowrap; }
+.release-table a { overflow-wrap: normal; }
+/* shields.io priority badges in the Issues table. */
+.release-badge { height: 16px; vertical-align: middle; }
 .release-notes a { color: var(--accent); text-decoration: none; overflow-wrap: anywhere; }
 .release-notes a:hover { text-decoration: underline; }
 .release-notes code {
