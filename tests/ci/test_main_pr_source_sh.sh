@@ -38,6 +38,7 @@ expect "release is allowed"                 0 "allowed: release"         release
 expect "next-release is allowed"            0 "allowed: next-release"    next-release        "$REPO" "$REPO"
 expect "hotfix/<name> is allowed"           0 "allowed: hotfix/crash"    hotfix/crash        "$REPO" "$REPO"
 expect "nested hotfix name is allowed"      0 "allowed: hotfix/1090/a"   hotfix/1090/a       "$REPO" "$REPO"
+expect "unraid/<version> is allowed"        0 "allowed: unraid/0\.22\.5"  unraid/0.22.5       "$REPO" "$REPO"
 
 # Refused branch names.
 expect "feature branch is refused"          1 "cannot merge into main"   feat/timeline-tags  "$REPO" "$REPO"
@@ -51,11 +52,16 @@ expect "releases lookalike is refused"      1 "cannot merge into main"   release
 expect "release/ prefix is refused"         1 "cannot merge into main"   release/1            "$REPO" "$REPO"
 expect "suffix lookalike is refused"        1 "cannot merge into main"   my/next-release     "$REPO" "$REPO"
 expect "main itself is refused"             1 "cannot merge into main"   main                "$REPO" "$REPO"
+expect "unraid without slash is refused"    1 "cannot merge into main"   unraid              "$REPO" "$REPO"
+expect "bare unraid/ is refused"            1 "cannot merge into main"   unraid/             "$REPO" "$REPO"
+expect "xunraid/ lookalike is refused"      1 "cannot merge into main"   xunraid/1           "$REPO" "$REPO"
+expect "unraid-x/ lookalike is refused"     1 "cannot merge into main"   unraid-x/1          "$REPO" "$REPO"
 
 # Forks: the right name from another repository proves nothing.
 expect "fork release is refused"            1 "is in someone/stemdeck"   release             someone/stemdeck "$REPO"
 expect "fork next-release is refused"       1 "is in someone/stemdeck"   next-release        someone/stemdeck "$REPO"
 expect "fork hotfix is refused"             1 "is in someone/stemdeck"   hotfix/x            someone/stemdeck "$REPO"
+expect "fork unraid is refused"             1 "is in someone/stemdeck"   unraid/0.22.5       someone/stemdeck "$REPO"
 
 # Missing input fails closed, with its own exit code.
 expect "empty HEAD_REF refuses"             2 "HEAD_REF is empty"        ""                  "$REPO" "$REPO"

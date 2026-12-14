@@ -1,7 +1,10 @@
 # Only the release branch (and next-release, its former name, until the rename
-# is finished) and hotfix/* branches of this repository may merge into
-# main (#1086). main receives released code only; work goes to the release
-# branch.
+# is finished), hotfix/* branches and unraid/* template pin branches (#1302)
+# of this repository may merge into main (#1086). main receives released code
+# only; work goes to the release branch.
+#
+# This workflow has no path filter, so it still runs on an unraid/* pull
+# request that ci.yml skips (ci.yml ignores templates/** on pull_request).
 #
 # pull_request, not pull_request_target: GitHub blocks that event in
 # public repositories by default, and this check needs nothing it offers. It
