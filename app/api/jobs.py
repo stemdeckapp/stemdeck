@@ -11,6 +11,7 @@ import stat
 import subprocess
 import threading
 import time
+import unicodedata
 import uuid
 from collections import deque
 from pathlib import Path
@@ -39,6 +40,7 @@ from app.core.config import (
     TIMEOUT_IDENTIFY_BACKFILL,
     TIMEOUT_LYRICS_LOOKUP,
     TIMEOUT_WORK_BACKFILL,
+    TRACK_TITLE_MAX_CHARS,
     UPLOAD_EXTS,
     ffprobe_executable,
 )
@@ -710,6 +712,98 @@ def set_favorite(job_id: str, body: FavoriteBody) -> dict:
     return {"job_id": job.id, "favorite": job.favorite}
 
 
+def clean_track_title(value: str) -> str:
+    """A track name as kept: format characters (bidi controls, zero-width
+    marks) and lone surrogates removed, control characters (tabs, line
+    breaks) turned into spaces, NFC, whitespace collapsed and trimmed. Empty
+    when nothing is left. static/js/trackName.js applies the same rules in the
+    same order, so the dialog shows what will be saved."""
+    text = "".join(ch for ch in value if unicodedata.category(ch) not in ("Cf", "Cs"))
+    text = "".join(" " if unicodedata.category(ch) == "Cc" else ch for ch in text)
+    text = unicodedata.normalize("NFC", text)
+    return " ".join(text.split())
+
+
+class TitleBody(BaseModel):
+    """The track's new name, or null to put back the name the import gave it.
+    Bounded before cleaning, so a hostile body is refused while it is parsed
+    (#481); the real limit is checked on the cleaned text."""
+
+    title: str | None = Field(max_length=TRACK_TITLE_MAX_CHARS * 4)
+
+
+def _title_payload(job: Job) -> dict:
+    return {"job_id": job.id, "title": job.title, "original_title": job.original_title}
+
+
+@router.patch("/{job_id}/title")
+def rename_track(job_id: str, body: TitleBody) -> dict:
+    """Rename a finished track in the library, or put its import name back.
+
+    Only the name shown changes: no file on disk carries it, the exports name
+    their files from it per request, and source_url (the library's dedup key)
+    is left as it is. The import's name is kept in original_title while the
+    track is renamed; a null title, or the original name sent again, clears it.
+
+    metadata.json is written first and a failure there fails the request with
+    nothing changed, so a rename the page showed as saved always survives a
+    restart and a registry rebuilt from the folders."""
+    if not JOB_ID_RE.match(job_id):
+        raise HTTPException(status_code=404, detail="job not found")
+    job = registry_get(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="job not found")
+    wanted: str | None = None
+    if body.title is not None:
+        wanted = clean_track_title(body.title)
+        if not wanted:
+            raise HTTPException(status_code=422, detail="a track needs a name")
+        if len(wanted) > TRACK_TITLE_MAX_CHARS:
+            raise HTTPException(
+                status_code=422,
+                detail=f"a track name is at most {TRACK_TITLE_MAX_CHARS} characters",
+            )
+    if job.status != "done":
+        raise HTTPException(status_code=409, detail="the song is not ready")
+
+    job_dir = (JOBS_DIR / job_id).resolve()
+    if not job_dir.is_relative_to(JOBS_DIR.resolve()):
+        raise HTTPException(status_code=404, detail="job not found")
+    meta_path = job_dir / "metadata.json"
+
+    # The same lock as every other read-modify-write of metadata.json, held
+    # until the registry is saved, so of two quick renames the later one is
+    # what both files keep.
+    with metadata_lock:
+        original = job.original_title or job.title
+        if wanted is None or (original and wanted == clean_track_title(original)):
+            # Back to the import's name.
+            title, original_title = original, None
+        else:
+            title, original_title = wanted, original
+        if title == job.title and original_title == job.original_title:
+            return _title_payload(job)
+        meta: object = {}
+        try:
+            if meta_path.is_file():
+                meta = json.loads(meta_path.read_text(encoding="utf-8"))
+            if not isinstance(meta, dict):
+                logger.error("failed to rename %s: metadata.json is not an object", job_id)
+                raise HTTPException(status_code=500, detail="failed to save the name")
+            meta["title"] = title
+            meta["original_title"] = original_title
+            _write_json_atomic(meta_path, meta)
+        except (OSError, ValueError) as exc:
+            # ValueError: not JSON, or not UTF-8. The file is left as it is.
+            logger.exception("failed to rename %s: %s", job_id, exc)
+            raise HTTPException(status_code=500, detail="failed to save the name") from exc
+
+        _set(job, title=title, original_title=original_title)
+        registry_persist(JOBS_DIR)
+
+    return _title_payload(job)
+
+
 # Songs whose loudness was measured again this run, queued for it, or tried and
 # failed: one attempt each, so a song with nothing to measure does not cost an
 # ffmpeg run on every request. A restart tries the failures once more.
@@ -1046,6 +1140,8 @@ async def resplit_job(job_id: str, body: ResplitBody) -> dict:
         id=new_id,
         selected_stems=selected,
         title=job.title,
+        # A renamed track keeps its name and the import's name it can go back to.
+        original_title=job.original_title,
         duration_sec=job.duration_sec,
         # Still a local: source, so this job keeps its own copy and can be
         # re-split in turn -- but distinct, so the library shows it beside the

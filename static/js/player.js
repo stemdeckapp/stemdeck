@@ -1144,7 +1144,18 @@ function renderAllMiniWaves(mt, stems) {
 let _loadingShownAt = 0;
 const _LOADING_MIN_MS = 900;
 let _currentStems = [];
+// The open song's name, which the file names this side builds start with.
 let _currentTitle = "";
+
+/**
+ * The song `jobId` was renamed in the library (trackRename.js). When it is the
+ * one open, the next export this side names takes the new name, as the
+ * server's own exports do. Nothing for any other song.
+ */
+export function setCurrentTitle(jobId, title) {
+  if (!jobId || jobId !== currentJobId) return;
+  _currentTitle = title || "";
+}
 // Whether the current job has a preserved video track (mp4 upload). Gates the
 // "Export Mix (with video)" item (CSS .has-video) and downloadCurrentVideo().
 let _currentHasVideo = false;

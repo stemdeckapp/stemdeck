@@ -864,6 +864,10 @@ TIMEOUT_FETCH_TAGS = _env_int("STEMDECK_TIMEOUT_FETCH_TAGS", 45)
 # longer than this is not lyrics.
 AUDIO_TAG_MAX_CHARS = 300
 AUDIO_TAG_LYRICS_MAX_CHARS = 20000
+# The longest name a person may give a track in the library (PATCH
+# .../title), counted in characters after cleaning. static/js/trackName.js
+# holds the same number: the dialog refuses what the server would.
+TRACK_TITLE_MAX_CHARS = 200
 # An upload's tags written in a Windows codepage but read as Latin-1 (an MP3's
 # ID3v1 tag, or an ID3v2 frame marked ISO-8859-1): "zapomnia³em" for
 # "zapomniałem", "Êèíî" for "Кино". The codepages tried when re-reading

@@ -155,7 +155,16 @@ const HELP = [
   [".net-restart-go", "help.netRestartGo"],
   [".net-restart-cancel", "help.netRestartCancel"],
   [".net-restart-retry", "help.netRestartRetry"],
+  // The dialog the pencil on a library row opens (trackRename.js), on the body.
+  [".track-rename .track-rename-name", "help.trackRenameName", null, "track.rename.nameLabel"],
+  [".track-rename .track-rename-revert", "help.trackRenameOriginal"],
+  [".track-rename .track-rename-save", "help.trackRenameSave"],
+  [".track-rename .track-rename-cancel", "help.trackRenameCancel"],
+  [".track-rename .track-rename-close", "help.trackRenameClose", null, "track.rename.close"],
   ["#catalogSearch, #catalogToggle", "help.searchLibrary"],
+  // The pencil on a finished song's row: renames it (trackRename.js). Before
+  // DJ Mode's row entry below, which would otherwise answer for it there.
+  ["#catalogList .cat-item .cat-rename", "help.songRename", null, "track.rename.button"],
   // The library as DJ Mode's crate (catalog.js, dj/djLibrary.js): these
   // exist only while DJ Mode shows its decks, so they come before the
   // library's own rows and folders they sit on.

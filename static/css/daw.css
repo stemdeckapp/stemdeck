@@ -940,6 +940,15 @@ input, textarea { font-family: inherit; }
   padding: 0; flex-shrink: 0; transition: background var(--t-fast), color var(--t-fast);
 }
 .cat-del:hover { background: rgba(21,31,39,0.8); color: var(--danger); }
+/* The pencil that renames a finished song (trackRename.js), before the bin,
+   in the same size and the same corner. */
+.cat-rename {
+  width: 20px; height: 20px; border: 0; border-radius: 5px;
+  background: transparent; color: var(--muted); cursor: pointer;
+  display: flex; align-items: center; justify-content: center;
+  padding: 0; flex-shrink: 0; transition: background var(--t-fast), color var(--t-fast);
+}
+.cat-rename:hover, .cat-rename:focus-visible { background: rgba(21,31,39,0.8); color: var(--accent); }
 /* A stopped song (#748) offers Extract at rest: it is the row's only way on. */
 .cat-item.is-stopped .cat-actions,
 .cat-item.can-retry .cat-actions { opacity: 1; pointer-events: auto; }
@@ -1072,6 +1081,21 @@ input, textarea { font-family: inherit; }
 .folder-editor-actions button { min-height: 30px; border-radius: 7px; font-family: var(--font-mono); font-size: 11px; cursor: pointer; padding: 0 11px; }
 .folder-editor-cancel { border: 1px solid var(--border); background: rgba(21,31,39,0.52); color: var(--muted); }
 .folder-editor-save { border: 1px solid rgba(244,183,64,0.3); background: rgba(244,183,64,0.16); color: var(--accent); }
+
+/* The track rename dialog (trackRename.js): the folder editor, wider for a
+   song's name, with the name it was imported with under the field. */
+.track-rename { width: min(380px, calc(100vw - 32px)); }
+.track-rename-original { display: grid; gap: 7px; margin-bottom: 4px; color: var(--muted); font-size: 10.5px; overflow-wrap: anywhere; }
+.track-rename-original[hidden] { display: none; }
+.track-rename-revert {
+  justify-self: start; min-height: 26px; padding: 0 10px; border-radius: 7px;
+  border: 1px solid var(--border); background: rgba(21,31,39,0.52); color: var(--fg-2);
+  font-family: var(--font-mono); font-size: 11px; cursor: pointer;
+}
+.track-rename-revert:hover, .track-rename-revert:focus-visible { color: var(--accent); border-color: rgba(244,183,64,0.3); }
+/* "Saving" is news, not an error. */
+.track-rename-msg.is-status { color: var(--muted); }
+.track-rename button:disabled, .track-rename input:disabled { opacity: 0.5; cursor: default; }
 
 /* Reset app data — confirm dialog (nested above the Settings dialog) */
 .reset-confirm-backdrop {
