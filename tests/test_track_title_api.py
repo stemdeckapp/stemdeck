@@ -190,32 +190,51 @@ def test_the_same_new_name_twice_writes_once(client, jobs_dir, monkeypatch):
     assert calls == []
 
 
+# Written by hand and shared with tests/js/track-name.test.mjs, so the
+# server and the dialog are held to the same rule.
+CLEAN_CASES = json.loads(
+    (Path(__file__).parent / "fixtures" / "track_title_cases.json").read_text(encoding="utf-8")
+)["clean"]
+
+
+def _has_lone_surrogate(text: str) -> bool:
+    return any("\ud800" <= ch <= "\udfff" for ch in text)
+
+
+@pytest.mark.parametrize("case", CLEAN_CASES, ids=[c["why"] for c in CLEAN_CASES])
+def test_the_cleaner_keeps_what_the_shared_cases_say(case):
+    kept = clean_track_title(case["in"])
+
+    assert kept == case["out"]
+    # Cleaning a cleaned name changes nothing: what is saved is what the
+    # dialog shows, and saving it again is not a change.
+    assert clean_track_title(kept) == kept
+
+
 @pytest.mark.parametrize(
-    ("sent", "kept"),
-    [
-        # Bidi overrides and isolates, which could make the name read backwards.
-        ("\u202eevil\u202c Song", "evil Song"),
-        ("\u2067Song\u2069", "Song"),
-        # Zero-width marks and the byte order mark are removed, not spaced.
-        ("Hol\u200blow\u200d Ve\ufeffins\u200c", "Hollow Veins"),
-        # Tabs and line breaks are spaces, then collapsed.
-        ("Hollow\tVeins\r\nLive", "Hollow Veins Live"),
-        ("Hollow\x00Veins", "Hollow Veins"),
-        # Unicode spaces collapse like ASCII ones.
-        ("Hollow\u00a0\u3000Veins\u2028", "Hollow Veins"),
-        # Decomposed letters (a macOS file name) are composed.
-        ("Cafe\u0301", "Caf\u00e9"),
-    ],
-    ids=["rlo", "isolate", "zero-width", "line breaks", "nul", "unicode space", "nfd"],
+    "case",
+    [c for c in CLEAN_CASES if not _has_lone_surrogate(c["in"])],
+    ids=[c["why"] for c in CLEAN_CASES if not _has_lone_surrogate(c["in"])],
 )
-def test_the_name_is_cleaned(client, jobs_dir, sent, kept):
+def test_the_name_is_cleaned_and_saved_as_utf8(client, jobs_dir, case):
     _finished(jobs_dir)
 
-    r = _rename(client, sent)
+    r = _rename(client, case["in"])
 
     assert r.status_code == 200
-    assert r.json()["title"] == kept
-    assert clean_track_title(sent) == kept
+    assert r.json()["title"] == case["out"]
+    # Both files on disk are UTF-8 and hold the name as kept.
+    meta = json.loads((jobs_dir / SONG / "metadata.json").read_bytes().decode("utf-8"))
+    assert meta["title"] == case["out"]
+    assert _record(jobs_dir)["title"] == case["out"]
+    [listed] = client.get("/api/jobs").json()
+    assert (listed["title"], listed["original_title"]) == (case["out"], IMPORTED)
+    # And the original can always be put back.
+    assert _rename(client, None).json() == {
+        "job_id": SONG,
+        "title": IMPORTED,
+        "original_title": None,
+    }
 
 
 def test_a_lone_surrogate_is_removed_by_the_cleaner():
@@ -225,11 +244,23 @@ def test_a_lone_surrogate_is_removed_by_the_cleaner():
     assert clean_track_title("\ud800Song\udfff") == "Song"
 
 
-def test_a_name_of_exactly_the_limit_is_kept(client, jobs_dir):
+def test_the_limit_is_100():
+    assert TRACK_TITLE_MAX_CHARS == 100
+
+
+@pytest.mark.parametrize(
+    "char", ["x", "\U0001f3b8", "\u65e5", "\U00020000"], ids=["ascii", "emoji", "cjk", "cjk-ext-b"]
+)
+def test_the_limit_counts_code_points(client, jobs_dir, char):
+    """As the dialog's trackTitleLength does: an emoji or a CJK extension B
+    character is one, not the two UTF-16 units it takes in the page."""
     _finished(jobs_dir)
-    name = "x" * TRACK_TITLE_MAX_CHARS
+    name = char * TRACK_TITLE_MAX_CHARS
 
     assert _rename(client, name).json()["title"] == name
+    r = _rename(client, char * (TRACK_TITLE_MAX_CHARS + 1))
+    assert r.status_code == 422
+    assert _registry.get(SONG).title == name
 
 
 @pytest.mark.parametrize(
@@ -266,6 +297,57 @@ def test_an_invalid_name_is_refused_and_nothing_changes(client, jobs_dir, body):
     job = _registry.get(SONG)
     assert (job.title, job.original_title) == (IMPORTED, None)
     assert _meta(jobs_dir)["title"] == IMPORTED
+
+
+# An upload's name is cut at 120 characters (_sanitize_title), a link's not
+# at all: a track can have a name longer than a new name may be.
+LONG = "Long " * 23 + "Song!"
+
+
+def test_saving_a_long_name_unchanged_is_not_refused(client, jobs_dir, monkeypatch):
+    import app.api.jobs as jobs_mod
+
+    _finished(jobs_dir, title=LONG)
+    assert len(LONG) == 120
+    calls = []
+    monkeypatch.setattr(jobs_mod, "_write_json_atomic", lambda *a, **k: calls.append(a))
+
+    for sent in (LONG, f"  {LONG}\u200b ", LONG.replace(" ", "\t")):
+        r = _rename(client, sent)
+        assert r.status_code == 200
+        assert r.json() == {"job_id": SONG, "title": LONG, "original_title": None}
+    assert calls == []
+
+
+def test_a_long_name_changed_must_be_shortened(client, jobs_dir):
+    _finished(jobs_dir, title=LONG)
+
+    assert _rename(client, LONG + "!").status_code == 422
+    assert _rename(client, LONG[:TRACK_TITLE_MAX_CHARS]).status_code == 200
+    assert _registry.get(SONG).original_title == LONG
+
+
+def test_a_long_original_can_always_be_put_back(client, jobs_dir):
+    _finished(jobs_dir, title=LONG)
+    _rename(client, "Short")
+
+    r = _rename(client, LONG)
+    assert r.json() == {"job_id": SONG, "title": LONG, "original_title": None}
+
+    _rename(client, "Short")
+    r = _rename(client, None)
+    assert r.json() == {"job_id": SONG, "title": LONG, "original_title": None}
+
+
+def test_a_long_renamed_name_saved_unchanged_is_not_refused(client, jobs_dir):
+    """A name kept before the limit was lowered is still the track's name."""
+    _finished(jobs_dir, title=IMPORTED)
+    job = _registry.get(SONG)
+    job.title, job.original_title = LONG, IMPORTED
+
+    r = _rename(client, LONG)
+
+    assert r.json() == {"job_id": SONG, "title": LONG, "original_title": IMPORTED}
 
 
 def test_the_limit_counts_characters_after_cleaning(client, jobs_dir):

@@ -1,0 +1,195 @@
+{
+ "_about": "Track rename cleaning cases, asserted against app/api/jobs.py clean_track_title by tests/test_track_title_api.py and against static/js/trackName.js cleanTrackTitle by tests/js/track-name.test.mjs, so the two stay the same rule. Written by hand: each out is what the name must be kept as.",
+ "clean": [
+  {
+   "in": "  Hollow   Veins ",
+   "out": "Hollow Veins",
+   "why": "spaces collapse and trim"
+  },
+  {
+   "in": "\u202eevil\u202c Song",
+   "out": "evil Song",
+   "why": "bidi override removed"
+  },
+  {
+   "in": "\u2067Song\u2069",
+   "out": "Song",
+   "why": "bidi isolate removed"
+  },
+  {
+   "in": "\u200f\u05e9\u05d9\u05e8\u200e (Live) \u061c",
+   "out": "\u05e9\u05d9\u05e8 (Live)",
+   "why": "bidi marks removed, the Hebrew kept"
+  },
+  {
+   "in": "Hol\u200blow\u200d Ve\ufeffins\u200c",
+   "out": "Hollow Veins",
+   "why": "zero-width marks removed, not spaced"
+  },
+  {
+   "in": "Hollow\tVeins\r\nLive",
+   "out": "Hollow Veins Live",
+   "why": "tabs and line breaks become spaces"
+  },
+  {
+   "in": "Hollow\u0000Veins",
+   "out": "Hollow Veins",
+   "why": "NUL becomes a space"
+  },
+  {
+   "in": "Hollow\u00a0\u3000Veins\u2028",
+   "out": "Hollow Veins",
+   "why": "Unicode spaces collapse"
+  },
+  {
+   "in": "Cafe\u0301",
+   "out": "Caf\u00e9",
+   "why": "decomposed letters are composed (NFC)"
+  },
+  {
+   "in": "Ngu\u031bo\u031b\u0300i Vie\u0323\u0302t",
+   "out": "Ng\u01b0\u1eddi Vi\u1ec7t",
+   "why": "Vietnamese stacked marks are composed (NFC)"
+  },
+  {
+   "in": "\ud800Song\udfff",
+   "out": "Song",
+   "why": "lone surrogates removed"
+  },
+  {
+   "in": "Song (Official Video) [dQw4w9WgXcQ]",
+   "out": "Song (Official Video) [dQw4w9WgXcQ]",
+   "why": "ordinary text is kept as it is"
+  },
+  {
+   "in": "\u00c9t\u00e9 \u2013 \u65e5\u672c \ud83c\udfb8",
+   "out": "\u00c9t\u00e9 \u2013 \u65e5\u672c \ud83c\udfb8",
+   "why": "letters, dashes, CJK and emoji are kept"
+  },
+  {
+   "in": "\u591c\u306b\u99c6\u3051\u308b \ubd04\ub0a0 \u6708\u4eae \ud840\udc00",
+   "out": "\u591c\u306b\u99c6\u3051\u308b \ubd04\ub0a0 \u6708\u4eae \ud840\udc00",
+   "why": "Japanese, Korean, Chinese and CJK extension B are kept"
+  },
+  {
+   "in": "\u0623\u0646\u0627 \u0644\u062d\u0628\u064a\u0628\u064a \u05d4\u05d1\u05d4 \u05e0\u05d2\u05d9\u05dc\u05d4",
+   "out": "\u0623\u0646\u0627 \u0644\u062d\u0628\u064a\u0628\u064a \u05d4\u05d1\u05d4 \u05e0\u05d2\u05d9\u05dc\u05d4",
+   "why": "Arabic and Hebrew are kept"
+  },
+  {
+   "in": "\u0e25\u0e21\u0e2b\u0e32\u0e22\u0e43\u0e08 \u0924\u0941\u092e \u0939\u0940 \u0939\u094b",
+   "out": "\u0e25\u0e21\u0e2b\u0e32\u0e22\u0e43\u0e08 \u0924\u0941\u092e \u0939\u0940 \u0939\u094b",
+   "why": "Thai and Hindi are kept"
+  },
+  {
+   "in": "\u0130stanbul \u0131l\u0131k Wei\u00df \u017c\u00f3\u0142\u0107 \u00e7\u00e3o",
+   "out": "\u0130stanbul \u0131l\u0131k Wei\u00df \u017c\u00f3\u0142\u0107 \u00e7\u00e3o",
+   "why": "Turkish, German, Polish, Portuguese letters are kept"
+  },
+  {
+   "in": "Family \ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67",
+   "out": "Family \ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67",
+   "why": "an emoji ZWJ sequence keeps its joiners"
+  },
+  {
+   "in": "Pride \ud83c\udff3\ufe0f\u200d\ud83c\udf08",
+   "out": "Pride \ud83c\udff3\ufe0f\u200d\ud83c\udf08",
+   "why": "a rainbow flag keeps its joiner and variation selector"
+  },
+  {
+   "in": "Wave \ud83d\udc4b\ud83c\udffd \u2764\ufe0f \ud83c\udde7\ud83c\uddf7",
+   "out": "Wave \ud83d\udc4b\ud83c\udffd \u2764\ufe0f \ud83c\udde7\ud83c\uddf7",
+   "why": "skin tones, variation selectors and flags are kept"
+  },
+  {
+   "in": "England \ud83c\udff4\udb40\udc67\udb40\udc62\udb40\udc65\udb40\udc6e\udb40\udc67\udb40\udc7f",
+   "out": "England \ud83c\udff4\udb40\udc67\udb40\udc62\udb40\udc65\udb40\udc6e\udb40\udc67\udb40\udc7f",
+   "why": "a subdivision flag keeps its tag characters"
+  },
+  {
+   "in": "\ud83c\udff4\u200b\udb40\udc67\udb40\udc7f x\udb40\udc01\udb40\udc65",
+   "out": "\ud83c\udff4 x",
+   "why": "tag characters outside a flag are removed"
+  },
+  {
+   "in": "\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645",
+   "out": "\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645",
+   "why": "a Persian ZWNJ inside a word is kept"
+  },
+  {
+   "in": "\u0915\u094d\u200d\u0937",
+   "out": "\u0915\u094d\u200d\u0937",
+   "why": "a Hindi ZWJ for a half form is kept"
+  },
+  {
+   "in": "Hol\u200dlow \u041a\u0438\u200d",
+   "out": "Hollow \u041a\u0438",
+   "why": "a joiner between ASCII letters or at the end is removed"
+  },
+  {
+   "in": "\ud83d\udc68\u200d \ud83d\udc69 \u200c\u0645",
+   "out": "\ud83d\udc68 \ud83d\udc69 \u0645",
+   "why": "a joiner beside a space is removed"
+  },
+  {
+   "in": "\u200d\ud83d\udc68\u200d\u200d\ud83d\udc69\u200c",
+   "out": "\ud83d\udc68\ud83d\udc69",
+   "why": "joiners in a row or at either end are removed"
+  },
+  {
+   "in": "\u037e\u200d\u05d0",
+   "out": ";\u05d0",
+   "why": "a joiner beside what NFC makes ASCII is removed"
+  },
+  {
+   "in": "e\u200d\u0301",
+   "out": "\u00e9",
+   "why": "a letter and accent a removed joiner kept apart are composed"
+  },
+  {
+   "in": "\u0600\u0661\u0662 \u06dd",
+   "out": "\u0600\u0661\u0662 \u06dd",
+   "why": "visible Arabic format signs are kept"
+  },
+  {
+   "in": "It's \"Live\" \u201cok\u201d \u2018x\u2019",
+   "out": "It's \"Live\" \u201cok\u201d \u2018x\u2019",
+   "why": "straight and curly quotes are kept"
+  },
+  {
+   "in": "AC/DC & <Friends> \\ 100% #1? a:b*c|d",
+   "out": "AC/DC & <Friends> \\ 100% #1? a:b*c|d",
+   "why": "punctuation and path characters are kept"
+  },
+  {
+   "in": "<img src=x onerror=alert(1)>",
+   "out": "<img src=x onerror=alert(1)>",
+   "why": "HTML-like text is kept as text"
+  },
+  {
+   "in": "{max} {title} {name} $& $1 $$",
+   "out": "{max} {title} {name} $& $1 $$",
+   "why": "placeholder-like text is kept"
+  },
+  {
+   "in": "  ...Song...  ",
+   "out": "...Song...",
+   "why": "leading and trailing dots are kept, spaces trimmed"
+  },
+  {
+   "in": "CON",
+   "out": "CON",
+   "why": "a Windows reserved word is a name like any other"
+  },
+  {
+   "in": "?!...",
+   "out": "?!...",
+   "why": "a name of punctuation only is kept"
+  },
+  {
+   "in": "\ud83c\udfb8\ud83c\udfb9",
+   "out": "\ud83c\udfb8\ud83c\udfb9",
+   "why": "a name of emoji only is kept"
+  }
+ ]
+}

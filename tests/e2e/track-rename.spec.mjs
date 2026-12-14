@@ -187,6 +187,54 @@ test.describe("renaming a track", () => {
     expect(server.writes).toEqual([]);
   });
 
+  test("a name already over the limit is shown in full, kept by Save, and must be shortened to change", async ({ page }) => {
+    // An upload's name is cut at 120 characters, a new name at 100.
+    const long = "Long ".repeat(23) + "Song!";
+    const server = await openLibrary(page);
+    server.names[JOB_ID] = { title: long, original_title: TRACK_TITLE };
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await expect(row(page, JOB_ID).locator(".cat-title")).toHaveText(long);
+
+    await pencil(page, JOB_ID).click();
+    await expect(nameBox(page)).toHaveValue(long);
+    const msg = page.locator(".track-rename-msg");
+    await expect(msg).toHaveText(en["track.rename.tooLong"].replace("{max}", "100"));
+    // Unchanged, Save keeps the name: nothing to send.
+    await nameBox(page).press("Enter");
+    await expect(dialog(page)).toHaveCount(0);
+    expect(server.writes).toEqual([]);
+
+    await pencil(page, JOB_ID).click();
+    await nameBox(page).press("End");
+    await nameBox(page).press("x");
+    await expect(page.locator(".track-rename-save")).toBeDisabled();
+    await nameBox(page).press("Enter");
+    expect(server.writes).toEqual([]);
+    await nameBox(page).fill(long.slice(0, 100));
+    await expect(msg).toHaveText("");
+    await expect(page.locator(".track-rename-save")).toBeEnabled();
+    await nameBox(page).press("Enter");
+    await expect(dialog(page)).toHaveCount(0);
+    expect(server.writes).toEqual([{ id: JOB_ID, title: long.slice(0, 100).trim() }]);
+  });
+
+  test("right-to-left, emoji and markup-like names are kept as typed and shown as text", async ({ page }) => {
+    const server = await openLibrary(page);
+    for (const name of [
+      "\u0623\u0646\u0627 \u0644\u062D\u0628\u064A\u0628\u064A (Live)",
+      "Family \u{1f468}\u200D\u{1f469}\u200D\u{1f467} \u591C\u306B\u99C6\u3051\u308B",
+      "<img src=x onerror=alert(1)> {title} $&",
+    ]) {
+      await rename(page, JOB_ID, name);
+      expect(server.writes.at(-1)).toEqual({ id: JOB_ID, title: name });
+      await expect(row(page, JOB_ID).locator(".cat-title")).toHaveText(name);
+      await expect(row(page, JOB_ID).locator("img[src='x']")).toHaveCount(0);
+    }
+    await pencil(page, JOB_ID).click();
+    await expect(nameBox(page)).toHaveAttribute("dir", "auto");
+    await expect(page.locator(".track-rename-original-text bdi")).toHaveText(TRACK_TITLE);
+  });
+
   test("a rename refused before the restart after a move says so, and the dialog stays", async ({ page }) => {
     const server = await openLibrary(page);
     server.refuse = { status: 409, json: { detail: "server words", code: "restart_required" } };

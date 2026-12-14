@@ -11,14 +11,16 @@
 // Built on the folder editor's look (catalog.js openFolderEditor), and kept
 // here rather than there because catalog.js is long enough already.
 
-import { applyTranslations, t } from "./i18n.js";
+import { applyTranslations, fillTranslation, t } from "./i18n.js";
 import { keepTabInside } from "./dialogFocus.js";
 import { codeMessage } from "./errorReason.js";
-import { TRACK_TITLE_MAX_CHARS, checkTrackTitle } from "./trackName.js";
+import { TRACK_TITLE_MAX_CHARS, checkTrackTitle, cleanTrackTitle, renameAction } from "./trackName.js";
 
 /**
  * Ask the server to rename track `jobId` to `title`, or to put back the name
- * it was imported with when `title` is null. Resolves, never rejects:
+ * it was imported with when `title` is null. The name is cleaned here, as
+ * the server would, so nothing sends what JSON cannot carry (a lone surrogate
+ * from pasted text, which the server cannot read). Resolves, never rejects:
  * { ok: true, title, originalTitle } with the names the server kept, or
  * { ok: false, message } with a sentence to show.
  */
@@ -28,7 +30,7 @@ export async function requestTrackTitle(jobId, title) {
     res = await fetch(`/api/jobs/${encodeURIComponent(jobId)}/title`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ title }),
+      body: JSON.stringify({ title: typeof title === "string" ? cleanTrackTitle(title) : null }),
     });
   } catch (err) {
     console.warn(`[trackRename] could not rename ${jobId}:`, err);
@@ -100,7 +102,7 @@ export function openTrackRename({ jobId, title, originalTitle = null, opener = n
       </div>
       <label class="folder-editor-field">
         <span data-i18n="track.rename.nameLabel">Name</span>
-        <input class="folder-editor-name track-rename-name" type="text" maxlength="${TRACK_TITLE_MAX_CHARS * 4}" autocomplete="off" spellcheck="false" />
+        <input class="folder-editor-name track-rename-name" type="text" dir="auto" maxlength="${TRACK_TITLE_MAX_CHARS * 4}" autocomplete="off" spellcheck="false" />
       </label>
       <div class="track-rename-original" hidden>
         <span class="track-rename-original-text"></span>
@@ -120,11 +122,16 @@ export function openTrackRename({ jobId, title, originalTitle = null, opener = n
   const msgEl = overlay.querySelector(".track-rename-msg");
   const originalRow = overlay.querySelector(".track-rename-original");
   const revertBtn = overlay.querySelector(".track-rename-revert");
+  const saveBtn = overlay.querySelector(".track-rename-save");
   input.value = title || "";
   if (originalTitle) {
     originalRow.hidden = false;
-    // One sentence with the name in its place, so word order follows the language.
-    originalRow.querySelector(".track-rename-original-text").textContent = t("track.rename.originalName", { name: originalTitle });
+    // One sentence with the name in its place, so word order follows the
+    // language. The name is isolated (<bdi>), so a right-to-left name does
+    // not reorder the sentence around it, and is text, never markup.
+    const nameEl = document.createElement("bdi");
+    nameEl.textContent = originalTitle;
+    fillTranslation(originalRow.querySelector(".track-rename-original-text"), "track.rename.originalName", { name: nameEl });
   }
 
   let busy = false;
@@ -133,6 +140,20 @@ export function openTrackRename({ jobId, title, originalTitle = null, opener = n
     form.setAttribute("aria-busy", String(on));
     for (const el of form.querySelectorAll("input, button")) el.disabled = on;
     msgEl.classList.toggle("is-status", on);
+  };
+  const names = { current: title || "", original: originalTitle };
+  const tooLongText = () => t("track.rename.tooLong", { max: TRACK_TITLE_MAX_CHARS });
+  // Said while the name typed is over the limit, from the moment the dialog
+  // opens: a track can already have a longer name (an upload's is cut at
+  // 120). It is shown in full, never cut, and Save stays usable while it is
+  // the name the track has, or its original: only a new name too long is
+  // refused, and Save waits until it is shortened.
+  const showLength = () => {
+    const over = checkTrackTitle(input.value).error === "tooLong";
+    const refused = over && renameAction(input.value, names).action === "refuse";
+    saveBtn.disabled = busy || refused;
+    if (over) msgEl.textContent = tooLongText();
+    else if (msgEl.textContent === tooLongText()) msgEl.textContent = "";
   };
 
   const send = async (name) => {
@@ -147,6 +168,7 @@ export function openTrackRename({ jobId, title, originalTitle = null, opener = n
     }
     if (open?.overlay !== overlay) return;
     setBusy(false);
+    showLength();
     msgEl.textContent = result.message;
     input.focus();
   };
@@ -154,26 +176,26 @@ export function openTrackRename({ jobId, title, originalTitle = null, opener = n
   form.addEventListener("submit", (e) => {
     e.preventDefault();
     if (busy) return;
-    const { title: name, error } = checkTrackTitle(input.value);
-    if (error) {
-      msgEl.textContent = error === "empty"
-        ? t("track.rename.empty")
-        : t("track.rename.tooLong", { max: TRACK_TITLE_MAX_CHARS });
+    const next = renameAction(input.value, names);
+    if (next.action === "refuse") {
+      msgEl.textContent = next.error === "empty" ? t("track.rename.empty") : tooLongText();
       input.focus();
       return;
     }
     // The name it has already: nothing to ask the server.
-    if (name === title) {
+    if (next.action === "close") {
       closeTrackRename();
       return;
     }
-    send(name);
+    send(next.title);
   });
   revertBtn.addEventListener("click", () => {
     if (!busy) send(null);
   });
   input.addEventListener("input", () => {
-    if (!busy) msgEl.textContent = "";
+    if (busy) return;
+    msgEl.textContent = "";
+    showLength();
   });
   const cancel = () => {
     if (!busy) closeTrackRename();
@@ -198,6 +220,7 @@ export function openTrackRename({ jobId, title, originalTitle = null, opener = n
     keepTabInside(form, e);
   });
 
+  showLength();
   document.body.appendChild(overlay);
   open = { overlay, opener, findOpener };
   input.focus();

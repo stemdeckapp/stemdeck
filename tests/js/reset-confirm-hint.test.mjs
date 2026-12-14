@@ -104,6 +104,23 @@ await setLanguage("en");
   check("the node is placed as given, never parsed", el.childNodes.includes(word) && word.textContent === "<b>x</b>");
 }
 
+{
+  // A song's name is a value, never part of the template: a name that looks
+  // like a placeholder or a replace pattern is shown as typed.
+  const el = element("p");
+  fillTranslation(el, "track.rename.originalName", {}, { name: "{word} {name} $& $1 $$" });
+  check("a value that looks like a {name} is text", el.textContent === "Original name: {word} {name} $& $1 $$", el.textContent);
+  const msg = element("em");
+  msg.textContent = "Try again.";
+  const out = element("p");
+  fillTranslation(out, "track.rename.keepFailed", { message: msg }, { title: "{message}" });
+  check(
+    "a value naming a placeholder never takes that placeholder's node",
+    out.childNodes.indexOf(msg) > 0 && out.childNodes[0].textContent === "{message}",
+    JSON.stringify(out.childNodes.map((n) => n.tagName || n.textContent)),
+  );
+}
+
 // ── The dialog uses it ──
 
 const catalog = readFileSync(new URL("../../static/js/catalog.js", import.meta.url), "utf8");

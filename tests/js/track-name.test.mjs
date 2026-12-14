@@ -2,14 +2,15 @@
 // sends a name (static/js/trackName.js). They must be the server's own
 // (clean_track_title in app/api/jobs.py, TRACK_TITLE_MAX_CHARS in
 // app/core/config.py), or the dialog offers names the server refuses or
-// shows a name the server does not keep. tests/test_track_title_api.py holds
-// the same cases on the server side.
+// shows a name the server does not keep. The cleaning cases live in
+// tests/fixtures/track_title_cases.json, which tests/test_track_title_api.py
+// holds the server to.
 //
 // Run:  node tests/js/track-name.test.mjs
 
 import { readFileSync } from "node:fs";
 import { LANGUAGES, TRANSLATIONS } from "../../static/js/i18n.js";
-import { TRACK_TITLE_MAX_CHARS, checkTrackTitle, cleanTrackTitle, trackTitleLength } from "../../static/js/trackName.js";
+import { TRACK_TITLE_MAX_CHARS, checkTrackTitle, cleanTrackTitle, renameAction, trackTitleLength } from "../../static/js/trackName.js";
 
 let pass = 0;
 let fail = 0;
@@ -29,49 +30,94 @@ const config = readFileSync(new URL("../../app/core/config.py", import.meta.url)
 const serverMax = Number(config.match(/^TRACK_TITLE_MAX_CHARS = (\d+)$/m)?.[1]);
 check("the limit matches app/core/config.py", serverMax === TRACK_TITLE_MAX_CHARS, `${serverMax} vs ${TRACK_TITLE_MAX_CHARS}`);
 
-// ── cleaning: the cases tests/test_track_title_api.py sends to the server ──
+// ── cleaning: the cases tests/test_track_title_api.py holds the server to ──
 
-const CASES = [
-  ["  Hollow   Veins ", "Hollow Veins", "spaces collapse and trim"],
-  ["\u202eevil\u202c Song", "evil Song", "bidi override removed"],
-  ["\u2067Song\u2069", "Song", "bidi isolate removed"],
-  ["Hol\u200blow\u200d Ve\ufeffins\u200c", "Hollow Veins", "zero-width marks removed, not spaced"],
-  ["Hollow\tVeins\r\nLive", "Hollow Veins Live", "tabs and line breaks become spaces"],
-  ["Hollow\x00Veins", "Hollow Veins", "NUL becomes a space"],
-  ["Hollow\u00a0\u3000Veins\u2028", "Hollow Veins", "Unicode spaces collapse"],
-  ["Cafe\u0301", "Caf\u00e9", "decomposed letters are composed (NFC)"],
-  ["\ud800Song\udfff", "Song", "lone surrogates removed"],
-  ["Song (Official Video) [dQw4w9WgXcQ]", "Song (Official Video) [dQw4w9WgXcQ]", "ordinary text is kept as it is"],
-  ["\u00c9t\u00e9 \u2013 \u65e5\u672c \u{1f3b8}", "\u00c9t\u00e9 \u2013 \u65e5\u672c \u{1f3b8}", "letters, dashes, CJK and emoji are kept"],
-];
-for (const [sent, kept, why] of CASES) {
+const FIXTURE = JSON.parse(readFileSync(new URL("../fixtures/track_title_cases.json", import.meta.url), "utf8"));
+check("the shared cases are there", FIXTURE.clean.length >= 30, String(FIXTURE.clean.length));
+for (const { in: sent, out: kept, why } of FIXTURE.clean) {
   const got = cleanTrackTitle(sent);
   check(`clean: ${why}`, got === kept, JSON.stringify(got));
+  check(`clean twice changes nothing: ${why}`, cleanTrackTitle(got) === got);
 }
 check("clean: a value that is not a string is empty", cleanTrackTitle(null) === "" && cleanTrackTitle(5) === "");
 
 // ── the length counts characters, as Python's len() does ──
 
 check("an emoji is one character", trackTitleLength("\u{1f3b8}") === 1);
+check("a CJK extension B character is one character", trackTitleLength("\u{20000}") === 1);
+check("an emoji ZWJ family counts each of its code points", trackTitleLength("\u{1f468}\u200d\u{1f469}\u200d\u{1f467}") === 5);
 check("a plain name counts its letters", trackTitleLength("Hollow") === 6);
 
 // ── what the dialog accepts ──
 
+check("the limit is 100", TRACK_TITLE_MAX_CHARS === 100);
 check("an empty name is refused", checkTrackTitle("").error === "empty");
 check("only spaces is refused", checkTrackTitle("   ").error === "empty");
 check("only format characters is refused", checkTrackTitle("\u200b\u200d\u202e").error === "empty");
 check("only control characters is refused", checkTrackTitle("\t\n").error === "empty");
-check("exactly the limit is accepted", checkTrackTitle("x".repeat(TRACK_TITLE_MAX_CHARS)).error === null);
-check("one over the limit is refused", checkTrackTitle("x".repeat(TRACK_TITLE_MAX_CHARS + 1)).error === "tooLong");
+for (const [label, ch] of [["ASCII", "x"], ["emoji", "\u{1f3b8}"], ["CJK", "\u65e5"], ["CJK extension B", "\u{20000}"]]) {
+  check(`${label}: exactly the limit is accepted`, checkTrackTitle(ch.repeat(TRACK_TITLE_MAX_CHARS)).error === null);
+  check(`${label}: one over the limit is refused`, checkTrackTitle(ch.repeat(TRACK_TITLE_MAX_CHARS + 1)).error === "tooLong");
+}
 check(
-  "the limit counts after cleaning: zero-width marks are free",
+  "the limit counts after cleaning: zero-width spaces are free",
   checkTrackTitle("\u200b".concat(...[..."x".repeat(TRACK_TITLE_MAX_CHARS)].map((c) => `${c}\u200b`))).error === null,
 );
-check(
-  "emoji up to the limit are accepted (code points, not UTF-16 units)",
-  checkTrackTitle("\u{1f3b8}".repeat(TRACK_TITLE_MAX_CHARS)).error === null,
-);
 check("the cleaned name is what is sent", checkTrackTitle("  a\u200bb  ").title === "ab");
+
+// ── Save: a name the track already has is never refused for its length ──
+
+// An upload's name is cut at 120 characters (_sanitize_title in app/api/jobs.py).
+const LONG = "L".repeat(120);
+check("an unchanged name over the limit closes the dialog",
+  renameAction(LONG, { current: LONG }).action === "close");
+check("an unchanged name with spaces added still closes",
+  renameAction(`  ${LONG} `, { current: LONG }).action === "close");
+check("an unchanged name the server would clean still closes",
+  renameAction(`${LONG}\u200b`, { current: `${LONG}\u200b` }).action === "close");
+check("a long name changed but still over the limit is refused",
+  JSON.stringify(renameAction(`${LONG}x`, { current: LONG })) === JSON.stringify({ action: "refuse", error: "tooLong" }));
+check("a long name shortened to the limit is sent",
+  JSON.stringify(renameAction("L".repeat(100), { current: LONG })) === JSON.stringify({ action: "send", title: "L".repeat(100) }));
+check("a long original typed again while renamed is sent (the server puts it back)",
+  renameAction(LONG, { current: "Short", original: LONG }).action === "send");
+check("a new name one over the limit is refused",
+  renameAction("y".repeat(101), { current: "Short" }).error === "tooLong");
+check("an empty name is refused even for a long track",
+  renameAction(" \u200b ", { current: LONG }).error === "empty");
+check("a new name is sent cleaned",
+  renameAction("  Caf\u0065\u0301  ", { current: "Old" }).title === "Caf\u00e9");
+
+// ── what goes on the wire ──
+
+globalThis.window ??= {};
+globalThis.localStorage ??= { getItem: () => null, setItem() {}, removeItem() {} };
+globalThis.document ??= { documentElement: { lang: "en", getAttribute: () => null }, querySelectorAll: () => [] };
+const { requestTrackTitle } = await import("../../static/js/trackRename.js");
+const sent = [];
+globalThis.fetch = async (url, init) => {
+  sent.push({ url, init });
+  const asked = JSON.parse(init.body).title;
+  return { ok: true, status: 200, json: async () => ({ job_id: "a", title: asked ?? "Orig", original_title: asked ? "Orig" : null }) };
+};
+for (const [label, name, wire] of [
+  ["a lone surrogate from pasted text is never sent", "\ud800Song\udfff", '{"title":"Song"}'],
+  ["a name is sent cleaned", "  A\u200bB ", '{"title":"AB"}'],
+  ["null puts the original back", null, '{"title":null}'],
+  ["an emoji family is sent whole", "\u{1f468}\u200d\u{1f469}", JSON.stringify({ title: "\u{1f468}\u200d\u{1f469}" })],
+]) {
+  sent.length = 0;
+  await requestTrackTitle("abcdefabcdef", name);
+  check(`wire: ${label}`, sent[0]?.init.body === wire, sent[0]?.init.body);
+  check(`wire: ${label}: the body is well-formed UTF-16`, sent[0]?.init.body.isWellFormed());
+}
+
+// ── the dialog ──
+
+const dialogSrc = readFileSync(new URL("../../static/js/trackRename.js", import.meta.url), "utf8");
+check("the name box follows the text's direction", /class="[^"]*track-rename-name"[^>]*dir="auto"/.test(dialogSrc));
+check("Save decides with renameAction", /renameAction\(input\.value, names\)/.test(dialogSrc));
+check("the original name is isolated in its sentence", /createElement\("bdi"\)[^]{0,300}fillTranslation\([^;]*"track\.rename\.originalName", \{ name: nameEl \}\)/.test(dialogSrc));
 
 // ── strings ──
 

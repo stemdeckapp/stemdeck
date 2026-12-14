@@ -209,18 +209,21 @@ export function applyTranslations(root) {
 // applyTranslations sets textContent, so markup in a table shows as literal
 // tags (#1289), and innerHTML with a translated string would run whatever a
 // table holds. An element given in `nodes` is placed once, at its first {name}.
+// `vars` fill the other {name}s of the table's string only: a value is text,
+// so a song named "{word}" is shown as typed, never taken for a placeholder.
 export function fillTranslation(el, key, nodes = {}, vars) {
   const doc = el.ownerDocument || document;
   const placed = new Set();
   const out = [];
-  t(key, vars).split(/\{(\w+)\}/).forEach((part, i) => {
+  t(key).split(/\{(\w+)\}/).forEach((part, i) => {
     const isName = i % 2 === 1;
     if (isName && nodes[part] && !placed.has(part)) {
       placed.add(part);
       out.push(nodes[part]);
       return;
     }
-    const text = isName ? `{${part}}` : part;
+    let text = part;
+    if (isName) text = vars && part in vars ? String(vars[part]) : `{${part}}`;
     if (text) out.push(doc.createTextNode(text));
   });
   el.replaceChildren(...out);
