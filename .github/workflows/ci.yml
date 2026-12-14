@@ -6,7 +6,14 @@
 name: CI
 
 on:
+  # templates/ holds only the Unraid template, which no job here reads. A pull
+  # request that changes nothing else (the unraid/* pin into main, #1302) runs
+  # no CI. paths-ignore skips the run only when every changed file matches, so
+  # a pull request that also changes any other file still runs everything.
+  # push and release keep no filter: the push to main after the merge runs CI.
   pull_request:
+    paths-ignore:
+      - "templates/**"
   push:
     branches: [main]
   release:
