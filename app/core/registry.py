@@ -123,6 +123,10 @@ SAVED_FIELDS = (
     # the last run of each (and why one failed) is not.
     "midi",
     "auto_lyrics",
+    # The import's own title while the user has renamed the track. "title"
+    # itself is not here: every finished run writes it into metadata.json, and
+    # the rename endpoint writes the two together.
+    "original_title",
     "created_at",
 )
 

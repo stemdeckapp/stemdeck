@@ -1584,9 +1584,12 @@
 .cat-item.deck-row:hover .cat-actions, .cat-item.deck-row:focus-within .cat-actions {
   background: linear-gradient(to right, transparent, var(--panel-2) 14px);
 }
-.cat-item.deck-row .cat-actions .cat-del { opacity: 0; pointer-events: none; }
+.cat-item.deck-row .cat-actions .cat-del,
+.cat-item.deck-row .cat-actions .cat-rename { opacity: 0; pointer-events: none; }
 .cat-item.deck-row:hover .cat-actions .cat-del,
-.cat-item.deck-row:focus-within .cat-actions .cat-del { opacity: 1; pointer-events: auto; }
+.cat-item.deck-row:hover .cat-actions .cat-rename,
+.cat-item.deck-row:focus-within .cat-actions .cat-del,
+.cat-item.deck-row:focus-within .cat-actions .cat-rename { opacity: 1; pointer-events: auto; }
 /* A and B, in the decks' own colours, before the row's Trash button. */
 .cat-deck-load {
   min-width: 22px;

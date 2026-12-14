@@ -1591,6 +1591,21 @@ def test_resplit_keeps_the_lead_backing_request(resplit_client, tmp_path):
     assert _jobs[r.json()["job_id"]].vocal_split_wanted is True
 
 
+def test_resplit_keeps_a_renamed_tracks_name_and_its_original(resplit_client, tmp_path):
+    """The new job is the same song: it shows the name the user gave it, and
+    can still go back to the import's name."""
+    job = _finished_upload(tmp_path)
+    job.title = "Demo (clean)"
+    job.original_title = "Demo"
+
+    r = resplit_client.post(f"/api/jobs/{job.id}/resplit", json={"stems": ["vocals"]})
+
+    assert r.status_code == 200
+    new = _jobs[r.json()["job_id"]]
+    assert new.title == "Demo (clean)"
+    assert new.original_title == "Demo"
+
+
 @pytest.mark.parametrize(
     ("source_url", "expected"),
     [

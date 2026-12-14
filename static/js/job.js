@@ -622,6 +622,9 @@ function applyState(state) {
       // runs the user may already be typing the next URL in there, and it must
       // not end up as some other track's title or source.
       title: state.title || (isForeground ? urlInput.value : "") || t("job.processingTrackTitle"),
+      // The import's name while the song is renamed: a re-split of a renamed
+      // song starts renamed (catalog.js applyServerTitle has the rest).
+      ...("original_title" in state ? { originalTitle: state.original_title || null } : {}),
       thumb: state.thumbnail,
       stems: state.selected_stems || state.stems?.map((stem) => stem.name) || [...selectedStems],
       selectedStems: state.selected_stems || [...selectedStems],

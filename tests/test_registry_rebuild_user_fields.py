@@ -86,6 +86,8 @@ SAVED = {
         },
     },
     "auto_lyrics": False,
+    # The import's name while the user has renamed the track (PATCH .../title).
+    "original_title": "Song (Official Video) [dQw4w9WgXcQ]",
     "created_at": 1790800000.0,
     "has_video": True,
     "video_status": "ok",

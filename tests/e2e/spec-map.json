@@ -80,6 +80,11 @@
       "specs": ["store-notice", "help-mode"]
     },
     {
+      "why": "Renaming a track in the library: the pencil on the row, its dialog and Guide entries, the name rules, and the names it shows in the header and the search (catalog.js); the rename route lives in app/api/jobs.py, a hub",
+      "paths": ["static/js/trackName.js", "static/js/trackRename.js", "static/js/catalog.js", "static/js/dj/djData.js"],
+      "specs": ["track-rename", "help-mode"]
+    },
+    {
       "why": "A close during a stems move (#1167): the waiting notice with its progress, the question a second close asks, its Guide entries, and where main.js wires them",
       "paths": ["static/js/stemsMoveClose.js", "static/js/main.js", "static/css/daw.css"],
       "specs": ["stems-move-close", "help-mode"]
