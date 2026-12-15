@@ -16,9 +16,10 @@ function songFromJob(job) {
   const names = (job.stems || []).map((s) => (typeof s === "string" ? s : s?.name)).filter(Boolean);
   return {
     id: job.job_id,
-    // The identified title first: the file's own tag often carries
+    // A name the user gave the song in the library always wins. Otherwise
+    // the identified title first: the file's own tag often carries
     // "(Official Video)" and the like.
-    title: job.identity?.title || job.audio_tags?.title || job.title || job.job_id,
+    title: (job.original_title && job.title) || job.identity?.title || job.audio_tags?.title || job.title || job.job_id,
     artist: job.artist?.name || job.audio_tags?.artist || job.identity?.artist || "",
     bpm: Number(job.bpm) || null,
     key: job.key || null,

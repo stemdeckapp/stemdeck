@@ -1,5 +1,6 @@
 // catalog.js — library panel: folders, tracks, collapse, drag-and-drop
-import { triggerDownload, wireUpAudio } from "./player.js";
+import { setCurrentTitle, triggerDownload, wireUpAudio } from "./player.js";
+import { openTrackRename, renameIconSvg, requestTrackTitle } from "./trackRename.js";
 import { prepareLayout, shownTracks } from "./modeStems.js";
 import { applyServerVersions, deleteVersion, openVersion, versionLabel, versionStemsText } from "./versions.js";
 import { activeVersionId, songVersions } from "./versionScope.js";
@@ -393,6 +394,8 @@ function trackMatchesSearch(track) {
   // search by, and old tracks still carry it (#656).
   return [
     track?.title,
+    // A renamed track is still found by the name it was imported with.
+    track?.originalTitle,
     track?.sourceUrl,
     ...(track?.stems || []),
     ...(track?.tags || []),
@@ -651,7 +654,13 @@ export function addTrackToLibrary(track, { replaces = null } = {}) {
   // so syncWithServer re-adopted it on the next launch (#542).
   if (replaces && replaces !== track.id && tracks[replaces]
     && !getTrashFolder()?.items.includes(replaces)) {
+    const old = tracks[replaces];
     replaceTrackId(replaces, track.id);
+    // A song the user renamed keeps its name when it comes back: the new job
+    // is imported under the source's name, so it is handed the old one once
+    // it is done (keepRenamedTitle). A row already waiting to hand one on
+    // (a failed restore tried again) carries it over in replaceTrackId.
+    if (!old.renameTo && old.originalTitle && old.title) tracks[track.id].renameTo = old.title;
     // The old track is gone, so any failure notification tied to it is moot
     // now (#401).
     dismissFailuresByJobId(replaces);
@@ -660,6 +669,9 @@ export function addTrackToLibrary(track, { replaces = null } = {}) {
   tracks[track.id] = {
     ...existing,
     ...track,
+    // Until the new job has the old name, the row shows it, and the name it
+    // was first imported under, rather than the import's own name.
+    ...(existing.renameTo ? { title: existing.renameTo, originalTitle: existing.originalTitle ?? null } : {}),
     // A band already on the track, saved in the artist box or found before,
     // is never replaced by the one the server found (#699).
     ...(existing.artist ? { artist: existing.artist } : {}),
@@ -681,6 +693,105 @@ export function addTrackToLibrary(track, { replaces = null } = {}) {
   }
   saveState();
   render();
+  if (tracks[track.id].renameTo && tracks[track.id].status === "done") keepRenamedTitle(track.id);
+}
+
+// ─── Renaming a track ───
+//
+// The name lives on the server (PATCH /api/jobs/{id}/title, trackRename.js);
+// the row keeps a copy, as it does of everything else. originalTitle is set
+// while the track is renamed: it is the name the import gave it.
+
+/**
+ * Take the names the server kept for a track after a rename: the row, the
+ * now-playing card and the file names exports get when it is the open song.
+ */
+export function applyServerTitle(trackId, { title, originalTitle }) {
+  const track = tracks[trackId];
+  if (!track || typeof title !== "string" || !title) return;
+  track.title = title;
+  track.originalTitle = originalTitle || null;
+  delete track.renameTo;
+  saveState();
+  render();
+  if (trackId === _currentTrackId) {
+    paintNowPlayingNames(track);
+    setCurrentTitle(trackId, title);
+  }
+}
+
+/** The pencil on `trackId`'s row: opens the rename dialog. */
+function openRenameForTrack(trackId, opener) {
+  const track = tracks[trackId];
+  if (!track || track.status !== "done") return;
+  openTrackRename({
+    jobId: trackId,
+    title: track.title || "",
+    originalTitle: track.originalTitle || null,
+    opener,
+    findOpener: () => document.querySelector(`#catalogList .cat-item[data-id="${CSS.escape(trackId)}"] .cat-rename`),
+    onSaved: (saved) => applyServerTitle(trackId, saved),
+  });
+}
+
+/**
+ * A rename made in another window or on another device, or taken back there:
+ * take the server's names for a track this side already knows. Only when a
+ * rename is involved on either side (an original_title here or there), never
+ * because the titles merely differ: a row's title has always been its own,
+ * filled in as the import ran, and older servers say nothing of renames.
+ * "in state", so a null (the rename taken back) wins. Returns whether the row
+ * changed.
+ */
+function applyServerTitleFromState(track, state) {
+  if (!("original_title" in state)) return false;
+  const originalTitle = state.original_title || null;
+  if (!originalTitle && !track.originalTitle) return false;
+  const title = typeof state.title === "string" && state.title ? state.title : track.title;
+  if (track.title === title && (track.originalTitle ?? null) === originalTitle) return false;
+  track.title = title;
+  track.originalTitle = originalTitle;
+  if (state.job_id === _currentTrackId) {
+    paintNowPlayingNames(track);
+    setCurrentTitle(state.job_id, title);
+  }
+  return true;
+}
+
+// Tracks whose old name is being handed to their new job right now.
+const _renamesInFlight = new Set();
+
+/**
+ * Hand a song brought back by a restore or a Try again (addTrackToLibrary,
+ * `replaces`) the name the user had given it, once its new job is done.
+ * Asked once: a refusal is said once, and the row then takes the name the
+ * server has, at once, or at the next sync when the server cannot be asked.
+ */
+async function keepRenamedTitle(trackId) {
+  const name = tracks[trackId]?.renameTo;
+  if (!name || _renamesInFlight.has(trackId)) return;
+  _renamesInFlight.add(trackId);
+  try {
+    const result = await requestTrackTitle(trackId, name);
+    if (!tracks[trackId]) return;
+    if (result.ok) {
+      applyServerTitle(trackId, result);
+      return;
+    }
+    showError(i18nT("track.rename.keepFailed", { title: name, message: result.message }), null, { retry: false });
+    delete tracks[trackId].renameTo;
+    const res = await fetch(`/api/jobs/${encodeURIComponent(trackId)}`, { cache: "no-store" }).catch(() => null);
+    const state = res?.ok ? await res.json().catch(() => null) : null;
+    if (state?.title && tracks[trackId]) {
+      applyServerTitle(trackId, { title: state.title, originalTitle: state.original_title || null });
+    } else if (tracks[trackId]) {
+      // The row keeps its originalTitle, so the next sync takes the
+      // server's name for it (syncWithServer).
+      saveState();
+    }
+  } finally {
+    _renamesInFlight.delete(trackId);
+  }
 }
 
 /**
@@ -927,7 +1038,14 @@ export function trackSourceUrl(trackId) {
 function stateMetadataToTrack(state, fallbackTrack) {
   return {
     ...fallbackTrack,
-    title: state.title || fallbackTrack.title,
+    // A row waiting to hand its old name to this new job (renameTo, see
+    // addTrackToLibrary) keeps showing that name until the server has it.
+    title: (fallbackTrack.renameTo && fallbackTrack.title) || state.title || fallbackTrack.title,
+    // The import's name while the user has renamed the track. Not `??`: a
+    // null from the server means the rename was taken back.
+    originalTitle: !fallbackTrack.renameTo && "original_title" in state
+      ? state.original_title || null
+      : fallbackTrack.originalTitle ?? null,
     thumb: state.thumbnail || fallbackTrack.thumb,
     stems: state.selected_stems || fallbackTrack.stems,
     selectedStems: state.selected_stems || fallbackTrack.selectedStems,
@@ -1063,8 +1181,11 @@ export function applyStemPresenceCards(stemPresence) {
 // title is the filename or the video's name, which often carries the band,
 // "Official Video", "(From ... Cast Recording/2003)" and the like, and the
 // artist now has a place of its own beside it. Only the card: the library row
-// keeps the name the track was imported with.
+// keeps the name the track was imported with. A name the user gave the track
+// (trackRename.js; originalTitle is then set) always wins: it is what they
+// chose to see.
 function nowPlayingTitle(track) {
+  if (track?.originalTitle && trimmed(track.title)) return track.title;
   return trimmed(confidentIdentity(track)?.title) || trimmed(track?.audioTags?.title) || track?.title || "";
 }
 
@@ -1869,7 +1990,7 @@ function wireTrackDragAndLoad(el, trackId) {
   });
   el.addEventListener("dragend", () => endDrag(el));
   el.addEventListener("click", (e) => {
-    if (e.target.closest(".cat-del, .cat-extract")) return;
+    if (e.target.closest(".cat-del, .cat-extract, .cat-rename")) return;
     // DJ Mode: a row is a song for the decks, never the studio under them.
     // A, B, Enter or a drag onto a deck loads it; the click only picks the
     // row, so Enter then loads it.
@@ -2496,6 +2617,15 @@ function extractButtonHtml(track) {
             aria-label="${esc(label)}">${esc(text)}</button>`;
 }
 
+// The pencil on a finished song's row (trackRename.js). Not on a song still
+// importing, failed or stopped: the server renames finished songs only.
+function renameButtonHtml(track) {
+  const text = i18nT("track.rename.button");
+  const label = i18nT("track.rename.buttonOf", { title: displayTitle(track.title) });
+  return `<button class="cat-rename" type="button" title="${esc(text)}"
+            aria-label="${esc(label)}">${renameIconSvg()}</button>`;
+}
+
 /**
  * A failed import can be tried again. A link: the server quarantines a failed
  * job and forgets it on restart, so this is a new import of the same link,
@@ -2563,11 +2693,16 @@ function renderTrackItem(trackId, { inTrash = false } = {}) {
       <div class="cat-sub">${trackSublineHtml(track, { inTrash })}</div>${inTrash ? `<div class="cat-sub trash-hint">${esc(i18nT("trash.holdToRestore"))}</div>` : ""}
     </div>
     <div class="cat-status${PROCESSING_STATUSES.has(track.status) ? " processing" : isUnavailable ? " unavailable" : ""}"></div>
-    ${inTrash ? `<div class="trash-hold" aria-hidden="true"></div>` : `<div class="cat-actions">${track.status === "stopped" || canRetryImport(track) ? extractButtonHtml(track) : ""}<button class="cat-del" type="button" title="${esc(i18nT("track.moveToTrash"))}">
+    ${inTrash ? `<div class="trash-hold" aria-hidden="true"></div>` : `<div class="cat-actions">${track.status === "stopped" || canRetryImport(track) ? extractButtonHtml(track) : ""}${track.status === "done" ? renameButtonHtml(track) : ""}<button class="cat-del" type="button" title="${esc(i18nT("track.moveToTrash"))}">
       ${TRASH_ICON_SVG}
     </button></div>`}
   `;
   el.querySelector(".cat-del")?.setAttribute("aria-label", i18nT("track.moveTitleToTrash", { title: track.title ?? i18nT("track.unknown") }));
+
+  el.querySelector(".cat-rename")?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    openRenameForTrack(trackId, e.currentTarget);
+  });
 
   el.querySelector(".cat-del")?.addEventListener("click", (e) => {
     e.stopPropagation();
@@ -4619,6 +4754,12 @@ async function syncWithServer() {
       const known = tracks[state.job_id];
       if (known) {
         if (applyServerFavorite(known, state)) backfilled = true;
+        if (known.renameTo) {
+          // A song brought back by a restore, still to get its old name.
+          if (state.status === "done") keepRenamedTitle(state.job_id);
+        } else if (applyServerTitleFromState(known, state)) {
+          backfilled = true;
+        }
         // Tracks saved before the server reported a format (#690) only learn
         // it when they are opened. Taking it from here instead means the
         // whole library shows its icons at startup.

@@ -320,6 +320,10 @@ class Job:
     progress: float = 0.0
     stage_message: str = "Queued"
     title: str | None = None
+    # The title the import gave the track, kept while the user has renamed it
+    # (PATCH .../title), so the library can show it and put it back. None when
+    # the track was never renamed, or the rename was taken back. Never empty.
+    original_title: str | None = None
     duration_sec: float | None = None
     thumbnail: str | None = None
     bpm: int | None = None
@@ -574,6 +578,7 @@ class Job:
             "progress": self.progress,
             "stage": self.stage_message,
             "title": self.title,
+            "original_title": self.original_title,
             "duration": self.duration_sec,
             "thumbnail": self.thumbnail,
             "bpm": self.bpm,
