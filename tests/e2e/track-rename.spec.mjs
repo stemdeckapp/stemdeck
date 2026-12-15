@@ -30,6 +30,12 @@ const NEW_NAME = "Hollow Veins (live take)";
 
 const row = (page, id) => page.locator(`#catalogList .cat-item[data-id="${id}"]`).first();
 const pencil = (page, id) => row(page, id).locator(".cat-rename");
+// A row's actions only take the pointer on hover (#724), so move onto the row
+// first; a bare click on the pencil lands on the row and never reaches it.
+const clickPencil = async (page, id) => {
+  await row(page, id).hover();
+  await pencil(page, id).click();
+};
 const dialog = (page) => page.locator(".track-rename");
 const nameBox = (page) => page.locator(".track-rename .track-rename-name");
 
@@ -97,7 +103,7 @@ async function openLibrary(page, { trashed = [] } = {}) {
 }
 
 async function rename(page, id, name) {
-  await pencil(page, id).click();
+  await clickPencil(page, id);
   await expect(dialog(page)).toBeVisible();
   await nameBox(page).fill(name);
   await nameBox(page).press("Enter");
@@ -110,7 +116,7 @@ test.describe("renaming a track", () => {
   test("the pencil opens the dialog with the name selected, and does not open the song", async ({ page }) => {
     await openLibrary(page);
     await expect(pencil(page, JOB_ID)).toHaveAttribute("aria-label", en["track.rename.buttonOf"].replace("{title}", TRACK_TITLE));
-    await pencil(page, JOB_ID).click();
+    await clickPencil(page, JOB_ID);
     await expect(dialog(page)).toBeVisible();
     await expect(nameBox(page)).toBeFocused();
     await expect(nameBox(page)).toHaveValue(TRACK_TITLE);
@@ -148,7 +154,7 @@ test.describe("renaming a track", () => {
   test("Use original name puts the imported name back", async ({ page }) => {
     const server = await openLibrary(page);
     await rename(page, JOB_ID, NEW_NAME);
-    await pencil(page, JOB_ID).click();
+    await clickPencil(page, JOB_ID);
     await expect(page.locator(".track-rename-original-text")).toHaveText(
       en["track.rename.originalName"].replace("{name}", TRACK_TITLE),
     );
@@ -162,13 +168,13 @@ test.describe("renaming a track", () => {
 
   test("Escape and Cancel change nothing", async ({ page }) => {
     const server = await openLibrary(page);
-    await pencil(page, JOB_ID).click();
+    await clickPencil(page, JOB_ID);
     await nameBox(page).fill("Not kept");
     await nameBox(page).press("Escape");
     await expect(dialog(page)).toHaveCount(0);
     await expect(pencil(page, JOB_ID)).toBeFocused();
 
-    await pencil(page, JOB_ID).click();
+    await clickPencil(page, JOB_ID);
     await nameBox(page).fill("Not kept either");
     await page.locator(".track-rename-cancel").click();
     await expect(dialog(page)).toHaveCount(0);
@@ -179,7 +185,7 @@ test.describe("renaming a track", () => {
 
   test("an empty name is refused in the dialog, and nothing is sent", async ({ page }) => {
     const server = await openLibrary(page);
-    await pencil(page, JOB_ID).click();
+    await clickPencil(page, JOB_ID);
     await nameBox(page).fill("   \u200b ");
     await nameBox(page).press("Enter");
     await expect(page.locator(".track-rename-msg")).toHaveText(en["track.rename.empty"]);
@@ -195,7 +201,7 @@ test.describe("renaming a track", () => {
     await page.reload({ waitUntil: "domcontentloaded" });
     await expect(row(page, JOB_ID).locator(".cat-title")).toHaveText(long);
 
-    await pencil(page, JOB_ID).click();
+    await clickPencil(page, JOB_ID);
     await expect(nameBox(page)).toHaveValue(long);
     const msg = page.locator(".track-rename-msg");
     await expect(msg).toHaveText(en["track.rename.tooLong"].replace("{max}", "100"));
@@ -204,7 +210,7 @@ test.describe("renaming a track", () => {
     await expect(dialog(page)).toHaveCount(0);
     expect(server.writes).toEqual([]);
 
-    await pencil(page, JOB_ID).click();
+    await clickPencil(page, JOB_ID);
     await nameBox(page).press("End");
     await nameBox(page).press("x");
     await expect(page.locator(".track-rename-save")).toBeDisabled();
@@ -230,7 +236,7 @@ test.describe("renaming a track", () => {
       await expect(row(page, JOB_ID).locator(".cat-title")).toHaveText(name);
       await expect(row(page, JOB_ID).locator("img[src='x']")).toHaveCount(0);
     }
-    await pencil(page, JOB_ID).click();
+    await clickPencil(page, JOB_ID);
     await expect(nameBox(page)).toHaveAttribute("dir", "auto");
     await expect(page.locator(".track-rename-original-text bdi")).toHaveText(TRACK_TITLE);
   });
@@ -238,7 +244,7 @@ test.describe("renaming a track", () => {
   test("a rename refused before the restart after a move says so, and the dialog stays", async ({ page }) => {
     const server = await openLibrary(page);
     server.refuse = { status: 409, json: { detail: "server words", code: "restart_required" } };
-    await pencil(page, JOB_ID).click();
+    await clickPencil(page, JOB_ID);
     await nameBox(page).fill(NEW_NAME);
     await nameBox(page).press("Enter");
     const msg = page.locator(".track-rename-msg");
@@ -252,7 +258,7 @@ test.describe("renaming a track", () => {
   test("a song not finished yet says so", async ({ page }) => {
     const server = await openLibrary(page);
     server.refuse = { status: 409, json: { detail: "the song is not ready" } };
-    await pencil(page, JOB_ID).click();
+    await clickPencil(page, JOB_ID);
     await nameBox(page).fill(NEW_NAME);
     await nameBox(page).press("Enter");
     await expect(page.locator(".track-rename-msg")).toHaveText(en["track.rename.notReady"]);
@@ -292,12 +298,12 @@ test.describe("the Guide", () => {
     await pencil(page, JOB_ID).hover();
     await expect(tip).toContainText(en["help.songRename"]);
     // A click while the Guide is on explains instead of opening the dialog.
-    await pencil(page, JOB_ID).click();
+    await clickPencil(page, JOB_ID);
     await expect(dialog(page)).toHaveCount(0);
     await page.locator("#helpModeBtn").click();
 
     await rename(page, JOB_ID, NEW_NAME);
-    await pencil(page, JOB_ID).click();
+    await clickPencil(page, JOB_ID);
     await page.evaluate(async () => (await import("/js/helpMode.js")).setHelpMode(true));
     for (const [selector, key] of [
       [".track-rename-name", "help.trackRenameName"],
