@@ -69,19 +69,17 @@ Each link downloads the latest release. [Release notes](https://github.com/stemd
 <img src="imgs/readme/os-docker.svg" width="16" align="top" alt=""> &nbsp;**Docker / Unraid:** [`ghcr.io/stemdeckapp/stemdeck:latest`](https://github.com/stemdeckapp/stemdeck/pkgs/container/stemdeck). It runs on the CPU as it is; add `--runtime=nvidia` to use an NVIDIA GPU. For an AMD GPU (community-tested), use the `:rocm` tag with `--device /dev/kfd --device /dev/dri`. On Unraid, search "StemDeck" in Apps.
 
 <details>
-<summary><b>What's new in 0.21.0</b></summary>
+<summary><b>What's new in 0.22</b></summary>
 
 <br>
 
-- **Four modes:** Practice, Advanced, Karaoke and Performance, all in one Mode menu.
-- **Karaoke.** The lyrics fill the window and light up as the song plays, with the voice off and a queue of songs.
-- **Performance.** Film yourself playing along, review the take, trim it and export an MP4.
-- **Each mode keeps its own stems and its own saved mix** of a song.
-- **Advanced** gains an EQ on every lane, a Master with a loudness target, recording tracks and video tracks.
-- **A redesigned Settings,** with a section list and a search box.
-- **A GPU video encoder** for Performance exports, with an automatic fall-back to the CPU.
-- **Safer by default:** a guard against requests from other websites, auto-delete that skips favorites, songs with takes or versions, and songs still being worked on, and a library that survives one bad record.
-- **Imports:** a Detect lyrics switch, and Try again on an import that failed.
+- **DJ Mode (Experimental).** Mix two songs live, every song already split into stems, with a set, transitions and Auto-mix.
+- **MIDI from any stem,** with a piano roll on the lane, and **MIDI controllers** that drive the mixer and transport, with MIDI Learn.
+- **A model for each stem,** your own Mel-Band RoFormer or BS-RoFormer models, and a Benchmark that tells you how long a song will take.
+- **Rename songs in the library.** Only the name shown changes, and the original name can be put back at any time.
+- **Choose where the models are kept,** useful when the system drive is short of space.
+- **A signed Windows download,** so SmartScreen shows the publisher.
+- **Online search and link import are off until you turn them on,** in Settings, Experimental.
 
 All of it, with credits to the people who reported each problem, is in the [release notes](https://github.com/stemdeckapp/stemdeck/releases/latest).
 
@@ -98,7 +96,7 @@ All of it, with credits to the people who reported each problem, is in the [rele
 
 **Docker and Unraid.** See [Build from source](docs/build-from-source.md#docker) for the `docker run` line, GPU passthrough and the Unraid volume mapping.
 
-**Updates.** The desktop app tells you when a new version is out. On Windows and Linux it usually installs the update for you. A version that changes the Python packages StemDeck runs on is a full download instead, and 0.21.0 is one: about 300 MB on Windows and 420 MB on Linux, once. On Windows, unzip it over your current StemDeck folder. The zip has no files inside `data`, so your songs, models and settings there stay as they are. A portable StemDeck no longer opens a library in `Documents\StemDeck\jobs` on its own: if yours is there, choose that folder once in Settings, StemData location. Unzipped into a new folder, StemDeck starts with default settings, without the songs from the old `data` folder, and downloads FFmpeg and the model again. On macOS, download the new DMG.
+**Updates.** The desktop app tells you when a new version is out. On Windows and Linux it usually installs the update for you. A version that changes the Python packages StemDeck runs on is a full download instead, about 300 MB on Windows and 420 MB on Linux, once, and the release notes say so at the top. On Windows, unzip it over your current StemDeck folder. The zip has no files inside `data`, so your songs, models and settings there stay as they are. A portable StemDeck no longer opens a library in `Documents\StemDeck\jobs` on its own: if yours is there, choose that folder once in Settings, StemData location. Unzipped into a new folder, StemDeck starts with default settings, without the songs from the old `data` folder, and downloads FFmpeg and the model again. On macOS, download the new DMG.
 
 </details>
 
