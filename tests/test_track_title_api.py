@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from app.api.jobs import clean_track_title
+import app.api.jobs as jobs_mod
 from app.core import registry as _registry
 from app.core.config import TRACK_TITLE_MAX_CHARS
 from app.core.models import Job
@@ -158,7 +158,6 @@ def test_sending_the_original_name_again_is_a_revert(client, jobs_dir):
 
 
 def test_a_rename_to_the_same_name_writes_nothing(client, jobs_dir, monkeypatch):
-    import app.api.jobs as jobs_mod
 
     _finished(jobs_dir)
 
@@ -176,7 +175,6 @@ def test_a_rename_to_the_same_name_writes_nothing(client, jobs_dir, monkeypatch)
 
 
 def test_the_same_new_name_twice_writes_once(client, jobs_dir, monkeypatch):
-    import app.api.jobs as jobs_mod
 
     _finished(jobs_dir)
     _rename(client, "Hollow Veins")
@@ -203,12 +201,12 @@ def _has_lone_surrogate(text: str) -> bool:
 
 @pytest.mark.parametrize("case", CLEAN_CASES, ids=[c["why"] for c in CLEAN_CASES])
 def test_the_cleaner_keeps_what_the_shared_cases_say(case):
-    kept = clean_track_title(case["in"])
+    kept = jobs_mod.clean_track_title(case["in"])
 
     assert kept == case["out"]
     # Cleaning a cleaned name changes nothing: what is saved is what the
     # dialog shows, and saving it again is not a change.
-    assert clean_track_title(kept) == kept
+    assert jobs_mod.clean_track_title(kept) == kept
 
 
 @pytest.mark.parametrize(
@@ -241,7 +239,7 @@ def test_a_lone_surrogate_is_removed_by_the_cleaner():
     """The request body never carries one to the cleaner (the body parser
     refuses it), but the rule matches static/js/trackName.js, where a pasted
     string can hold one."""
-    assert clean_track_title("\ud800Song\udfff") == "Song"
+    assert jobs_mod.clean_track_title("\ud800Song\udfff") == "Song"
 
 
 def test_the_limit_is_100():
@@ -305,7 +303,6 @@ LONG = "Long " * 23 + "Song!"
 
 
 def test_saving_a_long_name_unchanged_is_not_refused(client, jobs_dir, monkeypatch):
-    import app.api.jobs as jobs_mod
 
     _finished(jobs_dir, title=LONG)
     assert len(LONG) == 120
@@ -394,7 +391,6 @@ def test_a_traversing_id_never_writes(client, jobs_dir, job_id):
 def test_a_failed_write_leaves_the_live_job_and_the_registry_as_they_were(
     client, jobs_dir, monkeypatch
 ):
-    import app.api.jobs as jobs_mod
 
     _finished(jobs_dir)
     before = registry_path(jobs_dir).read_bytes()
