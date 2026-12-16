@@ -381,6 +381,10 @@ const HELP = [
   // The two lanes' volume sliders, along the bottom of their labels.
   ["#streamer .sm-tl-vol-backing", "help.smBackingVolume", null, "streamer.lane.backingVolume"],
   ["#streamer .sm-tl-vol-take", "help.smTakeVolume", null, "streamer.lane.takeVolume"],
+  // The Backing lane's Recorded tracks button and its list: each recorded
+  // track's mute (a row, named by its track), then the button and the list.
+  ["#streamer .sm-bt-row", "help.smBackingTrackMute"],
+  ["#streamer .sm-tl-tracks, #streamer .sm-bt", "help.smBackingTracks", null, "streamer.lane.tracks"],
   // The effects chain (fx/fxRows.js, Advanced mode). Its tab and power
   // button reuse the EQ's classes, so these come before the EQ entries.
   [".fx-tab", "help.fxTab"],
@@ -1012,10 +1016,10 @@ function onPointerOver(e) {
 // any press), so the parts inside explain themselves too: the Mode menu, the
 // Stems popover, the Export menu, the click volume and options, and the
 // notifications, the Donate dialog and the We Recommend dialog, and
-// Performance's Export menu. The Record arrow is not among them:
+// Performance's Export menu and its Backing lane's Recorded tracks. The Record arrow is not among them:
 // its panel opens the microphone. A click shows that control's box, which is also how help mode
 // works on a touch screen.
-const PASS = "#helpModeBtn, #modeBtn, #laneStemsBtn, #t-export-btn, #streamer .sm-export-go, #t-metro-vol-btn, #t-metro-more, #notifBtn, #donateBtn, #friendsBtn";
+const PASS = "#helpModeBtn, #modeBtn, #laneStemsBtn, #t-export-btn, #streamer .sm-export-go, #streamer .sm-tl-tracks, #t-metro-vol-btn, #t-metro-more, #notifBtn, #donateBtn, #friendsBtn";
 
 function swallow(e) {
   if (e.target instanceof Element && e.target.closest(PASS)) {
