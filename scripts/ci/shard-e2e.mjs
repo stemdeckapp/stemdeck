@@ -5,22 +5,30 @@
 //   node scripts/ci/shard-e2e.mjs --shard 2/4                  every spec
 //   node scripts/ci/shard-e2e.mjs --shard 2/4 tests/e2e/a.spec.mjs ...
 //   node scripts/ci/shard-e2e.mjs --measure job1.log job2.log ...
+//   node scripts/ci/shard-e2e.mjs --average run1.json run2.json ...
 //
 // Why not Playwright's own --shard (#1204): with fullyParallel off it deals
 // whole files out by test count, not by time. Four shards of about 350 tests
 // each spent 14.4, 12.0, 15.2 and 24.3 minutes running them (run
 // 47340072025), because the slow audio and recording specs landed together,
 // and the slowest shard came within 3 minutes of the job's limit. Here each
-// file carries the seconds it took in a measured full run
+// file carries the seconds it took in measured full runs
 // (tests/e2e/durations.json), and the files are dealt longest first, each to
 // the shard with the least time so far. Files stay whole, so tests that rely
 // on order within a file still get it. A file with no measurement counts as
 // the median, so a new spec needs no edit here; refreshing the measurements
 // only moves files between shards, it never drops one.
 //
-// --measure reads the list reporter's lines from the job logs of a full run
+// --measure reads the list reporter's lines from the job logs of one full run
 // (gh run view <id> --log, or each job's log) and prints a new durations
 // file. A retried test counts every attempt, since every attempt took time.
+// A file whose tests were all skipped counts as 1 second, not as the median:
+// it costs CI almost nothing.
+//
+// --average takes durations files from --measure, one per run, and prints
+// the mean per file. The same files on two runners of one run differed by up
+// to a third (runs 49762125735 and 49761304134, one commit), so a mean of
+// several runs predicts the next run better than any single one.
 
 import { readFileSync, readdirSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -70,10 +78,13 @@ export function split(specs, total, seconds) {
 // One list reporter result line: mark, index, project, file:line:col, title,
 // and the time in parentheses at the end. Skipped tests have no time.
 const RESULT = /[✓✘]\s+\d+ \[[^\]]+\] › (tests\/e2e\/\S+?\.spec\.mjs):\d+:\d+ › .*\((\d+(?:\.\d+)?)(ms|s|m)\)\s*$/gm;
+// A skipped test: the mark is a dash, and there is no time.
+const SKIPPED = /(?:^|\s)-\s+\d+ \[[^\]]+\] › (tests\/e2e\/\S+?\.spec\.mjs):\d+:\d+ › /gm;
 
 export function measure(logs) {
   const seconds = {};
   for (const text of logs) {
+    for (const m of text.matchAll(SKIPPED)) seconds[m[1]] = seconds[m[1]] || 0;
     for (const m of text.matchAll(RESULT)) {
       const n = Number(m[2]);
       const s = m[3] === "ms" ? n / 1000 : m[3] === "m" ? n * 60 : n;
@@ -82,6 +93,17 @@ export function measure(logs) {
   }
   const out = {};
   for (const k of Object.keys(seconds).sort()) out[k] = Math.max(1, Math.round(seconds[k]));
+  return out;
+}
+
+// The mean of several measured runs, per file. A file missing from a run
+// is averaged over the runs that have it, so a spec added between the runs
+// keeps the measurement it has.
+export function average(runs) {
+  const all = {};
+  for (const run of runs) for (const [k, v] of Object.entries(run)) (all[k] ||= []).push(v);
+  const out = {};
+  for (const k of Object.keys(all).sort()) out[k] = Math.max(1, Math.round(all[k].reduce((a, b) => a + b, 0) / all[k].length));
   return out;
 }
 
@@ -100,6 +122,14 @@ function main() {
     const files = Object.keys(seconds).length;
     if (files === 0) throw new Error("--measure found no test results in those logs");
     console.error(`shard-e2e: measured ${files} spec files`);
+    const old = JSON.parse(readFileSync(DURATIONS, "utf8"));
+    console.log(JSON.stringify({ comment: old.comment, seconds }, null, 2));
+    return;
+  }
+  if (argv[0] === "--average") {
+    if (argv.length < 2) throw new Error("--average wants one or more durations files");
+    const seconds = average(argv.slice(1).map((p) => loadDurations(p)));
+    console.error(`shard-e2e: averaged ${argv.length - 1} runs, ${Object.keys(seconds).length} spec files`);
     const old = JSON.parse(readFileSync(DURATIONS, "utf8"));
     console.log(JSON.stringify({ comment: old.comment, seconds }, null, 2));
     return;
