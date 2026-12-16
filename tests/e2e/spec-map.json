@@ -353,7 +353,7 @@
     {
       "why": "Performance (streamer) mode",
       "paths": ["static/js/streamer/**", "static/css/streamer.css"],
-      "specs": ["streamer", "streamer-media", "modes", "help-mode", "karaoke", "performance-record-support", "performance-input-fx", "performance-tabs", "performance-layout", "performance-volume", "performance-speed", "performance-export-menu", "performance-export-panel"]
+      "specs": ["streamer", "streamer-media", "modes", "help-mode", "karaoke", "performance-record-support", "performance-input-fx", "performance-tabs", "performance-layout", "performance-volume", "performance-backing-tracks", "performance-speed", "performance-export-menu", "performance-export-panel"]
     },
     {
       "why": "The shared export menu (Performance's Export and the Studio's Export Mix), the take export clients and the DaVinci Resolve package",

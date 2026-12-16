@@ -83,6 +83,9 @@ import { createSyncControl } from "../video/syncControl.js";
 import { reviewTier, reviewView, reviewNote, showsTake, takeVideoTime, syncStep, compactShows, fitRatio, STRIP_ONE_LINE_W } from "./reviewModel.js";
 import { takeLaneRows, showsTakeLanes, chooseAction, followTake, scrollTarget, takeLanesSig } from "./takeListModel.js";
 import {
+  backingTrackRows, showsBackingTracks, anyTrackMuted, backingTracksUsable, trackMuteAction, backingTracksSig,
+} from "./backingTracksModel.js";
+import {
   buildStreamerFx, initStreamerFx, paintStreamerFx, streamerFxOpened, streamerFxClosed, streamerFxSettingsChanged,
   liveTakeFx, syncTakeChain, takeFxState, toggleTakeFx, takePrintItem, setStreamerFxShown,
 } from "./streamerFx.js";
@@ -223,6 +226,7 @@ const ICONS = {
   trash: ["M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6"],
   download: ["M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4", "M7 10l5 5 5-5", "M12 15V3"],
   chevron: ["M6 9l6 6 6-6"],
+  tracks: ["M9 6h11M9 12h11M9 18h11", ["circle", { cx: 4.5, cy: 6, r: 1.2 }], ["circle", { cx: 4.5, cy: 12, r: 1.2 }], ["circle", { cx: 4.5, cy: 18, r: 1.2 }]],
 };
 function selectBox(cls, leadIcon) {
   const wrap = el("div", `sm-select ${cls || ""}`.trim());
@@ -289,7 +293,7 @@ function buildView() {
   noTrack.hidden = true;
   tx(noTrack, "streamer.noTrack");
 
-  root.append(center, scrim, side.aside, noTrack);
+  root.append(center, scrim, side.aside, noTrack, builder.timeline.tracksPanel);
   ui = { center, head, builder, side, noTrack };
   setStreamerFxShown(builder.timeline.tabs.current() === "effects");
   ui.canvas = builder.canvas;
@@ -608,7 +612,38 @@ function buildTimeline() {
     set: (v) => setTakeLevel(v),
   });
   takeVol.el.hidden = true;
-  lanes[0].label.append(backingVol.el);
+  // The recorded tracks in the backing (backingTracksModel.js): a button on
+  // the Backing lane's label opens their list, each with its own mute. The
+  // list is the view's own layer (buildView), since the label and the
+  // timeline card would cut it off.
+  const tracksBtn = button("sm-tl-tracks");
+  tracksBtn.append(icon(ICONS.tracks, { size: 13, width: 2 }));
+  tx(tracksBtn, "streamer.lane.tracks", "label");
+  tracksBtn.setAttribute("aria-expanded", "false");
+  tracksBtn.setAttribute("aria-controls", "streamerBackingTracks");
+  tracksBtn.hidden = true;
+  tracksBtn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    openBackingTracks(!backingTracksOpen);
+  });
+  const tracksPanel = el("div", "sm-bt");
+  tracksPanel.id = "streamerBackingTracks";
+  tracksPanel.setAttribute("role", "group");
+  tracksPanel.setAttribute("aria-labelledby", "streamerBackingTracksHead");
+  tracksPanel.hidden = true;
+  const tracksHead = tx(el("p", "sm-bt-head"), "streamer.lane.tracks");
+  tracksHead.id = "streamerBackingTracksHead";
+  const tracksList = el("div", "sm-bt-list");
+  // Why the mutes are off while a take records.
+  const tracksNote = tx(el("p", "sm-bt-note"), "streamer.rec.stopFirst");
+  tracksNote.hidden = true;
+  tracksPanel.append(tracksHead, tracksList, tracksNote);
+  // Focus leaving the list for anything but its button closes it.
+  tracksPanel.addEventListener("focusout", (e) => {
+    const to = e.relatedTarget;
+    if (to instanceof Node && !tracksPanel.contains(to) && !tracksBtn.contains(to)) openBackingTracks(false);
+  });
+  lanes[0].label.append(tracksBtn, backingVol.el);
   lanes[1].label.append(takeVol.el);
   // "I play": the part left out of the backing track (top left of the card).
   const partBox = el("div", "sm-part");
@@ -717,6 +752,7 @@ function buildTimeline() {
     tabs, tlPanel, fxPanel,
     partSel: partSel.sel,
     takeHint, takeBlock, film, videoNote, takeMute, takeFx, backingVol, takeVol, takeLabels, takeRows, takeRowEls: [],
+    tracksBtn, tracksPanel, tracksList, tracksNote,
     card, zoomBox, zTrack, zFill, zThumb, zOut, zIn, scroll, grid, mask, markers, ruler, video, audio, lanes,
     range, trimIn, trimOut, dimL, dimR, tip, head, headTime, noStems,
   };
@@ -1123,6 +1159,7 @@ export function closeStreamer() {
   if (takeOpen()) stopRecording();
   open = false;
   toggleDrawer(false);
+  openBackingTracks(false);
   root.hidden = true;
   document.documentElement.classList.remove("streamer-open");
   // Karaoke may have opened over the lanes this moment: its inert stays.
@@ -1288,6 +1325,8 @@ function frame() {
   const job = currentJobId;
   if (job !== shownJob) {
     shownJob = job;
+    // The last song's Recorded tracks list is not this one's.
+    openBackingTracks(false);
     for (const k of Object.keys(painted)) delete painted[k];
     if (job) showSceneFor(job);
     // The last song's export result is not this one's (an export still
@@ -1309,7 +1348,10 @@ function frame() {
     ui.noTrack.hidden = hasTrack;
     // No song: the message covers the view and nothing under it is reachable.
     for (const node of [ui.center, ui.side.aside]) node.toggleAttribute("inert", !hasTrack);
-    if (!hasTrack) toggleDrawer(false);
+    if (!hasTrack) {
+      toggleDrawer(false);
+      openBackingTracks(false);
+    }
   }
   // A take filming one song while another opens stops (and is kept with its
   // song): once, not every frame while it is stopping.
@@ -2089,6 +2131,149 @@ function paintLaneVolumes(specs) {
   if (take) tl.takeVol.paint(takeLevel(), usable);
 }
 
+// ── Recorded tracks in the backing ──
+//
+// A track recorded in Advanced plays inside the Backing track here: heard,
+// recorded against and exported (backingNames, streamerExport.renderRequest).
+// Each one's mute is its lane's own mute in Performance's record of the song
+// (mixer.toggleStemMute), so playback, the recording and the export follow it
+// and Practice and Advanced keep theirs.
+
+let backingTracksOpen = false;
+
+/** The recorded tracks in the backing now (backingTracksModel.backingTrackRows). */
+function backingTrackList() {
+  const job = currentJobId;
+  if (!job) return [];
+  const tracks = getTracks();
+  const kept = streamerTrackId(job);
+  return backingTrackRows({
+    tracks,
+    lanes: Object.keys(trackIndex || {}),
+    mix: mixerState,
+    performanceIds: [kept, performanceTrackId(tracks, kept, t("streamer.trackName"))],
+  });
+}
+
+function backingTracksState() {
+  return { mode: getMixMode(), switching: isMixSwitching(), locked: takeOpen() };
+}
+
+/** Row `id`'s mute: the track's own mute in Performance's mix. */
+function toggleBackingTrackMute(id) {
+  if (trackMuteAction(backingTrackList(), id, backingTracksState()) !== "toggle") return;
+  toggleStemMute(id);
+  painted.backingTracks = null;
+  painted.tracksBtn = null;
+}
+
+/** Open or close the list. Closing from the keyboard gives the button its focus. */
+function openBackingTracks(on, { focusButton = false } = {}) {
+  if (!ui) return;
+  const tl = ui.builder.timeline;
+  const next = Boolean(on) && !tl.tracksBtn.hidden;
+  if (next === backingTracksOpen) return;
+  backingTracksOpen = next;
+  tl.tracksPanel.hidden = !next;
+  tl.tracksBtn.setAttribute("aria-expanded", String(next));
+  painted.backingTracks = null;
+  painted.tracksBtn = null;
+  painted.tracksPlace = null;
+  if (next) {
+    document.addEventListener("pointerdown", onBackingTracksOutside, true);
+    // The button shows only with the Backing lane, so the lane is there.
+    paintBackingTracks(true);
+    tl.tracksList.querySelector(".sm-bt-row")?.focus({ preventScroll: true });
+  } else {
+    document.removeEventListener("pointerdown", onBackingTracksOutside, true);
+    if (focusButton) tl.tracksBtn.focus({ preventScroll: true });
+  }
+}
+
+/** A press outside the list and its button closes the list. */
+function onBackingTracksOutside(e) {
+  const tl = ui?.builder.timeline;
+  if (!tl || !(e.target instanceof Node)) return;
+  if (tl.tracksPanel.contains(e.target) || tl.tracksBtn.contains(e.target)) return;
+  openBackingTracks(false);
+}
+
+/** The Backing lane's Recorded tracks button and, while open, its list.
+ * `hasBacking`: the Backing lane shows (the song has stems). */
+function paintBackingTracks(hasBacking) {
+  const tl = ui.builder.timeline;
+  const rows = hasBacking ? backingTrackList() : [];
+  const show = showsBackingTracks(rows);
+  const muted = anyTrackMuted(rows);
+  const btnSig = `${show}|${muted}`;
+  if (painted.tracksBtn !== btnSig) {
+    painted.tracksBtn = btnSig;
+    tl.tracksBtn.hidden = !show;
+    tl.tracksBtn.classList.toggle("muted", muted);
+  }
+  if (!show && backingTracksOpen) openBackingTracks(false);
+  if (!backingTracksOpen) return;
+  const usable = backingTracksUsable(backingTracksState());
+  const locked = takeOpen();
+  const sig = `${backingTracksSig(rows, usable)}|${locked}|${t("streamer.lane.trackMuted")}`;
+  if (painted.backingTracks !== sig) {
+    painted.backingTracks = sig;
+    buildBackingTrackRows(rows, usable);
+    tl.tracksNote.hidden = !locked;
+  }
+  placeBackingTracks();
+}
+
+/** The list's rows, one per track: a button whose press mutes or unmutes it.
+ * A row whose track is still listed is updated in place, so the focus stays
+ * on it when it is pressed from the keyboard. */
+function buildBackingTrackRows(rows, usable) {
+  const list = ui.builder.timeline.tracksList;
+  const have = new Map([...list.children].map((b) => [b.dataset.track, b]));
+  const els = rows.map((r) => {
+    let b = have.get(r.id);
+    if (!b) {
+      b = button("sm-bt-row");
+      b.dataset.track = r.id;
+      const mark = el("span", "sm-bt-icon");
+      mark.append(icon(ICONS.speaker, { size: 14, width: 2 }));
+      b.append(mark, el("span", "sm-bt-name"), el("span", "sm-bt-state"));
+      b.addEventListener("click", (e) => {
+        e.stopPropagation();
+        toggleBackingTrackMute(b.dataset.track);
+      });
+    }
+    const aria = t("streamer.lane.trackMute", { track: r.name });
+    b.setAttribute("aria-label", aria);
+    b.title = aria;
+    b.setAttribute("aria-pressed", String(r.muted));
+    b.classList.toggle("off", r.muted);
+    b.disabled = !usable;
+    b.querySelector(".sm-bt-name").textContent = r.name;
+    b.querySelector(".sm-bt-state").textContent = r.muted ? t("streamer.lane.trackMuted") : "";
+    return b;
+  });
+  const same = els.length === list.children.length && els.every((b, i) => list.children[i] === b);
+  if (!same) list.replaceChildren(...els);
+}
+
+/** The list under its button (over it when there is no room below), inside the view. */
+function placeBackingTracks() {
+  const tl = ui.builder.timeline;
+  const b = tl.tracksBtn.getBoundingClientRect();
+  const r = root.getBoundingClientRect();
+  const p = tl.tracksPanel;
+  const sig = `${b.left}|${b.top}|${b.bottom}|${r.left}|${r.top}|${r.width}|${r.height}|${p.offsetWidth}|${p.offsetHeight}`;
+  if (painted.tracksPlace === sig) return;
+  painted.tracksPlace = sig;
+  const gap = 4;
+  const left = Math.max(8, Math.min(r.width - p.offsetWidth - 8, b.left - r.left));
+  const below = b.bottom - r.top + gap;
+  const top = below + p.offsetHeight <= r.height - 8 ? below : Math.max(8, b.top - r.top - gap - p.offsetHeight);
+  p.style.left = `${Math.round(left)}px`;
+  p.style.top = `${Math.round(top)}px`;
+}
+
 const BLOCK_KEY = {
   "tempo": "streamer.rec.tempo",
   "no-engine": "streamer.rec.noSong",
@@ -2665,6 +2850,8 @@ function storage() {
 /** The Timeline tab is about to hide: its view's centre, measured while it shows. */
 function tabLeft(tab) {
   if (tab !== "timeline" || !ui) return;
+  // The Recorded tracks list belongs to the timeline's Backing lane.
+  openBackingTracks(false);
   const { view, pps } = timelineScale();
   tlCentre = viewCentre(ui.builder.timeline.scroll.scrollLeft, view, pps);
 }
@@ -2983,6 +3170,7 @@ function paintTimeline(tNow) {
   paintTakeBlock(x, dur);
   paintTakeMute();
   paintLaneVolumes(specs);
+  paintBackingTracks(Boolean(specs[0]));
 }
 
 /** The take lane's mute button: shown with a saved take on a loaded track,
@@ -3389,6 +3577,14 @@ function onKey(e) {
     cancelLiveDrag();
     if (e.code === "KeyY" || e.shiftKey) doRedo();
     else doUndo();
+    return;
+  }
+  // Escape closes the Backing lane's Recorded tracks list; its button then
+  // has the focus.
+  if (e.key === "Escape" && !mod && backingTracksOpen) {
+    e.preventDefault();
+    e.stopPropagation();
+    openBackingTracks(false, { focusButton: true });
     return;
   }
   // Escape closes the Output drawer, from any control in it (a select too).
