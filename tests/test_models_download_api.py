@@ -157,6 +157,33 @@ async def test_a_download_runs_and_ends_done(client, stub, tmp_path):
     assert [p.name for p in dest.parent.iterdir()] == ["file0.bin"]
 
 
+async def test_done_is_said_only_once_the_run_has_let_go(client, stub, monkeypatch):
+    """A page that reads "done" may start a job at once: by then the pipeline
+    lock is free and the run's folder is gone. The run's last step is made
+    slow here, so a state settled before it would be read while it runs."""
+    from app.pipeline.runner import _pipeline_lock
+
+    real_remove = model_get.remove_staging
+
+    def slow_remove(plan, token):
+        real_remove(plan, token)
+        time.sleep(0.5)
+
+    monkeypatch.setattr(model_get, "remove_staging", slow_remove)
+    dest = stub.plans["beat_this"].files[0].dest
+    async with client as c:
+        r = await c.post("/api/models/beat_this/download")
+        assert r.status_code == 202
+        for _ in range(400):
+            snap = (await c.get("/api/models/download")).json()
+            if snap["state"] != "running":
+                break
+            await asyncio.sleep(0.02)
+        assert snap["state"] == "done"
+        assert not _pipeline_lock.locked()
+        assert [p.name for p in dest.parent.iterdir()] == ["file0.bin"]
+
+
 async def test_the_list_carries_the_run(client, stub, monkeypatch):
     async with client as c:
         body = (await c.get("/api/models")).json()
