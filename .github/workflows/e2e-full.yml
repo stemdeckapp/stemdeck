@@ -3,6 +3,13 @@
 # broken spec shows up: within minutes of the merge that broke it, on that
 # merge's commit. It never blocks a pull request.
 #
+# It is also the whole-suite run of the release pull request into main. The
+# push to release that updates that pull request starts this run on its head
+# commit, and the checks show on the pull request. ci.yml's e2e-covered job
+# then skips ci.yml's own copy when the merge into main has the same tree as
+# that head (scripts/ci/e2e-covered.sh); otherwise ci.yml runs it as well.
+# So this trigger must stay on every push to release.
+#
 # Triggers:
 # - every push to release (each merged pull request);
 # - nightly, on release;
