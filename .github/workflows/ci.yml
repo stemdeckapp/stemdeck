@@ -69,7 +69,15 @@ jobs:
       # build-essential: see the matching comment in the lint job above.
       - run: apt-get update && apt-get install -y --no-install-recommends ffmpeg build-essential
       - run: uv sync --frozen --all-extras
-      - run: uv run pytest tests/ -q
+      # Four processes, one per vCPU of the runner (pytest-xdist). Serial, the
+      # suite took about 15 minutes here. --dist loadfile keeps each file's
+      # tests in one process, in file order, so a module-scoped fixture is
+      # built once, as in a serial run; it measured as fast as worksteal.
+      # pytest-xdist is added for this step only, not to pyproject.toml: any
+      # change to uv.lock changes the desktop runtimeId (sha256 of uv.lock),
+      # and every existing desktop install then loses its in-app update.
+      # --durations=15 lists the slowest tests in the log.
+      - run: uv run --with pytest-xdist==3.9.0 pytest tests/ -q -n 4 --dist loadfile --durations=15
 
   js-syntax:
     runs-on: ubuntu-latest

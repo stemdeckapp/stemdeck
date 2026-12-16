@@ -127,17 +127,25 @@ async def test_a_failing_cleanup_does_not_stop_the_boot(calls, monkeypatch, capl
     assert ("kill_demucs",) in calls, "the app started and shut down normally"
 
 
+# Stands for the test process's own pid, looked up when the test runs. A pid
+# read at collection would put a different test id in each pytest-xdist
+# worker, and xdist refuses to run when its workers collect different tests.
+_OWN_PID = "own-pid"
+
+
 @pytest.mark.parametrize(
     ("pid", "armed"),
     [
         ("not-a-pid", False),
         ("0", False),
         ("-5", False),
-        (str(os.getpid()), False),  # its own pid: watching itself would never fire
+        (_OWN_PID, False),  # its own pid: watching itself would never fire
         ("424242", True),
     ],
 )
 async def test_the_desktop_watchdog_is_armed_only_for_a_real_parent(calls, monkeypatch, pid, armed):
+    if pid == _OWN_PID:
+        pid = str(os.getpid())
     monkeypatch.setenv("STEMDECK_DESKTOP", "1")
     monkeypatch.setenv("STEMDECK_PARENT_PID", pid)
 

@@ -389,10 +389,16 @@ def parse_event(line: str) -> dict[str, Any] | None:
     return value
 
 
-def run_blocking(plan: Plan, token: str, cancel: threading.Event) -> None:
+def run_blocking(plan: Plan, token: str, cancel: threading.Event) -> dict[str, Any]:
     """The download claim() started, to its end. Blocking (asyncio.to_thread).
-    Never raises; every ending is in the state. Removes the run's folders
-    whatever the ending: on success the worker has moved every file out."""
+    Never raises. Removes the run's folders whatever the ending: on success
+    the worker has moved every file out.
+
+    Returns the ending (the state fields that settle the run) without
+    publishing it: the state stays "running" until the caller has let go of
+    everything the run held, the pipeline lock above all, and then passes the
+    ending to settle(). A page that reads "done" may start the next job at
+    once, and it must not find the lock still held."""
     from app.core.speed_test import stop_process
 
     stall = config.TIMEOUT_MODEL_GET_STALL
@@ -419,9 +425,8 @@ def run_blocking(plan: Plan, token: str, cancel: threading.Event) -> None:
         )
     except OSError:
         logger.exception("models: the download of %s could not start", plan.model_id)
-        _update(state="failed", phase=None, error_code="failed")
         remove_staging(plan, token)
-        return
+        return {"state": "failed", "phase": None, "error_code": "failed"}
     with _lock:
         _proc[:] = [proc]
     lock = threading.Lock()
@@ -485,10 +490,10 @@ def run_blocking(plan: Plan, token: str, cancel: threading.Event) -> None:
     if outcome is None and cancel.is_set():
         outcome = "cancelled"
     if outcome is None and final is not None and final["event"] == "done" and proc.returncode == 0:
-        _update(state="done", phase=None, bytes=plan.total, error_code=None)
+        ending = {"state": "done", "phase": None, "bytes": plan.total, "error_code": None}
         logger.info("models: %s downloaded", plan.model_id)
     elif outcome == "cancelled":
-        _update(state="cancelled", phase=None, error_code=None)
+        ending = {"state": "cancelled", "phase": None, "error_code": None}
         logger.info("models: the download of %s was cancelled", plan.model_id)
     else:
         if outcome == "stalled":
@@ -496,7 +501,7 @@ def run_blocking(plan: Plan, token: str, cancel: threading.Event) -> None:
         else:
             raw = (final or {}).get("code")
             code = raw if raw in ERROR_CODES else "failed"
-        _update(state="failed", phase=None, error_code=code)
+        ending = {"state": "failed", "phase": None, "error_code": code}
         logger.warning(
             "models: the download of %s failed (%s): %s",
             plan.model_id,
@@ -504,6 +509,13 @@ def run_blocking(plan: Plan, token: str, cancel: threading.Event) -> None:
             " | ".join(list(tail)[-3:]) or "no diagnostic output",
         )
     remove_staging(plan, token)
+    return ending
+
+
+def settle(ending: dict[str, Any]) -> None:
+    """Publish a run's ending (run_blocking's answer): the state leaves
+    "running", which is what frees the one download slot."""
+    _update(**ending)
 
 
 def _apply(event: dict[str, Any], plan: Plan) -> None:
