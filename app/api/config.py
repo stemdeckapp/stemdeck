@@ -129,18 +129,22 @@ def _available(model_id: str) -> bool:
 async def _run(plan: model_get.Plan, token: str, cancel, holds_lock: bool) -> None:
     from app.pipeline.runner import _pipeline_lock
 
+    # The ending is published last, after the lock is released: a page that
+    # reads "done" may start a job at once, and that job must find the lock
+    # free. run_blocking has removed the run's folders before it answers.
+    ending = None
     try:
-        await asyncio.to_thread(model_get.run_blocking, plan, token, cancel)
+        ending = await asyncio.to_thread(model_get.run_blocking, plan, token, cancel)
     except Exception:
         logger.exception("models: the download of %s failed", plan.model_id)
     finally:
         if holds_lock:
             _pipeline_lock.release()
-        snap = model_get.snapshot()
-        if snap["state"] == "running":
-            # run_blocking always settles the state; this is the backstop.
-            model_get._update(state="failed", phase=None, error_code="failed")
+        if ending is None:
+            # run_blocking never raises; this is the backstop.
             await asyncio.to_thread(model_get.remove_staging, plan, token)
+            ending = {"state": "failed", "phase": None, "error_code": "failed"}
+        model_get.settle(ending)
 
 
 def _task_done(task: asyncio.Task) -> None:

@@ -55,6 +55,12 @@ node --check static/js/<changed>.js  # syntax-check any JS you touched
 uv run pytest tests/ -q              # backend tests
 ```
 
+CI runs the backend tests in four processes. To do the same locally:
+
+```bash
+uv run --with pytest-xdist==3.9.0 pytest tests/ -q -n 4 --dist loadfile
+```
+
 For Rust changes in `desktop/`, also run `cargo fmt --check` and `cargo clippy -- -D warnings`.
 
 ## Contributing code without opening a pull request
