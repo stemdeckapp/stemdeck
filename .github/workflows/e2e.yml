@@ -1,10 +1,13 @@
 # Browser tests for static/js (#339), as one reusable workflow. ci.yml calls it
 # for pull requests into main, pushes to main and releases; e2e-full.yml calls it for every push to
 # the release branch, the nightly run and a manual run. The steps live only here.
+# A pull request from release into main whose merge equals the release head
+# is the one exception: the push to release already runs this on that
+# content, so ci.yml skips its own copy (scripts/ci/e2e-covered.sh).
 #
 # This drives the real UI against the real backend, including the Tauri code
 # path, which is where #335 hid because it was invisible in a browser.
-# Split four ways, each shard on its own runner (#686, #1204). The suite runs
+# Split six ways, each shard on its own runner (#686, #1204). The suite runs
 # serially inside a shard -- workers: 1 in playwright.config -- because it
 # shares one backend and one jobs directory, and several specs change server
 # state. A shard is a separate machine with its own backend, so splitting
@@ -52,21 +55,31 @@ jobs:
     # has passed on 26.04; the cache keys below name the image, so moving it
     # starts from clean caches.
     runs-on: ubuntu-24.04
-    # The full suite is about 66 minutes of tests (run 47340072025). Split by
-    # time into four, a shard runs about 17 of them plus 2 to 3 of setup.
-    # Split by test count it had not fit: three shards reached this limit
-    # with no hung test (run 47314417629), and four by count still ran 12 to
-    # 24 minutes of tests each (#1204). This bounds a hung
+    # The full suite is about 69 minutes of tests (mean of runs 49762125735
+    # and 49761304134). Split by time into six, a shard runs about 11.5 of
+    # them plus 2 to 3 of setup. The same files ran up to a third slower on
+    # one runner than on another (15.8 against 21.3 minutes, one commit), so
+    # a slow runner takes a shard to about 15.5 plus setup. Split by test
+    # count it had not fit: three shards reached a 30-minute limit with no
+    # hung test (run 47314417629), and four by count still ran 12 to 24
+    # minutes of tests each (#1204). Six, not four: four shards of 17 minutes
+    # ran 17 to 23 minutes a job, and a runner costs nothing on this public
+    # repository. A pull request into main then holds about 18 of the Free
+    # plan's 20 concurrent jobs (ci.yml's 9 other jobs, six shards from one
+    # of ci.yml or e2e-full.yml, main-pr-source, CodeQL); more queue, they do
+    # not fail. This bounds a hung
     # run; it does not start a runner that GitHub never assigns, since queue
     # time does not count toward it. The install steps below have their own,
     # shorter limits, so a stalled install fails in minutes and names itself.
-    timeout-minutes: 30
+    timeout-minutes: 25
     strategy:
       # One failing shard must not cancel the others: the report is only
       # useful whole.
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4]
+        # tests/js/shard-e2e.test.mjs reads this list and checks the
+        # committed times balance this many shards.
+        shard: [1, 2, 3, 4, 5, 6]
     env:
       SHARD: ${{ matrix.shard }}
       # ffmpeg for the backend under test: a static build from BtbN's GitHub
