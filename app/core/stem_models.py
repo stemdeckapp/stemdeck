@@ -262,6 +262,20 @@ NATIVE_TO_CLASSIC: dict[str, str] = {
     "ac_guitar": "guitar",
     "e_guitar": "guitar",
 }
+# The part file (app.core.stem_parts) each native slot is kept as, beside the
+# classic stem it went into: the guitars beside "guitar", the six instruments
+# that stay in the residual beside "other". "rest" is no slot: it is "other"
+# minus these six, computed when the parts are written.
+NATIVE_TO_PART: dict[str, str] = {
+    "ac_guitar": "guitar_acoustic",
+    "e_guitar": "guitar_electric",
+    "strings": "strings",
+    "sitar": "sitar",
+    "pitched_perc": "pitched_percussion",
+    "keys": "keys",
+    "wind": "wind",
+    "sfx": "sfx",
+}
 _DEFORMER_STEMS = frozenset({"vocals", "drums", "bass", "guitar", "piano"})
 _DEFORMER_SOURCE = "https://huggingface.co/facebook/DeFormer"
 

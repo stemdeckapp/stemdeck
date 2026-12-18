@@ -13,7 +13,7 @@ import threading
 import uuid
 import zipfile
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import asdict
 from pathlib import Path
 from typing import NamedTuple
@@ -54,6 +54,7 @@ from app.core.stem_files import (
     stem_media_type,
     stem_path,
 )
+from app.core.stem_parts import NATIVE_PART_NAMES, PART_NAMES, overlap_detail, overlaps, parents_of
 from app.core.takes import take_dir
 from app.pipeline.audio_encoders import transpose_export, unavailable_detail
 from app.pipeline.audio_stats import vocal_envelope
@@ -106,26 +107,35 @@ router = APIRouter(tags=["stems"])
 
 # Stem files served by this endpoint: the 6 demucs stems + two
 # pipeline-produced extras, plus the on-demand lead/backing vocal split
-# (#275, EXTRA_STEM_NAMES) when a job has requested it. "original" is the
-# re-encoded source song (added when the user picked a strict subset), "mix"
-# is the ffmpeg amix of the user's selected stems.
-_ALLOWED_NAMES = frozenset(STEM_NAMES) | frozenset(EXTRA_STEM_NAMES) | {"original", "mix"}
+# (#275, EXTRA_STEM_NAMES) when a job has requested it, plus the parts a
+# DeFormer song keeps beside guitar and other (app.core.stem_parts). "original"
+# is the re-encoded source song (added when the user picked a strict subset),
+# "mix" is the ffmpeg amix of the user's selected stems.
+_STEM_FILE_NAMES = frozenset(STEM_NAMES) | frozenset(EXTRA_STEM_NAMES) | frozenset(PART_NAMES)
+_ALLOWED_NAMES = _STEM_FILE_NAMES | {"original", "mix"}
 
 # Lanes the dynamic mixdown may sum: the 6 stems plus "original" (the complement
 # track shown when the user picked a subset) plus lead/backing vocals when a
-# job has split them. "mix" is excluded -- it is the static pre-render this
-# endpoint replaces. Gains are linear; the studio caps a lane at 2.0, so this
-# generous bound just rejects abusive values.
-_MIXDOWN_NAMES = frozenset(STEM_NAMES) | frozenset(EXTRA_STEM_NAMES) | {"original"}
+# job has split them, plus the parts a song keeps. "mix" is excluded -- it is
+# the static pre-render this endpoint replaces. Gains are linear; the studio
+# caps a lane at 2.0, so this generous bound just rejects abusive values.
+_MIXDOWN_NAMES = _STEM_FILE_NAMES | {"original"}
 # A recorded take is a lane too, named by its id (^t[0-9a-f]{8}$, never a stem
 # name) and resolved to takes/<take_id>/audio.wav, which is already in the
 # stems' format, aligned to song 0 and the song's length: export applies no
 # offset and no resample to it.
 _MIXDOWN_MAX_GAIN = 4.0
-# lead_vocals/backing_vocals are a decomposition of vocals, not an independent
-# signal -- summing vocals alongside either would double-count the vocal
-# energy in the mix (#275).
-_VOCAL_DECOMPOSITION_NAMES = frozenset(EXTRA_STEM_NAMES)
+
+
+def _refuse_overlap(names: Iterable[str]) -> None:
+    """A 422 when a stem is named with one of its own parts. lead_vocals and
+    backing_vocals are a decomposition of vocals (#275), and the DeFormer parts
+    of guitar and other: summing a parent alongside any part would carry that
+    signal twice in the mix, and a zip would hold it twice."""
+    both = overlaps(names)
+    if both:
+        raise HTTPException(status_code=422, detail=overlap_detail(both[0]))
+
 
 # Output encoders by container/extension, shared by the dynamic mixdown and the
 # stems zip. WAV is lossless PCM, FLAC is lossless compressed, MP3 is VBR ~190 kbps,
@@ -197,7 +207,7 @@ _stem_decode_locks: dict[str, list] = {}
 # The stems zip's click entry (#805) shares the zip's namespace with the stems
 # and the takes. Takes are named "<label>_<take id>" or "<take id>", never a bare
 # word, so only a stem could collide: refuse to start rather than overwrite one.
-if CLICK_STEM_NAME in (*STEM_NAMES, *EXTRA_STEM_NAMES, "original", "mix"):
+if CLICK_STEM_NAME in _ALLOWED_NAMES:
     raise RuntimeError("CLICK_STEM_NAME collides with a stem name")
 
 CLICK_SOUND_QUERY_DESCRIPTION = (
@@ -748,11 +758,7 @@ def _parse_lane_gains(stems: str, gains: str) -> tuple[list[str], list[float]]:
         raise HTTPException(status_code=422, detail="gain out of range")
     if not all(n in _MIXDOWN_NAMES or _is_recorded_lane(n) for n in names):
         raise HTTPException(status_code=422, detail="unknown stem requested")
-    if "vocals" in names and _VOCAL_DECOMPOSITION_NAMES & set(names):
-        raise HTTPException(
-            status_code=422,
-            detail="vocals cannot be combined with lead_vocals/backing_vocals (same signal)",
-        )
+    _refuse_overlap(names)
     return names, parsed_gains
 
 
@@ -1304,11 +1310,11 @@ def _expand_render_lanes(
         return _expand_mode_lanes(job_id, names, gains, pitches, remove, lanes)
     lanes_out: list[_RenderLane] = []
     unpitched: list[str] = []
-    selected = set(names)
-    # A completed lead/backing split stands in for the base vocals source, so
-    # vocals is not also part of the complement (mirrors buildPlaybackStems).
-    if {"lead_vocals", "backing_vocals"} <= selected:
-        selected.add("vocals")
+    # A family laned as its parts (the lead/backing split, a DeFormer song's
+    # guitars or the instruments of other) stands in for its parent, so the
+    # parent is not also part of the complement. ANY part counts: a part not
+    # requested is its family's muted lane, never back inside Original.
+    selected = set(names) | parents_of(names)
 
     for name, gain, pitch in zip(names, gains, pitches, strict=True):
         # Validate first, always. Whether a lane exists is a property of the
@@ -1390,10 +1396,9 @@ def _expand_mode_lanes(
     Original = every base stem that is neither in `lanes` nor removed, always,
     whatever was muted. A base stem requested as a lane must be in `lanes`:
     otherwise it would also be inside Original and play twice."""
-    laned = set(lanes)
-    if {"lead_vocals", "backing_vocals"} & set(names):
-        # The split halves are the Voice lane: vocals is not in Original.
-        laned.add("vocals")
+    # A family's parts are its lane (the split halves are the Voice lane):
+    # the parent of any part requested is not in Original.
+    laned = set(lanes) | parents_of(names)
     for name in names:
         if name in STEM_NAMES and name not in laned and name not in remove:
             raise HTTPException(status_code=422, detail="lanes: a requested stem is not a lane")
@@ -2987,7 +2992,7 @@ async def get_all_stems_zip(
 
     # Resolve the requested subset (whitelisted) or fall back to all stems.
     # Takes go in only when asked for by id: "all stems" means the separation.
-    all_names = (*STEM_NAMES, *EXTRA_STEM_NAMES)
+    all_names = (*STEM_NAMES, *EXTRA_STEM_NAMES, *NATIVE_PART_NAMES)
     take_names: list[str] = []
     if stems:
         requested = {s for s in stems.split(",") if s}
@@ -2995,11 +3000,7 @@ async def get_all_stems_zip(
         requested -= set(take_names)
         if not requested <= set(all_names):
             raise HTTPException(status_code=422, detail="unknown stem requested")
-        if "vocals" in requested and _VOCAL_DECOMPOSITION_NAMES & requested:
-            raise HTTPException(
-                status_code=422,
-                detail="vocals cannot be combined with lead_vocals/backing_vocals (same signal)",
-            )
+        _refuse_overlap(requested)
         wanted = [name for name in all_names if name in requested]
     else:
         wanted = list(all_names)

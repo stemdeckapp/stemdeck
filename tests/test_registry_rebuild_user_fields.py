@@ -37,6 +37,8 @@ SAVED = {
     "active_version": "ab12cd34",
     "vocal_split_wanted": True,
     "selected_stems": ["vocals", "drums"],
+    # The parts the user picked of a DeFormer song (app/core/stem_parts.py).
+    "selected_parts": ["guitar_acoustic", "rest"],
     "source_url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
     "source_format": "mp3",
     "separation_model": "htdemucs_6s",

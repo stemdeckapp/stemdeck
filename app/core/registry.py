@@ -41,6 +41,7 @@ from app.core.models import (
 from app.core.settings import fsync_dir, quarantine_corrupt
 from app.core.stem_files import stem_exists, stem_names_on_disk, stem_path, stem_url
 from app.core.stem_models import MODELS, SELECTABLE_STEMS
+from app.core.stem_parts import NATIVE_PART_NAMES, PART_NAMES, complete_families, parent_of
 from app.core.takes import reconcile_tracks, recover_takes
 from app.core.versions import clean_stems
 
@@ -107,6 +108,10 @@ SAVED_FIELDS = (
     "active_version",
     "vocal_split_wanted",
     "selected_stems",
+    # The parts of a DeFormer song the user picked (app.core.stem_parts).
+    # `parts` itself is not here, as `stems` is not: the part files are on
+    # disk, and a rebuild takes them from there (parts_on_disk).
+    "selected_parts",
     "source_url",
     "source_format",
     "separation_model",
@@ -156,17 +161,23 @@ def versioned_stem_url(job: Job, stems_dir: Path, name: str) -> str:
 
 
 def refresh_stem_urls(job: Job, stems_dir: Path) -> None:
-    """Point every stem entry, and the mix link when it is a stem file, at
-    the file on disk with its revision."""
+    """Point every stem and part entry, and the mix link when it is a stem
+    file, at the file on disk with its revision."""
     prefix = f"/api/jobs/{job.id}/stems/"
-    stems = []
-    for entry in job.stems:
-        name = entry.get("name") if isinstance(entry, dict) else None
-        if isinstance(name, str) and stem_exists(stems_dir, name):
-            stems.append({**entry, "url": versioned_stem_url(job, stems_dir, name)})
-        else:
-            stems.append(entry)
-    job.stems = stems
+
+    def refreshed(entries: list) -> list:
+        out = []
+        for entry in entries:
+            name = entry.get("name") if isinstance(entry, dict) else None
+            if isinstance(name, str) and stem_exists(stems_dir, name):
+                out.append({**entry, "url": versioned_stem_url(job, stems_dir, name)})
+            else:
+                out.append(entry)
+        return out
+
+    job.stems = refreshed(job.stems)
+    if job.parts is not None:
+        job.parts = refreshed(job.parts)
     mix_url = job.mix_url
     if isinstance(mix_url, str) and mix_url.startswith(prefix):
         name = Path(mix_url[len(prefix) :].split("?", 1)[0]).stem
@@ -564,6 +575,30 @@ def _stem_model_fallbacks_ok(value: object) -> bool:
     return True
 
 
+def _parts_ok(value: object) -> bool:
+    """Whether ``value`` is a song's `parts`: {"name", "url"} entries of plain
+    strings, each a different part a song lists there (NATIVE_PART_NAMES)."""
+    if not isinstance(value, list) or len(value) > len(NATIVE_PART_NAMES):
+        return False
+    names = []
+    for entry in value:
+        if not isinstance(entry, dict) or set(entry) != {"name", "url"}:
+            return False
+        if entry["name"] not in NATIVE_PART_NAMES or not isinstance(entry["url"], str):
+            return False
+        names.append(entry["name"])
+    return len(names) == len(set(names))
+
+
+def _selected_parts_ok(value: object) -> bool:
+    """Whether ``value`` is a choice of parts: different PART_NAMES."""
+    return (
+        isinstance(value, list)
+        and all(isinstance(name, str) and name in PART_NAMES for name in value)
+        and len(value) == len(set(value))
+    )
+
+
 def _repair_field_types(job: Job) -> list[str]:
     """Reset every field whose value is the wrong JSON type to its default.
 
@@ -598,6 +633,10 @@ def _repair_field_types(job: Job) -> list[str]:
             ok = _stem_models_ok(value)
         elif ok and f.name == "stem_model_fallbacks" and value is not None:
             ok = _stem_model_fallbacks_ok(value)
+        elif ok and f.name == "parts" and value is not None:
+            ok = _parts_ok(value)
+        elif ok and f.name == "selected_parts" and value is not None:
+            ok = _selected_parts_ok(value)
         elif ok and f.name in _ENTRY_IDS:
             ok = all(
                 isinstance(entry, dict) and _ENTRY_IDS[f.name].match(str(entry.get("id")))
@@ -1013,6 +1052,21 @@ def _backfill_stems_complete(job_dir: Path) -> None:
         logger.warning("could not mark the stems of %s complete", job_dir.name, exc_info=True)
 
 
+def parts_on_disk(job_id: str, stems_dir: Path) -> list[dict[str, str]] | None:
+    """The `parts` entries of the part files in `stems_dir`, or None when it
+    holds none. Whole families only (stem_parts.complete_families): a family
+    with a part missing does not add up to its parent, so none of its parts
+    is listed, as a lead without its backing is no split."""
+    present = [name for name in NATIVE_PART_NAMES if stem_exists(stems_dir, name)]
+    complete = set(complete_families(present))
+    parts = [
+        {"name": name, "url": stem_url(job_id, stems_dir, name)}
+        for name in present
+        if parent_of(name) in complete
+    ]
+    return parts or None
+
+
 def _recover_done_job(job_dir: Path) -> Job | None:
     found = _rebuild_from_folder(job_dir)
     return found[0] if found is not None else None
@@ -1040,6 +1094,7 @@ def _rebuild_from_folder(job_dir: Path) -> tuple[Job, bool] | None:
     ]
     if not stems:
         return None
+    parts = parts_on_disk(job_dir.name, stems_dir)
     meta_path = job_dir / "metadata.json"
     meta = _read_metadata(meta_path)
     # metadata.json starts with the add time (keep_added_time), and a finished
@@ -1082,6 +1137,8 @@ def _rebuild_from_folder(job_dir: Path) -> tuple[Job, bool] | None:
         progress=1.0,
         stage_message="Done",
         stems=stems,
+        # The files are the record, as for the vocal split and the stems.
+        parts=parts,
         selected_stems=selected,
         mix_url=mix_url,
         created_at=job_dir.stat().st_mtime,
