@@ -11,9 +11,22 @@ export let TRACK_NAMES = ["original", ...STEM_NAMES];
 // swapped in for "vocals", via effectiveStemOrder() below.
 export let EXTRA_STEM_NAMES = ["lead_vocals", "backing_vocals"];
 
+// What the Extract row offers, in order (GET /api/config "active_stems"), and
+// which models make it: "classic" (Demucs, RoFormer) or "deformer" (a DeFormer
+// for all five selectable stems, "stem_set"). The row groups these with
+// stemRow.js. Until the server answers, the classic six.
+export const STEM_SETS = Object.freeze(["classic", "deformer"]);
+export let ACTIVE_STEMS = [...STEM_NAMES];
+export let STEM_SET = "classic";
+
+/**
+ * Read the stem vocabulary from the server. Called at load, and again by the
+ * Extract row whenever the model choice in Settings changes, so the
+ * active stems and the stem set follow it.
+ */
 export async function syncStemNamesFromAPI() {
   try {
-    const res = await fetch("/api/config");
+    const res = await fetch("/api/config", { cache: "no-store" });
     if (!res.ok) return;
     const data = await res.json();
     if (Array.isArray(data.stem_names) && data.stem_names.length > 0) {
@@ -23,6 +36,12 @@ export async function syncStemNamesFromAPI() {
     if (Array.isArray(data.extra_stem_names) && data.extra_stem_names.length > 0) {
       EXTRA_STEM_NAMES = data.extra_stem_names;
     }
+    // An older server has neither field: the classic six, as before.
+    const active = Array.isArray(data.active_stems)
+      ? data.active_stems.filter((n) => typeof n === "string")
+      : [];
+    ACTIVE_STEMS = active.length > 0 ? active : [...STEM_NAMES];
+    STEM_SET = STEM_SETS.includes(data.stem_set) ? data.stem_set : "classic";
   } catch (e) {
     console.warn("[constants] failed to sync stem names from API:", e);
   }

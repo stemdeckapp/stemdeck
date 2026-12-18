@@ -64,6 +64,41 @@ def _refusal(code: str) -> JSONResponse:
     return JSONResponse({"detail": detail, "code": code}, status_code=status)
 
 
+STEM_SET_CLASSIC = "classic"
+STEM_SET_DEFORMER = "deformer"
+
+
+def _stem_set() -> str:
+    """Which set of stems the next job makes: "deformer" exactly when the
+    plan it would run (settings.resolve_stem_models, on the device it would
+    run on) has a DeFormer for all five selectable stems, else "classic".
+
+    A choice that cannot run here (no weights, terms not accepted, MPS, a GPU
+    too small) resolves to the recommendation, which is never a DeFormer, so
+    it counts as classic. Only when every saved choice names a DeFormer is
+    the plan worked out at all: any other choice already answers "classic"
+    without probing the device. Never fails the page: on any error the
+    answer is "classic", the set every install makes."""
+    from app.core import settings
+
+    try:
+        choices = settings.get_stem_model_choices()
+        if not all(
+            stem_models.engine_of(choices.get(stem, "auto")) == "deformer"
+            for stem in stem_models.SELECTABLE_STEMS
+        ):
+            return STEM_SET_CLASSIC
+        plan = settings.resolve_stem_models(settings.get_demucs_device())
+        if all(
+            stem_models.engine_of(plan.get(stem, "")) == "deformer"
+            for stem in stem_models.SELECTABLE_STEMS
+        ):
+            return STEM_SET_DEFORMER
+    except Exception:  # noqa: BLE001 -- the Extract row must still draw
+        logger.warning("could not work out the stem set; showing the classic stems", exc_info=True)
+    return STEM_SET_CLASSIC
+
+
 @router.get("/config")
 def get_config() -> dict:
     # extra_stem_names (#275) are produced only when a job's on-demand
@@ -71,7 +106,18 @@ def get_config() -> dict:
     # existing clients that assume "every job produces exactly these stems"
     # are unaffected; new clients merge it into their lane vocab (see
     # syncStemNamesFromAPI in static/js/constants.js).
-    return {"stem_names": list(STEM_NAMES), "extra_stem_names": list(EXTRA_STEM_NAMES)}
+    #
+    # active_stems is what the Extract row offers, in order, and stem_set says
+    # which models make them ("classic" or "deformer", _stem_set). The twelve
+    # stems DeFormer makes natively are not saved yet, so a job makes the
+    # classic six with either set and active_stems is the six for both;
+    # stem_names stays the six whatever the set, for the clients that read it.
+    return {
+        "stem_names": list(STEM_NAMES),
+        "extra_stem_names": list(EXTRA_STEM_NAMES),
+        "active_stems": list(STEM_NAMES),
+        "stem_set": _stem_set(),
+    }
 
 
 @router.get("/models")
