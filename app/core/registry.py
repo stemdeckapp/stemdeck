@@ -40,7 +40,7 @@ from app.core.models import (
 )
 from app.core.settings import fsync_dir, quarantine_corrupt
 from app.core.stem_files import stem_exists, stem_names_on_disk, stem_path, stem_url
-from app.core.stem_models import SELECTABLE_STEMS
+from app.core.stem_models import MODELS, SELECTABLE_STEMS
 from app.core.takes import reconcile_tracks, recover_takes
 from app.core.versions import clean_stems
 
@@ -529,9 +529,19 @@ def _stem_models_ok(value: object) -> bool:
 
 
 # A recorded stand-in (Job.stem_model_fallbacks): the id of a model the person
-# added, the name it had then, and a reason code.
+# added or of a DeFormer (the models separate.py stands HT Demucs 6 stems in
+# for), the name it had then, and a reason code.
 _FALLBACK_CODE_RE = re.compile(r"^[a-z_]{1,32}\Z")
 _FALLBACK_NAME_MAX = 200
+
+
+def _stood_in_for(model: object) -> bool:
+    if not isinstance(model, str):
+        return False
+    if USER_MODEL_ID_RE.match(model):
+        return True
+    entry = MODELS.get(model)
+    return entry is not None and entry.engine == "deformer"
 
 
 def _stem_model_fallbacks_ok(value: object) -> bool:
@@ -545,7 +555,7 @@ def _stem_model_fallbacks_ok(value: object) -> bool:
         if set(entry) != {"model", "name", "code"}:
             return False
         model, name, code = entry["model"], entry["name"], entry["code"]
-        if not (isinstance(model, str) and USER_MODEL_ID_RE.match(model)):
+        if not _stood_in_for(model):
             return False
         if not (isinstance(code, str) and _FALLBACK_CODE_RE.match(code)):
             return False

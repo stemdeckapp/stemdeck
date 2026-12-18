@@ -38,11 +38,15 @@ _DOWNLOADING_RE = re.compile(r'^Downloading: "(?P<url>[^"]+)" to (?P<dst>.+)$')
 # run (demucs_worker.UserModelFailed): matched whole, on the LAST tail line
 # only, so the same words anywhere else in a tail never pick this branch.
 _USER_FAILED_RE = re.compile(r"user model failed: (user_[a-f0-9]{12}): ([a-z_]{1,32})")
-# What stands in for a model the person added that could not run: it makes
-# every selectable stem, and every install that separates at all has it.
+# The same for a DeFormer (demucs_worker.DeFormerFailed); the id must also be
+# a DeFormer of the registry (deformer_failure).
+_DEFORMER_FAILED_RE = re.compile(r"deformer failed: ([a-z0-9_]{1,64}): ([a-z_]{1,32})")
+# What stands in for a model the person added, or a DeFormer, that could not
+# run: it makes every selectable stem, and every install that separates at all
+# has it.
 STAND_IN_MODEL = "htdemucs_6s"
-# At most this many models the person added are stood in for in one job; a
-# plan names at most five, and a job failing over and over must end.
+# At most this many models are stood in for in one job; a plan names at most
+# five, and a job failing over and over must end.
 MAX_STAND_INS = 3
 
 # Persistent worker (#309): only one job ever runs at a time (_pipeline_lock
@@ -294,6 +298,21 @@ def _run_demucs(job: Job, source: Path, job_dir: Path, device: str) -> tuple[int
                 "[%s] model %s cannot be handed to the worker", job.id, model_id, exc_info=True
             )
             return 1, [f"user model failed: {model_id}: unavailable"]
+    # The same for each DeFormer the plan names: its checked weights file,
+    # which the worker checks again; it never reads Settings. Weights gone or
+    # terms withdrawn since the plan was made fail the attempt as that
+    # DeFormer's failure, so separate() stands 6s in.
+    deformer_files: dict[str, dict] = {}
+    for model_id in sorted(
+        {m for m in (plan or {}).values() if stem_models.engine_of(m) == "deformer"}
+    ):
+        try:
+            deformer_files[model_id] = stem_models.deformer_worker_spec(model_id)
+        except Exception:  # noqa: BLE001 -- not ready any more since resolved
+            logger.warning(
+                "[%s] DeFormer %s cannot be handed to the worker", job.id, model_id, exc_info=True
+            )
+            return 1, [f"deformer failed: {model_id}: weights_missing"]
     # GPU only: one check per GPU attempt, so the kill count below counts jobs.
     if device != "cpu" and device in _reap_left_behind():
         # A worker given up on after kill() may still hold the GPU's memory,
@@ -319,6 +338,9 @@ def _run_demucs(job: Job, source: Path, job_dir: Path, device: str) -> tuple[int
         request["plan"] = plan
     if user:
         request["user_models"] = user
+    if deformer_files:
+        # "keep_native" is left out (false): the native slots are not saved yet.
+        request["deformer_files"] = deformer_files
     req = json.dumps(request) + "\n"
     phases = stem_plan.phases(
         plan or stem_plan.base_plan(), device, quality, stem_models.user_model_rtf
@@ -352,6 +374,11 @@ def _run_demucs(job: Job, source: Path, job_dir: Path, device: str) -> tuple[int
     phase = phases[0]
     phase_at: float | None = None
     sweeps, sweep, last_pct = 1, 0, -1
+    # The model of the worker's last @@PHASE@@ line, and whether it said
+    # @@ERROR@@: a worker that ends in a DeFormer pass without saying why is
+    # that DeFormer's failure (below).
+    phase_model: str | None = None
+    said_error = False
 
     def _end_phase(now: float) -> None:
         if phase_at is not None:
@@ -377,6 +404,8 @@ def _run_demucs(job: Job, source: Path, job_dir: Path, device: str) -> tuple[int
     after_fetch_100 = False
     # Set by the watchdog when it stops a worker that stalled downloading.
     stalled_fetching = threading.Event()
+    # Set by the watchdog when it stops a worker that stalled at all.
+    stalled = threading.Event()
     # Event set by the reader loop when the job finishes so the watchdog can
     # wake up immediately instead of waiting out its 30 s sleep.
     _done_evt = threading.Event()
@@ -397,6 +426,7 @@ def _run_demucs(job: Job, source: Path, job_dir: Path, device: str) -> tuple[int
                 )
                 if fetching is not None:
                     stalled_fetching.set()
+                stalled.set()
                 proc.terminate()
                 return
 
@@ -436,6 +466,7 @@ def _run_demucs(job: Job, source: Path, job_dir: Path, device: str) -> tuple[int
                     _end_phase(now)
                     model_id = line[len("@@PHASE@@") :]
                     phase = next((p for p in phases if p.model_id == model_id), phase)
+                    phase_model = model_id if any(p.model_id == model_id for p in phases) else None
                     phase_at = now
                     sweeps, sweep, last_pct = 1, 0, -1
                     continue
@@ -458,6 +489,7 @@ def _run_demucs(job: Job, source: Path, job_dir: Path, device: str) -> tuple[int
                     except json.JSONDecodeError:
                         pass
                     tail.append(str(msg))
+                    said_error = True
                     job_ok = False
                     break
                 # Before the percentage: a destination path can hold a "%".
@@ -532,6 +564,20 @@ def _run_demucs(job: Job, source: Path, job_dir: Path, device: str) -> tuple[int
             f" put the file in {os.path.dirname(fetching['dst'])}"
             f" (no data for {TIMEOUT_MODEL_STALL} s)"
         )
+    if (
+        not job_ok
+        and not said_error
+        and phase_model is not None
+        and stem_models.engine_of(phase_model) == "deformer"
+        and not jobqueue.is_stopping()
+    ):
+        # The worker ended in a DeFormer pass without a word: killed for
+        # memory by the system, a crash in native code, or stopped by the
+        # watchdog. That DeFormer's failure, so separate() stands 6s in
+        # rather than running it again on the CPU for hours. A shutdown is
+        # neither (no new attempt then), nor is a cancel (raised above).
+        code = "stalled" if stalled.is_set() else "crashed"
+        tail.append(f"deformer failed: {phase_model}: {code}")
     return (0, tail) if job_ok else (1, tail)
 
 
@@ -565,16 +611,17 @@ def separate(
     a Settings change while it runs applies to the next separation, the CPU
     retry runs the same plan, and a later fill-stems runs it again.
 
-    A model the person added that cannot be loaded or run is stood in for:
-    the job runs again from scratch on the same device with htdemucs_6s for
-    that model's stems, stem_models says what really ran, and
+    A model the person added, or a DeFormer, that cannot be loaded or run is
+    stood in for: the job runs again from scratch on the same device with
+    htdemucs_6s for that model's stems, stem_models says what really ran, and
     stem_model_fallbacks records which model each stood-in stem was meant
     for and why. Loud like the CPU retry: the stage line, a WARNING with the
     tail, and the record in job state and metadata. A given plan (a fill) is
     never stood in for: a 6s stem would not add up with the stems the song
     has, so the fill fails instead. ``stand_in`` lets a given plan be stood in
     for too: a re-extract (stem_reextract.py) takes one stem of the run and
-    rebuilds "other" around it, so any model's stem adds up.
+    rebuilds "other" around it, so any model's stem adds up. A DeFormer that
+    could not run and was not stood in for is never retried on the CPU.
 
     Holds the worker in use for the whole call, the CPU retry included, so the
     idle timer never stops it under a job (#975)."""
@@ -634,7 +681,16 @@ def _separate(
     # A worker the shutdown killed is not a GPU failure: a CPU pass started
     # now would keep the backend from exiting. Nor is a model that could not be
     # downloaded: the CPU worker fetches the same file and fails the same way.
-    if rc != 0 and device != "cpu" and not jobqueue.is_stopping() and cause != "model-download":
+    # Nor a DeFormer that could not run and was not stood in for (a fill, or
+    # past MAX_STAND_INS): its weights fail the same way on the CPU, and its
+    # memory or speed there would take hours if it ran at all.
+    if (
+        rc != 0
+        and device != "cpu"
+        and not jobqueue.is_stopping()
+        and cause != "model-download"
+        and deformer_failure(tail) is None
+    ):
         logger.warning(
             "[%s] demucs failed on %s (exit %s, cause=%s); retrying on CPU. tail:\n%s",
             job.id,
@@ -697,10 +753,36 @@ def user_failure(tail: list[str]) -> tuple[str, str] | None:
     return (m.group(1), m.group(2)) if m else None
 
 
+def deformer_failure(tail: list[str]) -> tuple[str, str] | None:
+    """(model id, reason code) when the LAST line of ``tail`` is a
+    "deformer failed" line naming a DeFormer of the registry, else None."""
+    if not tail:
+        return None
+    m = _DEFORMER_FAILED_RE.fullmatch(tail[-1].strip())
+    if m is None or stem_models.engine_of(m.group(1)) != "deformer":
+        return None
+    return m.group(1), m.group(2)
+
+
+def model_failure(tail: list[str]) -> tuple[str, str] | None:
+    """(model id, reason code) of a model a stand-in may replace: a model the
+    person added or a DeFormer, said on the last line of ``tail``."""
+    return user_failure(tail) or deformer_failure(tail)
+
+
+def _model_name(model_id: str) -> str | None:
+    """The name a stand-in record keeps: the registry's for a DeFormer, the
+    store's for a model the person added."""
+    model = stem_models.MODELS.get(model_id)
+    if model is not None:
+        return model.name
+    return stem_models.user_model_name(model_id)
+
+
 class _StandIns:
     """Runs one attempt of a job on a device, and again with htdemucs_6s in
-    place of each model the person added that could not run, at most
-    MAX_STAND_INS times in all for the job, on that same device."""
+    place of each model the person added, or DeFormer, that could not run, at
+    most MAX_STAND_INS times in all for the job, on that same device."""
 
     def __init__(self, job: Job, source: Path, job_dir: Path, *, may_stand_in: bool) -> None:
         self.job = job
@@ -722,7 +804,7 @@ class _StandIns:
         job = self.job
         rc, tail = _run_demucs(job, self.source, self.job_dir, device)
         while rc != 0 and self.may_stand_in and self.count < MAX_STAND_INS:
-            failed = user_failure(tail)
+            failed = model_failure(tail)
             plan = job.stem_models or {}
             if failed is None or failed[0] not in plan.values():
                 break
@@ -743,7 +825,7 @@ class _StandIns:
             shutil.rmtree(self.job_dir / DEMUCS_MODEL, ignore_errors=True)
             if job.cancel_requested:
                 raise JobCancelled()
-            name = stem_models.user_model_name(model_id)
+            name = _model_name(model_id)
             record = {
                 "model": model_id,
                 "name": name[:200] if isinstance(name, str) else None,
