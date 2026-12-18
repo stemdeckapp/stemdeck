@@ -30,17 +30,21 @@ const check = (name, cond, detail = "") => {
   }
 };
 
-// Every label a user can read in that row, in the order they appear.
+// Every label a user can read in that row with the classic models, in the
+// order they appear: the chips (stemRow.js groupsFor), then what the Vocals
+// and Strings lists hold. The modes now sit in the Vocals list rather than
+// beside the chip, and a list is still part of the row a person reads.
 const ROW_KEYS = [
   "extract.all",
   "stem.vocals",
-  "vocalMode.all",
-  "vocalMode.split",
+  "extract.group.strings",
   "stem.drums",
-  "stem.bass",
-  "stem.guitar",
   "stem.piano",
   "stem.other",
+  "vocalMode.all",
+  "vocalMode.split",
+  "stem.bass",
+  "stem.guitar",
 ];
 
 // Regional tables are partial and fall through to the base language, so

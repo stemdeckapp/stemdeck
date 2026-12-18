@@ -13,7 +13,7 @@ import {
   allowOnlineSources,
   JOB_ID, SIBLING_JOB_ID, SIBLING_TITLE, TRACK_TITLE,
   fixtureTrack, seedCatalogState, seedLibrary, readCatalogState, stubUpdateCheck, stubVocalSplitHealth, openStudio,
-  fulfillFromServer,
+  fulfillFromServer, openStemList,
 } from "./helpers.mjs";
 
 // A test below plays the song through a split.
@@ -115,9 +115,10 @@ test.describe("Lead + Backing chosen at import", () => {
       await allowOnlineSources(page);
       await page.goto("/", { waitUntil: "domcontentloaded" });
 
-      const split = page.locator('#vocalModeToggle .vocal-mode-btn[data-mode="split"]');
+      // Lead + Backing, from the Vocals chip's list.
+      const split = (await openStemList(page, "vocals")).locator('.stem-list-item[data-mode="split"]');
       await split.click();
-      await expect(split).toHaveAttribute("aria-pressed", "true");
+      await expect(split).toHaveAttribute("aria-checked", "true");
       if (kind === "link") {
         await page.locator("#url").fill("https://youtu.be/dQw4w9WgXcQ");
       } else {

@@ -7,8 +7,10 @@ import {
   currentJobId, vocalSplitModeReady, setVocalSplitMode,
   setAutoSectionsResetFn, onLoopChange, setTransposeExportAvailable,
 } from "./state.js";
-import { STEM_NAMES, syncStemNamesFromAPI } from "./constants.js";
+import { syncStemNamesFromAPI } from "./constants.js";
 import { refreshStemChoiceVisuals } from "./stemChoice.js";
+import { pressAll, pressGroup, pressMode, pressStem, takesCombined, toggleMember } from "./stemRow.js";
+import { applyActiveStems, initStemRow, stemRowIds, stemRowOrder } from "./stemRowView.js";
 import { renderEmptyShell, buildStripStems, downloadCurrentMix, downloadCurrentVideo, downloadAllStemsZip, openStemsInReaper, downloadRegionMix, regionDragPayload, stemRegionDragPayload, prewarmRegionMix, mixTransposeBlocked } from "./player.js";
 import { transposeExportFromHealth } from "./transposeExport.js";
 import { wireJobForm, showError } from "./job.js";
@@ -79,62 +81,47 @@ import { applyVocalSplitHealth, onVocalSplitAvailability, vocalSplitUnavailable,
 // Persisted across reloads so the next song honors the user's last
 // chosen subset, but a 0-selection state is normalized to all 6.
 //
+// A list chip (Strings: Bass and Guitar, and the other groups stemRow.js
+// draws) follows the same rule for its whole group: from all selected, only
+// that group. A tick in its list is a checkbox and switches that one stem.
+// The rules themselves are pure functions in stemRow.js.
+//
 // What the row looks like at any moment lives in stemChoice.js, so the chips,
-// the All button and the toggle below cannot disagree about it. Only the
-// rules above are here.
+// the All button and the Vocals modes cannot disagree about it. Only the
+// wiring of the rules is here.
 
-// ─── Vocals: Combined / Lead + Backing toggle (on-demand split, #275) ───
+// ─── Vocals: Combined / Lead + Backing (on-demand split, #275) ───
 //
-// Two buttons, three states, and either of them can switch the vocals on.
+// Two modes in the Vocals list, three states, and either of them can switch
+// the vocals on.
 //
-// Vocals is the one stem with something to say about how it comes out, so the
-// pair carries a state the other chips do not have: as one track, split into
-// lead and backing, or not extracted at all. Neither button lit is that third
-// state, and the chip beside them agrees with it. Pressing the mode already in
+// Vocals is the one stem with something to say about how it comes out, so it
+// carries a state the other stems do not have: as one track, split into lead
+// and backing, or not extracted at all. Neither mode ticked is that third
+// state, and the Vocals chip agrees with it. Pressing the mode already in
 // force switches vocals off; pressing the other switches mode and leaves them
 // on; pressing either from cold switches them on in that mode.
 //
 // The chip is a way in as well, and the shorter one: it switches vocals on as
-// Combined without a second press. The modes were hidden, and later dimmed,
-// until that chip had been pressed, which made saying how you want the vocals
-// split something you could only do after asking for them.
+// Combined without opening the list.
 //
-// Which of the two is lit is decided in refreshStemChoiceVisuals, along with
-// the chips. Painting from here as well is what put the All button a state
-// behind its own chips once already (#658): two painters for one fact, and the
-// one reachable by a click is never the one that is wrong.
+// Which of the two is ticked is decided in refreshStemChoiceVisuals, along
+// with the chips. Painting from here as well is what put the All button a
+// state behind its own chips once already (#658): two painters for one fact,
+// and the one reachable by a click is never the one that is wrong.
 
-function wireVocalModeToggle() {
-  const wrap = document.getElementById("vocalModeToggle");
-  if (!wrap) return;
-  for (const btn of wrap.querySelectorAll(".vocal-mode-btn")) {
-    btn.addEventListener("click", () => {
-      const mode = btn.dataset.mode;
-      // Lead + Backing cannot be made on this install (#832): say why,
-      // which a tooltip alone does not on a touch screen, and change nothing.
-      if (mode === "split" && vocalSplitUnavailable()) {
-        showError(vocalSplitUnavailableText(), null, { retry: false });
-        return;
-      }
-      // The mode as lit (Combined while Lead + Backing is unavailable), so
-      // pressing the lit button always switches vocals off.
-      if (selectedStems.has("vocals") && effectiveVocalSplitMode() === mode) {
-        // Pressing the mode that is already in force is how vocals are turned
-        // off, the same way pressing any other lit chip switches that stem off.
-        selectedStems.delete("vocals");
-      } else {
-        setVocalSplitMode(mode);
-        selectedStems.add("vocals");
-      }
-      saveSelectedStems();
-      refreshStemChoiceVisuals();
-      buildStripStems();
-    });
+function handleVocalModeClick(mode) {
+  // Lead + Backing cannot be made on this install (#832): say why, which a
+  // tooltip alone does not on a touch screen, and change nothing.
+  if (mode === "split" && vocalSplitUnavailable()) {
+    showError(vocalSplitUnavailableText(), null, { retry: false });
+    return;
   }
-  // The answer comes from /api/health (wireFooterControls reads it), or from
-  // a split that just found a dependency missing.
-  onVocalSplitAvailability(() => refreshStemChoiceVisuals());
-  onLanguageChange(() => refreshStemChoiceVisuals());
+  // Against the mode as ticked (Combined while Lead + Backing is
+  // unavailable), so pressing the ticked mode always switches vocals off.
+  const next = pressMode(selectedStems, mode, effectiveVocalSplitMode());
+  if (next.mode) setVocalSplitMode(next.mode);
+  applyStemSelection(next.selected);
 }
 
 // ─── Experimental song-structure extraction ───
@@ -239,46 +226,56 @@ function wireAutoLyricsToggle() {
     .catch((e) => console.warn("[lyrics] could not read the setting:", e));
 }
 
-function handleStemChoiceClick(stem) {
-  const allSelected = selectedStems.size === STEM_NAMES.length;
-  const hadVocals = selectedStems.has("vocals");
-  if (allSelected) {
-    // Default state -> switch to "only this stem".
-    selectedStems.clear();
-    selectedStems.add(stem);
-  } else if (selectedStems.has(stem)) {
-    // A press that says "not this one" is answered with exactly that, even
-    // when it is the last one lit.
-    //
-    // Emptying the set used to refill it with all six, so narrowing down to
-    // Vocals and pressing it once more turned everything back on: the opposite
-    // of what was asked, and no way to switch that stem off at all. Refusing
-    // the press instead is no better, because then the last stem cannot be
-    // turned off either.
-    //
-    // An empty row is not a state that needs preventing here. All already
-    // reaches it, in one press, and it is the control whose job that is.
-    selectedStems.delete(stem);
-  } else {
-    selectedStems.add(stem);
-  }
-
-  // Vocals switched on from its own chip has not been told which of the two
-  // ways it should come out, so it takes Combined. Only on the transition: a
-  // press that narrows an already-selected set down to Vocals is not a change
-  // of mind about the mode, and the mode buttons set their own.
-  if (!hadVocals && selectedStems.has("vocals")) setVocalSplitMode("all");
-
+// Every press in the Extract row ends here: the selection is replaced in
+// place (state.js holds the one Set everything reads), saved, and painted.
+function applyStemSelection(next) {
+  selectedStems.clear();
+  for (const id of next) selectedStems.add(id);
   saveSelectedStems();
   refreshStemChoiceVisuals();
   buildStripStems();
 }
 
-function wireStemChoiceButtons() {
+// A plain chip, or the Vocals chip (stemRow.js pressStem has the rule).
+//
+// A press that says "not this one" is answered with exactly that, even when
+// it is the last one lit. Emptying the set used to refill it with all six, so
+// narrowing down to Vocals and pressing it once more turned everything back
+// on: the opposite of what was asked. An empty row is not a state that needs
+// preventing here. All already reaches it, in one press, and it is the
+// control whose job that is.
+function handleStemChoiceClick(stem) {
+  const next = pressStem(selectedStems, stem, stemRowIds());
+  // Vocals switched on from its own chip has not been told which of the two
+  // ways it should come out, so it takes Combined. Only on the transition: a
+  // press that narrows an already-selected set down to Vocals is not a change
+  // of mind about the mode, and the modes in its list set their own.
+  if (takesCombined(selectedStems, next)) setVocalSplitMode("all");
+  applyStemSelection(next);
+}
+
+// The Extract row is drawn by stemRowView.js; what each press means is here.
+function wireStemRow() {
+  initStemRow({
+    onStem: handleStemChoiceClick,
+    onGroup: (group) => applyStemSelection(pressGroup(selectedStems, group, stemRowIds())),
+    onMember: (id) => applyStemSelection(toggleMember(selectedStems, id)),
+    onMode: handleVocalModeClick,
+    // New chips (the models in Settings changed the stems): the fold starts
+    // again from the new order.
+    onRebuilt: () => {
+      _stemChipOrder = stemRowOrder();
+      refreshStemChoiceVisuals();
+      refitStemChips();
+    },
+    // A badge appearing or going, or a label in another language.
+    onLayout: () => refitStemChips(),
+  });
   refreshStemChoiceVisuals();
-  for (const btn of document.querySelectorAll(".stem-choice[data-stem]")) {
-    btn.addEventListener("click", () => handleStemChoiceClick(btn.dataset.stem));
-  }
+  // The answer comes from /api/health (wireFooterControls reads it), or from
+  // a split that just found a dependency missing.
+  onVocalSplitAvailability(() => refreshStemChoiceVisuals());
+  onLanguageChange(() => refreshStemChoiceVisuals());
 }
 
 // ─── Extract chips: what happens when they stop fitting ───
@@ -291,9 +288,11 @@ function wireStemChoiceButtons() {
 // exactly as the window shrank, and leaving the controls on the right stranded
 // at the top of a column stretched by chips they have nothing to do with.
 //
-// The order is fixed once, at wiring time, because the measuring below puts
-// everything back inline before it decides and the DOM order is the only
-// record of where each chip belongs.
+// The order is fixed when the row is built (stemRowView.js stemRowOrder), and
+// again only when it is built anew, because the measuring below puts
+// everything back inline before it decides and that order is the only record
+// of where each chip belongs. A list chip folds like any other: its list hangs
+// from wherever the chip is, the row or the panel.
 
 let _stemChipOrder = null;
 
@@ -328,10 +327,10 @@ function fitStemChips() {
   if (!budget) return;
 
   const gap = parseFloat(getComputedStyle(row).gap) || 0;
-  // A margin is part of what a chip costs the row. The Vocals group carries a
-  // right margin to set it apart from Drums, and a rect is measured without
-  // it, so the sum came up short by exactly that margin and the last chip sat
-  // a pixel past the edge with the fitter reporting everything fitted (#673).
+  // A margin is part of what a chip costs the row. The Vocals group once
+  // carried a right margin, and a rect is measured without it, so the sum came
+  // up short by exactly that margin and the last chip sat a pixel past the edge
+  // with the fitter reporting everything fitted (#673).
   const widths = _stemChipOrder.map((el) => {
     const cs = getComputedStyle(el);
     return (
@@ -391,6 +390,18 @@ function fitStemChips() {
   if (btn.hidden) closeStemOverflow();
 }
 
+// Coalesced to one fit a frame, because a drag on the window edge asks every
+// frame, and a badge or a rebuilt row asks as well.
+let _refitQueued = false;
+function refitStemChips() {
+  if (_refitQueued) return;
+  _refitQueued = true;
+  requestAnimationFrame(() => {
+    _refitQueued = false;
+    fitStemChips();
+  });
+}
+
 function closeStemOverflow() {
   const panel = document.getElementById("stemOverflow");
   const btn = document.getElementById("stemMoreBtn");
@@ -407,7 +418,7 @@ function wireStemChipsPopover() {
   const btn = document.getElementById("stemMoreBtn");
   if (!row || !panel || !btn) return;
 
-  _stemChipOrder = [...row.children];
+  _stemChipOrder = stemRowOrder();
 
   const isOpen = () => btn.getAttribute("aria-expanded") === "true";
 
@@ -445,23 +456,13 @@ function wireStemChipsPopover() {
   //
   // The composer's width tracks the window and the sidebar without depending
   // on where any chip currently lives, so it is the honest trigger. The window
-  // resize below is a belt-and-braces second one.
-  //
-  // Coalesced because a drag on the window edge fires this every frame.
-  let queued = false;
-  const refit = () => {
-    if (queued) return;
-    queued = true;
-    requestAnimationFrame(() => {
-      queued = false;
-      fitStemChips();
-    });
-  };
+  // resize below is a belt-and-braces second one. Both are coalesced to one
+  // fit a frame (refitStemChips).
   const composer = row.closest(".daw-composer") || row;
-  if (typeof ResizeObserver === "function") new ResizeObserver(refit).observe(composer);
+  if (typeof ResizeObserver === "function") new ResizeObserver(refitStemChips).observe(composer);
   window.addEventListener("resize", () => {
     closeStemOverflow();
-    refit();
+    refitStemChips();
   });
 
   fitStemChips();
@@ -471,17 +472,8 @@ function wireAllButton() {
   const allBtn = document.getElementById("stemAllBtn");
   if (!allBtn) return;
 
-  allBtn.addEventListener("click", () => {
-    const allSelected = selectedStems.size === STEM_NAMES.length;
-    if (allSelected) {
-      selectedStems.clear();
-    } else {
-      for (const n of STEM_NAMES) selectedStems.add(n);
-    }
-    saveSelectedStems();
-    refreshStemChoiceVisuals();
-    buildStripStems();
-  });
+  // Every stem the row offers on, or, from all of them on, none.
+  allBtn.addEventListener("click", () => applyStemSelection(pressAll(selectedStems, stemRowIds())));
 
   // No second listener on the stem chips, and no sync of its own. The button
   // is painted from the selection like everything else in the row, by the one
@@ -561,7 +553,12 @@ storeReady()
   })
   .catch((e) => console.warn("[store] the library list notice could not be shown:", e));
 
-syncStemNamesFromAPI().then(() => buildStripStems());
+// The stems the models make (GET /api/config): the strip, and the Extract row
+// if they are not the classic six it was first drawn with.
+syncStemNamesFromAPI().then(() => {
+  buildStripStems();
+  applyActiveStems();
+});
 wireJobForm();
 // Live search on the topbar box. Picking a result fills the box and stops
 // there: extraction is minutes of work, so it stays behind the deliberate
@@ -602,9 +599,8 @@ onLoopChange(refreshTagLoopState);
 wireBeatGridUi();
 wireFooterControls();
 wireStemListControls();
-wireStemChoiceButtons();
+wireStemRow();
 wireAllButton();
-wireVocalModeToggle();
 wireStemChipsPopover();
 wireAutoSectionsToggle();
 wireAutoLyricsToggle();

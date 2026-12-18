@@ -156,6 +156,11 @@
       "specs": ["modes", "help-mode", "mode-stems", "partial-stems", "extract-row", "stem-chip-overflow", "karaoke", "streamer", "streamer-media", "panel-toggles", "transpose-switch-song", "dj-decks"]
     },
     {
+      "why": "The grouped Extract row: the groups and their rules (stemRow.js), the chips, lists, badges and fold it draws (stemRowView.js), and the stem set GET /api/config gives it (app/api/config.py, constants.js)",
+      "paths": ["static/js/stemRow.js", "static/js/stemRowView.js", "static/js/stemChoice.js", "app/api/config.py"],
+      "specs": ["extract-row", "extract-row-lists", "stem-chip-overflow", "mode-stems", "vocal-split-failure", "vocal-split-request", "composer-arming", "library-job-rows", "help-mode"]
+    },
+    {
       "why": "Lead + Backing: whether this install can make it (/api/health vocal_split), and what a split that did not work says and offers (#832). The e2e fixture never runs a real split, so the worker files only reach these specs through the state they report.",
       "paths": [
         "static/js/vocalSplitState.js", "app/pipeline/vocal_split.py", "app/pipeline/vocal_split_worker.py",

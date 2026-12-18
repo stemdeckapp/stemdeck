@@ -24,6 +24,17 @@
   --guitar: #22c55e;
   --piano:  #a855f7;
   --other:  #9ca3af;
+  /* The Extract row's groups and the stems only DeFormer makes (stemRow.js).
+     Provisional: no lane wears them yet. Each is a lighter tint of its
+     family's colour, so a list reads as one family; Strings, Sitar, Wind and
+     SFX take hues the classic stems do not use. */
+  --stem-strings:            #2dd4bf;
+  --stem-guitar-acoustic:    #86efac;
+  --stem-sitar:              #67e8f9;
+  --stem-pitched-percussion: #fdba74;
+  --stem-keys:               #d8b4fe;
+  --stem-wind:               #38bdf8;
+  --stem-sfx:                #f472b6;
   /* Recorded takes (constants.js TAKE_COLOR must match) */
   --take:   #5ec8c0;
   /* DJ Mode's two decks, here because the library's A and B load buttons

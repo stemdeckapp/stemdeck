@@ -64,10 +64,16 @@ const HELP = [
   ["#search-panel .search-preview-btn", "help.searchPreview"],
   ["#search-panel .search-row", "help.searchResult"],
   ["#stemAllBtn", "help.stemAll"],
+  // The Extract row's chips (stemRowView.js): Vocals and the chips that group
+  // stems open a list, so they come before the plain stem chip they also are.
+  ['.stem-group-chip[data-stem="vocals"]', "help.stemVocals"],
+  [".stem-group-chip[data-group]", "help.stemGroup", chipName],
   [".stem-choice[data-stem]", "help.stemChip", chipName],
   ["#stemMoreBtn", "help.stemMore"],
-  ['.vocal-mode-btn[data-mode="all"]', "help.vocalCombined"],
-  ['.vocal-mode-btn[data-mode="split"]', "help.vocalSplit"],
+  // Inside a chip's list: a stem's tick, and the two Vocals modes.
+  ['.stem-list-item[data-mode="all"]', "help.vocalCombined"],
+  ['.stem-list-item[data-mode="split"]', "help.vocalSplit"],
+  [".stem-list-item[data-stem]", "help.stemChip", chipName],
   // The Mode menu (modeUi.js): Practice and Advanced, and the two views
   // that are entered only from it, Karaoke and Performance.
   ['.mode-item[data-mode="practice"]', "help.modePractice"],

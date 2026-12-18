@@ -18,7 +18,7 @@
 // Both are invisible in English at a wide window, which is the state a
 // maintainer looks at. Hence the languages below.
 import { test, expect } from "@playwright/test";
-import { openStudio } from "./helpers.mjs";
+import { extractRowStems, openStudio } from "./helpers.mjs";
 
 // A chip is 30px. Anything above this is a second line.
 const ONE_LINE = 34;
@@ -32,8 +32,8 @@ const row = (page) =>
       height: Math.round(el.getBoundingClientRect().height),
       // Overflow is hidden, so this is the only way to see a chip cut in half.
       clipped: Math.round(el.scrollWidth - el.clientWidth),
-      inRow: el.querySelectorAll(".stem-choice, .stem-group").length,
-      folded: panel.querySelectorAll(".stem-choice, .stem-group").length,
+      inRow: el.querySelectorAll(".stem-choice").length,
+      folded: panel.querySelectorAll(".stem-choice").length,
       moreShown: !btn.hidden,
     };
   });
@@ -68,7 +68,10 @@ test.describe("extract row overflow", () => {
     await openIn(page, "en");
 
     let previous = 0;
-    for (const width of [1600, 1280, 1100, 1024, 960, 900]) {
+    // Down to 600: the grouped row (Bass and Guitar in the Strings list, the
+    // modes in the Vocals list) is about 250px narrower than the old one, so
+    // it can fit at 900 where the old row folded.
+    for (const width of [1600, 1280, 1100, 1024, 960, 900, 800, 700, 600]) {
       const s = await atWidth(page, width);
       expect(s.height, `two lines at ${width}`).toBeLessThanOrEqual(ONE_LINE);
       // The failure the budget bug produced: the fold ran, and the row was
@@ -78,7 +81,7 @@ test.describe("extract row overflow", () => {
       if (s.folded > 0) expect(s.moreShown, `nothing offers the folded chips at ${width}`).toBe(true);
       previous = s.folded;
     }
-    // Something must have folded by 900, or this test is not exercising it.
+    // Something must have folded by 600, or this test is not exercising it.
     expect(previous).toBeGreaterThan(0);
   });
 
@@ -88,7 +91,7 @@ test.describe("extract row overflow", () => {
     await page.setViewportSize({ width: 1600, height: 900 });
     await openIn(page, "en");
 
-    const narrow = await atWidth(page, 900);
+    const narrow = await atWidth(page, 600);
     expect(narrow.folded).toBeGreaterThan(0);
 
     const wide = await atWidth(page, 1600);
@@ -128,7 +131,9 @@ test.describe("extract row overflow", () => {
         await page.setViewportSize({ width, height });
         await page.waitForTimeout(400);
         const bad = await page.evaluate(() =>
-          [...document.querySelectorAll("#stemChips .stem-choice, #stemChips .vocal-mode-btn")]
+          // "Lead + Backing" was a button in the row until it moved into the
+          // Vocals list; the chips are what is left to check.
+          [...document.querySelectorAll("#stemChips .stem-choice")]
             .map((el) => {
               // Text nodes only: an inline span's own box is not a line.
               const tops = new Set();
@@ -185,7 +190,7 @@ test.describe("extract row overflow", () => {
     // what lets a chip keep working somewhere else in the document.
     await page.setViewportSize({ width: 1600, height: 900 });
     await openIn(page, "en");
-    await atWidth(page, 900);
+    await atWidth(page, 600);
 
     const pressed = () =>
       page.evaluate(() =>
@@ -207,5 +212,30 @@ test.describe("extract row overflow", () => {
     const after = await pressed();
     expect(after).not.toEqual(before);
     expect(after).toContain(stem);
+  });
+
+  test("a folded list chip still opens its list and switches its group", async ({ page }) => {
+    // A list hangs from wherever its chip is (stemRowView.js), the panel
+    // included, and a press in it must not close the panel it came from.
+    await page.setViewportSize({ width: 1600, height: 900 });
+    await openIn(page, "en");
+    const folded = page.locator('#stemOverflow .stem-group-chip[data-group="strings"]');
+    for (let width = 1000; width >= 480 && !(await folded.count()); width -= 40) await atWidth(page, width);
+    expect(await folded.count(), "Strings never folded").toBe(1);
+
+    await page.locator("#stemMoreBtn").click();
+    await folded.hover();
+    const list = page.locator("#stemList-strings");
+    await expect(list).toBeVisible();
+
+    // From every stem on, the group press narrows to Strings.
+    await folded.click();
+    let s = await extractRowStems(page);
+    expect(Object.keys(s).filter((k) => s[k]).sort()).toEqual(["bass", "guitar"]);
+
+    await list.locator('.stem-list-item[data-stem="guitar"]').click();
+    s = await extractRowStems(page);
+    expect([s.bass, s.guitar]).toEqual([true, false]);
+    await expect(page.locator("#stemOverflow")).toHaveClass(/open/);
   });
 });
