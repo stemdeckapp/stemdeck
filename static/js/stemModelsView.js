@@ -120,11 +120,24 @@ export function modelAvailable(d, id) {
   return models(d)[id]?.available !== false;
 }
 
+/** Whether a built-in model's weights are the person's own download (DeFormer). */
+export function isBrought(d, id) {
+  return models(d)[id]?.brought === true;
+}
+
+/** Whether a model would run here once the person sets its weights up in
+ *  Settings, Models: brought, not available, and this install can run it. */
+export function needsSetup(d, id) {
+  const m = models(d)[id];
+  return m?.brought === true && m.available === false && m.installable !== false;
+}
+
 /**
  * The options of one stem's select: value, label, disabled, recommended, add.
  * Labels read "HTDemucs 6s (Recommended)" or "Kim (Not available on this
- * install)": the model name is not translated, the tags are. A model the user
- * added reads "{name} (yours)" and is never tagged Recommended. With
+ * install)", or "DeFormer-M (Set up in Models)" for weights the person
+ * brings and has not set up: the model name is not translated, the tags are.
+ * A model the user added reads "{name} (yours)" and is never tagged Recommended. With
  * `addOption`, the last option is "Add a model...", which opens My models.
  */
 export function stemOptions(d, stem, choices, t, { addOption = false } = {}) {
@@ -135,7 +148,7 @@ export function stemOptions(d, stem, choices, t, { addOption = false } = {}) {
     const disabled = !modelAvailable(d, id);
     const tags = [];
     if (recommended) tags.push(t("settings.stemModels.recommendedTag"));
-    if (disabled) tags.push(t("settings.stemModels.unavailable"));
+    if (disabled) tags.push(t(needsSetup(d, id) ? "settings.stemModels.needsSetup" : "settings.stemModels.unavailable"));
     const name = user ? t("settings.myModels.yours", { name: modelName(d, id) }) : modelName(d, id);
     return { value: id, label: tags.length ? `${name} (${tags.join(", ")})` : name, disabled, recommended, add: false };
   });
@@ -246,7 +259,8 @@ function alternativeVocalsPlan(d) {
   const entry = d.stem_model_catalog.stems.find((e) => e?.stem === "vocals");
   const rec = d.stem_models_recommended?.vocals;
   // A model the user added is not the "cleaner vocal model" this line is about.
-  const other = (entry?.choices || []).find((id) => id !== rec && !isUserModel(d, id) && modelAvailable(d, id));
+  // Nor is a model whose weights the person brings (DeFormer): never recommended.
+  const other = (entry?.choices || []).find((id) => id !== rec && !isUserModel(d, id) && !isBrought(d, id) && modelAvailable(d, id));
   return other ? { ...d.stem_models_resolved, vocals: other } : null;
 }
 
@@ -308,6 +322,12 @@ export function hintLine(d, id, t, locale) {
       : t("settings.myModels.hintNoLicence");
   }
   const license = m.license || "?";
+  // Weights the person brings: never downloaded here, so no download size.
+  if (m.brought === true) {
+    if (m.available === true) return t("settings.stemModels.hintBroughtReady", { license });
+    const own = Math.max(1, Math.round((Number(m.weights_bytes) || 0) / 1e6));
+    return t("settings.stemModels.hintBrought", { size: formatNumber(own, locale, 0), license });
+  }
   if (m.downloaded === true) return t("settings.stemModels.hintDownloaded", { license });
   const mb = Math.max(1, Math.round((Number(m.download_bytes) || 0) / 1e6));
   return t("settings.stemModels.hint", { size: formatNumber(mb, locale, 0), license });
@@ -321,12 +341,14 @@ export function noteLine(d, id, t) {
 
 /**
  * The warning under a select for the model it shows, or null:
+ *   needsSetup   weights the person brings, not set up yet (the next job uses the recommendation)
  *   unavailable  the model cannot run on this install (the next job uses the recommendation)
  *   untestedMps  a model that is not Demucs, on Apple Silicon
  *   slow         slower than the song itself on this machine, with minutes
  */
 export function warningFor(d, id, t, locale) {
   if (!models(d)[id]) return null;
+  if (needsSetup(d, id)) return { kind: "needsSetup", text: t("settings.stemModels.needsSetupWarn") };
   if (!modelAvailable(d, id)) return { kind: "unavailable", text: t("settings.stemModels.unavailable") };
   const device = deviceOf(d);
   if (device === "mps" && !isDemucs(d, id)) return { kind: "untestedMps", text: t("settings.stemModels.untestedMps") };

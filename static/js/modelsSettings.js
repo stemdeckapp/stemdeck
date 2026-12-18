@@ -3,7 +3,10 @@
 // with its licence, its source, whether it is downloaded and the space it
 // takes, and what it is used for now. MuScriptor, whose weights the person
 // downloads themselves, is listed with Transcription, and its row holds its
-// terms and the folder of those weights (muscriptorSetup.js). A model that is not (all) downloaded
+// terms and the folder of those weights (muscriptorSetup.js). DeFormer-M and
+// -S, whose weights the person brings too, are one "DeFormer" row with
+// Separation (deformerView.foldEntries), which holds their terms and folder
+// (deformerSetup.js). A model that is not (all) downloaded
 // has a Download button beside its state; while it runs the state says
 // "Downloading X of Y MB" and the button is Cancel (app/core/model_get.py
 // does the download, one at a time). Nothing here removes a model.
@@ -43,6 +46,8 @@ import {
 } from "./modelsView.js";
 import { linkedLine } from "./sourceLink.js";
 import { buildMuscriptorSetup } from "./muscriptorSetup.js";
+import { buildDeformerSetup } from "./deformerSetup.js";
+import { badgeView, foldEntries } from "./deformerView.js";
 import { placeChildren } from "./domKeep.js";
 
 function el(tag, className, text) {
@@ -73,6 +78,10 @@ export async function wireModelsSettings(overlay) {
   let muscriptorPanel = null;
   let muscriptorRow = null;
   let muscriptorText = null;
+  // DeFormer's the same way (deformerSetup.js).
+  let deformerPanel = null;
+  let deformerRow = null;
+  let deformerText = null;
   const sections = new Map(); // group id -> { section, title, card }
 
   // One row per model. Every word is text: a name a deployment set (a
@@ -80,11 +89,12 @@ export async function wireModelsSettings(overlay) {
   const buildRow = (m) => {
     const locale = getLanguage();
     const keep = m.use === "midi_user";
-    const row = keep ? (muscriptorRow ??= el("div")) : el("div");
+    const deformer = m.use === "deformer";
+    const row = keep ? (muscriptorRow ??= el("div")) : deformer ? (deformerRow ??= el("div")) : el("div");
     row.className = "settings-row models-row";
     row.dataset.model = m.id;
     row.dataset.group = m.group;
-    const text = keep ? (muscriptorText ??= el("div")) : el("div");
+    const text = keep ? (muscriptorText ??= el("div")) : deformer ? (deformerText ??= el("div")) : el("div");
     text.className = "settings-row-text";
     const parts = [
       el("div", "settings-row-title models-name", m.name),
@@ -94,7 +104,8 @@ export async function wireModelsSettings(overlay) {
       el("div", "settings-row-desc models-used", usedForLine(m, settings, t, locale)),
     ];
     const live = downloadView(m, dl, t, locale);
-    const view = live?.active ? { state: "downloading", text: live.text } : stateView(m, t, locale);
+    const view = deformer ? badgeView(m, t)
+      : live?.active ? { state: "downloading", text: live.text } : stateView(m, t, locale);
     const badge = el("span", "models-state", view.text);
     badge.dataset.state = view.state;
     const side = el("div", "models-side");
@@ -124,6 +135,11 @@ export async function wireModelsSettings(overlay) {
     if (keep) {
       muscriptorPanel ??= buildMuscriptorSetup({ overlay, onChanged: reload });
       parts.push(muscriptorPanel);
+    }
+    // DeFormer: its terms and the folder of weights the person brings.
+    if (deformer) {
+      deformerPanel ??= buildDeformerSetup({ overlay, onChanged: reload });
+      parts.push(deformerPanel);
     }
     placeChildren(text, parts);
     placeChildren(row, [text, side]);
@@ -156,7 +172,7 @@ export async function wireModelsSettings(overlay) {
     const keepId = focused && list.contains(focused) && focused.matches(".models-download, .models-cancel")
       ? focused.closest(".models-row")?.dataset.model
       : null;
-    const groups = groupByPurpose(answer);
+    const groups = groupByPurpose(answer).map((g) => ({ ...g, models: foldEntries(g.models) }));
     placeChildren(list, groups.map((g) => {
       const { section, card } = sectionFor(g);
       placeChildren(card, g.models.map(buildRow));
@@ -268,8 +284,9 @@ export async function wireModelsSettings(overlay) {
   const repaintUsed = () => {
     if (!answer) return;
     const locale = getLanguage();
+    const rows = foldEntries(answer.models);
     for (const row of list.querySelectorAll(".models-row")) {
-      const m = answer.models.find((e) => e?.id === row.dataset.model);
+      const m = rows.find((e) => e?.id === row.dataset.model);
       const used = row.querySelector(".models-used");
       if (m && used) used.textContent = usedForLine(m, settings, t, locale);
     }

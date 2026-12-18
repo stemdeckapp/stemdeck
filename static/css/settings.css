@@ -388,6 +388,9 @@
 .stem-models-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin-top: 8px; }
 .stem-models-actions .settings-row-desc { margin-top: 0; }
 .stem-models-msg:empty { display: none; }
+/* Under "Use DeFormer for all stems": why it cannot be pressed, the mixed
+   plan's note, or the hint that DeFormer is set up and unused. */
+.set-stem-models-deformer-note { color: var(--fg-2); }
 .stem-models-msg.error { color: var(--danger); }
 .stem-models-rows > .settings-row { border-top: 1px solid var(--border); }
 .stem-model-row label.settings-row-title { display: block; cursor: pointer; }
@@ -567,15 +570,21 @@
 .models-row .models-download-msg:empty { display: none; }
 /* MuScriptor's row (muscriptorSetup.js): its terms, then the folder of the
    weights the person downloaded, the terms box and the two buttons. */
-.models-muscriptor { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
-.models-muscriptor-terms { display: flex; flex-direction: column; gap: 4px; padding: 8px 10px; border-left: 3px solid var(--accent); }
-.models-row .models-muscriptor-term { margin: 0; color: var(--fg-2); }
-.models-muscriptor-folder { flex: 1 1 280px; min-width: 0; max-width: 520px; box-sizing: border-box; }
-.models-row .models-muscriptor-where { margin: 0; }
-.models-row .models-muscriptor-msg { margin: 0; }
-.models-row .models-muscriptor-msg:empty { display: none; }
-.models-muscriptor-msg[data-kind="error"], .models-muscriptor-msg[data-kind="invalid"] { color: var(--danger); }
+/* DeFormer's row (deformerSetup.js) is drawn the same way, with which of
+   its two weights files the folder holds above the field. */
+.models-muscriptor, .models-deformer { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
+.models-muscriptor-terms, .models-deformer-terms { display: flex; flex-direction: column; gap: 4px; padding: 8px 10px; border-left: 3px solid var(--accent); }
+.models-row .models-muscriptor-term, .models-row .models-deformer-term { margin: 0; color: var(--fg-2); }
+.models-muscriptor-folder, .models-deformer-folder { flex: 1 1 280px; min-width: 0; max-width: 520px; box-sizing: border-box; }
+.models-row .models-muscriptor-where, .models-row .models-deformer-where { margin: 0; }
+.models-row .models-muscriptor-msg, .models-row .models-deformer-msg { margin: 0; }
+.models-row .models-muscriptor-msg:empty, .models-row .models-deformer-msg:empty { display: none; }
+.models-muscriptor-msg[data-kind="error"], .models-muscriptor-msg[data-kind="invalid"],
+.models-deformer-msg[data-kind="error"], .models-deformer-msg[data-kind="invalid"] { color: var(--danger); }
+.models-row .models-deformer-files { margin: 0; padding-left: 18px; }
+.models-deformer-file[data-ready="false"] { color: var(--fg-2); }
 .models-state[data-state="invalid"] { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 50%, transparent); }
+.models-state[data-state="ready"] { color: var(--bg); background: var(--guitar); border-color: transparent; }
 /* "Source: <author>, <page> ↗": the page opens in the system browser. */
 .models-source, .my-model-source-by { overflow-wrap: anywhere; }
 .models-source-link { color: var(--accent); text-decoration: none; }

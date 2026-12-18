@@ -6844,8 +6844,12 @@ function openLibraryEditor() {
               <p class="settings-row-desc set-stem-models-estimate" hidden></p>
               <div class="stem-models-actions">
                 <button class="settings-btn set-stem-models-reset" type="button" data-i18n="settings.stemModels.reset">Use recommended</button>
+                <!-- Shown when the server lists DeFormer (separationSettings.js); the note
+                     below says why it cannot be pressed, or what the plan lacks. -->
+                <button class="settings-btn set-stem-models-deformer" type="button" hidden aria-describedby="stemModelsDeformerNote" data-i18n="settings.stemModels.deformerAll">Use DeFormer for all stems</button>
                 <span class="settings-row-desc stem-models-msg" role="status" aria-live="polite"></span>
               </div>
+              <p class="settings-row-desc set-stem-models-deformer-note" id="stemModelsDeformerNote" hidden></p>
             </div>
             <div class="stem-models-rows"></div>
           </div>

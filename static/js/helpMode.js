@@ -700,6 +700,8 @@ const SETTINGS = [
     ["stem.piano", "help.set.stemPiano"],
     ["stem.other", "help.set.stemOther"],
     ["settings.stemModels.reset", "help.set.stemModelsReset"],
+    // Shown when the server lists DeFormer, whose weights the person brings.
+    ["settings.stemModels.deformerAll", "help.set.stemModelsDeformer"],
     ["settings.speedTest.run", "help.set.speedTestRun"],
     ["settings.speedTest.cancel", "help.set.speedTestCancel"],
     ["settings.speedTest.showAll", "help.set.speedTestDevices"],
@@ -735,6 +737,12 @@ const SETTINGS = [
     ["settings.models.muscriptor.accept", "help.set.muscriptorAccept"],
     ["settings.models.muscriptor.use", "help.set.muscriptorUse"],
     ["settings.models.muscriptor.forget", "help.set.muscriptorForget"],
+    // DeFormer's row (deformerSetup.js): the same, for the separation model
+    // whose weights the person downloaded. No folder picker.
+    ["settings.models.deformer.folder.label", "help.set.deformerFolder"],
+    ["settings.models.deformer.accept", "help.set.deformerAccept"],
+    ["settings.models.deformer.use", "help.set.deformerUse"],
+    ["settings.models.deformer.forget", "help.set.deformerForget"],
     ["settings.myModels.title", "help.set.myModels"],
     ["settings.myModels.link.label", "help.set.myModelsLink"],
     ["settings.myModels.file.choose", "help.set.myModelsFile"],

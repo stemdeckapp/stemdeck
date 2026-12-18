@@ -5,6 +5,13 @@
 // song takes, and "Use recommended". The words and the numbers come from the
 // pure stemModelsView.js; this file draws them and saves a choice.
 //
+// "Use DeFormer for all stems" (shown when the server lists DeFormer, whose
+// weights the person brings) writes DeFormer-M, or DeFormer-S when only it is
+// set up, to every stem with a choice; its note says why it cannot be pressed,
+// that the extra instruments need DeFormer for every stem, or that DeFormer is
+// set up and unused (deformerView.js). When DeFormer's folder or terms change
+// in the Models tab (DEFORMER_CHANGED_EVENT), the settings are read again.
+//
 // "My models" (myModels.js) is in the Models tab, wired from here because the
 // selects depend on it. While the server offers it, every stem select ends
 // with "Add a model...", which is never posted: it opens the Models tab at
@@ -68,6 +75,7 @@ import {
 import { OPEN_MY_MODELS_EVENT, wireMyModels } from "./myModels.js";
 import { ADD_MODEL_VALUE } from "./myModelsView.js";
 import { STEM_MODELS_CHANGED_EVENT } from "./laneModelView.js";
+import { DEFORMER_CHANGED_EVENT, allStemsPatch, allStemsView } from "./deformerView.js";
 
 /** catalog.js announces every settings answer it applied. */
 export const SETTINGS_APPLIED_EVENT = "stemdeck:settings-applied";
@@ -158,6 +166,8 @@ function wireStemModels(overlay, answers, { addOption = () => false, onPaint = (
   const why = group?.querySelector(".set-stem-models-why");
   const estimate = group?.querySelector(".set-stem-models-estimate");
   const reset = group?.querySelector(".set-stem-models-reset");
+  const deformerAll = group?.querySelector(".set-stem-models-deformer");
+  const deformerNote = group?.querySelector(".set-stem-models-deformer-note");
   const msg = group?.querySelector(".stem-models-msg");
   if (!group || !list) return null;
 
@@ -241,10 +251,27 @@ function wireStemModels(overlay, answers, { addOption = () => false, onPaint = (
     // With no choice to make (a deployment pins every stem), there is
     // nothing to set back.
     if (reset) reset.hidden = !rows.some((r) => r.kind === "select");
+    paintDeformer(d);
     if (estimate) {
       const text = estimateLine(d, t, locale);
       estimate.textContent = text || "";
       estimate.hidden = !text;
+    }
+  };
+
+  // "Use DeFormer for all stems" and its note.
+  const paintDeformer = (d) => {
+    const view = allStemsView(d, t);
+    if (deformerAll) {
+      deformerAll.hidden = !view.shown;
+      deformerAll.disabled = !view.shown || view.disabled;
+      deformerAll.dataset.model = view.id || "";
+    }
+    if (deformerNote) {
+      const note = view.shown ? view.note : null;
+      deformerNote.textContent = note ? note.text : "";
+      deformerNote.dataset.kind = note ? note.kind : "";
+      deformerNote.hidden = !note;
     }
   };
 
@@ -297,6 +324,14 @@ function wireStemModels(overlay, answers, { addOption = () => false, onPaint = (
     if (!data) return;
     say(null);
     save(resetPatch());
+  });
+
+  deformerAll?.addEventListener("click", () => {
+    if (!data) return;
+    const view = allStemsView(data, t);
+    if (!view.shown || view.disabled || !view.id) return;
+    say(null);
+    save(allStemsPatch(view.id));
   });
 
   // The device and quality rows save through catalog.js: repaint from the
@@ -627,6 +662,22 @@ export async function wireSeparationSettings(overlay) {
     }
   };
   myModels = wireMyModels(overlay, { onModelsChanged: refreshSettings, onOffered: () => stemModels?.repaint() });
+  // DeFormer's folder or terms changed in the Models tab: a DeFormer became
+  // usable or went, so the selects, the button and every stem that resolves
+  // to it follow the settings answer. The lanes' Model tabs and the Extract
+  // row hear it as a model change.
+  overlay.addEventListener(DEFORMER_CHANGED_EVENT, async () => {
+    const seqNow = answers.take();
+    try {
+      const r = await fetch("/api/settings", { cache: "no-store" });
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      const d = await r.json();
+      document.dispatchEvent(new CustomEvent(STEM_MODELS_CHANGED_EVENT, { detail: d }));
+      if (answers.latest(seqNow)) handOn(overlay, d);
+    } catch (err) {
+      console.warn("[separation] settings not read again after a DeFormer change:", err);
+    }
+  });
   speedTest?.start();
   myModels?.start();
   const first = answers.take();
