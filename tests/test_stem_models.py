@@ -30,6 +30,9 @@ from app.core.stem_models import (
 KIM = "kim_mel_roformer"
 SIX = "htdemucs_6s"
 FT = "htdemucs_ft"
+# The DeFormers: offered for every stem after the models StemDeck fetches itself.
+DM = "deformer_m"
+DS = "deformer_s"
 
 
 @pytest.fixture
@@ -331,8 +334,8 @@ def test_the_catalog_lists_every_row_in_order_and_every_model(monkeypatch, tmp_p
         "other",
     ]
     rows = {row["stem"]: row for row in catalog["stems"]}
-    assert rows["vocals"]["choices"] == [SIX, KIM]
-    assert rows["guitar"]["choices"] == [SIX]
+    assert rows["vocals"]["choices"] == [SIX, KIM, DM, DS]
+    assert rows["guitar"]["choices"] == [SIX, DM, DS]
     assert rows["lead_backing"] == {
         "stem": "lead_backing",
         "fixed": "uvr_karaoke_2",
@@ -355,7 +358,10 @@ def test_the_catalog_lists_every_row_in_order_and_every_model(monkeypatch, tmp_p
         "available",
         "downloaded",
         "note_key",
+        "brought",
+        "requires_terms",
     }
+    assert kim["brought"] is False and kim["requires_terms"] is False
     assert kim["available"] is True and kim["downloaded"] is False
     assert kim["user"] is False
     assert (kim["engine"], kim["stems"]) == ("mel_roformer", ["vocals"])
@@ -500,9 +506,9 @@ def test_choices_for_adds_usable_user_models_that_declare_the_stem(monkeypatch):
         },
     )
     before = {k: tuple(v) for k, v in CHOICES.items()}
-    assert stem_models.choices_for("drums") == (SIX, FT, USER_A)
-    assert stem_models.choices_for("bass") == (SIX, FT, USER_A)
-    assert stem_models.choices_for("vocals") == (SIX, KIM)
+    assert stem_models.choices_for("drums") == (SIX, FT, DM, DS, USER_A)
+    assert stem_models.choices_for("bass") == (SIX, FT, DM, DS, USER_A)
+    assert stem_models.choices_for("vocals") == (SIX, KIM, DM, DS)
     assert stem_models.choices_for("other") == ()
     assert before == CHOICES
 
@@ -584,10 +590,10 @@ def test_the_catalog_lists_usable_user_models_after_the_built_in_choices(monkeyp
         available=lambda m: m in MODELS or stem_models.user_model_usable(m),
     )
     rows = {row["stem"]: row for row in catalog["stems"]}
-    assert rows["drums"]["choices"] == [SIX, FT, USER_A]
-    assert rows["bass"]["choices"] == [SIX, FT, USER_A]
-    assert rows["vocals"]["choices"] == [SIX, KIM]
-    assert rows["guitar"]["choices"] == [SIX]
+    assert rows["drums"]["choices"] == [SIX, FT, DM, DS, USER_A]
+    assert rows["bass"]["choices"] == [SIX, FT, DM, DS, USER_A]
+    assert rows["vocals"]["choices"] == [SIX, KIM, DM, DS]
+    assert rows["guitar"]["choices"] == [SIX, DM, DS]
     assert USER_B not in catalog["models"]
     entry = catalog["models"][USER_A]
     assert entry["user"] is True and entry["estimated"] is True
@@ -601,7 +607,7 @@ def test_the_catalog_lists_usable_user_models_after_the_built_in_choices(monkeyp
     # The fallback payload leaves them out.
     plain = stem_models.catalog(lead_backing_available=False, include_user=False)
     assert set(plain["models"]) == set(MODELS)
-    assert {r["stem"]: r for r in plain["stems"]}["drums"]["choices"] == [SIX, FT]
+    assert {r["stem"]: r for r in plain["stems"]}["drums"]["choices"] == [SIX, FT, DM, DS]
 
 
 @pytest.mark.usefixtures("classes_there")

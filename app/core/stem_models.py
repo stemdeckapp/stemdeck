@@ -11,6 +11,19 @@ fine-tuned four-stem bag, offered for drums and bass. kim_mel_roformer is Kim's
 Mel-Band RoFormer vocal model, run through audio-separator's MelBandRoformer
 class, and recommended for vocals on a cuda GPU with enough memory.
 
+Two more whose weights the person brings: Meta's DeFormer-M and DeFormer-S
+(engine "deformer", CC BY-NC 4.0). StemDeck never downloads or bundles them:
+the person accepts the terms, downloads deformer_m.pt or deformer_s.pt from
+Hugging Face and chooses the folder in Settings (app/core/deformer_weights.py
+checks it; settings keep deformer_dir, deformer_terms and the checked files).
+Each is offered for all five stems but never recommended: "auto" never picks
+one. It is available only with the terms accepted, the folder set and its
+file checked against the pins below (BroughtFile). The separation worker
+never reads settings: the request line carries "deformer_files", model id ->
+deformer_worker_spec(), the checked file's path, size, SHA-256 and
+modification time. DeFormer separates the mix into twelve slots (native);
+NATIVE_TO_CLASSIC says which of them make which StemDeck stem.
+
 "other" is never chosen: it is the residual (the mix minus the five chosen
 stems), so the stems always add up to the song. Lead and backing stay the
 Karaoke 2 split of the finished vocals.
@@ -39,9 +52,11 @@ from typing import Literal
 from app.core.config import DEMUCS_MODEL, MODELS_DIR, USER_MODEL_ID_RE
 
 _SHA256_RE = re.compile(r"^[a-f0-9]{64}$")
+# A weights file the person brings: a plain file name, never a path.
+_BROUGHT_NAME_RE = re.compile(r"^[a-z0-9_]{1,64}\.pt$")
 
-Engine = Literal["demucs", "mel_roformer", "user_roformer"]
-Requires = Literal["torch", "audio_separator"]
+Engine = Literal["demucs", "mel_roformer", "user_roformer", "deformer"]
+Requires = Literal["torch", "audio_separator", "deformer"]
 Reason = Literal["gpu", "cpu", "mps", "low-vram", "unavailable"]
 PassInput = Literal["mix", "rest"]
 
@@ -88,6 +103,32 @@ class ModelFile:
 
 
 @dataclass(frozen=True)
+class BroughtFile:
+    """The one weights file of a model the person brings: the name it must
+    have in the folder they choose, and the size and full SHA-256 it must
+    have, the published file's. ``url`` is where they download it from (shown
+    to them, never fetched by StemDeck), at a fixed revision. A file that is
+    not exactly this one is refused (deformer_weights.check), so when the
+    publisher replaces a file, these pins must be updated before it can be
+    used."""
+
+    name: str
+    sha256: str
+    size: int
+    url: str
+
+    def __post_init__(self) -> None:
+        if not _BROUGHT_NAME_RE.match(self.name):
+            raise ValueError("a brought weights file is a plain .pt file name")
+        if not _SHA256_RE.match(self.sha256):
+            raise ValueError("sha256 must be 64 lowercase hex characters")
+        if self.size <= 0:
+            raise ValueError("size must be positive")
+        if not self.url.startswith("https://") or "%" in self.url:
+            raise ValueError("a model URL must be https and hold no '%'")
+
+
+@dataclass(frozen=True)
 class StemModel:
     id: str
     name: str  # display name, not translated
@@ -105,6 +146,12 @@ class StemModel:
     gpu_rtf: float | None
     vram_mb: int | None
     note_key: str | None  # i18n key of the one-line note under the choice
+    # The weights file the person brings, for a model StemDeck never
+    # downloads (files is then empty); None for the others.
+    brought: BroughtFile | None = None
+    # Every output slot the model makes, in its own order, when that is more
+    # than the stems it supplies (DeFormer's twelve); empty otherwise.
+    native: tuple[str, ...] = ()
 
 
 # Kim's checkpoint, pinned to the Hugging Face commit that holds it. Revision,
@@ -168,6 +215,56 @@ HTDEMUCS_FT_FILES = (
     ),
 )
 
+# DeFormer's weights, pinned to the Hugging Face revision that holds them.
+# Revision, sizes and SHA-256 (the LFS oid) read from
+# https://huggingface.co/api/models/facebook/DeFormer/tree/main on 2026-12-18,
+# when main was this revision. The repository is not gated; its card declares
+# cc-by-nc-4.0.
+DEFORMER_REVISION = "5e8783ca563f997dc697bc10c0241a1e42d63ee7"
+_DEFORMER_HUB = f"https://huggingface.co/facebook/DeFormer/resolve/{DEFORMER_REVISION}/"
+DEFORMER_M_FILE = BroughtFile(
+    name="deformer_m.pt",
+    sha256="71e7349625f591af13ecfb2a6dee3411f80609be7066bb278826ef0952d6f7ae",
+    size=610_106_807,
+    url=_DEFORMER_HUB + "deformer_m.pt",
+)
+DEFORMER_S_FILE = BroughtFile(
+    name="deformer_s.pt",
+    sha256="b29e871046261030f0d8a589d7d5f6db57b5779897cd9c0c4ede0c9f18dd2718",
+    size=184_163_829,
+    url=_DEFORMER_HUB + "deformer_s.pt",
+)
+# DeFormer's twelve output slots, in the order the model makes them
+# (deformer/model/deformer.py SLOT_NAMES in app/_vendor/deformer; a test keeps
+# the two equal). Data here, because the registry never imports the model.
+DEFORMER_NATIVE: tuple[str, ...] = (
+    "drums",
+    "bass",
+    "vocals",
+    "piano",
+    "ac_guitar",
+    "e_guitar",
+    "wind",
+    "pitched_perc",
+    "keys",
+    "sitar",
+    "sfx",
+    "strings",
+)
+# Which StemDeck stem each native slot makes. Both guitars make "guitar", as
+# their plain sum. A slot not listed (wind, pitched_perc, keys, sitar, sfx,
+# strings) makes no stem of its own: it stays in "other", the residual.
+NATIVE_TO_CLASSIC: dict[str, str] = {
+    "drums": "drums",
+    "bass": "bass",
+    "vocals": "vocals",
+    "piano": "piano",
+    "ac_guitar": "guitar",
+    "e_guitar": "guitar",
+}
+_DEFORMER_STEMS = frozenset({"vocals", "drums", "bass", "guitar", "piano"})
+_DEFORMER_SOURCE = "https://huggingface.co/facebook/DeFormer"
+
 MODELS: dict[str, StemModel] = {
     m.id: m
     for m in (
@@ -229,8 +326,58 @@ MODELS: dict[str, StemModel] = {
             vram_mb=2017,
             note_key="settings.stemModels.note.kim_mel_roformer",
         ),
+        # The two DeFormers. Their speed and memory are not measured yet:
+        # cpu_rtf, gpu_rtf and min_vram_mb are guesses until the maintainer
+        # measures them (docs/models.md), and vram_mb is unknown.
+        StemModel(
+            id="deformer_m",
+            name="DeFormer-M",
+            engine="deformer",
+            engine_name="DeFormer",
+            stems=_DEFORMER_STEMS,
+            license="CC BY-NC 4.0",
+            source_url=_DEFORMER_SOURCE,
+            files=(),
+            download_bytes=0,
+            requires="deformer",
+            recommend_on=frozenset(),
+            min_vram_mb=8192,
+            cpu_rtf=8.0,
+            gpu_rtf=0.3,
+            vram_mb=None,
+            note_key="settings.stemModels.note.deformer_m",
+            brought=DEFORMER_M_FILE,
+            native=DEFORMER_NATIVE,
+        ),
+        StemModel(
+            id="deformer_s",
+            name="DeFormer-S",
+            engine="deformer",
+            engine_name="DeFormer",
+            stems=_DEFORMER_STEMS,
+            license="CC BY-NC 4.0",
+            source_url=_DEFORMER_SOURCE,
+            files=(),
+            download_bytes=0,
+            requires="deformer",
+            recommend_on=frozenset(),
+            min_vram_mb=4096,
+            cpu_rtf=3.0,
+            gpu_rtf=0.12,
+            vram_mb=None,
+            note_key="settings.stemModels.note.deformer_s",
+            brought=DEFORMER_S_FILE,
+            native=DEFORMER_NATIVE,
+        ),
     )
 }
+
+# The models whose weights the person brings (BroughtFile), by id.
+BROUGHT: tuple[str, ...] = tuple(m.id for m in MODELS.values() if m.brought is not None)
+# The models the hardware speed test times and keeps in its table: every
+# built-in model StemDeck can fetch itself. A model whose weights the person
+# brings is left out, so a saved test stays valid with or without it.
+SPEED_TESTED: tuple[str, ...] = tuple(m.id for m in MODELS.values() if m.brought is None)
 
 # torch.hub's file names for the Demucs models (demucs/remote/files.txt).
 _HUB_CHECKPOINTS: dict[str, tuple[str, ...]] = {
@@ -250,16 +397,19 @@ def hub_files() -> dict[str, ModelFile]:
 SELECTABLE_STEMS: tuple[str, ...] = ("vocals", "drums", "bass", "guitar", "piano")
 
 # What each stem may be separated with, in the order Settings lists them.
+# DeFormer last: offered for every stem, after what StemDeck fetches itself.
 CHOICES: dict[str, tuple[str, ...]] = {
-    "vocals": ("htdemucs_6s", "kim_mel_roformer"),
-    "drums": ("htdemucs_6s", "htdemucs_ft"),
-    "bass": ("htdemucs_6s", "htdemucs_ft"),
-    "guitar": ("htdemucs_6s",),
-    "piano": ("htdemucs_6s",),
+    "vocals": ("htdemucs_6s", "kim_mel_roformer", "deformer_m", "deformer_s"),
+    "drums": ("htdemucs_6s", "htdemucs_ft", "deformer_m", "deformer_s"),
+    "bass": ("htdemucs_6s", "htdemucs_ft", "deformer_m", "deformer_s"),
+    "guitar": ("htdemucs_6s", "deformer_m", "deformer_s"),
+    "piano": ("htdemucs_6s", "deformer_m", "deformer_s"),
 }
 
 # What "auto" picks, best first. htdemucs_ft is never recommended: 0.6 dB
 # better drums and bass for 3.7 times the CPU time is the user's trade to make.
+# DeFormer is never here either: its weights are the person's own download
+# under a non-commercial licence, so only the person may choose it.
 PREFERENCE: dict[str, tuple[str, ...]] = {
     "vocals": ("kim_mel_roformer", "htdemucs_6s"),
     "drums": ("htdemucs_6s",),
@@ -319,7 +469,58 @@ def _requirement_met(requires: str) -> bool:
         return bool(_package_dirs("torch")) and bool(_package_dirs("demucs"))
     if requires == "audio_separator":
         return roformer_arch_available("mel_band_roformer")
+    if requires == "deformer":
+        return deformer_installed()
     return False
+
+
+# DeFormer's code needs torch 2.6 or later (its own requirement), and Intel
+# macOS has torch 2.2.2. Below this DeFormer reads as unavailable.
+DEFORMER_MIN_TORCH = (2, 6)
+# The vendored code's entry file (app/pipeline/deformer.py INFERENCE_FILE,
+# which a test keeps equal): looked at, never imported, from here.
+DEFORMER_CODE = (
+    Path(__file__).resolve().parent.parent
+    / "_vendor"
+    / "deformer"
+    / "src"
+    / "deformer"
+    / "inference.py"
+)
+
+
+def _torch_version() -> tuple[int, int] | None:
+    """torch's (major, minor) from its installed metadata, never importing it."""
+    import importlib.metadata
+
+    try:
+        version = importlib.metadata.version("torch")
+    except importlib.metadata.PackageNotFoundError:
+        return None
+    parts: list[int] = []
+    for piece in version.split("+")[0].split(".")[:2]:
+        digits = ""
+        for ch in piece:
+            if not ch.isdigit():
+                break
+            digits += ch
+        parts.append(int(digits) if digits else 0)
+    while len(parts) < 2:
+        parts.append(0)
+    return parts[0], parts[1]
+
+
+def deformer_installed() -> bool:
+    """Whether this install can run DeFormer once the person's weights are
+    set up: torch is there at DEFORMER_MIN_TORCH or later, and so is the
+    vendored code. Imports neither."""
+    try:
+        if not _package_dirs("torch") or not DEFORMER_CODE.is_file():
+            return False
+    except OSError:
+        return False
+    version = _torch_version()
+    return version is not None and version >= DEFORMER_MIN_TORCH
 
 
 def roformer_arch_available(arch: str) -> bool:
@@ -433,14 +634,83 @@ def model_available(model_id: str) -> bool:
 
     Never imports them. Kim needs audio-separator's MelBandRoformer file, which
     Intel macOS does not have (audio-separator is not installed there). A
-    model the person added is available while the store says it is usable."""
+    model the person added is available while the store says it is usable.
+    A model whose weights the person brings (DeFormer) also needs its terms
+    accepted and its file checked in the folder they chose (brought_ready)."""
     model = MODELS.get(model_id)
     if model is None:
         return user_model_usable(model_id)
     try:
+        if not _requirement_met(model.requires):
+            return False
+    except OSError:
+        return False
+    return model.brought is None or brought_ready(model_id)
+
+
+def model_installable(model_id: str) -> bool:
+    """Whether this install could run built-in ``model_id`` once whatever the
+    person brings is set up: its packages only, for Settings to say whether
+    setting up DeFormer is worth it here. The same as model_available for a
+    model StemDeck fetches itself."""
+    model = MODELS.get(model_id)
+    if model is None:
+        return False
+    try:
         return _requirement_met(model.requires)
     except OSError:
         return False
+
+
+def _settings():
+    """app.core.settings, imported when first needed: it imports this module."""
+    from app.core import settings
+
+    return settings
+
+
+def brought_terms_accepted(model_id: str) -> bool:
+    """Whether the person accepted the terms of ``model_id``'s weights. Only
+    DeFormer brings weights today, and one acceptance covers both sizes."""
+    model = MODELS.get(model_id)
+    if model is None or model.brought is None:
+        return False
+    return _settings().get_deformer_terms()
+
+
+def brought_file(model_id: str) -> Path | None:
+    """The checked weights file of ``model_id`` in the folder the person
+    chose, or None: no folder, no file of that name checked there, or the file
+    is no longer the size and age it was when checked. Terms aside."""
+    model = MODELS.get(model_id)
+    if model is None or model.brought is None:
+        return None
+    return _settings().get_deformer_file(model_id)
+
+
+def brought_ready(model_id: str) -> bool:
+    """Terms accepted, folder set, and ``model_id``'s file checked there."""
+    return brought_terms_accepted(model_id) and brought_file(model_id) is not None
+
+
+def deformer_worker_spec(model_id: str) -> dict:
+    """What the separation worker needs to run DeFormer ``model_id``, for its
+    request line's "deformer_files": {"path", "size", "sha256", "mtime_ns"}.
+    The worker checks the size and age again and the SHA-256 the first time
+    it reads the file. ValueError when the model is not ready here."""
+    model = MODELS.get(model_id)
+    if model is None or model.engine != "deformer" or model.brought is None:
+        raise ValueError("not a DeFormer model")
+    stamp = _settings().get_deformer_stamp(model_id) if brought_ready(model_id) else None
+    if stamp is None:
+        raise ValueError("the DeFormer weights are not set up")
+    path, mtime_ns = stamp
+    return {
+        "path": str(path),
+        "size": model.brought.size,
+        "sha256": model.brought.sha256,
+        "mtime_ns": mtime_ns,
+    }
 
 
 def hub_checkpoints_dir() -> Path:
@@ -460,8 +730,14 @@ def model_path(model_file: ModelFile) -> Path:
 
 def model_downloaded(model_id: str) -> bool:
     """Whether ``model_id``'s weights are on disk already, so the next job
-    downloads nothing for it. A file of the wrong size counts as missing."""
+    downloads nothing for it. A file of the wrong size counts as missing. For
+    weights the person brings: whether their file is checked in their folder."""
     model = MODELS.get(model_id)
+    if model is not None and model.brought is not None:
+        try:
+            return brought_file(model_id) is not None
+        except Exception:  # noqa: BLE001 -- Settings must answer; "not there" is safe
+            return False
     if model is None or not model.files:
         return False
     try:
@@ -476,6 +752,20 @@ def _vram_ok(model: StemModel, vram_mb: int | None) -> bool:
     # Unknown memory (ROCm, no nvidia-smi) is taken as enough: a card that is
     # too small fails loudly and the job retries on the CPU.
     return model.min_vram_mb is None or vram_mb is None or vram_mb >= model.min_vram_mb
+
+
+def _fits(model_id: str, device: str, vram_mb: int | None) -> bool:
+    """Whether a chosen DeFormer may run on ``device``: never on MPS (its
+    STFT there is not verified, so it is treated as unsupported), and on a
+    cuda GPU only when that GPU's known memory reaches min_vram_mb. Unknown
+    memory proceeds; a card too small then fails loudly into the stand-in.
+    Every other model: always (their memory rule is the recommendation's)."""
+    model = MODELS.get(model_id)
+    if model is None or model.engine != "deformer":
+        return True
+    if device == "mps":
+        return False
+    return device != "cuda" or _vram_ok(model, vram_mb)
 
 
 def recommended(stem: str, device: str, vram_mb: int | None) -> str:
@@ -512,7 +802,9 @@ def resolve(
     "auto", an unknown id, a model that does not supply that stem and one that
     is not available here all resolve to the recommendation, so a job always
     runs something this install has. A model the person added counts only
-    while it is usable and declares that stem (choices_for). Always the five
+    while it is usable and declares that stem (choices_for). A DeFormer that
+    does not fit the device (_fits: MPS, or a cuda GPU with less memory than
+    it needs) resolves to the recommendation too. Always the five
     SELECTABLE_STEMS keys."""
     if deployment_pinned():
         return {stem: BASE for stem in SELECTABLE_STEMS}
@@ -520,7 +812,12 @@ def resolve(
     plan: dict[str, str] = {}
     for stem in SELECTABLE_STEMS:
         choice = choices.get(stem)
-        if isinstance(choice, str) and choice in choices_for(stem) and model_available(choice):
+        if (
+            isinstance(choice, str)
+            and choice in choices_for(stem)
+            and model_available(choice)
+            and _fits(choice, device, vram_mb)
+        ):
             plan[stem] = choice
         else:
             plan[stem] = recommended(stem, device, vram_mb)
@@ -531,9 +828,10 @@ def passes(plan: Mapping[str, str]) -> list[tuple[str, PassInput, tuple[str, ...
     """The separation passes ``plan`` needs, in the order they run.
 
     Each is (model id, what it separates, the stems taken from it). The
-    RoFormer passes (Kim, and every model the person added) each run on the
-    mix first; the Demucs models then run on the rest (the mix minus the
-    stems those passes kept), or on the mix when no RoFormer pass ran. One
+    RoFormer passes (Kim, and every model the person added) and the DeFormer
+    pass each run on the mix first; the Demucs models then run on the rest
+    (the mix minus the stems those passes kept), or on the mix when no such
+    pass ran. One
     pass per distinct model, stems in SELECTABLE_STEMS order. engine_of()
     decides: an id that is neither built in nor added by the person (a
     deployment's base model) is run as Demucs."""
@@ -576,6 +874,13 @@ def catalog(
     that cannot be made (app.core.vocal_split_outcome), so the row says the
     same reason; None when it can, or when the reason is not known.
 
+    A built-in model whose weights the person brings (DeFormer) says so:
+    "brought": true, "requires_terms": true, "terms_accepted", "installable"
+    (this install could run it once set up), "weights_file" and
+    "weights_bytes" (the file and its size the person downloads), and
+    "native" (its twelve slots). Never a path. Every other built-in says
+    "brought": false and "requires_terms": false.
+
     A model the person added is listed while it is usable, after the built-in
     choices of each stem it declares; one being checked or refused is in the
     My models list only. Its entry says "user": true, its declared stems, the
@@ -612,24 +917,7 @@ def catalog(
             choices = list(CHOICES[stem])
             choices += [e["id"] for e in added if stem in _declared(e)]
             stems.append({"stem": stem, "choices": choices})
-    models = {
-        m.id: {
-            "name": m.name,
-            "user": False,
-            # What runs it, and every stem it can supply (sorted).
-            "engine": m.engine,
-            "stems": sorted(m.stems),
-            "license": m.license,
-            "source_url": m.source_url,
-            "download_bytes": m.download_bytes,
-            "cpu_rtf": m.cpu_rtf,
-            "gpu_rtf": m.gpu_rtf,
-            "available": bool(available(m.id)),
-            "downloaded": bool(downloaded(m.id)),
-            "note_key": m.note_key,
-        }
-        for m in MODELS.values()
-    }
+    models = {m.id: _builtin_catalog_entry(m, available, downloaded) for m in MODELS.values()}
     for entry in added:
         models[entry["id"]] = _user_catalog_entry(entry, bool(available(entry["id"])))
     return {
@@ -638,6 +926,42 @@ def catalog(
         "min_vram_mb": MODELS["kim_mel_roformer"].min_vram_mb,
         "deployment": BASE if pinned else None,
     }
+
+
+def _builtin_catalog_entry(
+    m: StemModel, available: Callable[[str], bool], downloaded: Callable[[str], bool]
+) -> dict:
+    """A built-in model as catalog() lists it."""
+    entry: dict = {
+        "name": m.name,
+        "user": False,
+        # What runs it, and every stem it can supply (sorted).
+        "engine": m.engine,
+        "stems": sorted(m.stems),
+        "license": m.license,
+        "source_url": m.source_url,
+        "download_bytes": m.download_bytes,
+        "cpu_rtf": m.cpu_rtf,
+        "gpu_rtf": m.gpu_rtf,
+        "available": bool(available(m.id)),
+        "downloaded": bool(downloaded(m.id)),
+        "note_key": m.note_key,
+        "brought": m.brought is not None,
+        "requires_terms": m.brought is not None,
+    }
+    if m.brought is not None:
+        try:
+            accepted = brought_terms_accepted(m.id)
+        except Exception:  # noqa: BLE001 -- Settings must answer; "not accepted" is safe
+            accepted = False
+        entry.update(
+            terms_accepted=bool(accepted),
+            installable=model_installable(m.id),
+            weights_file=m.brought.name,
+            weights_bytes=m.brought.size,
+            native=list(m.native),
+        )
+    return entry
 
 
 def _declared(entry: Mapping) -> list[str]:

@@ -83,6 +83,8 @@ from app.core.settings import (
     get_auto_lyrics,
     get_auto_sections,
     get_cookies_file,
+    get_deformer_dir,
+    get_deformer_terms,
     get_demucs_device,
     get_demucs_device_choice,
     get_export_sample_rate,
@@ -640,6 +642,11 @@ def _settings_payload() -> dict[str, object]:
         # turns it on in Settings, Experimental, and off for a settings file
         # that has no such key.
         "online_sources": get_online_sources(),
+        # DeFormer's weights, which the person brings (Settings, Separation):
+        # whether they accepted the terms, and whether a folder is set. Never
+        # the folder here; GET /api/models/deformer has it and each file's state.
+        "deformer_terms": get_deformer_terms(),
+        "deformer_dir_set": get_deformer_dir() is not None,
         # Never the key itself: whether one is set, and its last four
         # characters so the field can show which one.
         "acoustid_api_key_set": acoustid_api_key_hint() is not None,

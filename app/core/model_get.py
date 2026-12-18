@@ -14,6 +14,9 @@ and downloads nothing:
                               download bounded_downloads gives torch.hub (the
                               model mirror first for htdemucs_6s)
     kim_mel_roformer          mel_roformer.ensure_checkpoint
+    deformer_m, deformer_s    never: the person brings these weights
+                              (app/core/deformer_weights.py), so plan_for
+                              answers None and there is no button
     piano_hr                  model_download.fetch_verified_file with the
                               pins a MIDI run hands model_fetch.py
     ymt3                      its checkpoint the same way, then
@@ -146,6 +149,10 @@ def _plan(model_id: str) -> Plan | None:
 
     model = stem_models.MODELS.get(model_id)
     if model is not None:
+        if model.brought is not None or not model.files:
+            # Weights the person brings (DeFormer): StemDeck never fetches
+            # them, so there is no Download button and nothing to plan.
+            return None
         files = tuple(
             PlanFile(
                 f.url,

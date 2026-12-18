@@ -30,6 +30,9 @@ at startup), so the Settings UI can change them without a restart:
                         predates the others and keeps its name and values).
 - `muscriptor_dir`    - the folder holding the MuScriptor weights the person brings.
 - `muscriptor_terms`  - whether the person accepted those weights' terms.
+- `deformer_dir`      - the folder holding the DeFormer weights the person brings.
+- `deformer_files`    - which of those files were checked, with their size and age.
+- `deformer_terms`    - whether the person accepted the DeFormer weights' terms.
 - `video_encoder`     - H.264 encoder of the take render: auto | cpu | an encoder.
 - `stem_format`       - how new songs' stems are stored: wav | mp3 | opus (#783, #1178).
 - `stem_mp3_kbps`     - the MP3 bitrate when stem_format is mp3: 128 | 192 | 256.
@@ -435,10 +438,14 @@ def set_models_dir(target: Path, *, moved_from: Path) -> bool:
     setting that names a folder inside `moved_from`, the folder the models
     were copied out of. Returns whether settings.json took it.
 
-    That other setting is muscriptor_dir: Settings suggests a folder inside
-    the models folder for the MuScriptor weights the person brings, and the
-    move copies it with the rest. Left naming the old folder, which the move
-    then empties, MuScriptor would stop working after the restart.
+    Those other settings are muscriptor_dir and deformer_dir: Settings
+    suggests a folder inside the models folder for the weights the person
+    brings, and the move copies it with the rest. Left naming the old folder,
+    which the move then empties, MuScriptor or DeFormer would stop working
+    after the restart. The DeFormer files' recorded ages move with them: the
+    copy has a new modification time, and the move checked it byte for byte
+    against the original (models_location._copy_checked), so the record is
+    taken from the copy when it is still the size that was checked.
 
     One write, so a failure leaves both as they were: the caller then keeps
     the old folder whole and removes the copies (#403 is why the result is
@@ -457,6 +464,7 @@ def set_models_dir(target: Path, *, moved_from: Path) -> bool:
                 inside = None
             if inside is not None:
                 state["muscriptor_dir"] = str(target / inside)
+        _move_deformer_dir(state, target, moved_from)
         if _save():
             return True
         # Not on the disk: this process must not act on it either.
@@ -576,6 +584,151 @@ def set_muscriptor_terms(value: bool) -> bool:
         _ensure()["muscriptor_terms"] = value is True
         _save()
         return value is True
+
+
+# ── deformer_dir, deformer_files, deformer_terms ──
+# The folder that holds the DeFormer weights the person downloaded
+# (app/core/deformer_weights.py says what it must hold), which of its files
+# were checked against the pins (deformer_files: model id -> {"size",
+# "mtime_ns"}, written with the folder, never alone), and whether they
+# accepted the weights' terms: Meta's CC BY-NC 4.0, non-commercial use only.
+# The folder is only ever named here: nothing is copied out of it or written
+# into it.
+#
+# A DeFormer is available only with all three (stem_models.brought_ready): a
+# folder set by hand in settings.json without the terms is not enough, and a
+# file is taken as checked only while it is still the size and age recorded
+# when it was hashed. Only a stored JSON true is an acceptance, as for
+# online_sources. Taking the terms back keeps the folder and the per-stem
+# choices: every DeFormer choice then resolves to the recommendation, and
+# accepting again brings them back as they were.
+def get_deformer_dir() -> str | None:
+    with _LOCK:
+        value = _ensure().get("deformer_dir")
+        return value if isinstance(value, str) and value.strip() else None
+
+
+def _deformer_records(weights) -> dict[str, dict[str, int]]:
+    return {
+        model_id: {"size": checked.size, "mtime_ns": checked.mtime_ns}
+        for model_id, checked in weights.files.items()
+    }
+
+
+def set_deformer_dir(value: str | None, *, root: Path | None):
+    """Keep the folder ``value`` names and the files checked in it, or forget
+    both when given empty/None. ``root``: the folder it must be inside
+    (deformer_weights.check), None for any local folder. Raises
+    deformer_weights.WeightsError, whose message never names the path.
+    Returns the deformer_weights.Weights kept, or None. Blocking: the first
+    check of a file hashes it."""
+    from app.core import deformer_weights
+
+    if value is None or not str(value).strip():
+        with _LOCK:
+            state = _ensure()
+            state.pop("deformer_dir", None)
+            state.pop("deformer_files", None)
+            _save()
+        return None
+    # Checked outside the lock: it reads and hashes files, which is slow.
+    weights = deformer_weights.check(value, root=root)
+    with _LOCK:
+        state = _ensure()
+        state["deformer_dir"] = str(weights.folder)
+        state["deformer_files"] = _deformer_records(weights)
+        _save()
+    return weights
+
+
+def get_deformer_terms() -> bool:
+    with _LOCK:
+        return _ensure().get("deformer_terms") is True
+
+
+def set_deformer_terms(value: bool) -> bool:
+    """Keep whether the terms are accepted. Anything but True is "not
+    accepted": the API refuses a value that is not a JSON boolean before
+    this is reached."""
+    with _LOCK:
+        _ensure()["deformer_terms"] = value is True
+        _save()
+        return value is True
+
+
+def _deformer_record(state: dict, model_id: str) -> tuple[int, int] | None:
+    records = state.get("deformer_files")
+    rec = records.get(model_id) if isinstance(records, dict) else None
+    if not isinstance(rec, dict):
+        return None
+    size, mtime_ns = rec.get("size"), rec.get("mtime_ns")
+    if any(isinstance(v, bool) or not isinstance(v, int) for v in (size, mtime_ns)):
+        return None
+    return size, mtime_ns
+
+
+def get_deformer_stamp(model_id: str) -> tuple[Path, int] | None:
+    """(the file, its modification time) of DeFormer ``model_id`` in the
+    folder kept, when that file was checked and is still the pinned size and
+    the age recorded then; None otherwise. Terms aside. One stat, no hashing:
+    the registry calls this whenever it looks at the model."""
+    import stat as stat_mod
+
+    model = stem_models.MODELS.get(model_id)
+    if model is None or model.brought is None:
+        return None
+    with _LOCK:
+        state = _ensure()
+        folder = state.get("deformer_dir")
+        record = _deformer_record(state, model_id)
+    if not isinstance(folder, str) or not folder.strip() or record is None:
+        return None
+    size, mtime_ns = record
+    if size != model.brought.size:
+        return None
+    path = Path(folder) / model.brought.name
+    try:
+        st = os.stat(path)
+    except (OSError, ValueError):
+        return None
+    if not stat_mod.S_ISREG(st.st_mode) or st.st_size != size or st.st_mtime_ns != mtime_ns:
+        return None
+    return path, mtime_ns
+
+
+def get_deformer_file(model_id: str) -> Path | None:
+    """The checked file of DeFormer ``model_id`` (get_deformer_stamp), or None."""
+    stamp = get_deformer_stamp(model_id)
+    return stamp[0] if stamp is not None else None
+
+
+def _move_deformer_dir(state: dict, target: Path, moved_from: Path) -> None:
+    """set_models_dir's part for deformer_dir: point it into ``target`` when
+    it was inside ``moved_from``, with each checked file's record taken from
+    its copy when the copy is the size recorded. Replaces, never mutates,
+    the stored records: set_models_dir restores a shallow copy on failure."""
+    folder = state.get("deformer_dir")
+    if not isinstance(folder, str) or not folder.strip():
+        return
+    try:
+        inside = Path(folder).expanduser().resolve().relative_to(moved_from)
+    except (OSError, ValueError, RuntimeError):
+        return
+    new_folder = target / inside
+    state["deformer_dir"] = str(new_folder)
+    records: dict[str, dict[str, int]] = {}
+    for model_id in stem_models.BROUGHT:
+        model = stem_models.MODELS[model_id]
+        record = _deformer_record(state, model_id)
+        if record is None or model.brought is None:
+            continue
+        try:
+            st = os.stat(new_folder / model.brought.name)
+        except OSError:
+            continue
+        if st.st_size == record[0]:
+            records[model_id] = {"size": st.st_size, "mtime_ns": st.st_mtime_ns}
+    state["deformer_files"] = records
 
 
 # ── online_sources ──
