@@ -11,8 +11,10 @@ the same device and only tears it down on cancel or a genuine failure.
 A job runs a separation plan (app/core/stem_models.py): the model each
 selectable stem is separated with. One pass per distinct model, in
 stem_models.passes() order: each RoFormer pass (Kim's vocal model, a model the
-person added) on the mix first, then each Demucs model on the rest (the mix
-minus the stems those passes kept), or on the mix when no RoFormer pass ran.
+person added) and the DeFormer pass on the mix first, then each Demucs model
+on the rest (the mix minus the stems those passes kept), or on the mix when
+no such pass ran. DeFormer's guitar is its two guitar slots summed
+(deformer.to_classic); its other slots (wind, keys, ...) stay in "other".
 Each stem is taken from the model the plan assigned it, and only those: a
 model the person added that makes more stems than the plan gave it keeps the
 rest to itself, and they are neither written nor taken from the rest. "other"
@@ -61,6 +63,18 @@ Protocol:
     as the last line, the code one of mel_roformer.USER_FAILURE_CODES, and
     the worker exits(1) like any failure. The parent reads that last line and
     runs the job again with HT Demucs 6 stems in that model's place.
+  - A plan that names a DeFormer (weights the person brings) comes with
+      "deformer_files": {"<id>": {"path", "size", "sha256", "mtime_ns"}}
+    for exactly those ids (stem_models.deformer_worker_spec), and optionally
+      "keep_native": false
+    (true keeps all twelve native slots of the pass, for the phase that will
+    write them; nothing writes them yet). The worker never downloads
+    DeFormer and never reads Settings. Its pass says "@@SWEEPS@@1" and one
+    "NN%" line per 4 s window. A DeFormer that cannot be loaded or run fails
+    the job with one line of the cause, then
+      "@@ERROR@@<json "deformer failed: <id>: <code>">"
+    as the last line, the code one of deformer.FAILURE_CODES, and the parent
+    stands HT Demucs 6 stems in for it the same way.
   - On completion the worker writes one more stderr line and, only on
     failure, exits:
       "@@DONE@@"                          -- job ok, worker keeps serving
@@ -108,6 +122,20 @@ class UserModelFailed(Exception):
 
     def __init__(self, model_id: str, code: str) -> None:
         super().__init__(f"{USER_FAILED_PREFIX}{model_id}: {code}")
+        self.model_id = model_id
+        self.code = code
+
+
+# The message the parent reads as "this DeFormer could not run" (separate.py's
+# _DEFORMER_FAILED_RE, anchored, on the last line).
+DEFORMER_FAILED_PREFIX = "deformer failed: "
+
+
+class DeFormerFailed(Exception):
+    """A DeFormer could not be loaded or run in this job."""
+
+    def __init__(self, model_id: str, code: str) -> None:
+        super().__init__(f"{DEFORMER_FAILED_PREFIX}{model_id}: {code}")
         self.model_id = model_id
         self.code = code
 
@@ -195,17 +223,23 @@ def _load_user_model(model_id: str, spec: Any, file: Any) -> Any:
     return mel_roformer.load_user(spec, file)
 
 
+def _load_deformer(file: Any) -> Any:
+    from app.pipeline import deformer
+
+    return deformer.load(file)
+
+
 class Models:
     """The models this worker holds, by id. The base model is loaded at
     start and never dropped; the others load on the first job that needs them
-    and stay until a job runs without them. A model the person added is held
-    with the SHA-256 it was loaded from, and loaded again if a request names
-    other bytes for it."""
+    and stay until a job runs without them. A model the person added, and a
+    DeFormer, is held with the SHA-256 it was loaded from, and loaded again if
+    a request names other bytes for it."""
 
     def __init__(self, base_id: str, base: Any) -> None:
         self.base_id = base_id
         self._loaded: dict[str, Any] = {base_id: base}
-        self._user_sha: dict[str, str] = {}
+        self._sha: dict[str, str] = {}
 
     @property
     def base(self) -> Any:
@@ -218,13 +252,30 @@ class Models:
         for model_id in list(self._loaded):
             if model_id != self.base_id and model_id not in model_ids:
                 del self._loaded[model_id]
-                self._user_sha.pop(model_id, None)
+                self._sha.pop(model_id, None)
 
-    def get(self, model_id: str) -> Any:
+    def get(self, model_id: str, weights: Any = None) -> Any:
+        """``model_id``, loaded on first use. A DeFormer needs ``weights``,
+        its deformer.WeightsFile from the request: the file is checked against
+        it on every job (deformer.check_file), even when the model is held
+        already, so a file changed since the server checked it is refused."""
+        engine = _engine(model_id)
+        if engine == USER_ENGINE:
+            raise ValueError("a model the person added is loaded with get_user")
+        if engine == "deformer":
+            from app.pipeline import deformer
+
+            if weights is None:
+                raise ValueError("a DeFormer is loaded with its weights file")
+            deformer.check_file(weights)
+            if self._sha.get(model_id) != weights.sha256:
+                self._loaded.pop(model_id, None)
+                self._sha.pop(model_id, None)
+            if model_id not in self._loaded:
+                self._loaded[model_id] = _load_deformer(weights)
+                self._sha[model_id] = weights.sha256
+            return self._loaded[model_id]
         if model_id not in self._loaded:
-            engine = _engine(model_id)
-            if engine == USER_ENGINE:
-                raise ValueError("a model the person added is loaded with get_user")
             if engine == "mel_roformer":
                 self._loaded[model_id] = _load_mel_roformer(model_id)
             else:
@@ -232,10 +283,10 @@ class Models:
         return self._loaded[model_id]
 
     def get_user(self, model_id: str, spec: Any, file: Any) -> Any:
-        if model_id not in self._loaded or self._user_sha.get(model_id) != file.sha256:
+        if model_id not in self._loaded or self._sha.get(model_id) != file.sha256:
             self._loaded.pop(model_id, None)
             self._loaded[model_id] = _load_user_model(model_id, spec, file)
-            self._user_sha[model_id] = file.sha256
+            self._sha[model_id] = file.sha256
         return self._loaded[model_id]
 
 
@@ -310,6 +361,65 @@ def _user_pass(
             _release(model, device)
 
 
+def _deformer_pass(
+    models: Models,
+    model_id: str,
+    files: dict[str, Any],
+    wav: Any,
+    device: str,
+    samplerate: int,
+    stems: tuple[str, ...],
+    keep_native: bool = False,
+) -> tuple[dict[str, Any], dict[str, Any] | None]:
+    """(the classic ``stems`` of ``wav`` from DeFormer ``model_id``, its
+    native slots or None). The natives are all twelve, and returned, only
+    with ``keep_native``; without it only the slots ``stems`` are made of are
+    ever accumulated. Any failure, from a missing file to a sample that is not
+    a number, is DeFormerFailed with one code; the cause is said on the line
+    before. The model is on ``device`` only for the pass."""
+    from app.pipeline import deformer
+
+    model = None
+    try:
+        if device not in deformer.SUPPORTED_DEVICES:
+            raise deformer.DeFormerError("unsupported_device", f"it does not run on {device}")
+        if model_id not in files:
+            raise deformer.DeFormerError(
+                "weights_missing", "the request does not name its weights file"
+            )
+        if samplerate != deformer.SAMPLE_RATE or wav.shape[0] != deformer.CHANNELS:
+            raise deformer.DeFormerError("run_failed", "it needs 44.1 kHz stereo audio")
+        model = models.get(model_id, files[model_id])
+        _say("@@SWEEPS@@1")
+        names = deformer.natives_for(stems, keep_native)
+        try:
+            model.to(device)
+            native = deformer.separate(model, wav, device, names, _percent)
+        except Exception as e:  # noqa: BLE001 -- out of memory and the like: one code
+            code = "oom" if deformer.is_oom(e) else "run_failed"
+            raise deformer.DeFormerError(code, _cause(e)) from e
+        for audio in native.values():
+            if not bool(audio.isfinite().all()):
+                raise deformer.DeFormerError("non_finite", "it gave samples that are not numbers")
+        return deformer.to_classic(native, stems), (native if keep_native else None)
+    except deformer.DeFormerError as e:
+        _say(f"deformer {model_id} could not run ({e.code}): {_safe(_cause(e))}")
+        raise DeFormerFailed(model_id, e.code) from e
+    except Exception as e:  # noqa: BLE001 -- anything else while loading it
+        code = "oom" if deformer.is_oom(e) else "run_failed"
+        _say(f"deformer {model_id} could not run ({code}): {_safe(_cause(e))}")
+        raise DeFormerFailed(model_id, code) from e
+    finally:
+        if model is not None:
+            _release(model, device)
+
+
+def _safe(text: str) -> str:
+    """``text`` for a stderr line the parent reads: no "%", which it would
+    take for progress."""
+    return text.replace("%", " percent")
+
+
 def separate_plan(
     models: Models,
     device: str,
@@ -317,32 +427,56 @@ def separate_plan(
     plan: dict[str, str],
     shifts: int,
     user: dict[str, tuple[Any, Any]] | None = None,
+    deformer_files: dict[str, Any] | None = None,
+    keep_native: bool = False,
+    native_out: dict[str, dict[str, Any]] | None = None,
 ) -> dict:
     """The stems ``plan`` makes of ``wav``, before the write: every kept stem,
     then "other" as the residual. ``user`` holds, per model the person added
-    that the plan names, its (mel_roformer.RoformerSpec, UserFile)."""
+    that the plan names, its (mel_roformer.RoformerSpec, UserFile);
+    ``deformer_files``, per DeFormer it names, its deformer.WeightsFile. With
+    ``keep_native`` each DeFormer pass's twelve native slots go into
+    ``native_out`` by model id."""
     steps = stem_models.passes(plan)
     models.keep_only({model_id for model_id, _, _ in steps})
     samplerate = models.base.samplerate
     outputs: dict[str, dict[str, Any]] = {}
     rest = None
+    # The rest is built only when a Demucs pass will hear it: for a plan that
+    # is all DeFormer it would be one more copy of a long song, unused.
+    wants_rest = any(source == "rest" for _, source, _ in steps)
     for model_id, source, stems in steps:
         _say(f"@@PHASE@@{model_id}")
         engine = _engine(model_id)
-        if engine == USER_ENGINE:
-            kept = _user_pass(models, model_id, user or {}, wav, device, samplerate, stems)
+        if engine == USER_ENGINE or engine == "deformer":
+            if engine == USER_ENGINE:
+                kept = _user_pass(models, model_id, user or {}, wav, device, samplerate, stems)
+            else:
+                kept, native = _deformer_pass(
+                    models,
+                    model_id,
+                    deformer_files or {},
+                    wav,
+                    device,
+                    samplerate,
+                    stems,
+                    keep_native,
+                )
+                if native is not None and native_out is not None:
+                    native_out[model_id] = native
             outputs[model_id] = kept
             # Only the stems the plan gave this model leave the rest: one it
-            # made for a stem another model was given stays in what that
-            # model hears.
-            for audio in kept.values():
+            # made for a stem another model was given (a DeFormer's wind or
+            # keys) stays in what that model hears.
+            for audio in kept.values() if wants_rest else ():
                 rest = wav - audio if rest is None else rest - audio
             continue
         model = models.get(model_id)
         if engine == "mel_roformer":
             vocals = _mel_roformer_pass(model, wav, device, samplerate)
             outputs[model_id] = {"vocals": vocals}
-            rest = wav - vocals if rest is None else rest - vocals
+            if wants_rest:
+                rest = wav - vocals if rest is None else rest - vocals
             continue
         audio = rest if source == "rest" and rest is not None else wav
         try:
@@ -376,6 +510,10 @@ def _run_one_job(models: Models, device: str, req: dict) -> None:
     job_dir = Path(req["job_dir"])
     shifts = int(req.get("shifts", 1))
     user = _user_models(req.get("user_models"))
+    deformer_files = _deformer_files(req.get("deformer_files"))
+    keep_native = req.get("keep_native", False)
+    if not isinstance(keep_native, bool):
+        raise ValueError("keep_native must be true or false")
     plan = stem_plan.check_plan(
         req.get("plan"),
         base=models.base_id,
@@ -384,9 +522,21 @@ def _run_one_job(models: Models, device: str, req: dict) -> None:
 
     base = models.base
     wav = load_track(source, base.audio_channels, base.samplerate)
+    # The native slots are kept for the phase that will write them
+    # (job_dir/native12); nothing writes them yet.
+    native: dict[str, dict[str, Any]] | None = {} if keep_native else None
     stems = separate_plan(
-        models, device, wav, plan, shifts, {m: (spec, f) for m, (spec, f, _) in user.items()}
+        models,
+        device,
+        wav,
+        plan,
+        shifts,
+        {m: (spec, f) for m, (spec, f, _) in user.items()},
+        deformer_files,
+        keep_native,
+        native,
     )
+    del native
 
     # One scale for every stem, so none clips and they still add up to the
     # song once written; it keeps every sample under the clamp's ceiling, so
@@ -426,6 +576,29 @@ def _user_models(raw: object) -> dict[str, tuple[Any, Any, tuple[str, ...]]]:
         except mel_roformer.UserModelError as e:
             _say(f"user model {model_id} could not run ({e.code}): {_cause(e)}")
             raise UserModelFailed(model_id, e.code) from e
+    return out
+
+
+def _deformer_files(raw: object) -> dict[str, Any]:
+    """The request's "deformer_files", each a deformer.WeightsFile. An entry
+    that does not describe its file, or names other bytes than the pin, fails
+    the job as that DeFormer's failure, so the parent stands HT Demucs 6
+    stems in."""
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        raise ValueError("deformer_files must be an object of model id to file")
+    from app.pipeline import deformer
+
+    out: dict[str, Any] = {}
+    for model_id, entry in raw.items():
+        if not isinstance(model_id, str) or _engine(model_id) != "deformer":
+            raise ValueError("deformer_files names a model that is not a DeFormer")
+        try:
+            out[model_id] = deformer.weights_file(model_id, entry)
+        except deformer.DeFormerError as e:
+            _say(f"deformer {model_id} could not run ({e.code}): {_safe(_cause(e))}")
+            raise DeFormerFailed(model_id, e.code) from e
     return out
 
 
