@@ -1,0 +1,64 @@
+Vendored DeFormer (deformer)
+
+DeFormer is made by Meta Platforms, Inc. and affiliates: "DeFormer: Latent-Based
+Music Source Separation Beyond Four Stems" (Or Tal and Yossi Adi, ICLR 2027,
+https://arxiv.org/abs/2612.27220). Code and weights are licensed CC BY-NC 4.0 (Attribution-
+NonCommercial 4.0 International): LICENSE.deformer is the repository's LICENSE
+file, byte for byte. Non-commercial use only. Every file taken from the
+repository keeps Meta's copyright header.
+
+Source
+  Repository: https://github.com/facebookresearch/DeFormer
+  Commit:     5adac7a7b51dab825457565a207fcfaae3d838cd (2026-12-17)
+  Also read through the fork https://github.com/stemdeckapp/DeFormer, which is
+  at the same commit.
+
+Weights
+  Not included, never downloaded by StemDeck. The person accepts the terms,
+  downloads deformer_m.pt and/or deformer_s.pt from
+  https://huggingface.co/facebook/DeFormer themselves and chooses the folder
+  that holds them in Settings. StemDeck accepts a file only when its size and
+  SHA-256 equal the pins in app/core/stem_models.py (read from the Hugging Face
+  repository at revision 5e8783ca563f997dc697bc10c0241a1e42d63ee7).
+
+Why it is vendored
+  The upstream package is not on PyPI, and adding a package would change
+  uv.lock, which sends every existing desktop install to a full reinstall.
+  Inference needs only torch, which uv.lock has already. Only the separation
+  worker puts src/ on sys.path (app/pipeline/deformer.py); the server never
+  imports anything here.
+
+What is here, and what changed
+  src/deformer/model/__init__.py   upstream deformer/model/__init__.py, unchanged
+  src/deformer/model/blocks.py     upstream deformer/model/blocks.py, unchanged
+  src/deformer/model/layers.py     upstream deformer/model/layers.py, unchanged
+  src/deformer/model/sparse.py     upstream deformer/model/sparse.py, unchanged
+  src/deformer/model/deformer.py   upstream deformer/model/deformer.py, patched:
+      a class attribute body_bf16 (default True) and the body's autocast
+      enabled only when the input is on CUDA AND body_bf16 is true. With the
+      default this is the upstream behaviour; the separator turns it off for
+      a GPU without fast bf16. patches/deformer-5adac7a.patch is the whole
+      change.
+  src/deformer/inference.py        rewritten from upstream deformer/inference.py.
+      Kept: the release checkpoint format and its weights_only read, the
+      overlap-add (window starts, last window flush with the end, periodic
+      Hann weight floored at 1e-2, division by the realised weight sum, short
+      input zero-padded). Changed: load_model reads a local file only (no
+      http(s) or torch.hub path), requires format_version 1, and checks every
+      config field (only DeFormerConfig's fields, types, bounds, the twelve
+      slots in order, 44.1 kHz stereo) before a model is built, and the
+      weights' keys and shapes after; the separator is a function with an
+      explicit bf16 flag, a subset of stems (only those are accumulated), a
+      progress callback per batch and a cancel callback; no resampling, no
+      mono-to-stereo, no read_audio, write_audio or export_checkpoint.
+  src/deformer/__init__.py         written for StemDeck: imports nothing. The
+      upstream one imported torch and the audio helpers and could turn cuDNN
+      off from an environment variable.
+
+Left out entirely: config.py (it imports omegaconf, training only),
+adversarial.py, losses.py, metrics.py, evaluate.py, cli.py, train/, data/,
+configs/, scripts/, tests/.
+
+manifest.json lists every file with its SHA-256, and for each file taken from
+the repository its git blob id at the commit; tests/test_deformer_vendor.py
+checks them.
