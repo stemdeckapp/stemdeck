@@ -57,14 +57,14 @@ check("sub-headings go while no heading has two rows (Low end: Bass, Guitars: Gu
 check("the classic members wear the stem variables",
   eq(classic[1].members.map((m) => m.color), ["var(--bass)", "var(--guitar)"]));
 
-check("the flag that keeps DeFormer's own stems out is off in this phase", NATIVE_STEMS_SAVED === false);
-const deformerNow = groupsFor(STEM_ROW, [...CLASSIC, ...NATIVE]);
+check("the flag that shows DeFormer's own stems is on", NATIVE_STEMS_SAVED === true);
+const deformerNow = groupsFor(STEM_ROW, [...CLASSIC, ...NATIVE], false);
 check(
-  "with the flag off, DeFormer's own stems are never offered: the row is the classic one",
+  "with the flag off (nothing saved), DeFormer's own stems are never offered: the row is the classic one",
   eq(shape(deformerNow), shape(classic)),
   JSON.stringify(shape(deformerNow)),
 );
-check("the flag off is the default", eq(shape(groupsFor(STEM_ROW, NATIVE)), shape(groupsFor(STEM_ROW, NATIVE, false))));
+check("the flag is on by default", eq(shape(groupsFor(STEM_ROW, NATIVE)), shape(groupsFor(STEM_ROW, NATIVE, true))));
 
 const deformerLater = groupsFor(STEM_ROW, NATIVE, true);
 check(
@@ -106,7 +106,7 @@ const own = [
 check("one member left: a single with the member's id and label",
   eq(groupsFor(own, ["x", "p"]), [{ kind: "single", id: "x", labelKey: "s.x", color: "cx" }, { kind: "single", id: "p", labelKey: "s.p", color: "cp" }]));
 check("a plain stem in the table is a single only while it is offered", !groupsFor(own, ["x", "y"]).some((g) => g.id === "p"));
-check("a DeFormer-only member waits for the flag", groupsFor(own, ["z"]).length === 0 && groupsFor(own, ["z"], true).length === 1);
+check("a DeFormer-only member waits for the flag", groupsFor(own, ["z"], false).length === 0 && groupsFor(own, ["z"], true).length === 1);
 
 // ── the rules ──
 

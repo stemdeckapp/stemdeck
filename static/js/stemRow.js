@@ -28,7 +28,7 @@ import { offeredStems } from "./stemParts.js";
  * server lists, and a part the server lists stands for its parent (the stem a
  * job then makes), so the row never offers a stem no job produces.
  */
-export const NATIVE_STEMS_SAVED = false;
+export const NATIVE_STEMS_SAVED = true;
 
 /** The two ways the vocals come out. The badge shows on the Vocals chip while
  *  that mode is in force; Combined, the default, has none. */

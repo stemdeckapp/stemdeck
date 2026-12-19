@@ -118,8 +118,7 @@ def _keeps_parts(plan: dict[str, str]) -> bool:
     all five selectable stems, the same rule the pipeline uses for
     keep_native. Two sizes mixed are the DeFormer set, but no one pass makes
     every native slot, so they make the classic six only."""
-    models = {plan.get(stem, "") for stem in stem_models.SELECTABLE_STEMS}
-    return len(models) == 1 and _is_deformer_set(plan)
+    return stem_models.single_deformer(plan) is not None
 
 
 def _stem_set() -> tuple[str, bool]:
