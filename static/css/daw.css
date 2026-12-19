@@ -6661,7 +6661,7 @@ input, textarea { font-family: inherit; }
 
 /* Fixed and at the end of <body>, so the row's overflow: hidden cannot clip
    it, and above the "..." panel (320) a folded chip opens it from. */
-.stem-list {
+.stem-choice-list {
   position: fixed;
   z-index: 340;
   display: none;
@@ -6675,10 +6675,10 @@ input, textarea { font-family: inherit; }
   border-radius: 8px;
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.42);
 }
-.stem-list.open { display: flex; }
+.stem-choice-list.open { display: flex; }
 /* An invisible strip over the 4px gap, so the pointer crossing from chip to
    list never leaves both. */
-.stem-list::before {
+.stem-choice-list::before {
   content: "";
   position: absolute;
   left: 0;

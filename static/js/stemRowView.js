@@ -112,7 +112,7 @@ function buildItem(spec, color, role, attrs) {
 }
 
 function buildList(group) {
-  const list = el("div", "stem-list", {
+  const list = el("div", "stem-choice-list", {
     id: `stemList-${group.id}`,
     role: group.modes ? "radiogroup" : "group",
     "data-group": group.id,

@@ -45,7 +45,7 @@ test.describe("extract row lists", () => {
       await expect(page.locator(`#stemList-${stem}`)).toHaveCount(0);
       // Pointing at a plain chip opens nothing.
       await chip.hover();
-      await expect(page.locator(".stem-list.open")).toHaveCount(0);
+      await expect(page.locator(".stem-choice-list.open")).toHaveCount(0);
     }
     // A plain chip carries the stem's own name, in the interface language.
     await expect(page.locator('#stemChips .stem-choice[data-stem="drums"]')).toHaveText(await tr(page, "stem.drums"));
