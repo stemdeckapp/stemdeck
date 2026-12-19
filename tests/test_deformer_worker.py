@@ -105,10 +105,10 @@ def engine(monkeypatch, tmp_path):
     heard: dict[str, torch.Tensor] = {}
     real_separate = deformer.separate
 
-    def spy(m, wav, device, names, progress=None):
+    def spy(m, wav, device, names, progress=None, accumulator=None):
         model.asked.append(tuple(names))
         heard["deformer"] = wav
-        return real_separate(m, wav, device, names, progress)
+        return real_separate(m, wav, device, names, progress, accumulator=accumulator)
 
     def fake_demucs(m, audio, device, shifts):
         heard["demucs"] = audio
@@ -363,7 +363,7 @@ def test_samples_that_are_not_numbers_are_non_finite(engine, said, monkeypatch):
     monkeypatch.setattr(
         deformer,
         "separate",
-        lambda m, wav, d, names, p=None: {n: wav * float("nan") for n in names},
+        lambda m, wav, d, names, p=None, accumulator=None: {n: wav * float("nan") for n in names},
     )
     assert _fails(said, demucs_worker.Models(SIX, _Base()), files).code == "non_finite"
 
@@ -509,7 +509,11 @@ _FAKE_DEMUCS = {
 
 
         def save_audio(tensor, path, samplerate, clip, bits_per_sample, as_float):
-            data = np.clip(tensor.numpy(), -0.99, 0.99)
+            # Integers (the 16-bit samples of a job with parts) are written as
+            # they are, as the real one does with clip "none".
+            data = tensor.numpy()
+            if clip != "none":
+                data = np.clip(data, -0.99, 0.99)
             with open(path, "wb") as f:
                 np.save(f, data)
     """,

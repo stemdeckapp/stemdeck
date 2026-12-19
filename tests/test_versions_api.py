@@ -458,7 +458,7 @@ def test_separate_records_the_model_and_quality(monkeypatch, tmp_path):
 
     seen = {}
 
-    def fake_run(job, source, job_dir, device):
+    def fake_run(job, source, job_dir, device, keep_native=False):
         seen["quality"] = job.separation_quality
         (job_dir / DEMUCS_MODEL / source.stem).mkdir(parents=True)
         return 0, []

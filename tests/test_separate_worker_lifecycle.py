@@ -99,7 +99,7 @@ def test_cancel_between_the_gpu_attempt_and_the_cpu_fallback_is_honoured(tmp_pat
     # completion -- 10+ minutes -- while the UI showed "Cancelling".
     attempts = []
 
-    def _fake_run(job, source, job_dir, device):
+    def _fake_run(job, source, job_dir, device, keep_native=False):
         attempts.append(device)
         if device != "cpu":
             job.cancel_requested = True  # the user cancels during the failure

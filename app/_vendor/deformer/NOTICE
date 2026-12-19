@@ -49,7 +49,10 @@ What is here, and what changed
       slots in order, 44.1 kHz stereo) before a model is built, and the
       weights' keys and shapes after; the separator is a function with an
       explicit bf16 flag, a subset of stems (only those are accumulated), a
-      progress callback per batch and a cancel callback; no resampling, no
+      progress callback per batch, a cancel callback and an accumulator the
+      caller may supply (the worker passes one backed by a file in the job
+      folder, so twelve slots of a long song are not held in memory), with
+      accumulator_shape() to size it; no resampling, no
       mono-to-stereo, no read_audio, write_audio or export_checkpoint.
   src/deformer/__init__.py         written for StemDeck: imports nothing. The
       upstream one imported torch and the audio helpers and could turn cuDNN

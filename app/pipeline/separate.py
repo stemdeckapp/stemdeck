@@ -21,7 +21,7 @@ from app.core.settings import (
     get_stem_model_choices,
     resolve_stem_models,
 )
-from app.pipeline import idle_unload, jobqueue, stem_plan
+from app.pipeline import deformer, idle_unload, jobqueue, stem_plan
 from app.pipeline.errors import SeparationError, classify_failure
 from app.pipeline.idle_unload import IdleResource
 
@@ -276,12 +276,65 @@ def _get_worker(device: str) -> subprocess.Popen:
     return proc
 
 
-def _run_demucs(job: Job, source: Path, job_dir: Path, device: str) -> tuple[int, list[str]]:
+# How long the removal of a killed worker's accumulator is retried: Windows
+# keeps the file in use for a moment after the process exits (seen in
+# tests/test_deformer_parts.py on Windows 11; not measured how long).
+_ACCUMULATOR_REMOVE_TRIES = 20
+_ACCUMULATOR_REMOVE_WAIT_SEC = 0.1
+
+
+def _remove_accumulators(job_dir: Path) -> None:
+    """Remove the file a DeFormer pass sums its native slots into
+    (deformer.DiskAccumulator) when the worker could not: it failed, or was
+    stopped mid-pass. Called once the worker of the attempt is done with it.
+    Only that exact name, only a plain file, in the job folder itself."""
+    try:
+        entries = list(job_dir.iterdir())
+    except OSError:
+        return
+    for path in entries:
+        if not deformer.ACCUMULATOR_RE.match(path.name):
+            continue
+        if not path.is_file() or path.is_symlink():
+            continue
+        for attempt in range(_ACCUMULATOR_REMOVE_TRIES):
+            try:
+                path.unlink(missing_ok=True)
+                logger.info("removed a DeFormer parts accumulator left in %s", job_dir.name)
+                break
+            except OSError:
+                # Windows lets go of a killed process's mapped file a moment
+                # after the process has exited, not at once.
+                if attempt + 1 < _ACCUMULATOR_REMOVE_TRIES:
+                    time.sleep(_ACCUMULATOR_REMOVE_WAIT_SEC)
+        else:
+            # A worker given up on may still map it; the startup sweep
+            # removes it (collect.sweep_crash_leftovers).
+            logger.warning("could not remove the DeFormer accumulator %s", path.name)
+
+
+def _run_demucs(
+    job: Job, source: Path, job_dir: Path, device: str, keep_native: bool = False
+) -> tuple[int, list[str]]:
     """One demucs job dispatched to the persistent worker for `device`:
     reuse-or-spawn, stream progress, watchdog stalls.
 
+    ``keep_native``: the job may keep DeFormer's native slots as part files
+    (app.core.stem_parts); asked of the worker only when the plan is one
+    DeFormer for all five stems (stem_models.single_deformer), which a
+    stand-in plan never is.
+
     Returns (returncode, stderr_tail). Raises JobCancelled when the exit was
     caused by POST /cancel. The retry policy lives in separate()."""
+    try:
+        return _run_worker(job, source, job_dir, device, keep_native)
+    finally:
+        _remove_accumulators(job_dir)
+
+
+def _run_worker(
+    job: Job, source: Path, job_dir: Path, device: str, keep_native: bool
+) -> tuple[int, list[str]]:
     # The plan separate() recorded for this job: the CPU retry runs the same
     # one. None (a caller that recorded none) is the base model alone.
     plan = job.stem_models
@@ -339,8 +392,10 @@ def _run_demucs(job: Job, source: Path, job_dir: Path, device: str) -> tuple[int
     if user:
         request["user_models"] = user
     if deformer_files:
-        # "keep_native" is left out (false): the native slots are not saved yet.
         request["deformer_files"] = deformer_files
+        if keep_native and stem_models.single_deformer(plan) is not None:
+            # The nine part files beside the classic six (demucs_worker).
+            request["keep_native"] = True
     req = json.dumps(request) + "\n"
     phases = stem_plan.phases(
         plan or stem_plan.base_plan(), device, quality, stem_models.user_model_rtf
@@ -672,7 +727,13 @@ def _separate(
         stem_plan.describe(job.stem_models),
     )
 
-    stand_ins = _StandIns(job, source, job_dir, may_stand_in=plan is None or stand_in)
+    # The part files (app.core.stem_parts) are made by a full import only:
+    # a fill or a re-extract (a given plan) adds stems to a song that already
+    # has its parts or has none, and a part made then would not add up with
+    # the parent the song keeps.
+    stand_ins = _StandIns(
+        job, source, job_dir, may_stand_in=plan is None or stand_in, keep_native=plan is None
+    )
     rc, tail = stand_ins.run(device)
     if stand_ins.replaced and cpu_plan is not None:
         cpu_plan = stand_ins.substitute(cpu_plan)
@@ -784,11 +845,20 @@ class _StandIns:
     place of each model the person added, or DeFormer, that could not run, at
     most MAX_STAND_INS times in all for the job, on that same device."""
 
-    def __init__(self, job: Job, source: Path, job_dir: Path, *, may_stand_in: bool) -> None:
+    def __init__(
+        self,
+        job: Job,
+        source: Path,
+        job_dir: Path,
+        *,
+        may_stand_in: bool,
+        keep_native: bool = False,
+    ) -> None:
         self.job = job
         self.source = source
         self.job_dir = job_dir
         self.may_stand_in = may_stand_in
+        self.keep_native = keep_native
         self.count = 0
         # Every model stood in for so far, so the CPU retry's plan gets the
         # same stand-ins.
@@ -802,7 +872,7 @@ class _StandIns:
 
     def run(self, device: str) -> tuple[int, list[str]]:
         job = self.job
-        rc, tail = _run_demucs(job, self.source, self.job_dir, device)
+        rc, tail = _run_demucs(job, self.source, self.job_dir, device, self.keep_native)
         while rc != 0 and self.may_stand_in and self.count < MAX_STAND_INS:
             failed = model_failure(tail)
             plan = job.stem_models or {}
@@ -844,5 +914,6 @@ class _StandIns:
                 stem_plan.describe(job.stem_models),
             )
             _set(job, progress=0.0, stage="A model could not run; using HT Demucs 6 stems...")
-            rc, tail = _run_demucs(job, self.source, self.job_dir, device)
+            # Its plan has 6s in it now, so it makes no parts (single_deformer).
+            rc, tail = _run_demucs(job, self.source, self.job_dir, device, self.keep_native)
         return rc, tail

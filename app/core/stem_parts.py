@@ -13,7 +13,7 @@ API, the registry, the pipeline and the tests share one copy of them.
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 
 # Each parent stem and its parts, in the order lanes and files list them.
 # "rest" is what is left of "other" once its six named instruments are taken
@@ -68,6 +68,39 @@ def parents_of(selection: Iterable[str]) -> frozenset[str]:
     when one of its parts is: a part not picked is still its lane, muted, so
     its parent never plays inside Original as well."""
     return frozenset(parent for name in selection if (parent := _PARENT.get(name)) is not None)
+
+
+def split_choice(names: Iterable[object], stems: Iterable[str]) -> tuple[list[str], list[str]]:
+    """A choice of stems and parts as (the stems it lanes, the parts it
+    picks). ``stems``: the whole stems a choice may name, in their order. A
+    part picks itself and lanes its parent (parents_of): a family heard as
+    its parts is still that parent's lane. Anything that is neither a stem of
+    ``stems`` nor a part is left out. Stems in ``stems`` order, parts in
+    PART_NAMES order, each once."""
+    named = {name for name in names if isinstance(name, str)}
+    laned = named | parents_of(named)
+    return (
+        [stem for stem in stems if stem in laned],
+        [part for part in PART_NAMES if part in named],
+    )
+
+
+def import_choice(
+    names: Iterable[object] | None, stems: Sequence[str]
+) -> tuple[list[str], list[str] | None]:
+    """The (selected_stems, selected_parts) of a new job asked for ``names``
+    (stems and parts, split_choice). No choice, or one naming nothing known,
+    is every stem of ``stems`` and no part, as before parts existed; a choice
+    of parts only lanes their parents, never every stem. ValueError, its
+    words overlap_detail's, when a parent is named with one of its parts."""
+    named = [name for name in names or () if isinstance(name, str)]
+    both = overlaps(named)
+    if both:
+        raise ValueError(overlap_detail(both[0]))
+    laned, picked = split_choice(named, stems)
+    if not laned:
+        return list(stems), None
+    return laned, picked or None
 
 
 def overlap_detail(parent: str) -> str:

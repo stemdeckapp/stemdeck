@@ -44,6 +44,8 @@ SPEC = {"path": "/w/deformer_m.pt", "size": 1, "sha256": "a" * 64, "mtime_ns": 1
 # line, exit 1) with CODE; "crash" starts the DeFormer pass and dies without
 # a word; "stall" starts it and goes quiet; "crash_demucs" dies in the Demucs
 # pass after it. OOM_DEVICE fails any job there as a CUDA OOM. Else succeeds.
+# ACC: every attempt first leaves the file a DeFormer pass sums its native
+# slots into, as a worker that never got to remove it would.
 _WORKER = """
 import json, os, sys, time
 device = sys.argv[1]
@@ -57,6 +59,10 @@ for line in sys.stdin:
     n = len([f for f in os.listdir(d) if f.startswith("request-")]) + 1
     req["device"] = device
     req["saw_partial"] = os.path.exists(partial)
+    acc = os.path.join(d, ".deformer-acc-" + "0" * 32 + ".tmp")
+    req["saw_acc"] = os.path.exists(acc)
+    if os.environ.get("ACC"):
+        open(acc, "wb").write(b"x" * 16)
     with open(os.path.join(d, "request-%02d.json" % n), "w") as f:
         json.dump(req, f)
     plan = req.get("plan") or {}
@@ -161,7 +167,8 @@ def test_a_failing_deformer_is_stood_in_for_by_6s_on_the_same_device(
     first, second = _requests(job_dir)
     assert first["plan"] == ALL_DM and first["device"] == "cuda"
     assert first["deformer_files"] == {DM: SPEC}
-    assert "keep_native" not in first, "the native slots are not saved yet"
+    assert first["keep_native"] is True, "a full import of one DeFormer keeps its parts"
+    assert "keep_native" not in second, "a stand-in plan makes no parts"
     assert second["plan"] == ALL_6S and second["device"] == "cuda"
     assert "deformer_files" not in second
     assert second["saw_partial"] is False
@@ -380,3 +387,63 @@ def test_a_reextract_with_demucs_keeps_the_songs_deformer_stems_on_the_mix(monke
     # bass was 6s: a Demucs stem, so the model asked for makes it this time.
     assert plan == {**ALL_DM, "drums": "htdemucs_ft", "bass": "htdemucs_ft"}
     assert stem_models.passes(plan)[0][0] == DM
+
+
+# -- the part files (app.core.stem_parts): asked for by a full import only
+
+
+@pytest.mark.parametrize(
+    ("plan", "keep"),
+    [
+        (ALL_DM, True),
+        ({**ALL_DM, "piano": DS}, False),  # two DeFormers
+        ({**ALL_DM, "drums": SIX}, False),  # DeFormer and Demucs
+    ],
+)
+def test_only_a_full_import_of_one_deformer_asks_for_the_parts(
+    worker, weights, monkeypatch, tmp_path, plan, keep
+):
+    _settings_plan(monkeypatch, "cpu", plan)
+    job = Job(id="abcdefabc981")
+    job_dir = _job_dir(tmp_path)
+
+    sep_mod.separate(job, tmp_path / "source.wav", job_dir)
+
+    (request,) = _requests(job_dir)
+    assert request.get("keep_native", False) is keep
+
+
+@pytest.mark.parametrize("stand_in", [False, True])
+def test_a_fill_or_a_re_extract_never_asks_for_the_parts(
+    worker, weights, monkeypatch, tmp_path, stand_in
+):
+    """A given plan: a fill (stand_in False) or a re-extract (True)."""
+    _settings_plan(monkeypatch, "cpu", ALL_DM)
+    job = Job(id="abcdefabc982")
+    job_dir = _job_dir(tmp_path)
+
+    sep_mod.separate(job, tmp_path / "source.wav", job_dir, plan=ALL_DM, stand_in=stand_in)
+
+    (request,) = _requests(job_dir)
+    assert request["plan"] == ALL_DM
+    assert "keep_native" not in request
+
+
+@pytest.mark.parametrize("mode", ["fail", "crash"])
+def test_the_accumulator_of_a_failed_attempt_is_gone_before_the_next(
+    worker, weights, monkeypatch, tmp_path, mode
+):
+    _settings_plan(monkeypatch, "cpu", ALL_DM)
+    monkeypatch.setenv("MODE", mode)
+    monkeypatch.setenv("CODE", "oom")
+    monkeypatch.setenv("ACC", "1")
+    job = Job(id="abcdefabc983")
+    job_dir = _job_dir(tmp_path)
+
+    sep_mod.separate(job, tmp_path / "source.wav", job_dir)
+
+    first, second = _requests(job_dir)
+    assert first["keep_native"] is True and "keep_native" not in second
+    assert second["saw_acc"] is False, "removed after the failed attempt"
+    # And after the last one, which the stub never cleans up after either.
+    assert not any(p.name.startswith(".deformer-acc-") for p in job_dir.iterdir())

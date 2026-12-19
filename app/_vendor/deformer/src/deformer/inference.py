@@ -10,7 +10,7 @@
 # config is checked field by field before a model is built from it; no http(s) or torch.hub
 # path; no resampling, no mono-to-stereo, no audio file reading or writing; the separator takes
 # an explicit bf16 flag, a subset of stems (only those are accumulated), a progress callback per
-# batch and a cancel callback. NOTICE lists every change.
+# batch, a cancel callback and an accumulator the caller may supply. NOTICE lists every change.
 """Whole-song inference for StemDeck's separation worker: the checkpoint and the overlap-add.
 
 The network only accepts its native window (`segment_samples`, 4 s), so a song is cut into
@@ -176,6 +176,13 @@ def window_starts(n_samples: int, segment: int, overlap: float) -> tp.List[int]:
     return starts
 
 
+def accumulator_shape(model: torch.nn.Module, n_samples: int, n_stems: int) -> tp.Tuple[int, int, int]:
+    """The shape separate() sums ``n_stems`` slots of an ``n_samples`` input into: a short
+    input is padded to one full window first."""
+    cfg = model.cfg
+    return (n_stems, cfg.audio_channels, max(n_samples, cfg.segment_samples))
+
+
 @torch.no_grad()
 def separate(
     model: torch.nn.Module,
@@ -187,6 +194,7 @@ def separate(
     bf16: bool = True,
     on_progress: tp.Optional[tp.Callable[[int, int], None]] = None,
     should_cancel: tp.Optional[tp.Callable[[], bool]] = None,
+    accumulator: tp.Optional[torch.Tensor] = None,
 ) -> tp.Dict[str, torch.Tensor]:
     """[C, N] at the model's rate and channel count -> {slot name: [C, N]} float32 on the CPU.
 
@@ -194,6 +202,9 @@ def separate(
     costs one [len(stems), C, N] buffer, not twelve. ``bf16``: allow bf16 autocast in the body on
     a CUDA device (the model's body_bf16, put back afterwards). ``on_progress(done, total)``
     after every batch of windows. ``should_cancel()`` before every batch: True raises Cancelled.
+    ``accumulator``: the buffer to sum into instead of a new one in memory (for example one
+    backed by a file), float32 on the CPU, of accumulator_shape(), all zeros; the slots returned
+    are then views of it.
     """
     if not 0.0 <= overlap < 1.0:
         raise ValueError("overlap must be in [0, 1)")
@@ -215,7 +226,17 @@ def separate(
     # Overlap-add weight: a Hann window floored at 1e-2, so the first and last samples of the
     # song (covered by a single window edge) still get a non-zero weight.
     weight = torch.hann_window(seg, periodic=True).clamp_min(1e-2)
-    acc = torch.zeros(len(names), wav.shape[0], wav.shape[-1])
+    shape = (len(names), wav.shape[0], wav.shape[-1])
+    if accumulator is None:
+        acc = torch.zeros(shape)
+    elif (
+        tuple(accumulator.shape) != shape
+        or accumulator.dtype != torch.float32
+        or accumulator.device.type != "cpu"
+    ):
+        raise ValueError("the accumulator must be float32 on the CPU, of accumulator_shape()")
+    else:
+        acc = accumulator
     norm = torch.zeros(wav.shape[-1])
     device = next(model.parameters()).device
     before = getattr(model, "body_bf16", True)

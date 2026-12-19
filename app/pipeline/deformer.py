@@ -28,6 +28,12 @@ The rest is the worker's DeFormer pass, short of the protocol lines
 - to_classic() makes StemDeck's stems of those slots
   (stem_models.NATIVE_TO_CLASSIC); "other" stays the residual,
   stem_plan.assemble's.
+- With keep_native the twelve slots of a whole song are summed into a file
+  in the job folder (DiskAccumulator), not into memory: twelve slots of a
+  ten-minute song are 2.5 GB. parts_of() names the eight slots kept as part
+  files (stem_models.NATIVE_TO_PART), and to_pcm16() makes the 16-bit
+  samples the worker writes them with, so each family adds up to its parent
+  exactly (demucs_worker._write_with_parts).
 
 Every failure is DeFormerError with one of FAILURE_CODES; the worker says it
 as "deformer failed: <model id>: <code>" on its last line, and the parent
@@ -37,8 +43,13 @@ separates that model's stems with HT Demucs 6 stems instead.
 from __future__ import annotations
 
 import json
+import math
 import os
+import re
+import shutil
 import sys
+import uuid
+import weakref
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -272,14 +283,17 @@ def separate(
     device: str,
     names: Sequence[str],
     progress: Callable[[int], None] | None = None,
+    accumulator: Any = None,
 ) -> dict[str, Any]:
     """The native slots ``names`` of ``wav`` (channels x samples, 44.1 kHz
     stereo, float) from ``model``, already on ``device``: each the shape of
-    ``wav``, float32, on the CPU. Only those slots are accumulated. bf16 in
-    the model's body on a CUDA GPU only, fp32 everywhere else. ``progress``
-    gets 0..100 after every batch of windows, the same number again when a
-    batch does not move it, so the parent hears from the worker once per
-    window whatever the song's length."""
+    ``wav``, float32, on the CPU. Only those slots are accumulated, into
+    ``accumulator`` when given (DiskAccumulator.open's tensor: the slots are
+    then views of that file), else into memory. bf16 in the model's body on a
+    CUDA GPU only, fp32 everywhere else. ``progress`` gets 0..100 after every
+    batch of windows, the same number again when a batch does not move it, so
+    the parent hears from the worker once per window whatever the song's
+    length."""
     inference = import_inference()
 
     def on_progress(done: int, total: int) -> None:
@@ -294,4 +308,148 @@ def separate(
         batch_size=BATCH_SIZE,
         bf16=device == "cuda",
         on_progress=on_progress,
+        accumulator=accumulator,
     )
+
+
+# ── the parts (app.core.stem_parts), with keep_native ──
+
+# The file a pass that keeps its native slots sums them into, in the job
+# folder: a dot name, a random hex and ".tmp". Removed by the worker once the
+# stems are written, by the parent after a worker that failed or was stopped
+# (separate.py), and at startup if the process died first
+# (collect.sweep_crash_leftovers). Nothing a song keeps has such a name.
+ACCUMULATOR_PREFIX = ".deformer-acc-"
+ACCUMULATOR_RE = re.compile(r"\.deformer-acc-[0-9a-f]{32}\.tmp\Z")
+# Left free on the disk beside the accumulator and every WAV the job writes,
+# so keeping the parts never fills the disk the song's own stems need.
+ACCUMULATOR_MARGIN_BYTES = 256 * 1024 * 1024
+# Bytes per sample of the accumulator (float32) and of a stem file (16-bit).
+_FLOAT_BYTES = 4
+_PCM16_BYTES = 2
+# Zeros written per call where the file system offers no way to reserve
+# space (macOS): a file only extended would be sparse, and a full disk would
+# then stop the worker mid-pass with a bus error instead of an OSError here.
+_ZERO_CHUNK_BYTES = 16 * 1024 * 1024
+# 16-bit full scale, as demucs.audio.i16_pcm writes it.
+PCM16_FULL = 2**15 - 1
+
+
+class NoRoom(Exception):
+    """The disk cannot hold the accumulator beside what the job writes: the
+    job makes the classic stems only."""
+
+
+def wav_bytes(samples: int, channels: int, files: int) -> int:
+    """What ``files`` 16-bit WAVs of ``samples`` x ``channels`` take."""
+    return samples * channels * _PCM16_BYTES * files
+
+
+def _reserve(path: Path, size: int) -> None:
+    """Create ``path`` holding ``size`` bytes of zeros, its space taken on the
+    disk now, so running out of it is an OSError here and never a fault in the
+    middle of a pass. Linux reserves it (posix_fallocate); NTFS takes the
+    clusters when a file is extended; elsewhere the zeros are written."""
+    with open(path, "xb") as f:
+        if hasattr(os, "posix_fallocate"):
+            os.posix_fallocate(f.fileno(), 0, size)
+        elif sys.platform == "win32":
+            f.truncate(size)
+        else:
+            chunk = bytes(min(_ZERO_CHUNK_BYTES, size))
+            left = size
+            while left > 0:
+                f.write(chunk[: min(left, len(chunk))])
+                left -= len(chunk)
+            f.flush()
+            os.fsync(f.fileno())
+
+
+class DiskAccumulator:
+    """A float32 file of zeros in ``folder`` for one pass's native slots, as
+    a tensor (np.memmap under torch.from_numpy). The slots the pass returns
+    are views of it, so nothing of it is in memory but the pages in use.
+
+    open() once; close() after every view is gone. On Windows a file still
+    mapped cannot be removed: close() then says False, and the parent removes
+    it once the worker has exited."""
+
+    def __init__(self, folder: Path) -> None:
+        self.folder = folder
+        self.path: Path | None = None
+        self._array: Any = None
+        self._tensor: Any = None
+        self._mapped: weakref.ref | None = None
+
+    def open(self, shape: tuple[int, ...], beside_bytes: int) -> Any:
+        """The zeroed tensor of ``shape``. NoRoom when the disk does not have
+        its size plus ``beside_bytes`` (the WAVs the job writes) plus
+        ACCUMULATOR_MARGIN_BYTES free, or cannot reserve it."""
+        if self.path is not None:
+            raise RuntimeError("the accumulator is open already")
+        import numpy as np
+        import torch
+
+        size = math.prod(shape) * _FLOAT_BYTES
+        try:
+            free = shutil.disk_usage(self.folder).free
+        except OSError as e:
+            raise NoRoom(f"the free space cannot be read ({type(e).__name__})") from e
+        if free < size + beside_bytes + ACCUMULATOR_MARGIN_BYTES:
+            raise NoRoom("not enough free space")
+        path = self.folder / f"{ACCUMULATOR_PREFIX}{uuid.uuid4().hex}.tmp"
+        try:
+            _reserve(path, size)
+            array = np.memmap(path, dtype=np.float32, mode="r+", shape=shape)
+        except OSError as e:
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                self.path = path  # close() tries again; the parent after it
+            raise NoRoom(f"the space cannot be reserved ({type(e).__name__})") from e
+        self.path = path
+        self._array = array
+        self._mapped = weakref.ref(array)
+        self._tensor = torch.from_numpy(array)
+        return self._tensor
+
+    def close(self) -> bool:
+        """Drop this object's hold on the file and remove it. True when it is
+        gone. False when it is still there: a view of it is still alive
+        somewhere (Windows refuses to remove a mapped file), or the removal
+        failed."""
+        self._tensor = None
+        self._array = None
+        if self.path is None:
+            return True
+        if self._mapped is not None and self._mapped() is not None:
+            import gc
+
+            gc.collect()
+        try:
+            self.path.unlink(missing_ok=True)
+        except OSError:
+            return False
+        return True
+
+
+def parts_of(native: Mapping[str, Any]) -> dict[str, Any]:
+    """The part files the native slots are kept as (stem_models.
+    NATIVE_TO_PART), by part name in app.core.stem_parts order. "rest" is
+    no slot: the worker makes it as "other" minus the six of its family."""
+    from app.core.stem_parts import NATIVE_PART_NAMES
+
+    by_part = {part: native[slot] for slot, part in stem_models.NATIVE_TO_PART.items()}
+    return {name: by_part[name] for name in NATIVE_PART_NAMES if name in by_part}
+
+
+def to_pcm16(audio: Any, scale: float, ceiling: float) -> Any:
+    """``audio`` divided by ``scale``, within +-``ceiling``, as 16-bit samples
+    (int16 tensor), rounded to the nearest: the samples a stem file holds,
+    computed here so the worker can make each family's last part as its
+    parent minus the others, exactly."""
+    import torch
+
+    x = audio / scale
+    x.clamp_(-ceiling, ceiling).mul_(PCM16_FULL).round_()
+    return x.to(torch.int16)

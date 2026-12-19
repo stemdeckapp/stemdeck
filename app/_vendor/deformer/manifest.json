@@ -1,5 +1,5 @@
 {
-  "id": "f50d816f3d810cc4",
+  "id": "75d468d7d0543e70",
   "name": "DeFormer",
   "source": {
     "repo": "https://github.com/facebookresearch/DeFormer",
@@ -57,7 +57,7 @@
       "upstream": "deformer/inference.py",
       "git_blob": "3c8c0e3d48227570d727c9b021dc716fc4390e46",
       "upstream_sha256": "1839de9bf862427d175b2c88853d9eaaec8729d169bf59d17fafb17dbee784d1",
-      "sha256": "cd0d49cb516b23f77dd5b06c0f099dbd5c9f47b7341dcd2220305c33ea7cfc35"
+      "sha256": "0792bf1c45088d836d2c2bf1ca106b4aa22c927dc02976bc0299a7d40087f917"
     }
   },
   "own": {
@@ -65,7 +65,7 @@
       "sha256": "a4e2c18cbe4fb63a700e7bcff17aa46403830d4a5651d8047176bfb6a3cbfe1e"
     },
     "NOTICE": {
-      "sha256": "e122e6ee5b37dd80f7cae46ee4ee59756ac2702db6eba866e1660f193e92aefd"
+      "sha256": "f9fe0fd213ba061ce53419df01256fae69c8f1ad78a3ada73c3337c1422068b8"
     }
   },
   "licences": {

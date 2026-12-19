@@ -78,6 +78,7 @@ from app.core.settings import (
 )
 from app.core.stem_files import stem_path, stem_url
 from app.core.stem_models import SELECTABLE_STEMS
+from app.core.stem_parts import PART_NAMES, import_choice, split_choice
 from app.core.stems_location import is_relocating
 from app.core.versions import (
     MAX_VERSIONS,
@@ -391,6 +392,16 @@ class JobRequest(BaseModel):
     vocal_split: bool = False
 
 
+def _import_choice(names: object) -> tuple[list[str], list[str] | None]:
+    """(selected_stems, selected_parts) of a new job (stem_parts.import_choice):
+    a part picked lanes its parent, so a choice of parts is never dropped nor
+    turned into every stem. 422 for a parent named with one of its parts."""
+    try:
+        return import_choice(names if isinstance(names, list) else None, STEM_NAMES)
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e)) from None
+
+
 def _note_split_request(job: Job) -> None:
     """Say in the log that Lead + Backing came with the import, so the log
     tells a split that was never asked for from one that ran."""
@@ -426,13 +437,12 @@ async def _create_youtube_job(request: Request) -> dict[str, str]:
     except InvalidYouTubeURL as e:
         raise HTTPException(status_code=422, detail=str(e)) from e
 
-    selected = [s for s in payload.stems if s in STEM_NAMES] if payload.stems else list(STEM_NAMES)
-    if not selected:
-        selected = list(STEM_NAMES)
+    selected, selected_parts = _import_choice(payload.stems)
 
     job = Job(
         id=uuid.uuid4().hex[:12],
         selected_stems=selected,
+        selected_parts=selected_parts,
         source_url=url,
         # Captured now, not when the sections stage is reached: that is the
         # last thing the pipeline does, and the toggle clears itself as soon
@@ -489,7 +499,7 @@ async def _create_local_job(request: Request) -> dict[str, str]:
             raise ValueError
     except (json.JSONDecodeError, ValueError):
         stems_list = []
-    selected = [s for s in stems_list if s in STEM_NAMES] or list(STEM_NAMES)
+    selected, selected_parts = _import_choice(stems_list)
 
     # Check actual file size (SpooledTemporaryFile is already buffered at this
     # point; seek/tell are fast and don't re-read the body).
@@ -536,6 +546,7 @@ async def _create_local_job(request: Request) -> dict[str, str]:
     job = Job(
         id=job_id,
         selected_stems=selected,
+        selected_parts=selected_parts,
         title=title,
         duration_sec=duration,
         source_url=local_source_url,
@@ -1082,7 +1093,8 @@ class ResplitBody(BaseModel):
     takes, and bounded the same way: unknown names are dropped rather than
     trusted, and an empty result falls back to every stem."""
 
-    stems: list[str] = Field(default_factory=list, max_length=len(STEM_NAMES))
+    # The stems and the parts (app.core.stem_parts) of the choice.
+    stems: list[str] = Field(default_factory=list, max_length=len(STEM_NAMES) + len(PART_NAMES))
     vocal_split: bool = False
 
 
@@ -1170,7 +1182,7 @@ async def resplit_job(job_id: str, body: ResplitBody) -> dict:
         # re-separate from. The UI offers re-import for anything with a URL.
         raise HTTPException(status_code=409, detail="no source kept for this track")
 
-    selected = [s for s in body.stems if s in STEM_NAMES] or list(STEM_NAMES)
+    selected, selected_parts = _import_choice(body.stems)
 
     new_id = uuid.uuid4().hex[:12]
     new_dir = JOBS_DIR / new_id
@@ -1187,6 +1199,7 @@ async def resplit_job(job_id: str, body: ResplitBody) -> dict:
     new_job = Job(
         id=new_id,
         selected_stems=selected,
+        selected_parts=selected_parts,
         title=job.title,
         # A renamed track keeps its name and the import's name it can go back to.
         original_title=job.original_title,
@@ -1447,7 +1460,8 @@ async def select_version(job_id: str, version_id: str) -> dict:
 
 
 class FillStemsBody(BaseModel):
-    stems: list[str] = Field(min_length=1, max_length=len(STEM_NAMES))
+    # Stems and parts: a part asks for its parent (stem_parts.parent_of).
+    stems: list[str] = Field(min_length=1, max_length=len(STEM_NAMES) + len(PART_NAMES))
 
 
 _FILL_REFUSALS = {
@@ -1466,7 +1480,10 @@ async def fill_missing_stems(job_id: str, body: FillStemsBody) -> JSONResponse:
     with nothing separated, when none is missing; otherwise when the run is
     over, with the song's state."""
     job = _version_job(job_id)
-    wanted = clean_stems(body.stems)
+    # A part is filled as its parent: a fill never makes a part (a part made
+    # by another run would not add up with the parent the song keeps), and a
+    # song with the parent already has, or never gets, its parts.
+    wanted = split_choice(body.stems, STEM_NAMES)[0]
     if not wanted:
         raise HTTPException(status_code=422, detail="choose at least one known stem")
     job_dir = (JOBS_DIR / job_id).resolve()

@@ -577,6 +577,22 @@ def engine_of(model_id: str) -> Engine:
     return "demucs"
 
 
+def single_deformer(plan: Mapping[str, str] | None) -> str | None:
+    """The DeFormer ``plan`` names for every selectable stem, when it names
+    the same one for all five, else None. Only such a plan makes the part
+    files (app.core.stem_parts): a family's parts add up to their parent only
+    when one pass of one model made both."""
+    if not plan:
+        return None
+    models = {plan.get(stem) for stem in SELECTABLE_STEMS}
+    if len(models) != 1:
+        return None
+    (model_id,) = models
+    if not isinstance(model_id, str) or engine_of(model_id) != "deformer":
+        return None
+    return model_id
+
+
 def user_model_entry(model_id: str) -> dict | None:
     """The store's public record of a model the person added, or None when
     there is none by that id."""
