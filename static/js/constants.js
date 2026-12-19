@@ -1,4 +1,8 @@
 import { t, TRANSLATIONS } from "./i18n.js";
+import { NATIVE_PARENTS, NATIVE_PART_NAMES, PARTS, nativeFamiliesDone } from "./stemParts.js";
+
+// The parts a stem can be heard as (stemParts.js, app/core/stem_parts.py).
+export { NATIVE_PARENTS, NATIVE_PART_NAMES, PARTS };
 
 // Fallback list used before /api/config responds. Kept in sync with
 // STEM_NAMES in app/core/config.py — the API is the canonical source.
@@ -47,14 +51,19 @@ export async function syncStemNamesFromAPI() {
   }
 }
 
-// The lane order for a specific job: STEM_NAMES with "vocals" replaced by
-// lead_vocals + backing_vocals when a job's on-demand split (#275) has
-// produced both. `presentNames` is the Set of stem names the job actually
-// has (typically from job.stems). Order matters -- callers use this both to
-// decide what to render and in what sequence (waveform stacking, mixer rows).
+// The lane order for a specific job: STEM_NAMES with each family the job has
+// as parts replaced by those parts: "vocals" by lead_vocals + backing_vocals
+// once the on-demand split (#275) produced both, "guitar" and "other" by
+// their DeFormer parts when the job has the whole family (job.parts).
+// `presentNames` is the Set of stem names the job actually has (job.stems
+// and job.parts). One family is its parent or its parts, never both. Order
+// matters -- callers use this both to decide what to render and in what
+// sequence (waveform stacking, mixer rows).
 export function effectiveStemOrder(presentNames) {
-  const splitDone = presentNames.has("lead_vocals") && presentNames.has("backing_vocals");
-  const stems = STEM_NAMES.flatMap((n) => (n === "vocals" && splitDone ? EXTRA_STEM_NAMES : [n]));
+  const asParts = new Set(nativeFamiliesDone(presentNames));
+  if (EXTRA_STEM_NAMES.every((n) => presentNames.has(n))) asParts.add("vocals");
+  const partsOf = (n) => (n === "vocals" ? EXTRA_STEM_NAMES : PARTS[n]);
+  const stems = STEM_NAMES.flatMap((n) => (asParts.has(n) ? partsOf(n) : [n]));
   // Recording tracks follow the stems, in the user's track order.
   return [...stems, ...TAKE_NAMES.filter((n) => presentNames.has(n))];
 }
@@ -119,6 +128,17 @@ export const STEM_COLORS = {
   original: "#a8b0bd",
   lead_vocals: "#e8748a",
   backing_vocals: "#c98fe0",
+  // The DeFormer parts: the hex of their tokens in variables.css (--guitar,
+  // the --stem-* tints, and --other for the rest of the mix).
+  guitar_acoustic: "#86efac",
+  guitar_electric: "#22c55e",
+  strings: "#2dd4bf",
+  sitar: "#67e8f9",
+  pitched_percussion: "#fdba74",
+  keys: "#d8b4fe",
+  wind: "#38bdf8",
+  sfx: "#f472b6",
+  rest: "#9ca3af",
 };
 
 export const PROGRESS_COLOR = "#3a3a3a";

@@ -5,6 +5,8 @@
 // any drums inside it. Current jobs retain the individual Demucs stems, so the
 // engine can rebuild that lane as a control group and route drums separately.
 
+import { parentsOf } from "./stemParts.js";
+
 function playable(stem) {
   return !!stem?.name && !!stem?.url;
 }
@@ -38,11 +40,11 @@ export function buildPlaybackStems(rawStems, visibleStems, baseStemNames, exclud
   if (!visible.some((stem) => stem.name === "original")) return result;
 
   const dedicatedNames = new Set(dedicated.map((stem) => stem.name));
-  // A completed lead/backing split replaces the base vocals source. Treat the
-  // base stem as selected so it is not added to the complement as well.
-  if (dedicatedNames.has("lead_vocals") && dedicatedNames.has("backing_vocals")) {
-    dedicatedNames.add("vocals");
-  }
+  // A family laned as its parts (the lead/backing split, a DeFormer song's
+  // guitars or the instruments of other) replaces its parent's source. ANY
+  // part counts, as on the server (stem_parts.parents_of): treat the parent as
+  // selected so it is not added to the complement as well.
+  for (const parent of parentsOf(dedicatedNames)) dedicatedNames.add(parent);
 
   const complementNames = baseStemNames.filter((name) => !dedicatedNames.has(name) && !exclude.has(name));
   if (complementNames.length === 0) return result;

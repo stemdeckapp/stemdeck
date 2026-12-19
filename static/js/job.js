@@ -18,6 +18,7 @@ import { initSections } from "./sections.js";
 import { initTimelineTags } from "./timelineTags.js";
 import { importPlaylist, looksLikePlaylist } from "./playlist.js";
 import { t } from "./i18n.js";
+import { requestStems, stemFields } from "./stemParts.js";
 import { formatKey } from "./keyLabel.js";
 import { JOB_BUSY, ONLINE_SOURCES_OFF_CAUSE, errorReason, importFailure, responseErrorMessage, stoppedForOnlineSources } from "./errorReason.js";
 import { isReimportableSource } from "./utils.js";
@@ -581,10 +582,13 @@ async function finishDoneJob(state) {
     finalState = await runVocalSplitIfWanted(state);
     // The open mode's lanes for the new song: its own selection unless a mode
     // already chose (modeStems.js), never the Extract chips as they are now.
+    // A DeFormer song's parts (job.parts) are lanes beside its stems, and the
+    // ones picked (job.selected_parts) are its own lanes; the rest of a
+    // picked family open muted (partChoice.js layoutLanes).
     await prepareLayout(
       finalState.job_id,
-      finalState.selected_stems || [],
-      (finalState.stems || []).filter((s) => s?.url).map((s) => s.name),
+      [...(finalState.selected_stems || []), ...(finalState.selected_parts || [])],
+      [...(finalState.stems || []), ...(finalState.parts || [])].filter((s) => s?.url).map((s) => s.name),
       finalState.vocal_split || "none",
       finalState.vocal_split_reason || null,
     );
@@ -593,7 +597,7 @@ async function finishDoneJob(state) {
   }
   wireUpAudio(
     finalState.job_id,
-    finalState.stems || [],
+    [...(finalState.stems || []), ...(finalState.parts || [])],
     finalState.duration || 0,
     finalState.thumbnail,
     finalState.title || "",
@@ -864,10 +868,16 @@ async function cancelCurrentJob() {
   }
 }
 
+// The Extract chips as an upload's `stems` form field: stems and the DeFormer
+// parts picked, never a parent with one of its parts (stemParts.js).
+function appendStemFields(fd, selection) {
+  fd.append("stems", JSON.stringify(requestStems([...selection])));
+}
+
 async function postFileJob(file) {
   const fd = new FormData();
   fd.append("file", file);
-  fd.append("stems", JSON.stringify([...selectedStems]));
+  appendStemFields(fd, selectedStems);
   fd.append("vocal_split", String(wantsVocalSplit()));
   const res = await fetch("/api/jobs", { method: "POST", body: fd });
   // A body that is not JSON (a proxy's error page) must not hide the status.
@@ -939,7 +949,7 @@ export async function importFromUrl(url, { title, stems, vocalSplit = false, onR
     const res = await fetch("/api/jobs", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ url, stems: stemSel, vocal_split: vocalSplit && effectiveVocalSplitMode() === "split" }),
+      body: JSON.stringify({ url, ...stemFields(stemSel), vocal_split: vocalSplit && effectiveVocalSplitMode() === "split" }),
     });
     // A body that is not JSON (a proxy's error page) must not hide the status.
     const data = await res.json().catch(() => null);
@@ -1016,7 +1026,7 @@ export async function queueLinkImport(url, { title, stems, vocalSplit = false } 
         url,
         // Backend uses this to decide whether to ffmpeg-amix a
         // "selected stems" track (mix.wav) at the end of the pipeline.
-        stems: stemSel,
+        ...stemFields(stemSel),
         vocal_split: vocalSplit,
       }),
     });
@@ -1183,12 +1193,12 @@ export function wireJobForm() {
       fetchInit = {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ stems: [...selectedStems], vocal_split: wantsVocalSplit() }),
+        body: JSON.stringify({ ...stemFields(selectedStems), vocal_split: wantsVocalSplit() }),
       };
     } else {
       const fd = new FormData();
       fd.append("file", file);
-      fd.append("stems", JSON.stringify([...selectedStems]));
+      appendStemFields(fd, selectedStems);
       fd.append("vocal_split", String(wantsVocalSplit()));
       fetchInit = { method: "POST", body: fd };
     }

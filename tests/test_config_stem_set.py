@@ -6,8 +6,10 @@ stem_set is "deformer" exactly when the plan the next job would run has a
 DeFormer for all five selectable stems; anything else is "classic". A
 DeFormer choice that cannot run here resolves to the recommendation, which
 is never a DeFormer, so it counts as classic. stem_names stays the classic
-six for the clients that read it, and active_stems is the six for both sets
-while the twelve native DeFormer stems are not saved.
+six for the clients that read it. active_stems is the thirteen leaves (guitar
+and other as their DeFormer parts, in the Extract row's order) when one
+DeFormer model runs all five stems, the rule the pipeline keeps the parts by;
+the classic six for every other plan, two DeFormer sizes mixed included.
 """
 
 from __future__ import annotations
@@ -20,12 +22,29 @@ from app.core import device_reason, stem_models
 from app.core import settings as _settings
 from app.core.config import EXTRA_STEM_NAMES, STEM_NAMES
 from app.core.stem_models import MODELS, SELECTABLE_STEMS
+from app.core.stem_parts import NATIVE_PARENTS, NATIVE_PART_NAMES
 from app.main import app
 
 DM = "deformer_m"
 DS = "deformer_s"
 SIX = "htdemucs_6s"
 CLASSIC_SIX = ["vocals", "drums", "bass", "guitar", "piano", "other"]
+# The Extract row's order (static/js/stemRow.js STEM_ROW).
+LEAVES = [
+    "vocals",
+    "bass",
+    "guitar_acoustic",
+    "guitar_electric",
+    "strings",
+    "sitar",
+    "drums",
+    "pitched_percussion",
+    "piano",
+    "keys",
+    "wind",
+    "sfx",
+    "rest",
+]
 
 
 @pytest.fixture
@@ -68,23 +87,37 @@ def test_the_classic_six_by_default(client):
     assert body["stem_set"] == "classic"
 
 
-def test_deformer_for_all_five_stems_is_the_deformer_set(client):
-    _choose(_all(DM))
+@pytest.mark.parametrize("model", [DM, DS])
+def test_one_deformer_for_all_five_stems_offers_the_parts(client, model):
+    _choose(_all(model))
     body = client.get("/api/config").json()
     assert body["stem_set"] == "deformer"
-    # This phase saves only the classic stems, whatever the set.
-    assert body["active_stems"] == CLASSIC_SIX
+    # The job keeps the parts: guitar and other are offered as them.
+    assert body["active_stems"] == LEAVES
+    # The clients that read stem_names keep the six.
     assert body["stem_names"] == CLASSIC_SIX
 
 
-def test_both_deformer_sizes_mixed_still_count(client):
+def test_the_leaves_are_the_six_with_guitar_and_other_as_their_parts():
+    leaves = list(config_api.PART_STEMS)
+    assert leaves == LEAVES
+    assert len(leaves) == len(set(leaves)) == 13
+    assert set(leaves) == (set(STEM_NAMES) - set(NATIVE_PARENTS)) | set(NATIVE_PART_NAMES)
+
+
+def test_both_deformer_sizes_mixed_count_but_keep_no_parts(client):
+    # No one pass makes every native slot: the classic six, not the parts.
     _choose({**_all(DM), "bass": DS, "piano": DS})
-    assert client.get("/api/config").json()["stem_set"] == "deformer"
+    body = client.get("/api/config").json()
+    assert body["stem_set"] == "deformer"
+    assert body["active_stems"] == CLASSIC_SIX
 
 
 def test_one_stem_on_another_model_is_classic(client):
     _choose({**_all(DM), "drums": SIX})
-    assert client.get("/api/config").json()["stem_set"] == "classic"
+    body = client.get("/api/config").json()
+    assert body["stem_set"] == "classic"
+    assert body["active_stems"] == CLASSIC_SIX
 
 
 def test_a_deformer_that_is_not_available_counts_as_classic(client, machine):
@@ -92,7 +125,10 @@ def test_a_deformer_that_is_not_available_counts_as_classic(client, machine):
     # were taken back: the plan falls back to the recommendation.
     _choose(_all(DM))
     machine(available=lambda model_id: model_id in MODELS and model_id != DM)
-    assert client.get("/api/config").json()["stem_set"] == "classic"
+    body = client.get("/api/config").json()
+    assert body["stem_set"] == "classic"
+    # A stand-in makes the classic six: no parts are offered.
+    assert body["active_stems"] == CLASSIC_SIX
 
 
 def test_deformer_on_mps_counts_as_classic(client, machine):
@@ -106,7 +142,9 @@ def test_a_gpu_too_small_counts_as_classic(client, machine):
     machine("cuda", memory_mb=MODELS[DM].min_vram_mb - 1)
     assert client.get("/api/config").json()["stem_set"] == "classic"
     machine("cuda", memory_mb=MODELS[DM].min_vram_mb)
-    assert client.get("/api/config").json()["stem_set"] == "deformer"
+    body = client.get("/api/config").json()
+    assert body["stem_set"] == "deformer"
+    assert body["active_stems"] == LEAVES
 
 
 def test_the_device_is_not_probed_unless_every_choice_is_deformer(client, monkeypatch):

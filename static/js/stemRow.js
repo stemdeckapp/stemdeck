@@ -14,12 +14,19 @@
 //   - the order below is the order on screen.
 //
 // Moving a stem between groups, or adding one, is a change to STEM_ROW only.
+//
+// With the parts DeFormer makes (stemParts.js), the server lists the thirteen
+// leaves instead of guitar and other (GET /api/config "active_stems"), so the
+// row offers Acoustic and Electric guitar, and Strings, Sitar, Pitched
+// percussion, Keyboard, Wind, SFX and Rest of the mix, never their parents.
+
+import { offeredStems } from "./stemParts.js";
 
 /**
- * The twelve stems DeFormer makes are not saved yet: a job with DeFormer
- * makes the classic six (its two guitars summed into Guitar). While this is
- * false, a member only DeFormer makes is never offered, whatever the server
- * lists, so the row never offers a stem no job produces.
+ * Whether the parts DeFormer makes are saved beside the classic six. While
+ * this is false, a member only DeFormer makes is never offered, whatever the
+ * server lists, and a part the server lists stands for its parent (the stem a
+ * job then makes), so the row never offers a stem no job produces.
  */
 export const NATIVE_STEMS_SAVED = false;
 
@@ -105,7 +112,7 @@ export const STEM_ROW = Object.freeze([
  * @param {boolean} [nativeSaved]  whether DeFormer's own stems are saved
  */
 export function groupsFor(row, activeIds, nativeSaved = NATIVE_STEMS_SAVED) {
-  const active = new Set(activeIds);
+  const active = new Set(offeredStems(activeIds, nativeSaved));
   const offered = (m) => active.has(m.id) && (nativeSaved || !m.deformerOnly);
   const out = [];
   for (const entry of row) {

@@ -8,6 +8,7 @@ import {
   setAutoSectionsResetFn, onLoopChange, setTransposeExportAvailable,
 } from "./state.js";
 import { syncStemNamesFromAPI } from "./constants.js";
+import { fitSelection } from "./stemParts.js";
 import { refreshStemChoiceVisuals } from "./stemChoice.js";
 import { pressAll, pressGroup, pressMode, pressStem, takesCombined, toggleMember } from "./stemRow.js";
 import { applyActiveStems, initStemRow, stemRowIds, stemRowOrder } from "./stemRowView.js";
@@ -264,6 +265,12 @@ function wireStemRow() {
     // New chips (the models in Settings changed the stems): the fold starts
     // again from the new order.
     onRebuilt: () => {
+      // The row went from the classic stems to the DeFormer parts or back:
+      // a picked parent becomes its parts, a picked part its parent.
+      const fitted = fitSelection(selectedStems, stemRowIds());
+      if (fitted.size !== selectedStems.size || [...fitted].some((id) => !selectedStems.has(id))) {
+        applyStemSelection(fitted);
+      }
       _stemChipOrder = stemRowOrder();
       refreshStemChoiceVisuals();
       refitStemChips();

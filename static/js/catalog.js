@@ -1035,6 +1035,14 @@ export function trackSourceUrl(trackId) {
   return tracks[trackId]?.sourceUrl || "";
 }
 
+// A song's choice at import as the Extract chips hold it: its stems and the
+// DeFormer parts it picked (the import request leaves out the parent of a
+// part picked, stemParts.js requestStems).
+function songChoice(track) {
+  const parts = track.selectedParts || [];
+  return track.selectedStems && parts.length ? [...track.selectedStems, ...parts] : track.selectedStems;
+}
+
 function stateMetadataToTrack(state, fallbackTrack) {
   return {
     ...fallbackTrack,
@@ -1050,6 +1058,11 @@ function stateMetadataToTrack(state, fallbackTrack) {
     stems: state.selected_stems || fallbackTrack.stems,
     selectedStems: state.selected_stems || fallbackTrack.selectedStems,
     audioStems: state.stems || fallbackTrack.audioStems || [],
+    // A DeFormer song's parts (job.parts) and the ones picked
+    // (job.selected_parts): their own fields, never in audioStems, which the
+    // DJ view and older readers take as the classic stems.
+    audioParts: state.parts ?? fallbackTrack.audioParts ?? [],
+    selectedParts: state.selected_parts ?? fallbackTrack.selectedParts ?? [],
     takes: state.takes ?? fallbackTrack.takes ?? [],
     tracks: state.tracks ?? fallbackTrack.tracks ?? [],
     duration: state.duration || fallbackTrack.duration,
@@ -1436,7 +1449,7 @@ function hadVocalSplit(track) {
 function reimportUnavailableTrack(trackId, track) {
   updateTrackStatus(trackId, "unavailable");
   if (isReimportableSource(track.sourceUrl)) {
-    importFromUrl(track.sourceUrl, { title: track.title, stems: track.selectedStems, vocalSplit: hadVocalSplit(track), replaces: trackId });
+    importFromUrl(track.sourceUrl, { title: track.title, stems: songChoice(track), vocalSplit: hadVocalSplit(track), replaces: trackId });
     return;
   }
   showError(i18nT("track.audioUnavailableError"));
@@ -1537,16 +1550,19 @@ async function loadTrackIntoStudio(trackId) {
   applyServerVersions(trackId, track.versions, track.activeVersion);
   // The open mode's own lanes for this song (modeStems.js), read before the
   // lanes are built: what Practice shows never depends on another mode.
+  // The player reads the parts beside the stems: a family the song has as
+  // parts is laned as them (partChoice.js layoutLanes).
+  const parts = track.audioParts || [];
   await prepareLayout(
     trackId,
-    track.selectedStems || track.stems || [],
-    track.audioStems.filter((s) => s?.url).map((s) => s.name),
+    [...(track.selectedStems || track.stems || []), ...(track.selectedParts || [])],
+    [...track.audioStems, ...parts].filter((s) => s?.url).map((s) => s.name),
     track.vocalSplit || (track.audioStems.some((s) => s?.name === "lead_vocals") ? "done" : "none"),
     track.vocalSplitReason || null,
   );
   if (loadSuperseded(token, trackId)) return;
   // Performance's own track is a lane in Performance only (modeStems.js).
-  wireUpAudio(trackId, [...track.audioStems, ...takeStemsFromJob(track.takes, shownTracks(trackId, track.tracks))], track.duration || 0, track.thumb, track.title || "", peaksPromise, track.hasVideo ?? false, track.videoStatus ?? null);
+  wireUpAudio(trackId, [...track.audioStems, ...parts, ...takeStemsFromJob(track.takes, shownTracks(trackId, track.tracks))], track.duration || 0, track.thumb, track.title || "", peaksPromise, track.hasVideo ?? false, track.videoStatus ?? null);
   initSections(trackId, track.sections, track.duration || 0);
   initTimelineTags(trackId, track.timelineTags, track.duration || 0);
   // Its lanes change when the split ends.
@@ -2645,7 +2661,7 @@ function retryFailedImport(trackId) {
     return;
   }
   dismissFailuresByJobId(trackId);
-  importFromUrl(track.sourceUrl, { title: track.title, stems: track.selectedStems, replaces: trackId });
+  importFromUrl(track.sourceUrl, { title: track.title, stems: songChoice(track), replaces: trackId });
 }
 
 async function extractStoppedTrack(trackId) {

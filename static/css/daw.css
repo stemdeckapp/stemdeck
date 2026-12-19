@@ -6955,6 +6955,8 @@ html:not(.mode-daw) #master-drawer {
 }
 .stems-pop-row:hover:not(.missing) { background: var(--panel-2); color: var(--fg); }
 .stems-pop-row.missing { cursor: default; opacity: 0.5; }
+/* A song shows a family as its parent or as its DeFormer parts (stemsControl.js). */
+.stems-pop-row[hidden] { display: none; }
 .stems-pop-row input { margin: 0; accent-color: var(--accent); cursor: inherit; }
 .stems-pop-row input:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
 .stems-pop-dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; background: var(--stem-c); }

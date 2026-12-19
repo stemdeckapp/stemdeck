@@ -153,12 +153,17 @@
         "static/js/modeUi.js", "static/js/mixMode.js", "static/js/modeStems.js", "static/js/partChoice.js",
         "static/js/stemChoice.js", "static/js/stemsControl.js", "static/js/playbackStems.js"
       ],
-      "specs": ["modes", "help-mode", "mode-stems", "partial-stems", "extract-row", "stem-chip-overflow", "karaoke", "streamer", "streamer-media", "panel-toggles", "transpose-switch-song", "dj-decks"]
+      "specs": ["modes", "help-mode", "mode-stems", "partial-stems", "extract-row", "stem-chip-overflow", "karaoke", "streamer", "streamer-media", "panel-toggles", "transpose-switch-song", "dj-decks", "stem-parts"]
     },
     {
       "why": "The grouped Extract row: the groups and their rules (stemRow.js), the chips, lists, badges and fold it draws (stemRowView.js), and the stem set GET /api/config gives it (app/api/config.py, constants.js)",
       "paths": ["static/js/stemRow.js", "static/js/stemRowView.js", "static/js/stemChoice.js", "app/api/config.py"],
-      "specs": ["extract-row", "extract-row-lists", "stem-chip-overflow", "mode-stems", "vocal-split-failure", "vocal-split-request", "composer-arming", "library-job-rows", "help-mode"]
+      "specs": ["extract-row", "extract-row-lists", "stem-chip-overflow", "mode-stems", "vocal-split-failure", "vocal-split-request", "composer-arming", "library-job-rows", "help-mode", "stem-parts"]
+    },
+    {
+      "why": "The parts a stem can be heard as (stemParts.js, the page's copy of app/core/stem_parts.py): the Extract row's parts and the import request, the lanes of a DeFormer song, playback and the exports, and the EQ panel of a part",
+      "paths": ["static/js/stemParts.js", "static/js/eq/eqPanelKinds.js", "app/core/stem_parts.py"],
+      "specs": ["stem-parts", "extract-row", "extract-row-lists", "mode-stems", "partial-stems", "export-all-stems", "eq-panels", "help-mode"]
     },
     {
       "why": "Lead + Backing: whether this install can make it (/api/health vocal_split), and what a split that did not work says and offers (#832). The e2e fixture never runs a real split, so the worker files only reach these specs through the state they report.",

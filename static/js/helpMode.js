@@ -246,6 +246,10 @@ const HELP = [
   [".lyr-mark", "help.lyricsMark"],
   // The Stems control in the mixer header and its popover (stemsControl.js).
   ["#laneStemsBtn", "help.stemsButton"],
+  // A DeFormer part's row (stemsControl.js): unticked beside a ticked part of
+  // its instrument it stays a lane, muted. Before the general row, which
+  // would match it too.
+  [".stems-pop-row[data-part]", "help.stemsPart", stemsRowName],
   [".stems-pop-row", "help.stemsLane", stemsRowName],
   ['.stems-pop-seg-btn[data-form="combined"]', "help.stemsVoiceCombined"],
   ['.stems-pop-seg-btn[data-form="split"]', "help.stemsVoiceSplit"],

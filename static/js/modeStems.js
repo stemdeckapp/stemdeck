@@ -28,7 +28,7 @@ import { JOB_BUSY } from "./errorReason.js";
 import { scopeFor, activeVersionStems, songVersions } from "./versionScope.js";
 import { dismissFailuresByJobId } from "./notifications.js";
 import {
-  BASE_STEMS, choiceKey, parseChoice, serializeChoice, mergeChoice, modeLayout, layoutLanes,
+  choiceKey, extractedNames, laneNames, parseChoice, serializeChoice, mergeChoice, modeLayout, layoutLanes,
   showsSameLanes, songDefaultLanes, splitFreezePatches, STEM_MODES, LANE_MODES, VOICE_MODES,
 } from "./partChoice.js";
 
@@ -49,15 +49,7 @@ const defaultLanes = () => song.versionStems || song.songSelected;
 // split is done (the two together carry the same signal). Never the lanes of a
 // mode, which fold stems into Original or leave some out.
 function extractedStems() {
-  const present = new Set(song.present);
-  const split = present.has("lead_vocals") && present.has("backing_vocals");
-  const out = [];
-  for (const n of defaultLanes()) {
-    for (const m of n === "vocals" && split ? ["lead_vocals", "backing_vocals"] : [n]) {
-      if (!out.includes(m) && (!present.size || present.has(m))) out.push(m);
-    }
-  }
-  return out;
+  return extractedNames(defaultLanes(), song.present);
 }
 const listeners = new Set();
 // Refusals the UI owns (recording, a take open): set by whoever can answer.
@@ -175,7 +167,7 @@ export async function changeLayout(patch) {
   const jobId = song.jobId;
   const mode = mixModeInForce();
   if (patch && "lanes" in patch && patch.lanes) {
-    patch = { ...patch, lanes: BASE_STEMS.filter((n) => patch.lanes.includes(n)) };
+    patch = { ...patch, lanes: laneNames(patch.lanes) };
     if (!patch.lanes.length) return "empty";
   }
   if (patch && "lanes" in patch && !LANE_MODES.includes(mode)) return "mode";

@@ -25,7 +25,8 @@
   --piano:  #a855f7;
   --other:  #9ca3af;
   /* The Extract row's groups and the stems only DeFormer makes (stemRow.js).
-     Provisional: no lane wears them yet. Each is a lighter tint of its
+     A DeFormer song's part lanes wear the same hex values (constants.js
+     STEM_COLORS: keep the two in step). Each is a lighter tint of its
      family's colour, so a list reads as one family; Strings, Sitar, Wind and
      SFX take hues the classic stems do not use. */
   --stem-strings:            #2dd4bf;

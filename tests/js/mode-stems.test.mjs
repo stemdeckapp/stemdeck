@@ -41,11 +41,11 @@ check("Karaoke ignores lanes, keeps its voice", eq(modeLayout("karaoke", { lanes
 check("isSongDefault", isSongDefault(modeLayout("practice", null, ["vocals"]), ["vocals"]) && !isSongDefault({ lanes: ["vocals"], voice: "split" }, ["vocals"]));
 
 // ── What a layout shows ──
-check("lanes and Original", eq(layoutLanes({ lanes: ["vocals", "drums"] }, all), { lanes: ["vocals", "drums"], original: ["bass", "guitar", "piano", "other"], split: false }));
+check("lanes and Original", eq(layoutLanes({ lanes: ["vocals", "drums"] }, all), { lanes: ["vocals", "drums"], original: ["bass", "guitar", "piano", "other"], split: false, muted: [] }));
 check("split done, no voice: the pair (today's rule)", eq(layoutLanes({ lanes: ["vocals"], voice: null }, split).lanes, ["lead_vocals", "backing_vocals"]));
 check("split done, voice combined: one Vocals lane", eq(layoutLanes({ lanes: ["vocals"], voice: "combined" }, split).lanes, ["vocals"]));
 check("voice split before the split exists: one Vocals lane", eq(layoutLanes({ lanes: ["vocals"], voice: "split" }, all).lanes, ["vocals"]));
-check("a missing stem gets no lane and is not in Original", eq(layoutLanes({ lanes: ["vocals", "piano"] }, ["vocals", "drums"]), { lanes: ["vocals"], original: ["drums"], split: false }));
+check("a missing stem gets no lane and is not in Original", eq(layoutLanes({ lanes: ["vocals", "piano"] }, ["vocals", "drums"]), { lanes: ["vocals"], original: ["drums"], split: false, muted: [] }));
 check("all six lanes: no Original", layoutLanes({ lanes: all }, all).original.length === 0);
 check("signature tells layouts apart", layoutSignature(layoutLanes({ lanes: ["vocals"] }, all)) !== layoutSignature(layoutLanes({ lanes: ["vocals", "drums"] }, all))
   && layoutSignature(layoutLanes({ lanes: ["vocals"] }, all)) === layoutSignature(layoutLanes(modeLayout("daw", null, ["vocals"]), all)));
