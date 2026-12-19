@@ -41,9 +41,13 @@ from app.core.config import (
     TIMEOUT_LYRICS_LOOKUP,
     TIMEOUT_WORK_BACKFILL,
     TRACK_TITLE_MAX_CHARS,
+    TRANSCRIBE_MODEL_CPU,
+    TRANSCRIBE_MODEL_GPU,
     UPLOAD_EXTS,
+    WHISPER_FILES,
     ffprobe_executable,
 )
+from app.core.model_inventory import whisper_file
 from app.core.models import (
     FINISHED_STATUSES,
     LOUDNESS_VERSION,
@@ -72,9 +76,11 @@ from app.core.settings import (
     get_acoustid_api_key,
     get_auto_lyrics,
     get_auto_sections,
+    get_demucs_device,
     get_discogs_token,
     get_max_duration_sec,
     get_online_sources,
+    transcribe_lyrics_enabled,
 )
 from app.core.stem_files import stem_path, stem_url
 from app.core.stem_models import SELECTABLE_STEMS
@@ -102,6 +108,7 @@ from app.pipeline.download import InvalidYouTubeURL, fetch_audio_tags, validate_
 from app.pipeline.errors import classify_failure
 from app.pipeline.identify import can_identify_title, identify_and_find_band, release_source
 from app.pipeline.lyrics_align import detect_offset
+from app.pipeline.lyrics_edit import LineChanged, clean_line_text, edit_entry
 from app.pipeline.lyrics_lookup import (
     _TEXT_MAX_CHARS,
     LyricsChanged,
@@ -110,6 +117,7 @@ from app.pipeline.lyrics_lookup import (
     build_query,
     candidates_path,
     copy_lyrics,
+    edit_line,
     find_lyrics,
     import_lyrics,
     keep_answer,
@@ -137,6 +145,7 @@ from app.pipeline.lyrics_retime import saved_view as saved_retime_view
 from app.pipeline.runner import _pipeline_lock
 from app.pipeline.stem_fill import FillRefused, cancel_fill, fill_stems, missing_stems
 from app.pipeline.stem_storage import store_split_stems
+from app.pipeline.transcribe import detect_blocker, detect_lyrics, whisper_models_dir, worker_device
 from app.pipeline.vocal_split import VocalSplitError, split_vocals
 from app.pipeline.work_lookup import find_work, might_have_work
 
@@ -2308,7 +2317,7 @@ def get_lyrics(job_id: str) -> Response:
     # Never lyrics timed by the user, moved by them, or found line by line
     # in the vocals: each says they are the track's, whatever the names say.
     worked_on = entry is not None and any(
-        k in entry for k in ("user_synced", "aligned", "offset_sec")
+        k in entry for k in ("user_synced", "aligned", "offset_sec", "edited")
     )
     if entry is not None and not worked_on and not saved_lyrics_belong(entry, query):
         logger.info("[%s] dropping kept lyrics of another song", job_id)
@@ -2710,6 +2719,8 @@ def get_lyrics_retime(job_id: str) -> dict:
     lyrics the browser sent, "done" carries the timing itself, "aligned"."""
     job, job_dir = _lyrics_job(job_id)
     run = current_run(job_id)
+    if run is not None and run.kind != "retime":
+        run = None
     if run is not None and (
         run.state not in ("done", "idle")
         or (run.outcome is not None and run.outcome.aligned is not None)
@@ -2720,6 +2731,223 @@ def get_lyrics_retime(job_id: str) -> dict:
     if run is not None and run.state == "idle" and saved["state"] != "done":
         return run.view()
     return saved
+
+
+# ── detect lyrics ──
+
+
+class LyricsDetectBody(BaseModel):
+    """What the user agreed to: fetching the speech model, and replacing the
+    lyrics the song already has."""
+
+    download: bool = False
+    replace: bool = False
+
+
+def _detect_device(job: Job) -> str:
+    return job.compute_device or get_demucs_device()
+
+
+def _detect_download_bytes(device: str) -> int | None:
+    """The size of the speech model a detection on ``device`` would have to
+    fetch without an import doing the same, else None.
+
+    Where the transcribe_lyrics setting has an import transcribe, the model is
+    fetched by itself and this does the same. Where it does not ("auto" off an
+    NVIDIA GPU), nothing has been downloaded and nothing is without a yes."""
+    if transcribe_lyrics_enabled(device):
+        return None
+    name = TRANSCRIBE_MODEL_GPU if worker_device(device) == "cuda" else TRANSCRIBE_MODEL_CPU
+    if (whisper_models_dir() / whisper_file(name)).is_file():
+        return None
+    return WHISPER_FILES[name][2] if name in WHISPER_FILES else 0
+
+
+def _detect_view(job: Job, job_dir: Path) -> dict:
+    """Where detecting this song's lyrics stands, and why it cannot be
+    started ("reason"), for GET .../lyrics/detect."""
+    run = current_run(job.id)
+    if run is None or run.kind != "detect":
+        view: dict = {"state": "idle"}
+    else:
+        view = {"state": run.state}
+        if run.state == "running":
+            view["progress"] = round(run.progress, 3)
+            view["phase"] = run.phase if run.started else "waiting"
+    view["reason"] = "not_ready" if job.status != "done" else detect_blocker(job, job_dir)
+    return view
+
+
+async def _detect_task(
+    job: Job, job_dir: Path, run: RetimeRun, device: str, before: dict | None
+) -> None:
+    """One detection: behind _pipeline_lock like a line-by-line timing, and
+    stopped the same way (cancel, the job's deletion, the server closing).
+    Nothing is persisted about the run itself, so after a restart there is
+    none and nothing half-written."""
+
+    def cancelled() -> bool:
+        return run.cancel.is_set() or registry_get(job.id) is not job
+
+    def report(phase: str, pct: int | None) -> None:
+        run.phase = phase
+        run.progress = (pct or 0) / 100
+
+    try:
+        async with _pipeline_lock:
+            run.started = True
+            if cancelled():
+                raise JobCancelled()
+            if is_relocating():
+                run.state = "failed"
+                return
+            had_lyrics = job.has_lyrics
+            with registry_operation("retime"):
+                state = await asyncio.to_thread(
+                    detect_lyrics,
+                    job,
+                    job_dir,
+                    device=device,
+                    before=before,
+                    cancelled=cancelled,
+                    report=report,
+                )
+            if state == "done" and not had_lyrics:
+                await asyncio.to_thread(registry_persist, JOBS_DIR)
+        run.state = state
+    except JobCancelled:
+        run.state = "idle"
+    except Exception:
+        logger.exception("[%s] lyrics detection failed", job.id)
+        run.state = "failed"
+    finally:
+        run.ended.set()
+
+
+@router.get("/{job_id}/lyrics/detect")
+def get_lyrics_detect(job_id: str) -> dict:
+    """{"state": "idle" | "running" | "done" | "empty" | "changed" | "failed",
+    "reason": null | "not_ready" | "disabled" | "no_vocals" | "quiet"}, with
+    "phase" and "progress" (0 to 1, of that phase) while running."""
+    return _detect_view(*_lyrics_job(job_id))
+
+
+@router.post("/{job_id}/lyrics/detect")
+async def start_lyrics_detect(job_id: str, request: Request) -> JSONResponse:
+    """Transcribe a finished song's vocals into its lyrics, in the background,
+    for a song imported without Detect lyrics (or one whose lookup found
+    nothing): 202 with the run's state, which GET then follows.
+
+    403 when Transcribe lyrics is off in Settings. 409 with "detail":
+    "not_ready", "no_vocals", "quiet", "busy" (a lyrics run already), or,
+    both answered by asking again with a yes: "needs_download" (with "bytes",
+    {"download": true}) and "has_lyrics" (with "lost", what of the user's own
+    goes, {"replace": true})."""
+    job, job_dir = _lyrics_job(job_id)
+    body = await _lyrics_body(request, LyricsDetectBody, empty_ok=True) or LyricsDetectBody()
+    if job.status != "done":
+        raise HTTPException(status_code=409, detail="not_ready")
+    vocals = stem_path(job_dir / "stems", "vocals").resolve()
+    if not vocals.is_relative_to(JOBS_DIR.resolve()):
+        raise HTTPException(status_code=404, detail="job not found")
+    blocker = await asyncio.to_thread(detect_blocker, job, job_dir)
+    if blocker is not None:
+        raise HTTPException(status_code=403 if blocker == "disabled" else 409, detail=blocker)
+    before = await asyncio.to_thread(read_lyrics, job_dir)
+    if before is not None and not body.replace:
+        lost = [
+            key
+            for key, field in (
+                ("edited", "edited"),
+                ("user_synced", "user_synced"),
+                ("aligned", "aligned"),
+                ("offset", "offset_sec"),
+            )
+            if before.get(field)
+        ]
+        return JSONResponse({"detail": "has_lyrics", "lost": lost}, status_code=409)
+    device = await asyncio.to_thread(_detect_device, job)
+    size = await asyncio.to_thread(_detect_download_bytes, device)
+    if size is not None and not body.download:
+        return JSONResponse({"detail": "needs_download", "bytes": size}, status_code=409)
+    run = claim_run(job_id, "detect")
+    if run is None:
+        raise HTTPException(status_code=409, detail="busy")
+    task = asyncio.create_task(_detect_task(job, job_dir, run, device, before))
+    _retime_tasks.add(task)
+    task.add_done_callback(_retime_tasks.discard)
+    return JSONResponse(_detect_view(job, job_dir), status_code=202)
+
+
+@router.delete("/{job_id}/lyrics/detect")
+def cancel_lyrics_detect(job_id: str) -> dict:
+    """Stop detecting this song's lyrics. Idempotent. Only the detection: the
+    job's own cancel may be answering to a split or a fill."""
+    job, job_dir = _lyrics_job(job_id)
+    run = current_run(job_id)
+    if run is not None and run.kind == "detect" and cancel_run(job_id):
+        # The process under "retime" is this run's only once it holds the lock.
+        proc = registry_get_proc(job_id, "retime") if run.started else None
+        if proc is not None and proc.poll() is None:
+            proc.terminate()
+    return _detect_view(job, job_dir)
+
+
+# ── editing a line's words ──
+
+
+class LyricsLineBody(BaseModel):
+    """New words for one line: ``line`` is its place among the lines with
+    words, ``old`` what it said when the edit began. With ``synced`` or
+    ``plain``, lyrics the browser keeps: edited and answered, not saved."""
+
+    line: int = Field(ge=0, le=100_000)
+    old: str = Field(min_length=1, max_length=_TEXT_MAX_CHARS)
+    text: str = Field(min_length=1, max_length=_TEXT_MAX_CHARS)
+    synced: str | None = Field(default=None, max_length=_TEXT_MAX_CHARS)
+    plain: str | None = Field(default=None, max_length=_TEXT_MAX_CHARS)
+    user_synced: str | None = Field(default=None, max_length=LYRICS_TIMED_MAX_CHARS)
+    aligned: str | None = Field(default=None, max_length=LYRICS_TIMED_MAX_CHARS)
+
+
+@router.post("/{job_id}/lyrics/line")
+async def edit_lyrics_line(job_id: str, request: Request) -> Response:
+    """Change the words of one line of the song's lyrics, keeping every timing
+    (app/pipeline/lyrics_edit.py). Answers the lyrics as edited.
+
+    404 without lyrics, 409 when the job is not finished or the line does not
+    say "old" any more, 422 for words that are empty, over 500 characters or
+    read as a time stamp."""
+    job, job_dir = _lyrics_job(job_id)
+    # Four timings of the lyrics can come along.
+    body = await _lyrics_body(
+        request,
+        LyricsLineBody,
+        max_bytes=2 * (_LYRICS_BODY_MAX_BYTES + _TIMED_BODY_MAX_BYTES),
+    )
+    if job.status != "done":
+        raise HTTPException(status_code=409, detail="job not ready")
+    text = clean_line_text(body.text)
+    if text is None:
+        raise HTTPException(status_code=422, detail="invalid lyrics line")
+    try:
+        if body.synced or body.plain:
+            kept = {
+                "synced": body.synced or "",
+                "plain": body.plain or "",
+                "user_synced": body.user_synced or "",
+                "aligned": {"synced": body.aligned} if body.aligned else None,
+            }
+            edited = await asyncio.to_thread(edit_entry, kept, body.line, body.old, text)
+            return JSONResponse(edited, headers={"Cache-Control": "no-cache"})
+        entry = await asyncio.to_thread(edit_line, job, job_dir, body.line, body.old, text)
+    except LineChanged:
+        raise HTTPException(status_code=409, detail="the lyrics changed meanwhile") from None
+    if entry is None:
+        if not await asyncio.to_thread(lyrics_path(job_dir).is_file):
+            raise HTTPException(status_code=404, detail="no lyrics")
+        raise HTTPException(status_code=500, detail="could not save lyrics")
+    return JSONResponse(entry, headers={"Cache-Control": "no-cache"})
 
 
 class UserSyncedBody(BaseModel):
