@@ -50,13 +50,14 @@ import shutil
 import sys
 import uuid
 import weakref
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from types import ModuleType
 from typing import Any
 
-from app.core import stem_models
+from app.core import memory, stem_models
 
 VENDOR_DIR = Path(__file__).resolve().parent.parent / "_vendor" / "deformer"
 SRC_DIR = VENDOR_DIR / "src"
@@ -114,6 +115,7 @@ FAILURE_CODES = frozenset(
         "weights_missing",  # the request names no file, or the file is gone
         "weights_bad",  # not the file the request names, or not a DeFormer checkpoint
         "oom",  # out of memory, on the GPU or the computer
+        "low_memory",  # not started: this computer's memory is too small or too full
         "unsupported_device",  # not a CPU or an NVIDIA/ROCm GPU (MPS: its STFT is unverified)
         "non_finite",  # it gave samples that are not numbers
         "run_failed",  # anything else while loading or running it
@@ -217,6 +219,56 @@ def is_oom(e: BaseException) -> bool:
         return False
     text = str(e).lower()
     return "out of memory" in text or "not enough memory" in text
+
+
+# GPU memory a DeFormer pass leaves to the desktop and other programs.
+GPU_HEADROOM_BYTES = 1024 * 1024 * 1024
+_MIB = 1024 * 1024
+
+
+def _require(have: int | None, need: int | None, what: str) -> None:
+    if have is None or need is None or have < need:
+        got = "an unknown amount" if have is None else f"{have} MiB"
+        raise DeFormerError("low_memory", f"it needs {need} MiB of {what}, there is {got}")
+
+
+@contextmanager
+def memory_limit(model_id: str, device: str) -> Iterator[None]:
+    """Holds one DeFormer pass to this computer's memory. Entered before the
+    model is loaded: DeFormerError "low_memory" when the total is under the
+    registry's minimum (unknown counts as under), so a plan the server did not
+    make (a fill, a re-extract) cannot pass it either, or when what is free is
+    clearly too little. On a cuda GPU it also caps what this process may
+    allocate to what is free now less GPU_HEADROOM_BYTES, so a pass that needs
+    more raises out of memory instead of spilling into system memory and
+    freezing the computer. The cap is lifted on the way out."""
+    model = stem_models.MODELS[model_id]
+    if device != "cuda":
+        _require(memory.total_ram_mb(), model.min_ram_mb, "system memory")
+        free = memory.available_ram_mb()
+        if free is not None:  # macOS does not say; the total above still holds
+            _require(free, model.min_free_ram_mb, "free system memory")
+        yield
+        return
+    import torch
+
+    try:
+        torch.cuda.empty_cache()
+        free_bytes, total_bytes = torch.cuda.mem_get_info()
+    except Exception as e:  # noqa: BLE001 -- unknown memory is not enough
+        raise DeFormerError(
+            "low_memory", f"the GPU does not say how much memory it has ({type(e).__name__})"
+        ) from e
+    _require(total_bytes // _MIB, model.min_vram_mb, "GPU memory")
+    _require(free_bytes // _MIB, model.min_free_vram_mb, "free GPU memory")
+    allowed = free_bytes + torch.cuda.memory_reserved() - GPU_HEADROOM_BYTES
+    read = getattr(torch.cuda, "get_per_process_memory_fraction", None)
+    previous = read() if read is not None else 1.0
+    torch.cuda.set_per_process_memory_fraction(max(0.0, min(1.0, allowed / total_bytes)))
+    try:
+        yield
+    finally:
+        torch.cuda.set_per_process_memory_fraction(previous)
 
 
 def load(file: WeightsFile) -> Any:

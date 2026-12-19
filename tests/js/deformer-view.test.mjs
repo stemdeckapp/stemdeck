@@ -191,6 +191,19 @@ eq("the hint never offers a download", hintLine(notSet, "deformer_m", t, "en"), 
 eq("set up, the hint says so", hintLine(settings({ s: { available: true } }), "deformer_s", t, "en"), "Set up. License: CC BY-NC 4.0.");
 eq("a saved choice not set up says what happens", warningFor(notSet, "deformer_m", t, "en")?.kind, "needsSetup");
 check("each DeFormer has its note", noteLine(notSet, "deformer_m", t).startsWith("The larger DeFormer") && noteLine(notSet, "deformer_s", t).startsWith("The smaller DeFormer"));
+// A computer whose memory DeFormer does not fit (the server's "fits": false).
+const small = settings({ m: { available: true, fits: false }, s: { available: true, fits: false } });
+const noFit = warningFor(small, "deformer_m", t, "en");
+eq("does not fit: the row says so", noFit?.kind, "noFit");
+check("with the numbers it needs", noFit.text.includes("16 GB") && noFit.text.includes("24 GB"));
+eq("does not fit: it says so even before it is set up",
+  warningFor(settings({ m: { fits: false } }), "deformer_m", t, "en")?.kind, "noFit");
+eq("does not fit: the button is disabled with the same words", allStemsView(small, t),
+  { shown: true, disabled: true, id: null, note: { kind: "reason", text: noFit.text } });
+eq("does not fit, not set up: never told to set it up",
+  allStemsView(settings({ m: { fits: false }, s: { fits: false } }), t).note.text, noFit.text);
+check("does not fit: its option does not ask to be set up",
+  !stemOptions(settings({ m: { fits: false, available: false } }), "guitar", ["deformer_m"], t)[0].label.includes("Set up"));
 // The processor reason compares with "the cleaner vocal model": never DeFormer.
 const cpu = settings({ m: { available: true } });
 cpu.stem_model_catalog.stems = [{ stem: "vocals", choices: ["htdemucs_6s", "deformer_m"] }, ...SEL.slice(1).map((x) => ({ stem: x, choices: ["htdemucs_6s"] }))];

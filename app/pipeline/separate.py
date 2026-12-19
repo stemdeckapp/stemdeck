@@ -11,7 +11,7 @@ import threading
 import time
 from pathlib import Path
 
-from app.core import stem_models
+from app.core import memory, stem_models
 from app.core.config import DEMUCS_MODEL, TIMEOUT_DEMUCS_STALL, TIMEOUT_MODEL_STALL
 from app.core.models import Job, JobCancelled, _set
 from app.core.registry import set_proc
@@ -714,12 +714,21 @@ def _separate(
     else:
         auto = {stem for stem, choice in get_stem_model_choices().items() if choice == "auto"}
         job.stem_models = resolve_stem_models(device)
-        if device != "cpu" and auto:
-            on_cpu = resolve_stem_models("cpu")
-            cpu_plan = {
-                stem: on_cpu[stem] if stem in auto else model_id
+        if device != "cpu":
+            # A chosen DeFormer that fits the GPU may not fit system memory:
+            # the CPU retry replaces it, as it does an "auto" stem.
+            ram = memory.total_ram_mb()
+            replan = auto | {
+                stem
                 for stem, model_id in job.stem_models.items()
+                if not stem_models.fits(model_id, "cpu", None, ram)
             }
+            if replan:
+                on_cpu = resolve_stem_models("cpu")
+                cpu_plan = {
+                    stem: on_cpu[stem] if stem in replan else model_id
+                    for stem, model_id in job.stem_models.items()
+                }
     logger.info(
         "[%s] separating on device=%s plan: %s",
         job.id,

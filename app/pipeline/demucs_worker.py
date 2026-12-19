@@ -401,30 +401,32 @@ def _deformer_pass(
             )
         if samplerate != deformer.SAMPLE_RATE or wav.shape[0] != deformer.CHANNELS:
             raise deformer.DeFormerError("run_failed", "it needs 44.1 kHz stereo audio")
-        model = models.get(model_id, files[model_id])
-        _say("@@SWEEPS@@1")
-        names = deformer.natives_for(stems, keep_native)
-        buffer = None
-        if keep_native and accumulator is not None:
-            channels, samples = wav.shape[0], wav.shape[-1]
-            # Every WAV the job writes: the classic five, "other", the parts.
-            files_written = len(stems) + 1 + len(NATIVE_PART_NAMES)
+        # Refused before anything is loaded when the memory is not there.
+        with deformer.memory_limit(model_id, device):
+            model = models.get(model_id, files[model_id])
+            _say("@@SWEEPS@@1")
+            names = deformer.natives_for(stems, keep_native)
+            buffer = None
+            if keep_native and accumulator is not None:
+                channels, samples = wav.shape[0], wav.shape[-1]
+                # Every WAV the job writes: the classic five, "other", the parts.
+                files_written = len(stems) + 1 + len(NATIVE_PART_NAMES)
+                try:
+                    buffer = accumulator.open(
+                        deformer.import_inference().accumulator_shape(model, samples, len(names)),
+                        deformer.wav_bytes(samples, channels, files_written),
+                    )
+                except deformer.NoRoom as e:
+                    _say(f"deformer: no room on the disk for the parts ({e}); classic stems only")
+                    keep_native = False
+                    names = deformer.natives_for(stems)
             try:
-                buffer = accumulator.open(
-                    deformer.import_inference().accumulator_shape(model, samples, len(names)),
-                    deformer.wav_bytes(samples, channels, files_written),
-                )
-            except deformer.NoRoom as e:
-                _say(f"deformer: no room on the disk for the parts ({e}); classic stems only")
-                keep_native = False
-                names = deformer.natives_for(stems)
-        try:
-            model.to(device)
-            native = deformer.separate(model, wav, device, names, _percent, accumulator=buffer)
-            del buffer
-        except Exception as e:  # noqa: BLE001 -- out of memory and the like: one code
-            code = "oom" if deformer.is_oom(e) else "run_failed"
-            raise deformer.DeFormerError(code, _cause(e)) from e
+                model.to(device)
+                native = deformer.separate(model, wav, device, names, _percent, accumulator=buffer)
+                del buffer
+            except Exception as e:  # noqa: BLE001 -- out of memory and the like: one code
+                code = "oom" if deformer.is_oom(e) else "run_failed"
+                raise deformer.DeFormerError(code, _cause(e)) from e
         for audio in native.values():
             if not bool(audio.isfinite().all()):
                 raise deformer.DeFormerError("non_finite", "it gave samples that are not numbers")

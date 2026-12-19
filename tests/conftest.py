@@ -9,6 +9,17 @@ from app.pipeline import jobqueue as _jobqueue
 
 
 @pytest.fixture(autouse=True)
+def _ample_memory(monkeypatch):
+    """Every test runs on a computer with 64 GB of system memory, whatever the
+    machine it really runs on, so what DeFormer fits (stem_models.fits,
+    deformer.memory_limit) does not change between machines."""
+    from app.core import memory as _memory
+
+    monkeypatch.setattr(_memory, "total_ram_mb", lambda: 65536)
+    monkeypatch.setattr(_memory, "available_ram_mb", lambda: 49152)
+
+
+@pytest.fixture(autouse=True)
 def _no_wikidata(monkeypatch):
     """No test reaches Wikidata. A job with an artist tag looks its band up
     while it runs (#699), so any pipeline or endpoint test with tags would

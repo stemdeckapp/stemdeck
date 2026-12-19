@@ -447,3 +447,32 @@ def test_the_accumulator_of_a_failed_attempt_is_gone_before_the_next(
     assert second["saw_acc"] is False, "removed after the failed attempt"
     # And after the last one, which the stub never cleans up after either.
     assert not any(p.name.startswith(".deformer-acc-") for p in job_dir.iterdir())
+
+
+@pytest.mark.parametrize(("ram_mb", "kept"), [(65536, True), (16384, False), (None, False)])
+def test_the_cpu_retry_drops_a_chosen_deformer_the_system_memory_cannot_hold(
+    worker, weights, monkeypatch, tmp_path, ram_mb, kept
+):
+    """A 16 GB card with too little system memory: the GPU attempt may run a
+    chosen DeFormer, the CPU retry of a GPU failure may not."""
+    plan = {**ALL_6S, "vocals": DM}
+    monkeypatch.setattr(sep_mod, "get_demucs_device", lambda: "cuda")
+    monkeypatch.setattr(sep_mod, "get_stem_model_choices", lambda: dict(plan))
+    monkeypatch.setattr(
+        sep_mod,
+        "resolve_stem_models",
+        # What the planner answers: on the CPU, DeFormer only with the memory.
+        lambda d: dict(plan if d == "cuda" or kept else ALL_6S),
+    )
+    monkeypatch.setattr(sep_mod.memory, "total_ram_mb", lambda: ram_mb)
+    # The GPU attempt fails outside the DeFormer pass, so it is retried.
+    monkeypatch.setenv("OOM_DEVICE", "cuda")
+    job = Job(id="abcdefabc980")
+    job_dir = _job_dir(tmp_path)
+
+    sep_mod.separate(job, tmp_path / "source.wav", job_dir)
+
+    assert [(r["device"], r["plan"]) for r in _requests(job_dir)] == [
+        ("cuda", plan),
+        ("cpu", plan if kept else ALL_6S),
+    ]

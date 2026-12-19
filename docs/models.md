@@ -139,6 +139,26 @@ chosen stems are taken out, so the stems always add up to the song. Lead and
 backing stay the Karaoke 2 split of the finished vocals, so a better vocal stem
 feeds it with no change.
 
+`deformer_m` and `deformer_s` (weights you bring) are offered for all five
+stems and never picked by "Auto". They run only where the memory is:
+
+| Separating on | Needed (total) | Free when the pass starts |
+|---|---|---|
+| NVIDIA or ROCm GPU | 15000 MiB of GPU memory (16 GB cards pass) | 10000 MiB |
+| CPU | 23000 MiB of system memory (24 GB computers pass) | 12000 MiB |
+| Apple MPS | never | |
+
+These numbers are estimates, not measured limits: one 4 s window of DeFormer-S
+needs more than 8.7 GB of GPU memory, and DeFormer-M on the CPU used about
+12 GB of RAM. Unknown total memory counts as not enough. The planner reads GPU
+memory from nvidia-smi (so a ROCm card, which it cannot read, is not planned)
+and system memory from the OS, or a Linux cgroup limit when that is lower. The
+worker checks again before it loads the model, on every path (a fill and a
+re-extract included), and on a GPU caps its allocation at the free memory less
+1 GiB, so it fails with out of memory instead of spilling into system memory.
+A refused or failed pass is stood in for by `htdemucs_6s`; a fill, which never
+stands another model in, fails.
+
 The recommendation follows the device a song will separate on:
 
 - **NVIDIA or ROCm GPU with enough memory**: Kim for vocals.

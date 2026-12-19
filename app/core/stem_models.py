@@ -152,6 +152,13 @@ class StemModel:
     # Every output slot the model makes, in its own order, when that is more
     # than the stems it supplies (DeFormer's twelve); empty otherwise.
     native: tuple[str, ...] = ()
+    # The system memory it needs to run on the CPU, for a model whose memory
+    # is a hard limit (DeFormer); None for the others.
+    min_ram_mb: int | None = None
+    # What must be free when its pass starts, on the GPU and in system memory
+    # (deformer.memory_limit); None for the others.
+    min_free_vram_mb: int | None = None
+    min_free_ram_mb: int | None = None
 
 
 # Kim's checkpoint, pinned to the Hugging Face commit that holds it. Revision,
@@ -279,6 +286,18 @@ NATIVE_TO_PART: dict[str, str] = {
 _DEFORMER_STEMS = frozenset({"vocals", "drums", "bass", "guitar", "piano"})
 _DEFORMER_SOURCE = "https://huggingface.co/facebook/DeFormer"
 
+# What DeFormer (either size) needs, in MiB. ESTIMATES, not measured limits.
+# The one measurement: a single 4 s window of DeFormer-S needs more than 8.7 GB
+# of GPU memory (a 10 GB card stalls and Windows spills into system memory),
+# and DeFormer-M on the CPU used about 12 GB of RAM without progressing.
+# Totals: 15000 lets a 16 GB card through, 23000 a 24 GB computer. Free: what
+# must be there when the pass starts, checked by the worker. An unknown total
+# is never enough.
+DEFORMER_MIN_VRAM_MB = 15000
+DEFORMER_MIN_RAM_MB = 23000
+DEFORMER_MIN_FREE_VRAM_MB = 10000
+DEFORMER_MIN_FREE_RAM_MB = 12000
+
 MODELS: dict[str, StemModel] = {
     m.id: m
     for m in (
@@ -340,9 +359,9 @@ MODELS: dict[str, StemModel] = {
             vram_mb=2017,
             note_key="settings.stemModels.note.kim_mel_roformer",
         ),
-        # The two DeFormers. Their speed and memory are not measured yet:
-        # cpu_rtf, gpu_rtf and min_vram_mb are guesses until the maintainer
-        # measures them (docs/models.md), and vram_mb is unknown.
+        # The two DeFormers. Their speed is not measured yet: cpu_rtf and
+        # gpu_rtf are guesses until the maintainer measures them, their memory
+        # limits are the estimates above, and vram_mb is unknown.
         StemModel(
             id="deformer_m",
             name="DeFormer-M",
@@ -355,7 +374,10 @@ MODELS: dict[str, StemModel] = {
             download_bytes=0,
             requires="deformer",
             recommend_on=frozenset(),
-            min_vram_mb=8192,
+            min_vram_mb=DEFORMER_MIN_VRAM_MB,
+            min_ram_mb=DEFORMER_MIN_RAM_MB,
+            min_free_vram_mb=DEFORMER_MIN_FREE_VRAM_MB,
+            min_free_ram_mb=DEFORMER_MIN_FREE_RAM_MB,
             cpu_rtf=8.0,
             gpu_rtf=0.3,
             vram_mb=None,
@@ -375,7 +397,10 @@ MODELS: dict[str, StemModel] = {
             download_bytes=0,
             requires="deformer",
             recommend_on=frozenset(),
-            min_vram_mb=4096,
+            min_vram_mb=DEFORMER_MIN_VRAM_MB,
+            min_ram_mb=DEFORMER_MIN_RAM_MB,
+            min_free_vram_mb=DEFORMER_MIN_FREE_VRAM_MB,
+            min_free_ram_mb=DEFORMER_MIN_FREE_RAM_MB,
             cpu_rtf=3.0,
             gpu_rtf=0.12,
             vram_mb=None,
@@ -784,18 +809,23 @@ def _vram_ok(model: StemModel, vram_mb: int | None) -> bool:
     return model.min_vram_mb is None or vram_mb is None or vram_mb >= model.min_vram_mb
 
 
-def _fits(model_id: str, device: str, vram_mb: int | None) -> bool:
-    """Whether a chosen DeFormer may run on ``device``: never on MPS (its
-    STFT there is not verified, so it is treated as unsupported), and on a
-    cuda GPU only when that GPU's known memory reaches min_vram_mb. Unknown
-    memory proceeds; a card too small then fails loudly into the stand-in.
-    Every other model: always (their memory rule is the recommendation's)."""
+def fits(model_id: str, device: str, vram_mb: int | None, ram_mb: int | None) -> bool:
+    """Whether a chosen model may run on ``device`` with this computer's
+    memory. Only DeFormer is held to it (every other model: always, their
+    memory rule is the recommendation's): never on MPS (its STFT there is not
+    verified), on a cuda GPU only when that GPU's memory reaches min_vram_mb,
+    on the CPU only when the system memory reaches min_ram_mb. Unknown memory
+    is not enough: too little freezes the computer rather than failing."""
     model = MODELS.get(model_id)
     if model is None or model.engine != "deformer":
         return True
-    if device == "mps":
+    if device == "cuda":
+        have, need = vram_mb, model.min_vram_mb
+    elif device == "cpu":
+        have, need = ram_mb, model.min_ram_mb
+    else:
         return False
-    return device != "cuda" or _vram_ok(model, vram_mb)
+    return have is not None and need is not None and have >= need
 
 
 def recommended(stem: str, device: str, vram_mb: int | None) -> str:
@@ -825,7 +855,10 @@ def recommendation_reason(device: str, vram_mb: int | None) -> Reason:
 
 
 def resolve(
-    choices: Mapping[str, object] | None, device: str, vram_mb: int | None
+    choices: Mapping[str, object] | None,
+    device: str,
+    vram_mb: int | None,
+    ram_mb: int | None = None,
 ) -> dict[str, str]:
     """The model each selectable stem is separated with on ``device``.
 
@@ -833,8 +866,8 @@ def resolve(
     is not available here all resolve to the recommendation, so a job always
     runs something this install has. A model the person added counts only
     while it is usable and declares that stem (choices_for). A DeFormer that
-    does not fit the device (_fits: MPS, or a cuda GPU with less memory than
-    it needs) resolves to the recommendation too. Always the five
+    does not fit this computer (fits: MPS, or less GPU or system memory than
+    it needs, or memory not known) resolves to the recommendation too. Always the five
     SELECTABLE_STEMS keys."""
     if deployment_pinned():
         return {stem: BASE for stem in SELECTABLE_STEMS}
@@ -846,7 +879,7 @@ def resolve(
             isinstance(choice, str)
             and choice in choices_for(stem)
             and model_available(choice)
-            and _fits(choice, device, vram_mb)
+            and fits(choice, device, vram_mb, ram_mb)
         ):
             plan[stem] = choice
         else:
@@ -891,6 +924,9 @@ def catalog(
     available: Callable[[str], bool] | None = None,
     downloaded: Callable[[str], bool] | None = None,
     include_user: bool = True,
+    device: str | None = None,
+    vram_mb: int | None = None,
+    ram_mb: int | None = None,
 ) -> dict:
     """What Settings, Separation draws: every stem row and every model.
 
@@ -908,7 +944,9 @@ def catalog(
     "brought": true, "requires_terms": true, "terms_accepted", "installable"
     (this install could run it once set up), "weights_file" and
     "weights_bytes" (the file and its size the person downloads), and
-    "native" (its twelve slots). Never a path. Every other built-in says
+    "native" (its twelve slots), "min_vram_mb" and "min_ram_mb" (what it
+    needs), and, when ``device`` is given, "fits": whether it may run there
+    with ``vram_mb`` and ``ram_mb``. Never a path. Every other built-in says
     "brought": false and "requires_terms": false.
 
     A model the person added is listed while it is usable, after the built-in
@@ -948,6 +986,9 @@ def catalog(
             choices += [e["id"] for e in added if stem in _declared(e)]
             stems.append({"stem": stem, "choices": choices})
     models = {m.id: _builtin_catalog_entry(m, available, downloaded) for m in MODELS.values()}
+    if device is not None:
+        for model_id in BROUGHT:
+            models[model_id]["fits"] = fits(model_id, device, vram_mb, ram_mb)
     for entry in added:
         models[entry["id"]] = _user_catalog_entry(entry, bool(available(entry["id"])))
     return {
@@ -990,6 +1031,8 @@ def _builtin_catalog_entry(
             weights_file=m.brought.name,
             weights_bytes=m.brought.size,
             native=list(m.native),
+            min_vram_mb=m.min_vram_mb,
+            min_ram_mb=m.min_ram_mb,
         )
     return entry
 

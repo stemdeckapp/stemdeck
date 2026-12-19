@@ -28,7 +28,7 @@ from fastapi.staticfiles import StaticFiles
 
 from app.api.router import router
 from app.core import config as app_config
-from app.core import csrf, models_location, stem_models, tls_listener
+from app.core import csrf, memory, models_location, stem_models, tls_listener
 from app.core.compression import COMPRESS_LEVEL, MINIMUM_SIZE, TextGZipMiddleware
 from app.core.config import (
     ACOUSTID_CHECK_KEY,
@@ -552,6 +552,10 @@ def _stem_models_payload(device: str) -> dict[str, object]:
         catalog = stem_models.catalog(
             lead_backing_available=lead_backing["available"],
             lead_backing_reason=lead_backing["reason"],
+            # So the DeFormer entries say whether they fit this computer.
+            device=device,
+            vram_mb=stem_model_vram_mb(device),
+            ram_mb=memory.total_ram_mb(),
         )
         return {
             "stem_models": choices,

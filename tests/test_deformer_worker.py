@@ -90,6 +90,18 @@ def _fresh(monkeypatch):
     monkeypatch.setattr(torch.cuda, "empty_cache", lambda: None)
 
 
+@pytest.fixture(autouse=True)
+def gpu(monkeypatch) -> dict:
+    """A 16 GB card with 15 GB free, whatever this machine has. ``caps`` holds
+    every memory fraction set, in order."""
+    state: dict = {"free": 15 * 2**30, "total": 16 * 2**30, "caps": []}
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda: (state["free"], state["total"]))
+    monkeypatch.setattr(torch.cuda, "memory_reserved", lambda: 0)
+    monkeypatch.setattr(torch.cuda, "get_per_process_memory_fraction", lambda: 1.0, raising=False)
+    monkeypatch.setattr(torch.cuda, "set_per_process_memory_fraction", state["caps"].append)
+    return state
+
+
 @pytest.fixture
 def said(monkeypatch) -> list[str]:
     lines: list[str] = []
@@ -523,7 +535,10 @@ _FAKE_DEMUCS = {
 # this child only (the real pin is the published 184 MB file).
 _CHILD = """
 import dataclasses, runpy, sys
-from app.core import stem_models
+from app.core import memory, stem_models
+# The tiny model needs nothing, whatever the machine running the tests has.
+memory.total_ram_mb = lambda: 65536
+memory.available_ram_mb = lambda: 49152
 pins = {pins}
 for model_id, (sha, size) in pins.items():
     m = stem_models.MODELS[model_id]
@@ -738,3 +753,80 @@ def test_a_worker_killed_mid_pass_leaves_no_stems(tmp_path):
                     pass
     assert not (job_dir / SIX).exists()
     assert list(job_dir.iterdir()) == []
+
+
+# ── the memory limit ──
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_a_cuda_pass_is_capped_below_the_free_memory_and_restored(
+    engine, said, gpu, monkeypatch, fails
+):
+    model, _, files = engine
+    seen: list[list[float]] = []
+    real = deformer.separate
+
+    def spy(*a, **kw):
+        seen.append(list(gpu["caps"]))
+        if fails:
+            raise torch.cuda.OutOfMemoryError("CUDA out of memory")
+        return real(*a, **kw)
+
+    monkeypatch.setattr(deformer, "separate", spy)
+    models = demucs_worker.Models(SIX, _Base())
+    wav = torch.zeros(2, 4000)
+    if fails:
+        with pytest.raises(demucs_worker.DeFormerFailed) as err:
+            demucs_worker._deformer_pass(models, DM, files, wav, "cuda", 44100, SELECTABLE_STEMS)
+        assert err.value.code == "oom"
+    else:
+        demucs_worker._deformer_pass(models, DM, files, wav, "cuda", 44100, SELECTABLE_STEMS)
+    # 15 GB free less 1 GB left to the desktop, of 16.
+    assert seen == [[14 / 16]]
+    assert gpu["caps"] == [14 / 16, 1.0]
+
+
+@pytest.mark.parametrize(
+    ("device", "vram", "ram", "why"),
+    [
+        ("cuda", (9, 16), None, "too little free GPU memory"),
+        ("cuda", (9, 10), None, "a card too small"),
+        ("cpu", None, (16384, 14000), "too little system memory"),
+        ("cpu", None, (None, 49152), "system memory unknown"),
+        ("cpu", None, (32768, 8000), "too little free system memory"),
+    ],
+)
+def test_a_pass_the_memory_cannot_hold_never_loads_the_model(
+    engine, said, gpu, monkeypatch, device, vram, ram, why
+):
+    """The guard is the worker's own, so a plan the server did not make for
+    this computer (a fill, a re-extract) is refused too."""
+    from app.core import memory
+
+    _, _, files = engine
+    if vram:
+        gpu["free"], gpu["total"] = (gb * 2**30 for gb in vram)
+    if ram:
+        monkeypatch.setattr(memory, "total_ram_mb", lambda: ram[0])
+        monkeypatch.setattr(memory, "available_ram_mb", lambda: ram[1])
+    loads: list[object] = []
+    monkeypatch.setattr(demucs_worker, "_load_deformer", loads.append)
+    err = _fails(said, demucs_worker.Models(SIX, _Base()), files, device=device)
+    assert err.code == "low_memory", why
+    assert loads == [] and gpu["caps"] == []
+
+
+def test_free_memory_not_known_leaves_the_total_to_decide(engine, said, monkeypatch):
+    from app.core import memory
+
+    _, _, files = engine
+    monkeypatch.setattr(memory, "available_ram_mb", lambda: None)
+    demucs_worker._deformer_pass(
+        demucs_worker.Models(SIX, _Base()),
+        DM,
+        files,
+        torch.zeros(2, 4000),
+        "cpu",
+        44100,
+        SELECTABLE_STEMS,
+    )

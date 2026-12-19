@@ -52,7 +52,7 @@ import time
 import uuid
 from pathlib import Path
 
-from app.core import device_reason, speed_test, stem_models
+from app.core import device_reason, memory, speed_test, stem_models
 from app.core.config import (
     DATA_DIR,
     DEFAULT_STEM_STORAGE,
@@ -985,8 +985,8 @@ def stem_model_vram_mb(device: str) -> int | None:
     if device != "cuda":
         return None
     gpu = device_reason.nvidia_gpu()
-    memory = gpu.get("memory_mb") if gpu else None
-    return memory if isinstance(memory, int) and not isinstance(memory, bool) else None
+    mib = gpu.get("memory_mb") if gpu else None
+    return mib if isinstance(mib, int) and not isinstance(mib, bool) else None
 
 
 def resolve_stem_models(device: str) -> dict[str, str]:
@@ -997,7 +997,7 @@ def resolve_stem_models(device: str) -> dict[str, str]:
     speed test's plan for ``device`` when a test result is saved and still
     describes this machine; otherwise the static recommendation."""
     choices = get_stem_model_choices()
-    plan = stem_models.resolve(choices, device, stem_model_vram_mb(device))
+    plan = stem_models.resolve(choices, device, stem_model_vram_mb(device), memory.total_ram_mb())
     measured = measured_stem_models(device)
     if measured is None:
         return plan

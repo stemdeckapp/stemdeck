@@ -178,10 +178,11 @@ export function deformerIdsIn(d) {
   return DEFORMER_IDS.filter((id) => isObj(models[id]));
 }
 
-/** The DeFormer "Use DeFormer for all stems" writes: M when ready, else S, else null. */
+/** The DeFormer "Use DeFormer for all stems" writes: M when ready and it fits
+ *  this computer, else S, else null. */
 export function readyChoice(d) {
   const models = catalogModels(d);
-  return deformerIdsIn(d).find((id) => models[id].available === true) ?? null;
+  return deformerIdsIn(d).find((id) => models[id].available === true && models[id].fits !== false) ?? null;
 }
 
 /** "all" when every stem with a choice resolves to a DeFormer, "mixed" when
@@ -204,7 +205,8 @@ function choosable(d) {
 /**
  * What the button and its note show, from a settings answer:
  *   { shown: false }                          no DeFormer on this server, or no choice to make
- *   { shown: true, disabled: true, id: null, note }   none ready: the note says why
+ *   { shown: true, disabled: true, id: null, note }   none ready, or none fits this
+ *                                              computer's memory: the note says why
  *   { shown: true, disabled: false, id, note }        id is the DeFormer it writes;
  *                                              note is the mixed-plan note, the
  *                                              "set up but not used" hint, or null
@@ -216,11 +218,13 @@ export function allStemsView(d, t) {
   if (!id) {
     const models = catalogModels(d);
     const cannot = deformerIdsIn(d).every((m) => models[m].installable === false);
+    const tooBig = deformerIdsIn(d).every((m) => models[m].fits === false);
+    const key = cannot ? "deformerCannotRun" : tooBig ? "deformerNoFit" : "deformerNotSetUp";
     return {
       shown: true,
       disabled: true,
       id: null,
-      note: { kind: "reason", text: t(cannot ? "settings.stemModels.deformerCannotRun" : "settings.stemModels.deformerNotSetUp") },
+      note: { kind: "reason", text: t(`settings.stemModels.${key}`) },
     };
   }
   const kind = planKind(d);

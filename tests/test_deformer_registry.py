@@ -52,7 +52,8 @@ def test_two_deformers_offered_for_every_stem_after_the_others():
         assert model.recommend_on == frozenset()
         assert model.native == stem_models.DEFORMER_NATIVE
         assert model.note_key == f"settings.stemModels.note.{model.id}"
-    assert (m.min_vram_mb, s.min_vram_mb) == (8192, 4096)
+    assert (m.min_vram_mb, s.min_vram_mb) == (15000, 15000)
+    assert (m.min_ram_mb, s.min_ram_mb) == (23000, 23000)
     for stem in SELECTABLE_STEMS:
         assert CHOICES[stem][-2:] == (DM, DS), stem
     assert stem_models.BROUGHT == (DM, DS)
@@ -143,23 +144,36 @@ def test_a_deformer_choice_that_is_not_ready_resolves_to_the_recommendation(tmp_
 
 
 @pytest.mark.usefixtures("ready")
-def test_a_ready_deformer_runs_where_it_fits():
-    choice = dict.fromkeys(SELECTABLE_STEMS, DM)
-    assert set(resolve(choice, "cpu", None).values()) == {DM}
-    # Unknown GPU memory proceeds, and so does enough of it.
-    assert set(resolve(choice, "cuda", None).values()) == {DM}
-    assert set(resolve(choice, "cuda", 8192).values()) == {DM}
+@pytest.mark.parametrize("model", [DM, DS])
+@pytest.mark.parametrize(
+    ("device", "vram_mb", "ram_mb", "runs"),
+    [
+        ("cuda", 15000, None, True),
+        ("cuda", 16376, 8192, True),  # a 16 GB card
+        ("cuda", 14999, 65536, False),
+        ("cuda", 10240, 65536, False),
+        ("cuda", None, 65536, False),  # unknown GPU memory is not enough
+        ("cpu", None, 23000, True),
+        ("cpu", 24576, 22999, False),
+        ("cpu", None, 16384, False),
+        ("cpu", None, None, False),  # unknown system memory is not enough
+        # Its STFT on MPS is not verified: treated as unsupported there.
+        ("mps", None, 65536, False),
+        ("xpu", 24576, 65536, False),
+    ],
+)
+def test_deformer_runs_only_where_the_memory_is(model, device, vram_mb, ram_mb, runs):
+    plan = resolve(dict.fromkeys(SELECTABLE_STEMS, model), device, vram_mb, ram_mb)
+    assert (set(plan.values()) == {model}) is runs
+    if not runs:
+        assert model not in plan.values()
+    assert stem_models.fits(model, device, vram_mb, ram_mb) is runs
 
 
-@pytest.mark.usefixtures("ready")
-def test_too_little_gpu_memory_or_mps_falls_back():
-    m_plan = resolve(dict.fromkeys(SELECTABLE_STEMS, DM), "cuda", 6144)
-    assert DM not in m_plan.values()
-    # The small one fits in 6 GB.
-    assert set(resolve(dict.fromkeys(SELECTABLE_STEMS, DS), "cuda", 6144).values()) == {DS}
-    assert DS not in resolve(dict.fromkeys(SELECTABLE_STEMS, DS), "cuda", 2048).values()
-    # Its STFT on MPS is not verified: treated as unsupported there.
-    assert DM not in resolve(dict.fromkeys(SELECTABLE_STEMS, DM), "mps", None).values()
+def test_the_memory_rule_holds_no_other_model():
+    for model_id in MODELS:
+        if model_id not in (DM, DS):
+            assert stem_models.fits(model_id, "cuda", None, None), model_id
 
 
 @pytest.mark.usefixtures("ready")

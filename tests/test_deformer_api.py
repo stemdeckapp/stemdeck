@@ -178,7 +178,7 @@ def test_taking_the_terms_back_makes_every_deformer_choice_fall_back(
     _set(client, folder)
     r = client.post("/api/settings", json={"stem_models": {"drums": "deformer_m"}})
     assert r.status_code == 200, r.text
-    assert stem_models.resolve({"drums": "deformer_m"}, "cpu", None)["drums"] == "deformer_m"
+    assert stem_models.resolve({"drums": "deformer_m"}, "cpu", None, 65536)["drums"] == "deformer_m"
 
     r = client.post("/api/models/deformer/terms", json={"accepted": False})
     assert r.status_code == 200

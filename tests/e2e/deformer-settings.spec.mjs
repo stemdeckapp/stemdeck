@@ -194,13 +194,13 @@ const catalogModel = (id, available) => ({
 
 /** Answer /api/settings with DeFormer in every stem's list; `ready` names the
  *  DeFormers set up. A model choice is answered here and recorded. */
-async function stubSeparation(page, { ready = [] } = {}) {
+async function stubSeparation(page, { ready = [], fits = true } = {}) {
   const state = { saved: Object.fromEntries(STEMS5.map((s) => [s, "auto"])), posts: [], base: null };
   const fields = () => {
     const models = {
       htdemucs_6s: { name: "HTDemucs 6s", engine: "demucs", license: "MIT", download_bytes: 54_996_327, cpu_rtf: 0.5, gpu_rtf: 0.068, available: true, downloaded: true, brought: false, requires_terms: false },
-      deformer_m: catalogModel("deformer_m", ready.includes("deformer_m")),
-      deformer_s: catalogModel("deformer_s", ready.includes("deformer_s")),
+      deformer_m: { ...catalogModel("deformer_m", ready.includes("deformer_m")), fits },
+      deformer_s: { ...catalogModel("deformer_s", ready.includes("deformer_s")), fits },
     };
     const resolved = Object.fromEntries(STEMS5.map((s) => {
       const v = state.saved[s];
@@ -265,6 +265,16 @@ test("no DeFormer set up: the button is disabled and says why, and the lists gre
   const opt = select(page, "guitar").locator('option[value="deformer_m"]');
   await expect(opt).toHaveText("DeFormer-M (Set up in Models)");
   await expect(opt).toBeDisabled();
+  expect(state.posts).toEqual([]);
+});
+
+test("a computer DeFormer does not fit: the button is disabled and the row warns with the numbers", async ({ page }) => {
+  const state = await stubSeparation(page, { ready: ["deformer_m"], fits: false });
+  state.saved.vocals = "deformer_m";
+  await openSeparation(page);
+  await expect(allBtn(page)).toBeDisabled();
+  await expect(note(page)).toContainText("16 GB of memory, or 24 GB of system memory");
+  await expect(page.locator("#setStemModel-vocals-warn")).toContainText("DeFormer does not fit this computer");
   expect(state.posts).toEqual([]);
 });
 

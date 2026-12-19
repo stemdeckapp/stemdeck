@@ -132,6 +132,14 @@ export function needsSetup(d, id) {
   return m?.brought === true && m.available === false && m.installable !== false;
 }
 
+/** Whether a model does not fit this computer's memory (DeFormer, the
+ *  server's "fits"), though this install could run it. Only an explicit false
+ *  says so. */
+export function doesNotFit(d, id) {
+  const m = models(d)[id];
+  return m?.fits === false && m.installable !== false;
+}
+
 /**
  * The options of one stem's select: value, label, disabled, recommended, add.
  * Labels read "HTDemucs 6s (Recommended)" or "Kim (Not available on this
@@ -148,7 +156,7 @@ export function stemOptions(d, stem, choices, t, { addOption = false } = {}) {
     const disabled = !modelAvailable(d, id);
     const tags = [];
     if (recommended) tags.push(t("settings.stemModels.recommendedTag"));
-    if (disabled) tags.push(t(needsSetup(d, id) ? "settings.stemModels.needsSetup" : "settings.stemModels.unavailable"));
+    if (disabled) tags.push(t(needsSetup(d, id) && !doesNotFit(d, id) ? "settings.stemModels.needsSetup" : "settings.stemModels.unavailable"));
     const name = user ? t("settings.myModels.yours", { name: modelName(d, id) }) : modelName(d, id);
     return { value: id, label: tags.length ? `${name} (${tags.join(", ")})` : name, disabled, recommended, add: false };
   });
@@ -360,6 +368,7 @@ export function noteLine(d, id, t) {
 
 /**
  * The warning under a select for the model it shows, or null:
+ *   noFit         DeFormer needs more memory than this computer has (the next job uses the recommendation)
  *   needsSetup   weights the person brings, not set up yet (the next job uses the recommendation)
  *   unavailable  the model cannot run on this install (the next job uses the recommendation)
  *   untestedMps  a model that is not Demucs, on Apple Silicon
@@ -367,6 +376,7 @@ export function noteLine(d, id, t) {
  */
 export function warningFor(d, id, t, locale) {
   if (!models(d)[id]) return null;
+  if (doesNotFit(d, id)) return { kind: "noFit", text: t("settings.stemModels.deformerNoFit") };
   if (needsSetup(d, id)) return { kind: "needsSetup", text: t("settings.stemModels.needsSetupWarn") };
   if (!modelAvailable(d, id)) return { kind: "unavailable", text: t("settings.stemModels.unavailable") };
   const device = deviceOf(d);
