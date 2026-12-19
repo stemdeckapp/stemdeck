@@ -129,6 +129,7 @@ from app.core.settings import (
     set_transcribe_lyrics,
     set_video_encoder,
     set_video_max_height,
+    stem_model_vram_mb,
     stem_models_reason,
 )
 from app.core.stems_location import (
@@ -560,6 +561,8 @@ def _stem_models_payload(device: str) -> dict[str, object]:
             "stem_models_recommended": recommended_stem_models(device),
             # "over-budget" when a fresh speed test moved the vocals off Kim.
             "stem_models_reason": stem_models_reason(device),
+            # The hardware line in Settings; None off an NVIDIA GPU.
+            "stem_models_vram_mb": stem_model_vram_mb(device),
             "stem_model_catalog": catalog,
         }
     except Exception:  # noqa: BLE001 -- Settings must still open

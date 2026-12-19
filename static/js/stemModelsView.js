@@ -265,6 +265,25 @@ function alternativeVocalsPlan(d) {
 }
 
 /**
+ * What this computer is and which models are recommended for it, or null when
+ * nothing is recommended (a deployment pins its model, or the server could
+ * not work it out).
+ */
+export function hardwareLine(d, t, locale) {
+  if (d?.stem_model_catalog?.deployment || d?.stem_models_reason === "unavailable") return null;
+  const ids = [...new Set(Object.values(d?.stem_models_recommended || {}))];
+  if (!ids.length) return null;
+  const names = ids.map((id) => modelName(d, id)).join(", ");
+  const device = deviceOf(d);
+  if (device !== "cuda") {
+    return t(`settings.stemModels.hw.${device === "mps" ? "mps" : "cpu"}`, { names });
+  }
+  const mb = Number(d.stem_models_vram_mb);
+  if (!(mb > 0)) return t("settings.stemModels.hw.gpuUnknown", { names });
+  return t("settings.stemModels.hw.gpu", { gb: formatNumber(mb / 1024, locale, 0), names });
+}
+
+/**
  * Why the recommendation is what it is, or null for a reason this page does
  * not know. It follows stem_models_reason, which the server works out from the
  * plan it recommends (a speed test included), and it never says something the

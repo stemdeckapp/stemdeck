@@ -6856,6 +6856,7 @@ function openLibraryEditor() {
           <p class="settings-group-desc models-open-line"><button class="models-open" type="button" data-open-tab="models" data-i18n="settings.models.open">Add or remove models in Models</button></p>
           <div class="settings-section">
             <div class="stem-models-summary">
+              <p class="settings-row-desc set-stem-models-hardware" hidden></p>
               <p class="settings-row-desc set-stem-models-why" hidden></p>
               <p class="settings-row-desc set-stem-models-estimate" hidden></p>
               <div class="stem-models-actions">
@@ -6865,6 +6866,7 @@ function openLibraryEditor() {
                 <button class="settings-btn set-stem-models-deformer" type="button" hidden aria-describedby="stemModelsDeformerNote" data-i18n="settings.stemModels.deformerAll">Use DeFormer for all stems</button>
                 <span class="settings-row-desc stem-models-msg" role="status" aria-live="polite"></span>
               </div>
+              <p class="settings-row-desc set-stem-models-deformer-hw" data-i18n="settings.stemModels.hw.deformer" hidden>DeFormer needs a large GPU. It is recommended only with 16 GB of GPU memory or more.</p>
               <p class="settings-row-desc set-stem-models-deformer-note" id="stemModelsDeformerNote" hidden></p>
             </div>
             <div class="stem-models-rows"></div>

@@ -53,6 +53,7 @@ import {
   stemRows,
   warningFor,
   whyLine,
+  hardwareLine,
 } from "./stemModelsView.js";
 import {
   POLL_FAIL_LIMIT,
@@ -164,6 +165,8 @@ function wireStemModels(overlay, answers, { addOption = () => false, onPaint = (
   const group = overlay.querySelector(".stem-models-group");
   const list = group?.querySelector(".stem-models-rows");
   const why = group?.querySelector(".set-stem-models-why");
+  const hardware = group?.querySelector(".set-stem-models-hardware");
+  const deformerHw = group?.querySelector(".set-stem-models-deformer-hw");
   const estimate = group?.querySelector(".set-stem-models-estimate");
   const reset = group?.querySelector(".set-stem-models-reset");
   const deformerAll = group?.querySelector(".set-stem-models-deformer");
@@ -243,6 +246,11 @@ function wireStemModels(overlay, answers, { addOption = () => false, onPaint = (
         warn.textContent = row.available === false ? unavailableTextFor(row.reason) : "";
       }
     }
+    if (hardware) {
+      const text = hardwareLine(d, t, locale);
+      hardware.textContent = text || "";
+      hardware.hidden = !text;
+    }
     if (why) {
       const text = whyLine(d, t, locale);
       why.textContent = text || "";
@@ -267,6 +275,7 @@ function wireStemModels(overlay, answers, { addOption = () => false, onPaint = (
       deformerAll.disabled = !view.shown || view.disabled;
       deformerAll.dataset.model = view.id || "";
     }
+    if (deformerHw) deformerHw.hidden = !view.shown;
     if (deformerNote) {
       const note = view.shown ? view.note : null;
       deformerNote.textContent = note ? note.text : "";
