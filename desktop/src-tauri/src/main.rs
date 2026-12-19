@@ -6102,9 +6102,13 @@ fn reaper_project_dir(zip: &Path) -> Result<PathBuf, String> {
     Err("could not find a free folder name for the project".to_string())
 }
 
+/// The folder of a REAPER export that holds the files of its project
+/// (MEDIA_DIR in app/pipeline/reaper_project.py).
+const REAPER_MEDIA_DIR: &str = "Media";
+
 /// Unpacks a stems zip with a REAPER project into `dir` and returns the .rpp.
-/// Only plain files at the top of the zip are taken (that is all the export
-/// writes), so no entry can land outside `dir`.
+/// Only plain files at the top of the zip or directly in its Media folder are
+/// taken (that is all the export writes), so no entry can land outside `dir`.
 fn unpack_reaper_zip(zip_path: &Path, dir: &Path) -> Result<PathBuf, String> {
     let file = fs::File::open(zip_path)
         .map_err(|e| format!("failed to open {}: {e}", zip_path.display()))?;
@@ -6122,17 +6126,29 @@ fn unpack_reaper_zip(zip_path: &Path, dir: &Path) -> Result<PathBuf, String> {
         let Some(name) = entry.enclosed_name() else {
             continue;
         };
-        if name.components().count() != 1 {
-            continue;
-        }
+        let parts: Vec<_> = name.components().collect();
+        let top = match parts.as_slice() {
+            [std::path::Component::Normal(_)] => true,
+            [std::path::Component::Normal(folder), std::path::Component::Normal(_)]
+                if *folder == REAPER_MEDIA_DIR =>
+            {
+                false
+            }
+            _ => continue,
+        };
         let dest = dir.join(&name);
+        if let Some(parent) = dest.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|e| format!("failed to create {}: {e}", parent.display()))?;
+        }
         let mut out = fs::File::create(&dest)
             .map_err(|e| format!("failed to create {}: {e}", dest.display()))?;
         std::io::copy(&mut entry, &mut out)
             .map_err(|e| format!("failed to write {}: {e}", dest.display()))?;
-        if dest
-            .extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("rpp"))
+        if top
+            && dest
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("rpp"))
         {
             project = Some(dest);
         }
@@ -15705,10 +15721,12 @@ configuration: --cc=clang\n";
         write_test_zip(
             &zip_path,
             &[
-                ("Song_vocals.wav", b"RIFFv"),
+                ("Media/Song_vocals.wav", b"RIFFv"),
                 ("Song.rpp", b"<REAPER_PROJECT\n>\n"),
                 ("../escape.wav", b"no"),
+                ("Media/../../escape2.wav", b"no"),
                 ("sub/nested.wav", b"no"),
+                ("Media/deeper/nested.wav", b"no"),
             ],
         );
         // An earlier project of the same name is left alone.
@@ -15717,14 +15735,20 @@ configuration: --cc=clang\n";
         assert_eq!(target, dir.join("Song (2)"));
         let rpp = super::unpack_reaper_zip(&zip_path, &target).unwrap();
         assert_eq!(rpp, target.join("Song.rpp"));
-        assert_eq!(fs::read(target.join("Song_vocals.wav")).unwrap(), b"RIFFv");
+        assert_eq!(
+            fs::read(target.join("Media").join("Song_vocals.wav")).unwrap(),
+            b"RIFFv"
+        );
+        assert!(!target.join("Song_vocals.wav").exists());
+        assert!(!dir.join("escape2.wav").exists());
+        assert!(!target.join("Media").join("deeper").exists());
         assert!(
             !dir.join("escape.wav").exists(),
             "nothing lands outside the folder"
         );
         assert!(
             !target.join("sub").exists(),
-            "only top-level files are taken"
+            "only the top level and Media are taken"
         );
         assert_eq!(fs::read_dir(dir.join("Song")).unwrap().count(), 0);
         let _ = fs::remove_dir_all(&dir);

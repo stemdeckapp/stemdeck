@@ -773,6 +773,18 @@ async def test_an_audio_and_midi_download_of_one_stem_carries_its_own_file_only(
     assert {"Song_bass.mid", "Song_piano.mid"} <= names
 
 
+async def test_a_reaper_zip_keeps_the_midi_with_the_audio_in_media(jobs_dir, client, worker):
+    _song(jobs_dir)
+    async with client as c:
+        await c.post(f"/api/jobs/{JOB}/midi", json={"stem": "bass"})
+        await _settled(c, "bass")
+        r = await c.get(f"/api/jobs/{JOB}/stems/all.zip?stems=bass&midi=1&reaper=1")
+    assert r.status_code == 200, r.text
+    archive = zipfile.ZipFile(io.BytesIO(r.content))
+    assert sorted(archive.namelist()) == ["Media/Song_bass.mid", "Media/Song_bass.wav", "Song.rpp"]
+    assert 'FILE "Media/Song_bass.wav"' in archive.read("Song.rpp").decode("utf-8")
+
+
 # -- the notes of a file (the piano roll)
 
 
