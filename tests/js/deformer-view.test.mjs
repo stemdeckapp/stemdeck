@@ -84,7 +84,7 @@ eq("every refusal sentence differs", new Set(ERRORS.map((c) => errorText(c, t)))
 // ─── What the panel says ───
 eq("not set says nothing more", stateLine(answer(), t), { kind: "not_set", text: "" });
 eq("ready says where to use it", stateLine(answer({ state: "ready", folder: "/w" }), t),
-  { kind: "ready", text: "Ready. Choose DeFormer for the stems in Settings, Separation." });
+  { kind: "ready", text: "Ready. Choose DeFormer for the stems in Settings, Separation. Experimental: no complete separation has been run with it yet." });
 eq("invalid with the files gone says so", stateLine(answer({ state: "invalid", error: "missing_files", folder: "/w" }), t),
   { kind: "invalid", text: errorText("missing_files", t) });
 eq("invalid with other files says so", stateLine(answer({ state: "invalid", error: "unknown_weights", folder: "/w" }), t).text,

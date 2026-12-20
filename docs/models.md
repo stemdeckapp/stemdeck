@@ -140,7 +140,8 @@ backing stay the Karaoke 2 split of the finished vocals, so a better vocal stem
 feeds it with no change.
 
 `deformer_m` and `deformer_s` (weights you bring) are offered for all five
-stems and never picked by "Auto". They run only where the memory is:
+stems and never picked by "Auto". DeFormer is
+experimental: no complete separation has been run with it yet. They run only where the memory is:
 
 | Separating on | Needed (total) | Free when the pass starts |
 |---|---|---|

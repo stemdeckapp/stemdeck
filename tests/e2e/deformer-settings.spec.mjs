@@ -130,7 +130,7 @@ test("Use this folder sends the folder with the terms, then shows which file is 
   await row.locator(".models-deformer-folder").fill(`  ${FOLDER}  `);
   await row.locator(".models-deformer-accept-input").check();
   await row.locator(".models-deformer-use").click();
-  await expect(row.locator(".models-deformer-msg")).toHaveText("Ready. Choose DeFormer for the stems in Settings, Separation.");
+  await expect(row.locator(".models-deformer-msg")).toHaveText("Ready. Choose DeFormer for the stems in Settings, Separation. Experimental: no complete separation has been run with it yet.");
   expect(seen.posts).toEqual([{ folder: FOLDER, accept_terms: true }]);
   await expect(row.locator(".models-deformer-file")).toHaveText([
     "deformer_m.pt (610 MB): not in this folder",
