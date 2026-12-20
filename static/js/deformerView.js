@@ -161,6 +161,40 @@ export function badgeView(row, t) {
   return { state: "not_set", text: t("settings.models.state.notSet") };
 }
 
+// ── Settings, Separation: what the person lets DeFormer use ──
+
+/** The two memory limits, as the settings answer and POST /api/settings name them. */
+export const LIMIT_KINDS = Object.freeze(["vram", "ram"]);
+export const limitKey = (kind) => `deformer_${kind}_limit_gb`;
+
+/**
+ * One limit's field from a settings answer: { range: [min, max] | null,
+ * value: "" (automatic) | "12", text }. No range: this computer has too little
+ * memory for the limit, and the field is off.
+ */
+export function limitView(d, kind, t) {
+  const raw = d?.[`deformer_${kind}_limit_range`];
+  const range = Array.isArray(raw) && raw.length === 2 && raw.every(Number.isInteger) ? raw : null;
+  const saved = d?.[limitKey(kind)];
+  return {
+    range,
+    value: range && Number.isInteger(saved) ? String(saved) : "",
+    text: range
+      ? t("settings.deformer.limit.desc", { min: range[0], max: range[1] })
+      : t("settings.deformer.limit.none"),
+  };
+}
+
+/** What a typed limit posts: { ok: true, value: number | null (automatic) },
+ *  or { ok: false } outside the range or not a whole number. */
+export function parseLimit(text, range) {
+  const s = String(text ?? "").trim();
+  if (!s) return { ok: true, value: null };
+  if (!range || !/^\d+$/.test(s)) return { ok: false };
+  const value = Number(s);
+  return value >= range[0] && value <= range[1] ? { ok: true, value } : { ok: false };
+}
+
 // ── Settings, Separation: "Use DeFormer for all stems" ──
 
 const catalogModels = (d) => (isObj(d?.stem_model_catalog?.models) ? d.stem_model_catalog.models : {});

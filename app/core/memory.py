@@ -116,6 +116,51 @@ def _cgroup_memory() -> tuple[int | None, int | None]:
     return limit, room
 
 
+class _ProcessMemory(ctypes.Structure):
+    """Win32 PROCESS_MEMORY_COUNTERS."""
+
+    _fields_ = [
+        ("cb", ctypes.c_uint32),
+        ("PageFaultCount", ctypes.c_uint32),
+        *(
+            (name, ctypes.c_size_t)
+            for name in (
+                "PeakWorkingSetSize",
+                "WorkingSetSize",
+                "QuotaPeakPagedPoolUsage",
+                "QuotaPagedPoolUsage",
+                "QuotaPeakNonPagedPoolUsage",
+                "QuotaNonPagedPoolUsage",
+                "PagefileUsage",
+                "PeakPagefileUsage",
+            )
+        ),
+    ]
+
+
+def process_memory_mb() -> int | None:
+    """The system memory this process holds now (its working set), or None
+    when this system does not say."""
+    if sys.platform == "win32":
+        counters = _ProcessMemory()
+        counters.cb = ctypes.sizeof(_ProcessMemory)
+        try:
+            current = ctypes.windll.kernel32.GetCurrentProcess
+            current.restype = ctypes.c_void_p
+            read = ctypes.windll.kernel32.K32GetProcessMemoryInfo
+            read.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint32]
+            if not read(current(), ctypes.byref(counters), counters.cb):
+                return None
+        except (AttributeError, OSError):
+            return None
+        return int(counters.WorkingSetSize) // _MIB
+    try:
+        resident = int(Path("/proc/self/statm").read_text(encoding="ascii").split()[1])
+        return resident * os.sysconf("SC_PAGE_SIZE") // _MIB
+    except (AttributeError, OSError, ValueError, IndexError):
+        return None
+
+
 def total_ram_mb() -> int | None:
     """This computer's system memory, or the container's limit when lower."""
     if sys.platform == "win32":

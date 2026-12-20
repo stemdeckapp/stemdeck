@@ -4,6 +4,7 @@ module, so these tests run the real ones."""
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 
 import pytest
@@ -92,3 +93,12 @@ def test_a_system_that_cannot_say_answers_none(monkeypatch):
     monkeypatch.setattr(memory.os, "sysconf", fail, raising=False)
     assert total_ram_mb() is None
     assert available_ram_mb() is None
+
+
+def test_this_processs_own_memory_is_read():
+    """Windows and Linux say; elsewhere None."""
+    held = memory.process_memory_mb()
+    if sys.platform == "win32" or sys.platform.startswith("linux"):
+        assert held is not None and 0 < held < 1_000_000
+    else:
+        assert held is None

@@ -195,7 +195,18 @@ const catalogModel = (id, available) => ({
 /** Answer /api/settings with DeFormer in every stem's list; `ready` names the
  *  DeFormers set up. A model choice is answered here and recorded. */
 async function stubSeparation(page, { ready = [], fits = true } = {}) {
-  const state = { saved: Object.fromEntries(STEMS5.map((s) => [s, "auto"])), posts: [], base: null };
+  const state = {
+    saved: Object.fromEntries(STEMS5.map((s) => [s, "auto"])),
+    posts: [],
+    base: null,
+    deformer: {
+      deformer_cpu: false,
+      deformer_vram_limit_gb: null,
+      deformer_ram_limit_gb: null,
+      deformer_vram_limit_range: null,
+      deformer_ram_limit_range: [12, 64],
+    },
+  };
   const fields = () => {
     const models = {
       htdemucs_6s: { name: "HTDemucs 6s", engine: "demucs", license: "MIT", download_bytes: 54_996_327, cpu_rtf: 0.5, gpu_rtf: 0.068, available: true, downloaded: true, brought: false, requires_terms: false },
@@ -207,6 +218,7 @@ async function stubSeparation(page, { ready = [], fits = true } = {}) {
       return [s, v !== "auto" && models[v]?.available ? v : "htdemucs_6s"];
     }));
     return {
+      ...state.deformer,
       demucs_device_resolved: "cpu",
       demucs_devices_available: ["cpu"],
       separation_quality: "standard",
@@ -235,9 +247,10 @@ async function stubSeparation(page, { ready = [], fits = true } = {}) {
       });
     }
     const body = JSON.parse(req.postData() || "{}");
-    if (!("stem_models" in body)) return route.continue();
+    if (!("stem_models" in body) && !Object.keys(body).some((k) => k.startsWith("deformer_"))) return route.continue();
     state.posts.push(body);
-    Object.assign(state.saved, body.stem_models);
+    Object.assign(state.saved, body.stem_models || {});
+    for (const key of Object.keys(body)) if (key.startsWith("deformer_")) state.deformer[key] = body[key];
     return route.fulfill({ json: { ...state.base, ...fields() } });
   });
   return state;
@@ -305,4 +318,31 @@ test("DeFormer for some stems only: the note says the extra instruments need eve
   await select(page, "vocals").selectOption("deformer_m");
   await expect(note(page)).toHaveText("The extra instruments need DeFormer for every stem.");
   await expect(page.locator("#setStemModel-vocals-note")).toContainText("The larger DeFormer model");
+});
+
+test("the processor switch starts off and posts when turned on", async ({ page }) => {
+  const state = await stubSeparation(page);
+  await openSeparation(page);
+  const box = page.locator(".set-deformer-cpu");
+  await expect(box).not.toBeChecked();
+  await page.locator(".set-deformer-limits .settings-switch").click();
+  await expect.poll(() => state.posts.at(-1)).toEqual({ deformer_cpu: true });
+  await expect(box).toBeChecked();
+});
+
+test("a memory limit posts a number inside its range, and empty is automatic", async ({ page }) => {
+  const state = await stubSeparation(page);
+  await openSeparation(page);
+  const ram = page.locator(".set-deformer-ram");
+  await expect(page.locator(".set-deformer-vram")).toBeDisabled();
+  await ram.fill("65");
+  await ram.blur();
+  await expect(ram).toHaveValue("");
+  expect(state.posts).toHaveLength(0);
+  await ram.fill("40");
+  await ram.blur();
+  await expect.poll(() => state.posts.at(-1)).toEqual({ deformer_ram_limit_gb: 40 });
+  await ram.fill("");
+  await ram.blur();
+  await expect.poll(() => state.posts.at(-1)).toEqual({ deformer_ram_limit_gb: null });
 });

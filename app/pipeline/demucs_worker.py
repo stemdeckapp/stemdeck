@@ -102,7 +102,9 @@ Protocol:
 from __future__ import annotations
 
 import json
+import os
 import sys
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -146,6 +148,39 @@ class DeFormerFailed(Exception):
         super().__init__(f"{DEFORMER_FAILED_PREFIX}{model_id}: {code}")
         self.model_id = model_id
         self.code = code
+
+
+def _stop_over_memory(model_id: str) -> Callable[[str], None]:
+    """What the memory watch of a DeFormer pass does when the pass has to stop:
+    say why, then the failure line the parent reads, and end this process at
+    once. The pass runs in the main thread and cannot be interrupted from here,
+    and every second more takes memory the computer does not have."""
+
+    def stop(why: str) -> None:
+        sys.stderr.write(
+            f"deformer: {why}\n{DeFormerFailed(model_id, 'low_memory')}\n",
+        )
+        sys.stderr.flush()
+        os._exit(1)
+
+    return stop
+
+
+def _deformer_policy(raw: object) -> stem_models.DeformerPolicy:
+    """The request's "deformer_limits". Anything missing or malformed is the
+    narrowest reading: not on the processor, automatic limits."""
+    raw = raw if isinstance(raw, dict) else {}
+
+    def limit(key: str) -> int | None:
+        value = raw.get(key)
+        ok = isinstance(value, int) and not isinstance(value, bool) and value > 0
+        return value if ok else None
+
+    return stem_models.DeformerPolicy(
+        cpu=raw.get("cpu") is True,
+        vram_limit_mb=limit("vram_mb"),
+        ram_limit_mb=limit("ram_mb"),
+    )
 
 
 def _percent(pct: int) -> None:
@@ -245,6 +280,8 @@ class Models:
     a request names other bytes for it."""
 
     def __init__(self, base_id: str, base: Any) -> None:
+        # What the person lets DeFormer use, set from each job's request.
+        self.deformer_policy = stem_models.DeformerPolicy()
         self.base_id = base_id
         self._loaded: dict[str, Any] = {base_id: base}
         self._sha: dict[str, str] = {}
@@ -402,7 +439,9 @@ def _deformer_pass(
         if samplerate != deformer.SAMPLE_RATE or wav.shape[0] != deformer.CHANNELS:
             raise deformer.DeFormerError("run_failed", "it needs 44.1 kHz stereo audio")
         # Refused before anything is loaded when the memory is not there.
-        with deformer.memory_limit(model_id, device):
+        with deformer.memory_limit(
+            model_id, device, models.deformer_policy, _stop_over_memory(model_id)
+        ):
             model = models.get(model_id, files[model_id])
             _say("@@SWEEPS@@1")
             names = deformer.natives_for(stems, keep_native)
@@ -540,6 +579,7 @@ def _run_one_job(models: Models, device: str, req: dict) -> None:
     shifts = int(req.get("shifts", 1))
     user = _user_models(req.get("user_models"))
     deformer_files = _deformer_files(req.get("deformer_files"))
+    models.deformer_policy = _deformer_policy(req.get("deformer_limits"))
     keep_native = req.get("keep_native", False)
     if not isinstance(keep_native, bool):
         raise ValueError("keep_native must be true or false")

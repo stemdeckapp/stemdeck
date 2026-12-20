@@ -42,6 +42,7 @@ margin over the measured 2017 MB, not a measured failure point.
 
 from __future__ import annotations
 
+import dataclasses
 import importlib.util
 import re
 from collections.abc import Callable, Mapping
@@ -294,9 +295,27 @@ _DEFORMER_SOURCE = "https://huggingface.co/facebook/DeFormer"
 # must be there when the pass starts, checked by the worker. An unknown total
 # is never enough.
 DEFORMER_MIN_VRAM_MB = 15000
-DEFORMER_MIN_RAM_MB = 23000
+DEFORMER_MIN_RAM_MB = 46000
 DEFORMER_MIN_FREE_VRAM_MB = 10000
-DEFORMER_MIN_FREE_RAM_MB = 12000
+DEFORMER_MIN_FREE_RAM_MB = 35000
+# System memory a DeFormer pass leaves to the rest of the computer: the worker
+# stops itself when less is free (deformer.memory_limit).
+DEFORMER_RAM_RESERVE_MB = 4096
+# The lowest memory limits a person may set, in GB (DeformerPolicy).
+DEFORMER_MIN_VRAM_LIMIT_GB = 10
+DEFORMER_MIN_RAM_LIMIT_GB = 12
+
+
+@dataclasses.dataclass(frozen=True)
+class DeformerPolicy:
+    """What the person lets DeFormer use (Settings, Separation). It can only
+    narrow what this computer's memory allows, never widen it: ``cpu`` False,
+    the default, keeps it off the processor; a limit of None is automatic."""
+
+    cpu: bool = False
+    vram_limit_mb: int | None = None
+    ram_limit_mb: int | None = None
+
 
 MODELS: dict[str, StemModel] = {
     m.id: m
@@ -809,21 +828,34 @@ def _vram_ok(model: StemModel, vram_mb: int | None) -> bool:
     return model.min_vram_mb is None or vram_mb is None or vram_mb >= model.min_vram_mb
 
 
-def fits(model_id: str, device: str, vram_mb: int | None, ram_mb: int | None) -> bool:
+def fits(
+    model_id: str,
+    device: str,
+    vram_mb: int | None,
+    ram_mb: int | None,
+    policy: DeformerPolicy | None = None,
+) -> bool:
     """Whether a chosen model may run on ``device`` with this computer's
     memory. Only DeFormer is held to it (every other model: always, their
     memory rule is the recommendation's): never on MPS (its STFT there is not
     verified), on a cuda GPU only when that GPU's memory reaches min_vram_mb,
-    on the CPU only when the system memory reaches min_ram_mb. Unknown memory
-    is not enough: too little freezes the computer rather than failing."""
+    on the CPU only when the person turned that on (``policy``) and the system
+    memory reaches min_ram_mb. Unknown memory is not enough: too little
+    freezes the computer rather than failing. A limit the person set under
+    what a pass needs free means it does not fit either."""
     model = MODELS.get(model_id)
     if model is None or model.engine != "deformer":
         return True
+    policy = policy or DeformerPolicy()
     if device == "cuda":
         have, need = vram_mb, model.min_vram_mb
-    elif device == "cpu":
+        limit, floor = policy.vram_limit_mb, model.min_free_vram_mb
+    elif device == "cpu" and policy.cpu:
         have, need = ram_mb, model.min_ram_mb
+        limit, floor = policy.ram_limit_mb, model.min_free_ram_mb
     else:
+        return False
+    if limit is not None and floor is not None and limit < floor:
         return False
     return have is not None and need is not None and have >= need
 
@@ -859,6 +891,7 @@ def resolve(
     device: str,
     vram_mb: int | None,
     ram_mb: int | None = None,
+    policy: DeformerPolicy | None = None,
 ) -> dict[str, str]:
     """The model each selectable stem is separated with on ``device``.
 
@@ -879,7 +912,7 @@ def resolve(
             isinstance(choice, str)
             and choice in choices_for(stem)
             and model_available(choice)
-            and fits(choice, device, vram_mb, ram_mb)
+            and fits(choice, device, vram_mb, ram_mb, policy)
         ):
             plan[stem] = choice
         else:
@@ -927,6 +960,7 @@ def catalog(
     device: str | None = None,
     vram_mb: int | None = None,
     ram_mb: int | None = None,
+    policy: DeformerPolicy | None = None,
 ) -> dict:
     """What Settings, Separation draws: every stem row and every model.
 
@@ -988,7 +1022,7 @@ def catalog(
     models = {m.id: _builtin_catalog_entry(m, available, downloaded) for m in MODELS.values()}
     if device is not None:
         for model_id in BROUGHT:
-            models[model_id]["fits"] = fits(model_id, device, vram_mb, ram_mb)
+            models[model_id]["fits"] = fits(model_id, device, vram_mb, ram_mb, policy)
     for entry in added:
         models[entry["id"]] = _user_catalog_entry(entry, bool(available(entry["id"])))
     return {

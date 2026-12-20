@@ -16,6 +16,7 @@ from app.core.config import DEMUCS_MODEL, TIMEOUT_DEMUCS_STALL, TIMEOUT_MODEL_ST
 from app.core.models import Job, JobCancelled, _set
 from app.core.registry import set_proc
 from app.core.settings import (
+    deformer_policy,
     get_demucs_device,
     get_separation_quality,
     get_stem_model_choices,
@@ -393,6 +394,12 @@ def _run_worker(
         request["user_models"] = user
     if deformer_files:
         request["deformer_files"] = deformer_files
+        policy = deformer_policy()
+        request["deformer_limits"] = {
+            "cpu": policy.cpu,
+            "vram_mb": policy.vram_limit_mb,
+            "ram_mb": policy.ram_limit_mb,
+        }
         if keep_native and stem_models.single_deformer(plan) is not None:
             # The nine part files beside the classic six (demucs_worker).
             request["keep_native"] = True
@@ -718,10 +725,11 @@ def _separate(
             # A chosen DeFormer that fits the GPU may not fit system memory:
             # the CPU retry replaces it, as it does an "auto" stem.
             ram = memory.total_ram_mb()
+            policy = deformer_policy()
             replan = auto | {
                 stem
                 for stem, model_id in job.stem_models.items()
-                if not stem_models.fits(model_id, "cpu", None, ram)
+                if not stem_models.fits(model_id, "cpu", None, ram, policy)
             }
             if replan:
                 on_cpu = resolve_stem_models("cpu")

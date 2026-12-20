@@ -392,7 +392,8 @@
    plan's note, or the hint that DeFormer is set up and unused. */
 .set-stem-models-deformer-note { color: var(--fg-2); }
 .stem-models-msg.error { color: var(--danger); }
-.stem-models-rows > .settings-row { border-top: 1px solid var(--border); }
+.stem-models-rows > .settings-row,
+.set-deformer-limits > .settings-row { border-top: 1px solid var(--border); }
 .stem-model-row label.settings-row-title { display: block; cursor: pointer; }
 .stem-model-fixed { color: var(--fg-2); }
 .stem-model-note:empty { display: none; }

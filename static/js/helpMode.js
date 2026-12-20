@@ -712,6 +712,9 @@ const SETTINGS = [
     ["settings.stemModels.reset", "help.set.stemModelsReset"],
     // Shown when the server lists DeFormer, whose weights the person brings.
     ["settings.stemModels.deformerAll", "help.set.stemModelsDeformer"],
+    ["settings.deformer.cpu.title", "help.set.deformerCpu"],
+    ["settings.deformer.vram.title", "help.set.deformerVramLimit"],
+    ["settings.deformer.ram.title", "help.set.deformerRamLimit"],
     ["settings.speedTest.run", "help.set.speedTestRun"],
     ["settings.speedTest.cancel", "help.set.speedTestCancel"],
     ["settings.speedTest.showAll", "help.set.speedTestDevices"],

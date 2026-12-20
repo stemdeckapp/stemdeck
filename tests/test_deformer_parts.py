@@ -44,6 +44,7 @@ from tests.test_deformer_worker import (  # noqa: E402, F401
     _env,
     _fresh,
     _job,
+    _processor_allowed,
     engine,
     said,
 )
@@ -105,6 +106,7 @@ def _run(engine, job_dir: Path, monkeypatch, plan=None, keep=True) -> Path:
         "job_dir": str(job_dir),
         "plan": plan or ALL_DM,
         "keep_native": keep,
+        "deformer_limits": {"cpu": True},
     }
     demucs_worker._run_one_job(demucs_worker.Models(SIX, _Base()), "cpu", req)
     return job_dir / demucs_worker.DEMUCS_MODEL / "song"

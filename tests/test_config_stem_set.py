@@ -67,6 +67,7 @@ def machine(monkeypatch):
 
 @pytest.fixture
 def client(machine):
+    _settings.set_deformer_cpu(True)
     with TestClient(app) as c:
         yield c
 

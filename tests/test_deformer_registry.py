@@ -53,7 +53,7 @@ def test_two_deformers_offered_for_every_stem_after_the_others():
         assert model.native == stem_models.DEFORMER_NATIVE
         assert model.note_key == f"settings.stemModels.note.{model.id}"
     assert (m.min_vram_mb, s.min_vram_mb) == (15000, 15000)
-    assert (m.min_ram_mb, s.min_ram_mb) == (23000, 23000)
+    assert (m.min_ram_mb, s.min_ram_mb) == (46000, 46000)
     for stem in SELECTABLE_STEMS:
         assert CHOICES[stem][-2:] == (DM, DS), stem
     assert stem_models.BROUGHT == (DM, DS)
@@ -153,8 +153,8 @@ def test_a_deformer_choice_that_is_not_ready_resolves_to_the_recommendation(tmp_
         ("cuda", 14999, 65536, False),
         ("cuda", 10240, 65536, False),
         ("cuda", None, 65536, False),  # unknown GPU memory is not enough
-        ("cpu", None, 23000, True),
-        ("cpu", 24576, 22999, False),
+        ("cpu", None, 46000, True),
+        ("cpu", 24576, 45999, False),
         ("cpu", None, 16384, False),
         ("cpu", None, None, False),  # unknown system memory is not enough
         # Its STFT on MPS is not verified: treated as unsupported there.
@@ -163,11 +163,38 @@ def test_a_deformer_choice_that_is_not_ready_resolves_to_the_recommendation(tmp_
     ],
 )
 def test_deformer_runs_only_where_the_memory_is(model, device, vram_mb, ram_mb, runs):
-    plan = resolve(dict.fromkeys(SELECTABLE_STEMS, model), device, vram_mb, ram_mb)
+    policy = stem_models.DeformerPolicy(cpu=True)
+    plan = stem_models.resolve(
+        dict.fromkeys(SELECTABLE_STEMS, model), device, vram_mb, ram_mb, policy
+    )
     assert (set(plan.values()) == {model}) is runs
     if not runs:
         assert model not in plan.values()
-    assert stem_models.fits(model, device, vram_mb, ram_mb) is runs
+    assert stem_models.fits(model, device, vram_mb, ram_mb, policy) is runs
+
+
+@pytest.mark.parametrize("model", [DM, DS])
+@pytest.mark.parametrize(
+    ("device", "policy", "runs"),
+    [
+        # Off the processor unless the person turns it on.
+        ("cpu", {}, False),
+        ("cpu", {"cpu": True}, True),
+        ("cpu", {"cpu": True, "ram_limit_mb": 35000}, True),
+        ("cpu", {"cpu": True, "ram_limit_mb": 34999}, False),
+        ("cuda", {}, True),
+        ("cuda", {"vram_limit_mb": 10240}, True),
+        ("cuda", {"vram_limit_mb": 9999}, False),
+        # The switch is about the processor only, and widens nothing on MPS.
+        ("mps", {"cpu": True}, False),
+    ],
+)
+def test_the_persons_choice_only_narrows_where_deformer_runs(model, device, policy, runs):
+    chosen = stem_models.DeformerPolicy(**policy)
+    assert stem_models.fits(model, device, 24576, 65536, chosen) is runs
+    # A limit never makes a computer that is too small big enough.
+    big = stem_models.DeformerPolicy(cpu=True, vram_limit_mb=99999, ram_limit_mb=99999)
+    assert not stem_models.fits(model, device, 8192, 16384, big)
 
 
 def test_the_memory_rule_holds_no_other_model():

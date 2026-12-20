@@ -79,10 +79,17 @@ backing are not chosen.
 | `stem_models_resolved` | The model the next song uses on this machine, per stem |
 | `stem_models_recommended` | What `"auto"` would pick per stem |
 | `stem_models_reason` | Why the vocals recommendation is what it is: `gpu`, `cpu`, `mps`, `low-vram`, `unavailable`, or `over-budget` when a benchmark that still matches this machine moved the vocals on a CUDA GPU from Kim to `htdemucs_6s` |
+| `deformer_cpu` | Whether DeFormer may run on the processor. `false` until turned on |
+| `deformer_vram_limit_gb`, `deformer_ram_limit_gb` | The most GPU and system memory DeFormer may use, whole GB, or null for automatic |
+| `deformer_vram_limit_range`, `deformer_ram_limit_range` | `[lowest, highest]` GB each limit takes on this computer (never more than it has), or null when it has too little to set one |
 | `stem_model_catalog` | `{stems, models, min_vram_mb, deployment}`. `stems` lists a row per stem: `choices` for a stem you can choose, or `fixed` for one you cannot (`lead_backing` with `available` and `reason`, the code `/api/health` gives under `vocal_split` when it cannot be made or null, `other`, and every stem when a deployment pins the model). `models` maps a model id to `name`, `user`, `engine` (`demucs`, `mel_roformer`, or `user_roformer` for a model you added), `stems` (the stems it can supply, sorted), `license`, `source_url`, `download_bytes`, `cpu_rtf`, `gpu_rtf`, `available`, `downloaded` and `note_key`. A DeFormer (weights you bring) also has `brought`, `requires_terms`, `terms_accepted`, `installable`, `weights_file`, `weights_bytes`, `native`, `min_vram_mb`, `min_ram_mb` and `fits` (whether this computer's memory can hold it on the device the next job runs on). A model you added also has `size` and `estimated` (see [My models](#my-models)). `deployment` is the pinned model id, or null |
 | `speed_test` | The last benchmark result, or null when it was never run. `stale: true` when this machine no longer matches the one it ran on |
 
 If the registry cannot be read, the endpoint still answers, with `htdemucs_6s` recommended and the reason `unavailable`.
+
+`POST /api/settings` also takes `deformer_cpu` (a JSON boolean),
+`deformer_vram_limit_gb` and `deformer_ram_limit_gb` (a whole number inside its
+range, or null for automatic). Anything else is a 422 and nothing changes.
 
 `POST /api/settings` takes a partial `stem_models`, for example
 `{"stem_models": {"vocals": "kim_mel_roformer", "drums": "auto"}}`. Stems left

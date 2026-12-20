@@ -26,7 +26,7 @@ torch = pytest.importorskip("torch")
 
 from app.core import stem_models  # noqa: E402
 from app.core.stem_models import DEFORMER_NATIVE, SELECTABLE_STEMS  # noqa: E402
-from app.pipeline import deformer, demucs_worker  # noqa: E402
+from app.pipeline import deformer, demucs_worker, separate  # noqa: E402
 from tests.test_deformer_inference import Copy, export_tiny  # noqa: E402
 
 DM, DS, SIX = "deformer_m", "deformer_s", "htdemucs_6s"
@@ -100,6 +100,19 @@ def gpu(monkeypatch) -> dict:
     monkeypatch.setattr(torch.cuda, "get_per_process_memory_fraction", lambda: 1.0, raising=False)
     monkeypatch.setattr(torch.cuda, "set_per_process_memory_fraction", state["caps"].append)
     return state
+
+
+@pytest.fixture(autouse=True)
+def _processor_allowed(monkeypatch):
+    """These tests run DeFormer on the CPU: the person turned that on. A job's
+    request says it again (_job)."""
+    real = demucs_worker.Models.__init__
+
+    def init(self, *args, **kwargs):
+        real(self, *args, **kwargs)
+        self.deformer_policy = stem_models.DeformerPolicy(cpu=True)
+
+    monkeypatch.setattr(demucs_worker.Models, "__init__", init)
 
 
 @pytest.fixture
@@ -599,6 +612,7 @@ def _job(
         "job_dir": str(job_dir),
         "plan": plan or dict.fromkeys(SELECTABLE_STEMS, DS),
         "deformer_files": {DS: spec},
+        "deformer_limits": {"cpu": True},
     }
     return json.dumps(req), job_dir, mix
 
@@ -791,9 +805,10 @@ def test_a_cuda_pass_is_capped_below_the_free_memory_and_restored(
     [
         ("cuda", (9, 16), None, "too little free GPU memory"),
         ("cuda", (9, 10), None, "a card too small"),
-        ("cpu", None, (16384, 14000), "too little system memory"),
+        ("cpu", None, (32768, 30000), "too little system memory"),
         ("cpu", None, (None, 49152), "system memory unknown"),
-        ("cpu", None, (32768, 8000), "too little free system memory"),
+        ("cpu", None, (65536, 34000), "too little free system memory"),
+        ("cuda", None, (65536, 4000), "less free system memory than the reserve"),
     ],
 )
 def test_a_pass_the_memory_cannot_hold_never_loads_the_model(
@@ -816,17 +831,110 @@ def test_a_pass_the_memory_cannot_hold_never_loads_the_model(
     assert loads == [] and gpu["caps"] == []
 
 
-def test_free_memory_not_known_leaves_the_total_to_decide(engine, said, monkeypatch):
+def test_free_memory_not_known_is_refused_on_the_cpu(engine, said, monkeypatch):
+    """No reserve could be kept."""
     from app.core import memory
 
     _, _, files = engine
     monkeypatch.setattr(memory, "available_ram_mb", lambda: None)
+    err = _fails(said, demucs_worker.Models(SIX, _Base()), files)
+    assert err.code == "low_memory"
+
+
+def test_the_processor_is_refused_unless_the_person_turned_it_on(engine, said, monkeypatch):
+    _, _, files = engine
+    loads: list[object] = []
+    monkeypatch.setattr(demucs_worker, "_load_deformer", loads.append)
+    models = demucs_worker.Models(SIX, _Base())
+    models.deformer_policy = stem_models.DeformerPolicy()
+    assert _fails(said, models, files).code == "unsupported_device"
+    assert loads == []
+
+
+@pytest.mark.parametrize(
+    ("device", "limit", "code"),
+    [
+        ("cpu", {"ram_limit_mb": 34000}, "low_memory"),
+        ("cuda", {"vram_limit_mb": 9000}, "low_memory"),
+    ],
+)
+def test_a_limit_under_what_a_pass_needs_refuses_it(engine, said, device, limit, code):
+    _, _, files = engine
+    models = demucs_worker.Models(SIX, _Base())
+    models.deformer_policy = stem_models.DeformerPolicy(cpu=True, **limit)
+    assert _fails(said, models, files, device=device).code == code
+
+
+def test_the_persons_gpu_limit_caps_below_the_free_memory(engine, said, gpu):
+    _, _, files = engine
+    models = demucs_worker.Models(SIX, _Base())
+    models.deformer_policy = stem_models.DeformerPolicy(vram_limit_mb=12 * 1024)
     demucs_worker._deformer_pass(
-        demucs_worker.Models(SIX, _Base()),
-        DM,
-        files,
-        torch.zeros(2, 4000),
-        "cpu",
-        44100,
-        SELECTABLE_STEMS,
+        models, DM, files, torch.zeros(2, 4000), "cuda", 44100, SELECTABLE_STEMS
     )
+    assert gpu["caps"] == [12 / 16, 1.0]
+
+
+@pytest.mark.parametrize(
+    ("free", "held", "limit", "stops"),
+    [
+        (20000, 30000, None, False),
+        (4095, 1000, None, True),  # under the reserve
+        (20000, 40001, 40000, True),  # over the person's limit
+        (20000, 40000, 40000, False),
+        (None, None, 40000, False),
+    ],
+)
+def test_when_a_running_pass_has_to_stop(monkeypatch, free, held, limit, stops):
+    from app.core import memory
+
+    monkeypatch.setattr(memory, "available_ram_mb", lambda: free)
+    monkeypatch.setattr(memory, "process_memory_mb", lambda: held)
+    assert (deformer.over_memory(limit) is not None) is stops
+
+
+def test_a_pass_that_runs_out_of_memory_midway_is_stopped(engine, monkeypatch):
+    """The watch runs beside the pass: free memory falling under the reserve
+    while the model works calls the stop."""
+    import threading
+
+    from app.core import memory
+
+    monkeypatch.setattr(deformer, "WATCH_SECONDS", 0.01)
+    stopped = threading.Event()
+    said_why: list[str] = []
+
+    def stop(why: str) -> None:
+        said_why.append(why)
+        stopped.set()
+
+    policy = stem_models.DeformerPolicy(cpu=True)
+    with deformer.memory_limit(DM, "cpu", policy, stop):
+        monkeypatch.setattr(memory, "available_ram_mb", lambda: 100)
+        assert stopped.wait(5)
+    assert said_why == ["only 100 MiB of system memory is free"]
+
+
+def test_the_stop_says_the_failure_line_last_and_ends_the_process(monkeypatch, capsys):
+    ended: list[int] = []
+    monkeypatch.setattr(demucs_worker.os, "_exit", ended.append)
+    demucs_worker._stop_over_memory(DS)("only 100 MiB of system memory is free")
+    last = capsys.readouterr().err.splitlines()[-1]
+    assert separate.deformer_failure([last]) == (DS, "low_memory")
+    assert ended == [1]
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        (None, {}),
+        ("cpu", {}),
+        ({"cpu": "yes", "vram_mb": True, "ram_mb": -1}, {}),
+        (
+            {"cpu": True, "vram_mb": 11264, "ram_mb": 40960},
+            {"cpu": True, "vram_limit_mb": 11264, "ram_limit_mb": 40960},
+        ),
+    ],
+)
+def test_the_requests_limits_are_read_narrowly(raw, expected):
+    assert demucs_worker._deformer_policy(raw) == stem_models.DeformerPolicy(**expected)

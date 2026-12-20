@@ -357,3 +357,86 @@ def test_a_speed_test_plan_never_overrides_a_user_model(machine, store, monkeypa
     plan = _settings.resolve_stem_models("cpu")
     assert plan["drums"] == USER_A
     assert plan["bass"] == FT
+
+
+# ── what the person lets DeFormer use ──
+
+
+def _big_computer(monkeypatch, vram_mb: int | None = 24576) -> None:
+    from app.core import device_reason
+
+    gpu = None if vram_mb is None else {"name": "NVIDIA", "memory_mb": vram_mb}
+    monkeypatch.setattr(device_reason, "nvidia_gpu", lambda: gpu)
+
+
+def test_deformer_starts_off_the_processor_with_automatic_limits(monkeypatch):
+    _big_computer(monkeypatch)
+    with TestClient(app) as c:
+        body = c.get("/api/settings").json()
+    assert body["deformer_cpu"] is False
+    assert body["deformer_vram_limit_gb"] is None and body["deformer_ram_limit_gb"] is None
+    # Never more than this computer has (64 GB, the 24 GB card).
+    assert body["deformer_vram_limit_range"] == [10, 24]
+    assert body["deformer_ram_limit_range"] == [12, 64]
+
+
+@pytest.mark.parametrize("vram_mb", [None, 10240])
+def test_a_card_too_small_for_deformer_takes_no_gpu_limit(monkeypatch, vram_mb):
+    _big_computer(monkeypatch, vram_mb)
+    with TestClient(app) as c:
+        assert c.get("/api/settings").json()["deformer_vram_limit_range"] is None
+        r = c.post("/api/settings", json={"deformer_vram_limit_gb": 10})
+    assert r.status_code == 422
+
+
+def test_deformer_choices_are_kept_and_cleared(monkeypatch):
+    _big_computer(monkeypatch)
+    with TestClient(app) as c:
+        body = c.post(
+            "/api/settings",
+            json={"deformer_cpu": True, "deformer_vram_limit_gb": 20, "deformer_ram_limit_gb": 48},
+        ).json()
+        assert body["deformer_cpu"] is True
+        assert (body["deformer_vram_limit_gb"], body["deformer_ram_limit_gb"]) == (20, 48)
+        policy = _settings.deformer_policy()
+        assert (policy.cpu, policy.vram_limit_mb, policy.ram_limit_mb) == (True, 20480, 49152)
+        body = c.post("/api/settings", json={"deformer_ram_limit_gb": None}).json()
+    assert body["deformer_ram_limit_gb"] is None and body["deformer_vram_limit_gb"] == 20
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"deformer_cpu": "true"},
+        {"deformer_cpu": 1},
+        {"deformer_ram_limit_gb": 65},  # more than this computer has
+        {"deformer_ram_limit_gb": 11},
+        {"deformer_ram_limit_gb": 20.5},
+        {"deformer_ram_limit_gb": "20"},
+        {"deformer_ram_limit_gb": True},
+        {"deformer_vram_limit_gb": 25},
+    ],
+)
+def test_a_bad_deformer_value_changes_nothing(monkeypatch, bad):
+    _big_computer(monkeypatch)
+    with TestClient(app) as c:
+        r = c.post("/api/settings", json={"deformer_cpu": True, **bad})
+        assert r.status_code == 422, r.text
+        body = c.get("/api/settings").json()
+    assert body["deformer_cpu"] is False and body["deformer_ram_limit_gb"] is None
+
+
+def test_a_saved_limit_is_held_to_a_smaller_computer(monkeypatch):
+    from app.core import memory
+
+    _settings.set_deformer_limit("ram", 60)
+    monkeypatch.setattr(memory, "total_ram_mb", lambda: 32768)
+    assert _settings.get_deformer_limit("ram") == 32
+
+
+def test_the_processor_stays_off_where_free_memory_cannot_be_read(monkeypatch):
+    from app.core import memory
+
+    _settings.set_deformer_cpu(True)
+    monkeypatch.setattr(memory, "available_ram_mb", lambda: None)
+    assert _settings.deformer_policy().cpu is False

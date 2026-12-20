@@ -6866,10 +6866,38 @@ function openLibraryEditor() {
                 <button class="settings-btn set-stem-models-deformer" type="button" hidden aria-describedby="stemModelsDeformerNote" data-i18n="settings.stemModels.deformerAll">Use DeFormer for all stems</button>
                 <span class="settings-row-desc stem-models-msg" role="status" aria-live="polite"></span>
               </div>
-              <p class="settings-row-desc set-stem-models-deformer-hw" data-i18n="settings.stemModels.hw.deformer" hidden>DeFormer runs only on a GPU with 16 GB of memory or more, or on the processor with 24 GB of system memory or more. With less, the next track uses the recommended model.</p>
+              <p class="settings-row-desc set-stem-models-deformer-hw" data-i18n="settings.stemModels.hw.deformer" hidden>DeFormer runs on a GPU with 16 GB of memory or more. It runs on the processor only when you turn that on below, on a computer with 48 GB of system memory or more. Otherwise the next track uses the recommended model.</p>
               <p class="settings-row-desc set-stem-models-deformer-note" id="stemModelsDeformerNote" hidden></p>
             </div>
             <div class="stem-models-rows"></div>
+            <!-- What the person lets DeFormer use; shown with the button above
+                 (separationSettings.js). -->
+            <div class="set-deformer-limits" hidden>
+              <div class="settings-row">
+                <div class="settings-row-text">
+                  <div class="settings-row-title" data-i18n="settings.deformer.cpu.title">Run DeFormer on the processor</div>
+                  <div class="settings-row-desc" data-i18n="settings.deformer.cpu.desc">Very slow, and it needs more than 34 GB of free memory. In a test, a 30 second clip was 7% done after about 7 minutes. Off: without a large enough GPU, the recommended model is used instead.</div>
+                </div>
+                <label class="settings-switch">
+                  <input type="checkbox" class="set-deformer-cpu" aria-label="Run DeFormer on the processor" data-i18n-aria-label="settings.deformer.cpu.title" />
+                  <span class="settings-switch-track"><span class="settings-switch-thumb"></span></span>
+                </label>
+              </div>
+              <div class="settings-row">
+                <div class="settings-row-text">
+                  <div class="settings-row-title" data-i18n="settings.deformer.vram.title">GPU memory DeFormer may use</div>
+                  <div class="settings-row-desc set-deformer-vram-desc"></div>
+                </div>
+                ${unitField('<input type="text" class="settings-num-input set-deformer-vram" inputmode="numeric" maxlength="4" aria-label="GPU memory DeFormer may use" data-i18n-aria-label="settings.deformer.vram.title" data-i18n-placeholder="settings.deformer.limit.auto" placeholder="Automatic" />', "settings.unit.gb", "GB")}
+              </div>
+              <div class="settings-row">
+                <div class="settings-row-text">
+                  <div class="settings-row-title" data-i18n="settings.deformer.ram.title">System memory DeFormer may use</div>
+                  <div class="settings-row-desc set-deformer-ram-desc"></div>
+                </div>
+                ${unitField('<input type="text" class="settings-num-input set-deformer-ram" inputmode="numeric" maxlength="4" aria-label="System memory DeFormer may use" data-i18n-aria-label="settings.deformer.ram.title" data-i18n-placeholder="settings.deformer.limit.auto" placeholder="Automatic" />', "settings.unit.gb", "GB")}
+              </div>
+            </div>
           </div>
         </div>
         <!-- Speed test, drawn by static/js/separationSettings.js. Shown only

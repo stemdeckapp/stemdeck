@@ -76,7 +76,9 @@ import {
 import { OPEN_MY_MODELS_EVENT, wireMyModels } from "./myModels.js";
 import { ADD_MODEL_VALUE } from "./myModelsView.js";
 import { STEM_MODELS_CHANGED_EVENT } from "./laneModelView.js";
-import { DEFORMER_CHANGED_EVENT, allStemsPatch, allStemsView } from "./deformerView.js";
+import {
+  DEFORMER_CHANGED_EVENT, LIMIT_KINDS, allStemsPatch, allStemsView, limitKey, limitView, parseLimit,
+} from "./deformerView.js";
 
 /** catalog.js announces every settings answer it applied. */
 export const SETTINGS_APPLIED_EVENT = "stemdeck:settings-applied";
@@ -91,7 +93,9 @@ export const SEPARATION_FIELDS = [
   "device_diagnostics", "gpu_backend", "torch_error", "separation_quality",
   "idle_unload_minutes", "idle_unload_minutes_max",
   "stem_models", "stem_models_resolved", "stem_models_recommended", "stem_models_reason",
-  "stem_model_catalog", "speed_test",
+  "stem_model_catalog", "stem_models_vram_mb", "speed_test",
+  "deformer_cpu", "deformer_vram_limit_gb", "deformer_ram_limit_gb",
+  "deformer_vram_limit_range", "deformer_ram_limit_range",
 ];
 
 export function separationFields(d) {
@@ -172,6 +176,8 @@ function wireStemModels(overlay, answers, { addOption = () => false, onPaint = (
   const deformerAll = group?.querySelector(".set-stem-models-deformer");
   const deformerNote = group?.querySelector(".set-stem-models-deformer-note");
   const msg = group?.querySelector(".stem-models-msg");
+  const limits = group?.querySelector(".set-deformer-limits");
+  const deformerCpu = limits?.querySelector(".set-deformer-cpu");
   if (!group || !list) return null;
 
   let data = null;
@@ -267,6 +273,23 @@ function wireStemModels(overlay, answers, { addOption = () => false, onPaint = (
     }
   };
 
+  // The processor switch and the two memory limits.
+  const paintLimits = (d, shown) => {
+    if (!limits) return;
+    limits.hidden = !shown;
+    if (deformerCpu) deformerCpu.checked = d.deformer_cpu === true;
+    for (const kind of LIMIT_KINDS) {
+      const input = limits.querySelector(`.set-deformer-${kind}`);
+      const desc = limits.querySelector(`.set-deformer-${kind}-desc`);
+      const view = limitView(d, kind, t);
+      if (input) {
+        input.disabled = !view.range;
+        input.value = view.value;
+      }
+      if (desc) desc.textContent = view.text;
+    }
+  };
+
   // "Use DeFormer for all stems" and its note.
   const paintDeformer = (d) => {
     const view = allStemsView(d, t);
@@ -276,6 +299,7 @@ function wireStemModels(overlay, answers, { addOption = () => false, onPaint = (
       deformerAll.dataset.model = view.id || "";
     }
     if (deformerHw) deformerHw.hidden = !view.shown;
+    paintLimits(d, view.shown);
     if (deformerNote) {
       const note = view.shown ? view.note : null;
       deformerNote.textContent = note ? note.text : "";
@@ -333,6 +357,29 @@ function wireStemModels(overlay, answers, { addOption = () => false, onPaint = (
     if (!data) return;
     say(null);
     save(resetPatch());
+  });
+
+  limits?.addEventListener("change", (e) => {
+    if (!data) return;
+    say(null);
+    if (e.target === deformerCpu) {
+      save({ deformer_cpu: deformerCpu.checked });
+      return;
+    }
+    const kind = LIMIT_KINDS.find((k) => e.target.classList?.contains(`set-deformer-${k}`));
+    if (!kind) return;
+    const view = limitView(data, kind, t);
+    const parsed = parseLimit(e.target.value, view.range);
+    if (!parsed.ok) {
+      // Not posted: the saved value comes back, and the range is said.
+      e.target.value = view.value;
+      if (msg && view.range) {
+        msg.textContent = t("settings.deformer.limit.invalid", { min: view.range[0], max: view.range[1] });
+        msg.classList.add("error");
+      }
+      return;
+    }
+    save({ [limitKey(kind)]: parsed.value });
   });
 
   deformerAll?.addEventListener("click", () => {

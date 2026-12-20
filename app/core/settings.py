@@ -33,6 +33,9 @@ at startup), so the Settings UI can change them without a restart:
 - `deformer_dir`      - the folder holding the DeFormer weights the person brings.
 - `deformer_files`    - which of those files were checked, with their size and age.
 - `deformer_terms`    - whether the person accepted the DeFormer weights' terms.
+- `deformer_cpu`      - whether DeFormer may run on the processor (off).
+- `deformer_vram_limit_gb`, `deformer_ram_limit_gb` - the most memory DeFormer
+                        may use; absent for automatic.
 - `video_encoder`     - H.264 encoder of the take render: auto | cpu | an encoder.
 - `stem_format`       - how new songs' stems are stored: wav | mp3 | opus (#783, #1178).
 - `stem_mp3_kbps`     - the MP3 bitrate when stem_format is mp3: 128 | 192 | 256.
@@ -656,6 +659,88 @@ def set_deformer_terms(value: bool) -> bool:
         return value is True
 
 
+# ── deformer_cpu, deformer_vram_limit_gb, deformer_ram_limit_gb ──
+# What the person lets DeFormer use (stem_models.DeformerPolicy).
+
+DEFORMER_LIMIT_KINDS = ("vram", "ram")
+
+
+def get_deformer_cpu() -> bool:
+    with _LOCK:
+        return _ensure().get("deformer_cpu") is True
+
+
+def set_deformer_cpu(value: bool) -> bool:
+    with _LOCK:
+        _ensure()["deformer_cpu"] = value is True
+        _save()
+        return value is True
+
+
+def deformer_limit_range(kind: str) -> tuple[int, int] | None:
+    """(lowest, highest) GB a person may set for ``kind`` on this computer:
+    never more than it has. None when it has too little for DeFormer to use a
+    limit at all, or does not say how much it has."""
+    if kind == "vram":
+        total, low = stem_model_vram_mb("cuda"), stem_models.DEFORMER_MIN_VRAM_LIMIT_GB
+        if total is None or total < stem_models.DEFORMER_MIN_VRAM_MB:
+            return None
+    else:
+        total, low = memory.total_ram_mb(), stem_models.DEFORMER_MIN_RAM_LIMIT_GB
+    if total is None or total // 1024 < low:
+        return None
+    return low, total // 1024
+
+
+def check_deformer_limit(kind: str, value: object) -> int | None:
+    """``value`` as a limit in whole GB, None for automatic. ValueError, whose
+    message names the range, for anything else."""
+    if value is None:
+        return None
+    bounds = deformer_limit_range(kind)
+    if bounds is None:
+        raise ValueError(f"deformer_{kind}_limit_gb cannot be set on this computer")
+    low, high = bounds
+    if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
+        raise ValueError(f"deformer_{kind}_limit_gb must be a whole number from {low} to {high}")
+    return value
+
+
+def get_deformer_limit(kind: str) -> int | None:
+    """The saved limit in GB, held to what this computer has now (a settings
+    file can come from a bigger one), or None for automatic."""
+    with _LOCK:
+        value = _ensure().get(f"deformer_{kind}_limit_gb")
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None
+    bounds = deformer_limit_range(kind)
+    if bounds is None:
+        return None
+    return max(bounds[0], min(bounds[1], value))
+
+
+def set_deformer_limit(kind: str, value: object) -> int | None:
+    checked = check_deformer_limit(kind, value)
+    with _LOCK:
+        if checked is None:
+            _ensure().pop(f"deformer_{kind}_limit_gb", None)
+        else:
+            _ensure()[f"deformer_{kind}_limit_gb"] = checked
+        _save()
+    return checked
+
+
+def deformer_policy() -> stem_models.DeformerPolicy:
+    """What a job that starts now lets DeFormer use. The processor only where
+    the free memory can be read, so the worker can keep its reserve."""
+    vram, ram = get_deformer_limit("vram"), get_deformer_limit("ram")
+    return stem_models.DeformerPolicy(
+        cpu=get_deformer_cpu() and memory.available_ram_mb() is not None,
+        vram_limit_mb=None if vram is None else vram * 1024,
+        ram_limit_mb=None if ram is None else ram * 1024,
+    )
+
+
 def _deformer_record(state: dict, model_id: str) -> tuple[int, int] | None:
     records = state.get("deformer_files")
     rec = records.get(model_id) if isinstance(records, dict) else None
@@ -997,7 +1082,9 @@ def resolve_stem_models(device: str) -> dict[str, str]:
     speed test's plan for ``device`` when a test result is saved and still
     describes this machine; otherwise the static recommendation."""
     choices = get_stem_model_choices()
-    plan = stem_models.resolve(choices, device, stem_model_vram_mb(device), memory.total_ram_mb())
+    plan = stem_models.resolve(
+        choices, device, stem_model_vram_mb(device), memory.total_ram_mb(), deformer_policy()
+    )
     measured = measured_stem_models(device)
     if measured is None:
         return plan

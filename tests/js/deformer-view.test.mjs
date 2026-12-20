@@ -195,7 +195,7 @@ check("each DeFormer has its note", noteLine(notSet, "deformer_m", t).startsWith
 const small = settings({ m: { available: true, fits: false }, s: { available: true, fits: false } });
 const noFit = warningFor(small, "deformer_m", t, "en");
 eq("does not fit: the row says so", noFit?.kind, "noFit");
-check("with the numbers it needs", noFit.text.includes("16 GB") && noFit.text.includes("24 GB"));
+check("with the numbers it needs", noFit.text.includes("16 GB") && noFit.text.includes("48 GB"));
 eq("does not fit: it says so even before it is set up",
   warningFor(settings({ m: { fits: false } }), "deformer_m", t, "en")?.kind, "noFit");
 eq("does not fit: the button is disabled with the same words", allStemsView(small, t),
@@ -249,6 +249,21 @@ for (const lang of ["en", "pl", "ja", "zh-Hans", "de", "fr", "es", "pt", "id", "
 const ptPT = tableT(TRANSLATIONS["pt-PT"], TRANSLATIONS.pt);
 check("pt-PT downloads with transferir", /transfir/.test(ptPT("settings.models.deformer.terms.notSupplied")) && !/baix/.test(ptPT("settings.models.deformer.terms.notSupplied")));
 check("pt-PT keeps files as ficheiros", !/arquivo/.test(ptPT("settings.models.deformer.error.unknown_weights")));
+
+// ── what the person lets DeFormer use ──
+{
+  const { limitView, parseLimit, limitKey, LIMIT_KINDS } = await import("../../static/js/deformerView.js");
+  const name = (key, vars) => (vars ? `${key} ${vars.min}-${vars.max}` : key);
+  eq("two limits", [...LIMIT_KINDS], ["vram", "ram"]);
+  eq("their setting", limitKey("ram"), "deformer_ram_limit_gb");
+  const d = { deformer_ram_limit_range: [12, 64], deformer_ram_limit_gb: 40, deformer_vram_limit_range: null };
+  eq("a saved limit shows", limitView(d, "ram", name), { range: [12, 64], value: "40", text: "settings.deformer.limit.desc 12-64" });
+  eq("too little memory: off", limitView(d, "vram", name), { range: null, value: "", text: "settings.deformer.limit.none" });
+  eq("empty is automatic", parseLimit("  ", [12, 64]), { ok: true, value: null });
+  eq("the computer's whole memory", parseLimit("64", [12, 64]), { ok: true, value: 64 });
+  for (const bad of ["65", "11", "20.5", "-20", "1e1", "abc"]) eq(`${bad} is refused`, parseLimit(bad, [12, 64]), { ok: false });
+  eq("no range takes no number", parseLimit("20", null), { ok: false });
+}
 
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

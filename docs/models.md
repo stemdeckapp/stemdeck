@@ -144,20 +144,33 @@ stems and never picked by "Auto". They run only where the memory is:
 
 | Separating on | Needed (total) | Free when the pass starts |
 |---|---|---|
-| NVIDIA or ROCm GPU | 15000 MiB of GPU memory (16 GB cards pass) | 10000 MiB |
-| CPU | 23000 MiB of system memory (24 GB computers pass) | 12000 MiB |
+| NVIDIA or ROCm GPU | 15000 MiB of GPU memory (16 GB cards pass) | 10000 MiB of GPU memory, 4096 MiB of system memory |
+| CPU, only when turned on | 46000 MiB of system memory (48 GB computers pass) | 35000 MiB of system memory |
 | Apple MPS | never | |
 
-These numbers are estimates, not measured limits: one 4 s window of DeFormer-S
-needs more than 8.7 GB of GPU memory, and DeFormer-M on the CPU used about
-12 GB of RAM. Unknown total memory counts as not enough. The planner reads GPU
-memory from nvidia-smi (so a ROCm card, which it cannot read, is not planned)
-and system memory from the OS, or a Linux cgroup limit when that is lower. The
-worker checks again before it loads the model, on every path (a fill and a
-re-extract included), and on a GPU caps its allocation at the free memory less
-1 GiB, so it fails with out of memory instead of spilling into system memory.
-A refused or failed pass is stood in for by `htdemucs_6s`; a fill, which never
-stands another model in, fails.
+On the CPU it is off until "Run DeFormer on the processor" is turned on in
+Settings, Separation (`deformer_cpu`). One measurement, DeFormer-S on a 30 s
+clip on a computer with 64 GB: the worker grew to 33.5 GB and was 7% done after
+about 7 minutes, when it was stopped. macOS does not say how much memory is
+free, so DeFormer does not run on the CPU there.
+
+Settings also takes a limit in whole GB for each kind of memory
+(`deformer_vram_limit_gb`, from 10; `deformer_ram_limit_gb`, from 12), up to
+what the computer has. Empty is automatic. A limit only narrows the table
+above: one under what a pass needs free means DeFormer does not run there.
+
+The GPU figures are estimates, not measured limits: one 4 s window of
+DeFormer-S needs more than 8.7 GB of GPU memory. Unknown total memory counts as
+not enough. The planner reads GPU memory from nvidia-smi (so a ROCm card, which
+it cannot read, is not planned) and system memory from the OS, or a Linux
+cgroup limit when that is lower. The worker checks again before it loads the
+model, on every path (a fill and a re-extract included). On a GPU it caps its
+allocation at the free memory less 1 GiB, or at the limit when that is lower,
+so it fails with out of memory instead of spilling into system memory. While a
+pass runs it watches the system memory and ends itself when less than 4096 MiB
+is free or it holds more than the limit. A refused, stopped or failed pass is
+stood in for by `htdemucs_6s`; a fill, which never stands another model in,
+fails.
 
 The recommendation follows the device a song will separate on:
 

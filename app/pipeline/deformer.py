@@ -48,6 +48,7 @@ import os
 import re
 import shutil
 import sys
+import threading
 import uuid
 import weakref
 from collections.abc import Callable, Iterator, Mapping, Sequence
@@ -232,23 +233,76 @@ def _require(have: int | None, need: int | None, what: str) -> None:
         raise DeFormerError("low_memory", f"it needs {need} MiB of {what}, there is {got}")
 
 
+# How often a running pass looks at the memory.
+WATCH_SECONDS = 0.5
+
+
+def over_memory(ram_limit_mb: int | None) -> str | None:
+    """Why a running pass has to stop for memory, or None: less than the
+    reserve is free, or this process holds more than the person's limit."""
+    free = memory.available_ram_mb()
+    if free is not None and free < stem_models.DEFORMER_RAM_RESERVE_MB:
+        return f"only {free} MiB of system memory is free"
+    if ram_limit_mb is None:
+        return None
+    held = memory.process_memory_mb()
+    if held is not None and held > ram_limit_mb:
+        return f"it holds {held} MiB, over the limit of {ram_limit_mb} MiB"
+    return None
+
+
 @contextmanager
-def memory_limit(model_id: str, device: str) -> Iterator[None]:
-    """Holds one DeFormer pass to this computer's memory. Entered before the
-    model is loaded: DeFormerError "low_memory" when the total is under the
-    registry's minimum (unknown counts as under), so a plan the server did not
-    make (a fill, a re-extract) cannot pass it either, or when what is free is
-    clearly too little. On a cuda GPU it also caps what this process may
-    allocate to what is free now less GPU_HEADROOM_BYTES, so a pass that needs
-    more raises out of memory instead of spilling into system memory and
-    freezing the computer. The cap is lifted on the way out."""
+def _watched(ram_limit_mb: int | None, on_over: Callable[[str], None]) -> Iterator[None]:
+    """Calls ``on_over`` once, from a thread of its own, when the pass inside
+    has to stop (over_memory). One window of the model runs for minutes on a
+    CPU, so nothing inside the pass could look often enough."""
+    done = threading.Event()
+
+    def watch() -> None:
+        while not done.wait(WATCH_SECONDS):
+            why = over_memory(ram_limit_mb)
+            if why is not None:
+                on_over(why)
+                return
+
+    thread = threading.Thread(target=watch, name="deformer-memory", daemon=True)
+    thread.start()
+    try:
+        yield
+    finally:
+        done.set()
+        thread.join()
+
+
+@contextmanager
+def memory_limit(
+    model_id: str,
+    device: str,
+    policy: stem_models.DeformerPolicy,
+    on_over: Callable[[str], None],
+) -> Iterator[None]:
+    """Holds one DeFormer pass to this computer's memory and to ``policy``,
+    the person's own choice, which only narrows it. Entered before the model is
+    loaded: DeFormerError "low_memory" when the total is under the registry's
+    minimum (unknown counts as under), so a plan the server did not make (a
+    fill, a re-extract) cannot pass it either, or when what is free is clearly
+    too little; "unsupported_device" on the CPU unless the person turned that
+    on. On a cuda GPU it also caps what this process may allocate to what is
+    free now less GPU_HEADROOM_BYTES, or to the person's limit when lower, so
+    a pass that needs more raises out of memory instead of spilling into system
+    memory and freezing the computer. The cap is lifted on the way out. While
+    the pass runs, ``on_over`` is called when it has to stop (over_memory)."""
     model = stem_models.MODELS[model_id]
     if device != "cuda":
+        if not policy.cpu:
+            raise DeFormerError("unsupported_device", "running it on the processor is turned off")
         _require(memory.total_ram_mb(), model.min_ram_mb, "system memory")
-        free = memory.available_ram_mb()
-        if free is not None:  # macOS does not say; the total above still holds
-            _require(free, model.min_free_ram_mb, "free system memory")
-        yield
+        # Unknown free memory (macOS) is refused: no reserve could be kept.
+        _require(memory.available_ram_mb(), model.min_free_ram_mb, "free system memory")
+        if policy.ram_limit_mb is not None:
+            _require(policy.ram_limit_mb, model.min_free_ram_mb, "allowed system memory")
+        with _watched(policy.ram_limit_mb, on_over):
+            yield
         return
     import torch
 
@@ -262,11 +316,18 @@ def memory_limit(model_id: str, device: str) -> Iterator[None]:
     _require(total_bytes // _MIB, model.min_vram_mb, "GPU memory")
     _require(free_bytes // _MIB, model.min_free_vram_mb, "free GPU memory")
     allowed = free_bytes + torch.cuda.memory_reserved() - GPU_HEADROOM_BYTES
+    if policy.vram_limit_mb is not None:
+        _require(policy.vram_limit_mb, model.min_free_vram_mb, "allowed GPU memory")
+        allowed = min(allowed, policy.vram_limit_mb * _MIB)
+    free_ram = memory.available_ram_mb()
+    if free_ram is not None:
+        _require(free_ram, stem_models.DEFORMER_RAM_RESERVE_MB, "free system memory")
     read = getattr(torch.cuda, "get_per_process_memory_fraction", None)
     previous = read() if read is not None else 1.0
     torch.cuda.set_per_process_memory_fraction(max(0.0, min(1.0, allowed / total_bytes)))
     try:
-        yield
+        with _watched(policy.ram_limit_mb, on_over):
+            yield
     finally:
         torch.cuda.set_per_process_memory_fraction(previous)
 
