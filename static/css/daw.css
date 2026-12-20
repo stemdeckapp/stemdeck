@@ -4934,6 +4934,16 @@ input, textarea { font-family: inherit; }
   overflow-wrap: anywhere;
 }
 .featured-role { margin: 4px 0 0; font-size: 12.5px; line-height: 1.4; color: var(--muted); }
+/* A paragraph (bioKey) in place of the one-line role: larger, looser, and
+   wrapped inside the card even for a long unbroken word. */
+.featured-role.featured-bio {
+  margin-top: 8px;
+  font-size: 13.5px;
+  line-height: 1.55;
+  color: var(--fg);
+  max-width: 62ch;
+  overflow-wrap: anywhere;
+}
 .featured-quote {
   position: relative;
   margin: 14px 0 0;

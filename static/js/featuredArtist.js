@@ -17,6 +17,10 @@
  * - `name` must be a member of FRIEND_GROUPS in catalog.js, which gives the
  *   photo and the role line. An entry that names nobody is skipped. The
  *   current artist is left out of the grid below the card; earlier ones stay.
+ * - `bioKey` (optional) is an i18n key holding a longer text about the
+ *   artist. When the entry has it and a table has the key, the card shows it
+ *   under the name in place of the short role line; the grid card keeps the
+ *   role. With no key, or a key no table has, the card shows the role.
  * - `quoteKey` (optional) is an i18n key holding the maintainer's own words.
  *   With no key, or a key no table has, the card draws no quote.
  * - `track` (optional) is { title, kindKey, year, url }: one track to start
@@ -31,7 +35,23 @@ export const FEATURED_ARTISTS = [
     quoteKey: "friends.featured.quote.analog4lyfe",
     links: [{ label: "Instagram", url: "https://www.instagram.com/analog4lyfe" }],
   },
+  {
+    id: "goatwolf",
+    name: "GOATWOLF",
+    bioKey: "friends.featured.bio.goatwolf",
+    links: [{ label: "Instagram", url: "https://www.instagram.com/prodbygoatwolf/" }],
+  },
 ];
+
+/**
+ * The i18n key the card shows under the name: the entry's `bioKey` when it has
+ * one and `has(key)` says a table holds it, else the member's role key, else
+ * null (nothing is drawn).
+ */
+export function featuredTextKey(entry, member, has) {
+  if (entry?.bioKey && has(entry.bioKey)) return entry.bioKey;
+  return member?.roleKey || null;
+}
 
 /** The FRIEND_GROUPS member called `name`, or null. Names are proper nouns,
  *  identical in every language, so they match exactly. */

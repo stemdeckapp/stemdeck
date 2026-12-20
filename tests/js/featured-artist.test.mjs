@@ -18,6 +18,7 @@ import {
   initialOf,
   previousFaces,
   findFriendCard,
+  featuredTextKey,
   FEATURED_ARTISTS,
 } from "../../static/js/featuredArtist.js";
 import { TRANSLATIONS, hasKey } from "../../static/js/i18n.js";
@@ -193,6 +194,25 @@ check("no name is a question mark", initialOf("") === "?" && initialOf(undefined
   const { current, previous } = pickFeatured(FEATURED_ARTISTS, groups);
   check("the last entry is the current one", current?.entry === FEATURED_ARTISTS.at(-1));
   check("the current artist is never also listed as before", !previous.some((p) => p.entry.name === current?.entry.name));
+}
+
+// ── bioKey: a longer text in place of the short role ──
+{
+  const member = { name: "Ana", roleKey: "friends.role.ana" };
+  const has = (k) => k === "friends.role.ana" || k === "bio.ana";
+  check("a bioKey a table has replaces the role", featuredTextKey({ bioKey: "bio.ana" }, member, has) === "bio.ana");
+  check("no bioKey shows the role", featuredTextKey({}, member, has) === "friends.role.ana");
+  check("a bioKey no table has falls back to the role", featuredTextKey({ bioKey: "bio.nobody" }, member, has) === "friends.role.ana");
+  check("no bioKey and no role is null", featuredTextKey({}, { name: "Bea" }, has) === null);
+  for (const e of FEATURED_ARTISTS) {
+    if (!e.bioKey) continue;
+    const missing = Object.entries(TRANSLATIONS)
+      .filter(([lang, table]) => lang !== "pt-PT" && !(e.bioKey in table)).map(([lang]) => lang);
+    check(`${e.id}: its bio is in every full table`, missing.length === 0, missing.join(", "));
+  }
+  check("GOATWOLF is the current featured artist", FEATURED_ARTISTS.at(-1)?.name === "GOATWOLF");
+  check("GOATWOLF has Instagram as the only link",
+    same(FEATURED_ARTISTS.at(-1)?.links, [{ label: "Instagram", url: "https://www.instagram.com/prodbygoatwolf/" }]));
 }
 
 // ── hasKey: how the card decides to draw a quote at all ──

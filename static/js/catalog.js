@@ -44,7 +44,7 @@ import { renderReleaseNotes, showBadgeTextOnError } from "./releaseNotes.js";
 import { searchSettings, countBySection, highlightParts, nextTabIndex } from "./settingsNav.js";
 import { isOnlineSourcesRefusal, onlineSourcesFrom, onlineSourcesOn, setOnlineSourcesState } from "./onlineSources.js";
 import { crashReportsAvailable, readCrashReportExample, readCrashReports, saveCrashReports } from "./crashReports.js";
-import { FEATURED_ARTISTS, findFriendCard, groupsWithout, imageShape, pickFeatured, previousFaces } from "./featuredArtist.js";
+import { FEATURED_ARTISTS, featuredTextKey, findFriendCard, groupsWithout, imageShape, pickFeatured, previousFaces } from "./featuredArtist.js";
 import { keepTabInside } from "./dialogFocus.js";
 import { t as i18nT, hasKey as i18nHasKey, plural as i18nPlural, LANGUAGES, getLanguage, setLanguage, onLanguageChange, applyTranslations, fillTranslation } from "./i18n.js";
 
@@ -4442,7 +4442,7 @@ function locateFriend(grid, name) {
 
 /**
  * The featured artist card (#1092) above the partner grid: photo, the
- * "Featured artist" label, name, role, the maintainer's quote, one track to
+ * "Featured artist" label, name, role (or the longer bio), the maintainer's quote, one track to
  * start with, the artist's links, and the artists featured before. `paint` sets the text built from
  * templates, which data-i18n cannot re-resolve on a language switch.
  */
@@ -4482,7 +4482,12 @@ function featuredCard({ current, previous }, grid) {
   name.textContent = entry.name;
 
   body.append(label, name);
-  if (member.roleKey) body.appendChild(i18nSpan("featured-role", member.roleKey, "p"));
+  // A long text about the artist (bioKey) replaces the short role line.
+  const textKey = featuredTextKey(entry, member, i18nHasKey);
+  if (textKey) {
+    const isBio = textKey === entry.bioKey;
+    body.appendChild(i18nSpan(isBio ? "featured-role featured-bio" : "featured-role", textKey, "p"));
+  }
 
   // Optional, as the track is: an entry with no quote, or a key no table has
   // yet, draws no quote block rather than an empty one or the raw key.

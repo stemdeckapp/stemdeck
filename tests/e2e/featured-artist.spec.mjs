@@ -64,6 +64,8 @@ test.describe("We Recommend: featured artist", () => {
     const role = card.locator(".featured-role");
     await expect(role).toBeVisible();
     await expect(role).not.toHaveText(/^friends\./);
+    // An entry with a bioKey shows that text in place of the short role.
+    if (CURRENT.bioKey && EN[CURRENT.bioKey]) await expect(role).toHaveText(EN[CURRENT.bioKey]);
 
     const quote = card.locator(".featured-quote");
     if (CURRENT.quoteKey && EN[CURRENT.quoteKey]) {
