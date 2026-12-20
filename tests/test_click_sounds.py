@@ -482,8 +482,8 @@ async def test_the_zip_has_no_reaper_project_unless_asked(client, jobs_dir):
 
 
 async def test_the_reaper_project_names_every_file_in_the_zip(client, jobs_dir):
-    """?reaper=1: one track per file, the click too, each FILE exactly a zip
-    member, at the stems' rate and length and the grid's tempo."""
+    """?reaper=1: one track per file, the click too, the .rpp at the top and
+    each FILE exactly a zip member in Media/, at the stems' rate and length and the grid's tempo."""
     from tests.test_reaper_project import rpp_files
 
     skip_without_ffmpeg()
@@ -497,7 +497,11 @@ async def test_the_reaper_project_names_every_file_in_the_zip(client, jobs_dir):
     zf = _zip(r.content)
     rpp = zf.read("Clicky.rpp").decode("utf-8")
     audio = sorted(n for n in zf.namelist() if n != "Clicky.rpp")
-    assert audio == ["Clicky_click.wav", "Clicky_drums.wav", "Clicky_vocals.wav"]
+    assert audio == [
+        "Media/Clicky_click.wav",
+        "Media/Clicky_drums.wav",
+        "Media/Clicky_vocals.wav",
+    ]
     assert sorted(rpp_files(rpp)) == audio
     assert f"SAMPLERATE {SR} 0 0" in rpp
     assert "TEMPO 123.456 4 4" in rpp
@@ -513,8 +517,11 @@ async def test_the_reaper_project_follows_a_transcoded_format(client, jobs_dir):
     async with client as c:
         r = await c.get(f"/api/jobs/{JOB}/stems/all.zip?format=flac&reaper=1")
     assert r.status_code == 200
-    rpp = _zip(r.content).read("Clicky.rpp").decode("utf-8")
-    assert sorted(rpp_files(rpp)) == ["Clicky_drums.flac", "Clicky_vocals.flac"]
+    zf = _zip(r.content)
+    rpp = zf.read("Clicky.rpp").decode("utf-8")
+    files = ["Media/Clicky_drums.flac", "Media/Clicky_vocals.flac"]
+    assert sorted(rpp_files(rpp)) == files
+    assert sorted(zf.namelist()) == ["Clicky.rpp", *files]
     assert "<SOURCE FLAC" in rpp
     assert "TEMPO 120 4 4" in rpp  # no beat grid
 

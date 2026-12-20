@@ -64,7 +64,10 @@ test.describe("export menu, browser", () => {
     // The real server puts a project in it.
     const res = await request.get(url.pathname + url.search);
     expect(res.status()).toBe(200);
-    expect((await res.body()).includes(Buffer.from(".rpp"))).toBe(true);
+    const body = await res.body();
+    expect(body.includes(Buffer.from(".rpp"))).toBe(true);
+    // The audio is in the Media folder beside the project.
+    expect(body.includes(Buffer.from("Media/"))).toBe(true);
   });
 
   test("the REAPER rows go with the other audio-only rows under MP4", async ({ page }) => {

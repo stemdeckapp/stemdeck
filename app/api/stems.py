@@ -93,7 +93,7 @@ from app.pipeline.mastering import (
     trim_filter,
 )
 from app.pipeline.midi import MIDI_DIRNAME
-from app.pipeline.reaper_project import build_rpp
+from app.pipeline.reaper_project import MEDIA_DIR, build_rpp
 from app.pipeline.take_render import (
     AAC_ENCODE_ARGS,
     AAC_ENCODE_ARGS_ALT,
@@ -2735,19 +2735,20 @@ def _arcname(prefix: str, name: str, ext: str) -> str:
 
 
 def _build_stems_zip(
-    sources: list[tuple[str, Path]], fmt: str, dest: Path, prefix: str = ""
+    sources: list[tuple[str, Path]], fmt: str, dest: Path, prefix: str = "", folder: str = ""
 ) -> None:
     """Blocking: write the stems into a ZIP. A file already in `fmt` is stored
     as-is (a WAV in a WAV zip, and an MP3-stored stem in an MP3 zip, which is
     not encoded a second time, and an Opus-stored stem in an Opus zip);
     anything else is transcoded per stem via ffmpeg, an Opus stem decoded to
     its WAV's rate and length first. ZIP_STORED throughout - audio doesn't
-    meaningfully compress, and STORED keeps the build fast. Runs in a
-    thread."""
+    meaningfully compress, and STORED keeps the build fast. `folder` puts
+    every entry in that folder of the zip. Runs in a thread."""
+    into = f"{folder}/" if folder else ""
     if all(p.suffix.lower() == f".{fmt}" for _name, p in sources):
         with zipfile.ZipFile(dest, "w", zipfile.ZIP_STORED) as zf:
             for name, p in sources:
-                zf.write(p, arcname=_arcname(prefix, name, fmt))
+                zf.write(p, arcname=into + _arcname(prefix, name, fmt))
         return
     encode = _ENCODE_ARGS[fmt]
     # Beside the zip, so the startup sweep finds what a killed build left.
@@ -2755,7 +2756,7 @@ def _build_stems_zip(
     with work as td, zipfile.ZipFile(dest, "w", zipfile.ZIP_STORED) as zf:
         for name, p in sources:
             if p.suffix.lower() == f".{fmt}":
-                zf.write(p, arcname=_arcname(prefix, name, fmt))
+                zf.write(p, arcname=into + _arcname(prefix, name, fmt))
                 continue
             out = os.path.join(td, f"{name}.{fmt}")
             codec = [*_stem_decode_args(p), *encode]
@@ -2781,7 +2782,7 @@ def _build_stems_zip(
             if proc.returncode != 0:
                 tail = proc.stderr[-2000:].decode("utf-8", "replace")
                 raise RuntimeError(f"ffmpeg failed for {name}: {tail}")
-            zf.write(out, arcname=_arcname(prefix, name, fmt))
+            zf.write(out, arcname=into + _arcname(prefix, name, fmt))
 
 
 class _ClickStem(NamedTuple):
@@ -2879,11 +2880,11 @@ def _render_click_stem(click: _ClickStem, reference: Path, fmt: str, workdir: Pa
 def _add_reaper_project(
     sources: list[tuple[str, Path]], fmt: str, dest: Path, prefix: str, bpm: float | None
 ) -> None:
-    """Blocking: add `<song>.rpp` to the finished zip, naming each of its
-    entries by the same arcname, so the project opens wherever the zip is
-    unpacked. The first source is the length and rate reference, as for the
-    click: every stem shares the song's frame count, and a transcode keeps
-    the rate."""
+    """Blocking: add `<song>.rpp` to the top of the finished zip, naming the
+    entries of its Media folder by relative path, so the project opens
+    wherever the zip is unpacked. The first source is the length and rate
+    reference, as for the click: every stem shares the song's frame count,
+    and a transcode keeps the rate."""
     info = stem_info(sources[0][1])
     files = [(name, _arcname(prefix, name, fmt)) for name, _p in sources]
     text = build_rpp(files, fmt, int(info.samplerate), info.frames / info.samplerate, bpm)
@@ -2891,14 +2892,17 @@ def _add_reaper_project(
         zf.writestr(f"{prefix or 'stems'}.rpp", text.encode("utf-8"))
 
 
-def _add_midi_files(midi: list[tuple[str, Path]], dest: Path, prefix: str) -> None:
+def _add_midi_files(
+    midi: list[tuple[str, Path]], dest: Path, prefix: str, folder: str = ""
+) -> None:
     """Blocking: add each stem's MIDI file to the finished zip, named as its
     stem is (`<song>_<stem>.mid` beside `<song>_<stem>.<format>`). A file a
     MIDI run is replacing meanwhile is still whole: the run renames its new
     file into place (app/pipeline/midi.py)."""
+    into = f"{folder}/" if folder else ""
     with zipfile.ZipFile(dest, "a", zipfile.ZIP_STORED) as zf:
         for name, path in midi:
-            zf.write(path, arcname=_arcname(prefix, name, "mid"))
+            zf.write(path, arcname=into + _arcname(prefix, name, "mid"))
 
 
 def _build_stems_zip_with_click(
@@ -2913,21 +2917,23 @@ def _build_stems_zip_with_click(
 ) -> None:
     """Blocking: _build_stems_zip, plus the click entry when one is asked for,
     plus a REAPER project for them all when `reaper` is set, plus the MIDI
-    files in `midi`. The first source is the length reference: every stem
+    files in `midi`. With a project, every file but the .rpp goes in the
+    zip's Media folder. The first source is the length reference: every stem
     and take shares the song's frame count."""
+    folder = MEDIA_DIR if reaper else ""
     if click is None:
-        _build_stems_zip(sources, fmt, dest, prefix)
+        _build_stems_zip(sources, fmt, dest, prefix, folder)
         if reaper:
             _add_reaper_project(sources, fmt, dest, prefix, reaper_bpm)
     else:
         with tempfile.TemporaryDirectory(prefix=".zipwork-", dir=dest.parent) as td:
             path = _render_click_stem(click, sources[0][1], fmt, Path(td))
             extra = [(CLICK_STEM_NAME, path)] if path is not None else []
-            _build_stems_zip([*sources, *extra], fmt, dest, prefix)
+            _build_stems_zip([*sources, *extra], fmt, dest, prefix, folder)
             if reaper:
                 _add_reaper_project([*sources, *extra], fmt, dest, prefix, reaper_bpm)
     if midi:
-        _add_midi_files(midi, dest, prefix)
+        _add_midi_files(midi, dest, prefix, folder)
 
 
 @router.get("/jobs/{job_id}/stems/all.zip")
@@ -2957,10 +2963,11 @@ async def get_all_stems_zip(
     stems asked for. A song with none gets the zip it would have had without
     it.
 
-    `reaper` adds `<song>.rpp`: a REAPER project with one track per file in
-    the zip (the click too, when asked for), at the song's sample rate and
-    tempo, each file named relative to the project so it opens wherever the
-    zip is unpacked. Without it the zip is exactly as before.
+    `reaper` adds `<song>.rpp`: a REAPER project with one track per audio
+    file in the zip (the click too, when asked for), at the song's sample
+    rate and tempo. Every other file then goes in a Media folder, named
+    relative to the project so it opens wherever the zip is unpacked.
+    Without it the zip is exactly as before.
 
     `stems` is the active subset selected in the DAW (whitelisted). When omitted,
     every available stem is included.
