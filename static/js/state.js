@@ -1,5 +1,6 @@
 import { $, storeGet, storeSet } from "./utils.js";
 import { STEM_NAMES } from "./constants.js";
+import { NATIVE_PART_NAMES } from "./stemParts.js";
 import { DEFAULT_CLICK_SOUND, normaliseClickSound } from "./clickSounds.js";
 
 // ─── DOM refs ───
@@ -132,7 +133,9 @@ export const stemSelectionReady = (async () => {
   try {
     const arr = await storeGet(_STEM_SEL_KEY, null);
     if (Array.isArray(arr) && arr.length > 0) {
-      const valid = arr.filter((n) => STEM_NAMES.includes(n));
+      // The DeFormer parts too: the Extract row offers them once a DeFormer
+      // makes them (stemRow.js), and fits the selection to the row it draws.
+      const valid = arr.filter((n) => STEM_NAMES.includes(n) || NATIVE_PART_NAMES.includes(n));
       if (valid.length > 0) {
         selectedStems = new Set(valid);
         return;

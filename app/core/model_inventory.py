@@ -27,9 +27,14 @@ state is one of:
     "built_in"        it ships inside StemDeck (Basic Pitch): nothing to fetch
     "unknown"         where it would be could not be worked out (torch does
                       not load, #730), so nothing is claimed
-    "not_set"         weights the person brings (MuScriptor): no folder
-                      chosen yet, or their terms not accepted
+    "not_set"         weights the person brings (MuScriptor, DeFormer): no
+                      folder chosen yet, or their terms not accepted
     "invalid"         the folder chosen no longer holds a usable model
+
+A separation model whose weights the person brings (DeFormer-M and -S) has
+the same keys: download_bytes None, never downloadable, and available says
+this install could run it once set up. GET /api/models/deformer has the rest
+(the terms, the folder, each file's state).
 
 size_bytes is what its files hold on disk now (None when nothing is there or
 the state is unknown); download_bytes is what a full download is, when the
@@ -135,6 +140,11 @@ _SOURCES: dict[str, tuple[str, str]] = {
     "piano_hr": ("Qiuqiang Kong (ByteDance)", "https://zenodo.org/records/4034264"),
     "ymt3": ("Sungkyun Chang", "https://huggingface.co/mimbres/YourMT3"),
     "muscriptor": ("Kyutai and Mirelo", "https://huggingface.co/MuScriptor"),
+    # DeFormer: Meta's repository and its CITATION.cff at the pinned commit
+    # (app/_vendor/deformer/NOTICE), read on 2026-12-18; the weights' page is
+    # Meta's own Hugging Face organisation.
+    "deformer_m": ("Meta AI (Tal, Adi)", "https://huggingface.co/facebook/DeFormer"),
+    "deformer_s": ("Meta AI (Tal, Adi)", "https://huggingface.co/facebook/DeFormer"),
     "whisper": ("OpenAI", "https://github.com/openai/whisper"),
     "beat_this": (
         "Foscarin, Schlüter and Widmer (JKU Linz)",
@@ -234,9 +244,54 @@ def _entry(
     }
 
 
+def _brought_separation(model: stem_models.StemModel) -> dict[str, Any]:
+    """A separation model whose weights the person brings (DeFormer), never
+    downloaded here (no download_bytes, never downloadable), like MuScriptor.
+    state: "downloaded" (terms accepted and the file in their folder checked),
+    "invalid" (a file of that name is in the folder, but it is not the one
+    checked any more) or "not_set" (anything else). available says whether
+    this install could run it once set up. GET /api/models/deformer has the
+    folder itself."""
+    from app.core import settings
+
+    brought = model.brought
+    if brought is None:
+        raise ValueError("not a model whose weights the person brings")
+    try:
+        accepted = settings.get_deformer_terms()
+        ready = settings.get_deformer_file(model.id) is not None
+        folder = settings.get_deformer_dir()
+        there = folder is not None and (Path(folder) / brought.name).exists()
+    except Exception:  # noqa: BLE001 -- the list must answer
+        logger.info("models: the DeFormer folder could not be read", exc_info=True)
+        accepted, ready, there = False, False, False
+    if accepted and ready:
+        state, size = "downloaded", brought.size
+    elif there and not ready:
+        state, size = "invalid", None
+    else:
+        state, size = "not_set", None
+    return _entry(
+        model.id,
+        "separation",
+        "stems",
+        model.name,
+        stems=[s for s in stem_models.SELECTABLE_STEMS if s in model.stems],
+        license=model.license,
+        source=source_of(model.id),
+        state=state,
+        size=size,
+        download_bytes=None,
+        available=stem_models.model_installable(model.id),
+    )
+
+
 def _separation() -> list[dict[str, Any]]:
     out = []
     for model in stem_models.MODELS.values():
+        if model.brought is not None:
+            out.append(_brought_separation(model))
+            continue
         state, size = _located(
             lambda m=model: [(stem_models.model_path(f), f.size) for f in m.files]
         )

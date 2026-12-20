@@ -1,0 +1,78 @@
+{
+  "id": "75d468d7d0543e70",
+  "name": "DeFormer",
+  "source": {
+    "repo": "https://github.com/facebookresearch/DeFormer",
+    "fork": "https://github.com/stemdeckapp/DeFormer",
+    "commit": "5adac7a7b51dab825457565a207fcfaae3d838cd",
+    "licence": "CC BY-NC 4.0"
+  },
+  "weights": {
+    "licence": "CC BY-NC 4.0",
+    "repo": "https://huggingface.co/facebook/DeFormer",
+    "revision": "5e8783ca563f997dc697bc10c0241a1e42d63ee7",
+    "bundled": false
+  },
+  "paper": "https://arxiv.org/abs/2612.27220",
+  "patch": "patches/deformer-5adac7a.patch",
+  "patch_sha256": "e4c418fa4b1f5ace093532c4f87853e855be482cbb674981b81317a487c60888",
+  "patched": [
+    "src/deformer/model/deformer.py"
+  ],
+  "rewritten": [
+    "src/deformer/inference.py"
+  ],
+  "files": {
+    "src/deformer/model/__init__.py": {
+      "upstream": "deformer/model/__init__.py",
+      "git_blob": "34c42d79fe02ffff18b8af1ec1b4683ee0852940",
+      "upstream_sha256": "e24ae6a9c90508aa5645617413bc29964c8ddbd36c34aec653598fdfff3b3b26",
+      "sha256": "e24ae6a9c90508aa5645617413bc29964c8ddbd36c34aec653598fdfff3b3b26"
+    },
+    "src/deformer/model/blocks.py": {
+      "upstream": "deformer/model/blocks.py",
+      "git_blob": "fe9611f9ecb563eebca68977c85e2f8a53a4b6f8",
+      "upstream_sha256": "c54d0f99d6a840efecd2193df3fcd00cae3a908691a28bf823534f978f160288",
+      "sha256": "c54d0f99d6a840efecd2193df3fcd00cae3a908691a28bf823534f978f160288"
+    },
+    "src/deformer/model/deformer.py": {
+      "upstream": "deformer/model/deformer.py",
+      "git_blob": "b1a4d71cce9acae312f484e137c7f7a0b0f90ec6",
+      "upstream_sha256": "e4e575d8d096bbd3f0b94f3a649c2fb51c6a4da7a58e7f9dac36cec4bde25bf6",
+      "sha256": "83d2683ccf80f12218b84860b25ea6177df21357497134ea866a989fa812557f"
+    },
+    "src/deformer/model/layers.py": {
+      "upstream": "deformer/model/layers.py",
+      "git_blob": "de3265a6f895e590b5cb891da5d0cd750ef00c2c",
+      "upstream_sha256": "d99000a01507137754b5301ccdd1581714fd31c1e869dd679d1b3e042498423b",
+      "sha256": "d99000a01507137754b5301ccdd1581714fd31c1e869dd679d1b3e042498423b"
+    },
+    "src/deformer/model/sparse.py": {
+      "upstream": "deformer/model/sparse.py",
+      "git_blob": "10e0622487d860ad7fc0926b815f5a827e48e817",
+      "upstream_sha256": "bc08abcebc98ff9f89b0967b67b85df05e4bcb627c4a32a97317a367ebac715f",
+      "sha256": "bc08abcebc98ff9f89b0967b67b85df05e4bcb627c4a32a97317a367ebac715f"
+    },
+    "src/deformer/inference.py": {
+      "upstream": "deformer/inference.py",
+      "git_blob": "3c8c0e3d48227570d727c9b021dc716fc4390e46",
+      "upstream_sha256": "1839de9bf862427d175b2c88853d9eaaec8729d169bf59d17fafb17dbee784d1",
+      "sha256": "0792bf1c45088d836d2c2bf1ca106b4aa22c927dc02976bc0299a7d40087f917"
+    }
+  },
+  "own": {
+    "src/deformer/__init__.py": {
+      "sha256": "a4e2c18cbe4fb63a700e7bcff17aa46403830d4a5651d8047176bfb6a3cbfe1e"
+    },
+    "NOTICE": {
+      "sha256": "f9fe0fd213ba061ce53419df01256fae69c8f1ad78a3ada73c3337c1422068b8"
+    }
+  },
+  "licences": {
+    "LICENSE.deformer": {
+      "upstream": "LICENSE",
+      "git_blob": "5476dc34ede12e6e7d79e5845f34a7c3b029a963",
+      "sha256": "1b0556efdc7e72b17b706c041002c6cdc1e0aa257f5e5676ea0f887b2f0854ec"
+    }
+  }
+}

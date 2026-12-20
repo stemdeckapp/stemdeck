@@ -1,9 +1,11 @@
 import {
-  STEM_NAMES, TRACK_NAMES, EXTRA_STEM_NAMES, TAKE_NAMES, STEM_COLORS, STEM_DISPLAY, LANE_VOLUME_MAX,
+  STEM_NAMES, TRACK_NAMES, EXTRA_STEM_NAMES, NATIVE_PART_NAMES, TAKE_NAMES, STEM_COLORS, STEM_DISPLAY,
+  LANE_VOLUME_MAX,
 } from "./constants.js";
 
 // Every lane name this session might ever need mixer state for, including
-// the on-demand lead/backing vocal split (#275). Safe to iterate broadly:
+// the on-demand lead/backing vocal split (#275) and the parts a DeFormer song
+// keeps beside guitar and other (stemParts.js). Safe to iterate broadly:
 // callers below all guard on the row/trackIndex entry actually existing, so
 // touching state for a lane a given job doesn't have is a no-op. A function
 // (not a snapshot) because STEM_NAMES/EXTRA_STEM_NAMES are reassigned once
@@ -11,7 +13,7 @@ import {
 // fallback values from before that happens.
 function allTrackNames() {
   // TAKE_NAMES: the open job's recorded takes, which mix like any stem.
-  return [...TRACK_NAMES, ...EXTRA_STEM_NAMES, ...TAKE_NAMES];
+  return [...TRACK_NAMES, ...EXTRA_STEM_NAMES, ...NATIVE_PART_NAMES, ...TAKE_NAMES];
 }
 import {
   mixerState, mixerEl, stemListEl, currentJobId, multitrack, trackIndex,
@@ -110,9 +112,18 @@ export function setMixGlobals(patch, { save = true } = {}) {
 }
 
 let _loadToken = 0;
+// The lanes the last load opened muted for its song: a mode or version switch
+// that keeps the lanes reads the record again (reloadOpenMix) and keeps them so.
+let _layoutMuted = { jobId: null, names: [] };
 
-export async function loadMixIntoState(jobId, loadedStemNames = STEM_NAMES) {
+//
+// `muted`: lanes that open muted whatever the record says, the parts of a
+// family the layout did not pick (partChoice.js layoutLanes). They are the
+// family's lanes all the same, so the family stays whole and its parent never
+// plays inside Original; the record still keeps their fader and key.
+export async function loadMixIntoState(jobId, loadedStemNames = STEM_NAMES, { muted = [] } = {}) {
   const token = ++_loadToken;
+  _layoutMuted = { jobId, names: [...muted] };
   let stored = null;
   // The mode can change while the record is read: read again, for the new one.
   for (let tries = 0; tries < 3; tries++) {
@@ -142,6 +153,7 @@ export async function loadMixIntoState(jobId, loadedStemNames = STEM_NAMES) {
   // counter can never disagree with what they play (a record without one is
   // read from its lanes: savedGlobalPitch).
   Object.assign(mixGlobals, cleanGlobals({ ...stored.__global, pitch: savedGlobalPitch(stored, loadedStemNames) }));
+  for (const name of muted) if (mixerState[name]) mixerState[name].muted = true;
   // If all loaded stems are muted the session is unplayable -- unmute as recovery.
   const loadedStems = loadedStemNames.filter((n) => mixerState[n]);
   if (loadedStems.length > 0 && loadedStems.every((n) => mixerState[n].muted)) {
@@ -187,7 +199,8 @@ export async function reloadOpenMix() {
   const names = Object.keys(trackIndex || {});
   if (!jobId || !names.length) return false;
   const token = ++_switchToken;
-  await loadMixIntoState(jobId, names);
+  const muted = _layoutMuted.jobId === jobId ? _layoutMuted.names : [];
+  await loadMixIntoState(jobId, names, { muted });
   return token === _switchToken && currentJobId === jobId && _activeMode === mode;
 }
 
@@ -615,8 +628,12 @@ function stemIconMarkup(stemName) {
     other: `<svg ${common}><path d="M4 13v-2"></path><path d="M8 17V7"></path><path d="M12 21V3"></path><path d="M16 17V7"></path><path d="M20 13v-2"></path></svg>`,
     original: `<svg ${common}><path d="M9 18V5l12-2v13"></path><circle cx="6" cy="18" r="3"></circle><circle cx="18" cy="16" r="3"></circle></svg>`,
   };
-  return icons[stemName] || icons.other;
+  // A DeFormer part wears its instrument's glyph: the guitars the guitar's,
+  // Keyboard the piano's; the rest of other's parts the glyph of other.
+  return icons[stemName] || icons[PART_ICON[stemName]] || icons.other;
 }
+
+const PART_ICON = Object.freeze({ guitar_acoustic: "guitar", guitar_electric: "guitar", keys: "piano" });
 
 // ─── Drag preview ───
 //

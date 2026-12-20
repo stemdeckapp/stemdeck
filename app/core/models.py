@@ -387,6 +387,16 @@ class Job:
     # mix down only the selected ones into mix.wav so the user can
     # download a single track containing just their chosen stems.
     selected_stems: list[str] = field(default_factory=list)
+    # The parts a DeFormer song keeps beside guitar and other
+    # (app.core.stem_parts NATIVE_PART_NAMES), each {"name", "url"} like a
+    # `stems` entry. Their own field, never in `stems`: a reader of `stems`
+    # (the phone, the DJ view, an older build) would sum guitar and its parts
+    # and play that signal twice. None for a song that has none, every song
+    # made before them included.
+    parts: list[dict[str, str]] | None = None
+    # The parts the user picked (app.core.stem_parts PART_NAMES). A family's
+    # part not picked is its muted lane. None until a choice is saved.
+    selected_parts: list[str] | None = None
     mix_url: str | None = None  # populated when a strict subset was selected
     source_url: str | None = None  # original URL or "local:<filename>" for file uploads
     # An upload's file format ("wav", "mp3", ...), recorded from the extension
@@ -604,6 +614,8 @@ class Job:
             "takes": self.takes,
             "tracks": self.tracks,
             "selected_stems": self.selected_stems,
+            "parts": self.parts,
+            "selected_parts": self.selected_parts,
             "mix_url": self.mix_url,
             "source_url": self.source_url,
             "source_format": self.source_format,
@@ -680,7 +692,11 @@ class Job:
         }
 
     def to_record(self) -> dict[str, Any]:
-        return {field: getattr(self, field) for field in _JOB_FIELDS}
+        return {
+            field: value
+            for field in _JOB_FIELDS
+            if (value := getattr(self, field)) is not None or field not in _OMIT_WHEN_NONE
+        }
 
     @classmethod
     def from_record(cls, data: dict[str, Any]) -> Job:
@@ -736,3 +752,6 @@ _JOB_FIELDS = frozenset(
     for f in dataclasses.fields(Job)
     if f.name not in ("cancel_requested", "stop_requested", "version")
 )
+# Left out of a record while None, so the record of a song without parts is
+# exactly what it was before they existed (from_record defaults them to None).
+_OMIT_WHEN_NONE = frozenset({"parts", "selected_parts"})

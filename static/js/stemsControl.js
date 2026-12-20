@@ -21,7 +21,8 @@ import { onModeChange } from "./mode.js";
 import {
   layoutState, changeLayout, requestSplit, onLayoutChange, setLayoutBusyCheck, layoutBlockedReason,
 } from "./modeStems.js";
-import { BASE_STEMS, sameNames, stemsReasonKey } from "./partChoice.js";
+import { BASE_STEMS, LANE_NAMES, baseLanes, sameNames, stemsReasonKey, tickedLanes } from "./partChoice.js";
+import { NATIVE_PARENTS, isNativePart, nativeFamiliesDone, parentOf } from "./stemParts.js";
 import { isRecording } from "./capture/recordUi.js";
 import { isStreamerTakeOpen } from "./streamer/streamer.js";
 import { splitFailedText, vocalSplitUnavailable, vocalSplitUnavailableText, onVocalSplitAvailability } from "./vocalSplitState.js";
@@ -66,8 +67,11 @@ function build() {
   const hint = el("p", "stems-pop-hint");
   const list = el("div", "stems-pop-list");
   const rows = new Map();
-  for (const name of BASE_STEMS) {
+  // A row per base stem and per DeFormer part: a song with a family as parts
+  // shows the parts' rows in place of their parent's (paint).
+  for (const name of LANE_NAMES) {
     const row = el("label", "stems-pop-row");
+    if (isNativePart(name)) row.dataset.part = name;
     row.style.setProperty("--stem-c", STEM_COLORS[name] || "var(--muted)");
     const box = el("input");
     box.type = "checkbox";
@@ -268,14 +272,25 @@ function hasStem(present, name) {
   return have.has(name) || (name === "vocals" && have.has("lead_vocals") && have.has("backing_vocals"));
 }
 
+/** The rows a song shows: a family it has as parts shows its parts, never
+ * its parent; a song without them never shows a part. */
+function rowShown(name, present) {
+  const asParts = new Set(nativeFamiliesDone(present));
+  if (NATIVE_PARENTS.includes(name)) return !asParts.has(name);
+  return !isNativePart(name) || asParts.has(parentOf(name));
+}
+
 function draftFrom(state) {
-  return { lanes: new Set(state.lanes), voice: state.voice || (state.shown.split ? "split" : "combined") };
+  return {
+    lanes: tickedLanes(state.lanes, new Set(state.present)),
+    voice: state.voice || (state.shown.split ? "split" : "combined"),
+  };
 }
 
 function draftChanged(state) {
   if (!draft) return false;
   const voiceNow = state.voice || (state.shown.split ? "split" : "combined");
-  return !sameNames(draft.lanes, new Set(state.lanes)) || draft.voice !== voiceNow;
+  return !sameNames(draft.lanes, tickedLanes(state.lanes, new Set(state.present))) || draft.voice !== voiceNow;
 }
 
 /** Paint the button (shown in Practice and Advanced with a song open) and,
@@ -297,6 +312,7 @@ function paint() {
   ui.title.textContent = t("stems.title", { mode: modeName(state.mode) });
   ui.hint.textContent = t("stems.hint");
   for (const [name, r] of ui.rows) {
+    r.row.hidden = !rowShown(name, present);
     const has = present.has(name) || (name === "vocals" && splitDone);
     r.label.textContent = laneLabel(name);
     r.box.checked = draft.lanes.has(name);
@@ -332,7 +348,9 @@ function paint() {
     : failedBefore
       ? splitFailedText(state.splitReason)
       : t("stems.splitNote");
-  const holds = BASE_STEMS.filter((n) => !draft.lanes.has(n) && present.has(n));
+  // A family with any part ticked is laned: none of it is inside Original.
+  const laned = new Set(baseLanes(draft.lanes));
+  const holds = BASE_STEMS.filter((n) => !laned.has(n) && present.has(n));
   ui.holds.textContent = holds.length
     ? t("stems.originalHolds", { names: holds.map(laneLabel).join(", ") })
     : t("stems.originalEmpty");

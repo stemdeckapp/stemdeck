@@ -344,13 +344,14 @@ def cheap_to_measure(model_id: str, device: str, factor: float) -> bool:
 
 
 def device_table(device: str, measured: Mapping[str, Mapping[str, object]]) -> dict:
-    """Every registry model's speed on ``device``: the measured ones as
+    """Every timed registry model's speed on ``device`` (stem_models.SPEED_TESTED:
+    not DeFormer, whose weights the person brings): the measured ones as
     measured, the rest estimated from the measured 6s. ``measured`` maps a
     model id to {"rtf", "peak_mb"} and must hold the 6s."""
     six = measured[MEASURED_MODEL]
     factor = machine_factor(float(six["rtf"]), device)
     table: dict[str, dict] = {}
-    for model_id in stem_models.MODELS:
+    for model_id in stem_models.SPEED_TESTED:
         got = measured.get(model_id)
         if got is not None:
             table[model_id] = {
@@ -581,7 +582,9 @@ def _clean_table(raw: object) -> dict | None:
     if not isinstance(six, Mapping) or six.get("measured") is not True:
         return None
     table: dict[str, dict] = {}
-    for model_id in stem_models.MODELS:
+    # The timed models only: a saved result from before DeFormer existed, or
+    # one taken with it set up, reads the same.
+    for model_id in stem_models.SPEED_TESTED:
         entry = raw.get(model_id)
         if not isinstance(entry, Mapping):
             return None
@@ -941,7 +944,7 @@ def check_worker_result(device: str, raw: object) -> tuple[dict | None, str | No
         return None, "failed", torch
     measured: dict[str, dict] = {}
     for model_id, entry in models.items():
-        if model_id not in stem_models.MODELS or not isinstance(entry, Mapping):
+        if model_id not in stem_models.SPEED_TESTED or not isinstance(entry, Mapping):
             continue
         rtf = _finite(entry.get("rtf"), 0.0, 1000.0)
         if rtf is None:

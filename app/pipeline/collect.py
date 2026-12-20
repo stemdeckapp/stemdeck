@@ -30,8 +30,10 @@ from app.core.registry import holds_job_files, is_real_entry, job_dirs, quaranti
 from app.core.registry import persist as registry_persist
 from app.core.registry import remove as registry_remove
 from app.core.stem_files import is_stem_audio, stem_names_on_disk, stem_path
+from app.core.stem_parts import NATIVE_PART_NAMES, PARTS, complete_families, parent_of
 from app.pipeline.audio_stats import scan_stem
 from app.pipeline.backing import forget_job as forget_backing
+from app.pipeline.deformer import ACCUMULATOR_RE
 from app.pipeline.lyrics_retime import current_run as current_retime
 
 logger = logging.getLogger("stemdeck.collect")
@@ -137,10 +139,35 @@ def collect(stems_root: Path, job_dir: Path) -> list[str]:
         if src.exists():
             shutil.move(str(src), target_dir / f"{name}.wav")
             found.append(name)
+    _collect_parts(stems_root, target_dir, found)
     _rmtree(job_dir / DEMUCS_MODEL)
     if not found:
         raise RuntimeError("no stems produced by demucs")
     return found
+
+
+def _collect_parts(stems_root: Path, target_dir: Path, found: list[str]) -> list[str]:
+    """Move the part files a DeFormer job wrote (app.core.stem_parts
+    NATIVE_PART_NAMES) into stems/, whole families only: a family is moved
+    when every one of its parts and its parent are there, and left for the
+    rmtree otherwise, since some of its parts do not add up to the parent and
+    cannot be played in its place. Returns the parts moved."""
+    present = [name for name in NATIVE_PART_NAMES if (stems_root / f"{name}.wav").is_file()]
+    complete = set(complete_families(present)) & set(found)
+    moved: list[str] = []
+    for name in present:
+        if parent_of(name) not in complete:
+            continue
+        shutil.move(str(stems_root / f"{name}.wav"), target_dir / f"{name}.wav")
+        moved.append(name)
+    dropped = sorted({parent_of(name) for name in present} - complete, key=str)
+    if dropped:
+        logger.warning(
+            "%s: parts of %s were incomplete and are not kept",
+            target_dir.parent.name,
+            ", ".join(str(p) for p in dropped),
+        )
+    return moved
 
 
 def cleanup_source(job_dir: Path) -> None:
@@ -198,10 +225,30 @@ def make_original_track(job: Job, job_dir: Path, stems_dir: Path) -> Path | None
     return _write_wav(job, cmd, out)
 
 
-def make_selected_mix(job: Job, stems_dir: Path, found: list[str]) -> Path | None:
+def mix_inputs(job: Job, found: list[str], parts: Iterable[str] = ()) -> list[str]:
+    """The files the selected mix sums: each selected stem in `found`, or,
+    for a stem with parts picked (job.selected_parts) among the part files
+    the song has (`parts`), those parts instead. A part not picked is its
+    family's muted lane, so it is left out; its parent is never summed with
+    any of its parts (the same signal twice)."""
+    picked = set(job.selected_parts or ()) & set(parts)
+    names: list[str] = []
+    for stem in job.selected_stems:
+        if stem not in found:
+            continue
+        family = [part for part in PARTS.get(stem, ()) if part in picked]
+        names.extend(family or [stem])
+    return names
+
+
+def make_selected_mix(
+    job: Job, stems_dir: Path, found: list[str], parts: Iterable[str] = ()
+) -> Path | None:
     """If the user picked a strict subset of stems at submit time,
     sum those stems with ffmpeg amix into mix.wav. Returns the output
-    path on success, or None when there's nothing to mix.
+    path on success, or None when there's nothing to mix. With parts picked
+    (job.selected_parts, of the part files `parts` the song has), the picked
+    parts are summed in their parent's place (mix_inputs).
 
     Returns the existing single stem path (no ffmpeg) if exactly one
     stem was selected -- copying it to mix.wav would be 30 MB of
@@ -212,7 +259,7 @@ def make_selected_mix(job: Job, stems_dir: Path, found: list[str]) -> Path | Non
     amix normalize=0 keeps stem amplitudes as-is. Demucs separations
     sum back to (close to) the original signal, so a 2-stem subset
     fits comfortably below 0 dBFS without normalization headroom."""
-    selected = [s for s in job.selected_stems if s in found]
+    selected = mix_inputs(job, found, parts)
     if not selected:
         return None
     if len(selected) == 1:
@@ -600,9 +647,12 @@ def sweep_failed_jobs(jobs_dir: Path) -> None:
 # What a writer leaves when the process dies before its own cleanup runs: a
 # stem fill's work folder (stem_fill), a decode for the vocal split
 # (stem_files.decoded_wav), and a stem file or work folder written under a
-# dot temp name beside its final one (stem_storage, stems._ensure_cached_mp3).
+# dot temp name beside its final one (stem_storage, stems._ensure_cached_mp3),
+# and the file a DeFormer pass sums its native slots into
+# (deformer.DiskAccumulator, in the job folder itself).
 # Nothing a song keeps has one of these names.
 _JOB_TEMP_DIR_RE = re.compile(r"\.fill-[0-9a-f]{8}\Z")
+_JOB_TEMP_FILE_RE = ACCUMULATOR_RE
 _STEMS_TEMP_DIR_RE = re.compile(r"\.decode-\w{8}\Z|\..+\.tmp\Z")
 _STEMS_TEMP_FILE_RE = re.compile(r"\..+\.tmp(\.mp3|\.opus)?\Z")
 # The same in the export caches: a render or a click written beside its cache
@@ -637,7 +687,7 @@ def sweep_crash_leftovers(jobs_dir: Path, cache_dirs: Iterable[Path]) -> int:
         if not holds_job_files(job_dir):
             continue
         try:
-            found += [p for p in job_dir.iterdir() if _JOB_TEMP_DIR_RE.match(p.name) and p.is_dir()]
+            found += _matching(job_dir, _JOB_TEMP_DIR_RE, _JOB_TEMP_FILE_RE)
             found += _matching(job_dir / "stems", _STEMS_TEMP_DIR_RE, _STEMS_TEMP_FILE_RE)
         except OSError:
             logger.warning("crash leftover sweep could not read %s", job_dir.name)

@@ -7,7 +7,7 @@
 // split fails (app/api/jobs.py start_vocal_split). The backend side, the real
 // worker failing in each way it can, is tests/test_vocal_split_outcome.py.
 import { test, expect } from "@playwright/test";
-import { openStudio, stubVocalSplitHealth, JOB_ID, TRACK_TITLE, chooseMode, fulfillFromServer } from "./helpers.mjs";
+import { openStudio, stubVocalSplitHealth, JOB_ID, TRACK_TITLE, chooseMode, fulfillFromServer, openStemList } from "./helpers.mjs";
 
 const SPLIT_URL = `**/api/jobs/${JOB_ID}/vocal-split`;
 
@@ -141,7 +141,10 @@ test.describe("a Lead + Backing split that did not work", () => {
 });
 
 test.describe("Lead + Backing on an install that cannot make it", () => {
-  const split = (page) => page.locator('#vocalModeToggle .vocal-mode-btn[data-mode="split"]');
+  // Lead + Backing is a mode in the Vocals chip's list (stemRowView.js). Its
+  // attributes are there whether the list is open or not; pressing it needs
+  // the list open, as it does for a person.
+  const split = (page) => page.locator('#stemList-vocals .stem-list-item[data-mode="split"]');
 
   // A missing part says to update StemDeck. The Intel Mac build has no split
   // to update to, so it says that instead: on an Intel Mac, and through
@@ -160,9 +163,10 @@ test.describe("Lead + Backing on an install that cannot make it", () => {
       await expect(split(page)).toHaveAttribute("aria-disabled", "true");
       await expect(split(page)).toHaveAttribute("title", why);
       // aria-disabled, not disabled: a person can still press it and hear why.
+      await openStemList(page, "vocals");
       await split(page).click({ force: true });
       // Nothing chosen: Combined stays the mode, and the reason is said.
-      await expect(split(page)).not.toHaveAttribute("aria-pressed", "true");
+      await expect(split(page)).not.toHaveAttribute("aria-checked", "true");
       await expect(page.locator("#error")).toContainText(why);
       const mode = await page.evaluate(async () => (await import("/js/vocalSplitState.js")).effectiveVocalSplitMode());
       expect(mode).toBe("all");
@@ -186,8 +190,13 @@ test.describe("Lead + Backing on an install that cannot make it", () => {
 
     await expect(split(page)).toHaveAttribute("aria-disabled", "false");
     await expect(split(page)).not.toHaveAttribute("title", /./);
+    await openStemList(page, "vocals");
     await split(page).click();
-    await expect(split(page)).toHaveAttribute("aria-pressed", "true");
+    await expect(split(page)).toHaveAttribute("aria-checked", "true");
+    // And the Vocals chip says so.
+    await expect(page.locator('.stem-group-chip[data-group="vocals"]')).toHaveAttribute(
+      "data-badge", await tr(page, "vocalMode.splitBadge"),
+    );
   });
 
   for (const reason of ["dependency_missing", "unsupported_platform", "rosetta"]) {

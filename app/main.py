@@ -28,7 +28,7 @@ from fastapi.staticfiles import StaticFiles
 
 from app.api.router import router
 from app.core import config as app_config
-from app.core import csrf, models_location, stem_models, tls_listener
+from app.core import csrf, memory, models_location, stem_models, tls_listener
 from app.core.compression import COMPRESS_LEVEL, MINIMUM_SIZE, TextGZipMiddleware
 from app.core.config import (
     ACOUSTID_CHECK_KEY,
@@ -68,13 +68,17 @@ from app.core.registry import restore as restore_registry
 from app.core.settings import (
     AUTO_DELETE_DAYS_MAX,
     AUTO_DELETE_DAYS_MIN,
+    DEFORMER_LIMIT_KINDS,
     DURATION_MAX_SEC,
     DURATION_MIN_SEC,
     MIDI_SETTING_KEYS,
     acoustid_api_key_hint,
     acoustid_key_format_ok,
+    check_deformer_limit,
     check_midi_setting,
     check_stem_model_choices,
+    deformer_limit_range,
+    deformer_policy,
     discogs_token_format_ok,
     discogs_token_hint,
     get_allow_network,
@@ -83,6 +87,10 @@ from app.core.settings import (
     get_auto_lyrics,
     get_auto_sections,
     get_cookies_file,
+    get_deformer_cpu,
+    get_deformer_dir,
+    get_deformer_limit,
+    get_deformer_terms,
     get_demucs_device,
     get_demucs_device_choice,
     get_export_sample_rate,
@@ -111,6 +119,8 @@ from app.core.settings import (
     set_auto_lyrics,
     set_auto_sections,
     set_cookies_file,
+    set_deformer_cpu,
+    set_deformer_limit,
     set_demucs_device,
     set_discogs_token,
     set_export_sample_rate,
@@ -127,6 +137,7 @@ from app.core.settings import (
     set_transcribe_lyrics,
     set_video_encoder,
     set_video_max_height,
+    stem_model_vram_mb,
     stem_models_reason,
 )
 from app.core.stems_location import (
@@ -549,6 +560,11 @@ def _stem_models_payload(device: str) -> dict[str, object]:
         catalog = stem_models.catalog(
             lead_backing_available=lead_backing["available"],
             lead_backing_reason=lead_backing["reason"],
+            # So the DeFormer entries say whether they fit this computer.
+            device=device,
+            vram_mb=stem_model_vram_mb(device),
+            ram_mb=memory.total_ram_mb(),
+            policy=deformer_policy(),
         )
         return {
             "stem_models": choices,
@@ -558,6 +574,15 @@ def _stem_models_payload(device: str) -> dict[str, object]:
             "stem_models_recommended": recommended_stem_models(device),
             # "over-budget" when a fresh speed test moved the vocals off Kim.
             "stem_models_reason": stem_models_reason(device),
+            # The hardware line in Settings; None off an NVIDIA GPU.
+            "stem_models_vram_mb": stem_model_vram_mb(device),
+            # What the person lets DeFormer use: the switch, the limits in GB
+            # (None is automatic) and what each may be set to on this computer.
+            "deformer_cpu": get_deformer_cpu(),
+            "deformer_vram_limit_gb": get_deformer_limit("vram"),
+            "deformer_ram_limit_gb": get_deformer_limit("ram"),
+            "deformer_vram_limit_range": deformer_limit_range("vram"),
+            "deformer_ram_limit_range": deformer_limit_range("ram"),
             "stem_model_catalog": catalog,
         }
     except Exception:  # noqa: BLE001 -- Settings must still open
@@ -640,6 +665,11 @@ def _settings_payload() -> dict[str, object]:
         # turns it on in Settings, Experimental, and off for a settings file
         # that has no such key.
         "online_sources": get_online_sources(),
+        # DeFormer's weights, which the person brings (Settings, Separation):
+        # whether they accepted the terms, and whether a folder is set. Never
+        # the folder here; GET /api/models/deformer has it and each file's state.
+        "deformer_terms": get_deformer_terms(),
+        "deformer_dir_set": get_deformer_dir() is not None,
         # Never the key itself: whether one is set, and its last four
         # characters so the field can show which one.
         "acoustid_api_key_set": acoustid_api_key_hint() is not None,
@@ -772,6 +802,16 @@ async def update_settings(request: Request) -> dict[str, object]:
             status_code=422,
             detail="idle_unload_minutes must be a whole number of minutes, 0 or more",
         )
+    if "deformer_cpu" in body and not isinstance(body["deformer_cpu"], bool):
+        raise HTTPException(status_code=422, detail="deformer_cpu must be true or false")
+    for kind in DEFORMER_LIMIT_KINDS:
+        key = f"deformer_{kind}_limit_gb"
+        if key in body:
+            try:
+                check_deformer_limit(kind, body[key])
+            except ValueError as e:
+                # Fixed messages that name the range; they never echo the value.
+                raise HTTPException(status_code=422, detail=str(e)) from None
     for key in MIDI_SETTING_KEYS:
         if key in body:
             try:
@@ -890,6 +930,11 @@ async def update_settings(request: Request) -> dict[str, object]:
         except ValueError as e:
             # The message lists the whitelist; it never echoes the value.
             raise HTTPException(status_code=422, detail=str(e)) from None
+    if "deformer_cpu" in body:
+        set_deformer_cpu(body["deformer_cpu"])
+    for kind in DEFORMER_LIMIT_KINDS:
+        if f"deformer_{kind}_limit_gb" in body:
+            set_deformer_limit(kind, body[f"deformer_{kind}_limit_gb"])
     if stem_models_patch:
         try:
             set_stem_model_choices(stem_models_patch)

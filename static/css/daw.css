@@ -327,35 +327,6 @@ input, textarea { font-family: inherit; }
   color: var(--accent);
 }
 
-/* Vocals: Combined / Lead + Backing (on-demand split, #275) */
-.vocal-mode-toggle {
-  display: inline-flex;
-  height: 30px;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  overflow: hidden;
-}
-.vocal-mode-btn {
-  height: 100%;
-  padding: 0 10px;
-  border: none;
-  background: none;
-  color: var(--muted-2);
-  font-size: 12px;
-  font-weight: 600;
-  font-family: inherit;
-  cursor: pointer;
-  transition: background var(--t-fast), color var(--t-fast);
-}
-.vocal-mode-btn + .vocal-mode-btn { border-left: 1px solid var(--border); }
-.vocal-mode-btn[aria-pressed="true"] {
-  background: color-mix(in srgb, var(--vocals) 16%, transparent);
-  color: var(--vocals);
-}
-/* Lead + Backing on an install that cannot make it (#832): still shown, so
-   the choice is not a mystery, but off, with its reason as the title. */
-.vocal-mode-btn[aria-disabled="true"] { opacity: 0.4; cursor: not-allowed; }
-
 /* Process button */
 .daw-process-btn {
   height: auto;
@@ -6564,55 +6535,6 @@ input, textarea { font-family: inherit; }
   pointer-events: auto;
 }
 
-/* Vocals and its two mode buttons, as one thing.
- *
- * Grouped by proximity, not by a box. A frame around them needed padding and
- * borders of its own, which made the group 38px tall in a row of 30px chips:
- * it hung 8px below everything beside it. Joining them instead costs no height
- * at all, and a segmented control is what this is.
- *
- * So the chip and the toggle touch, their facing corners square off, and the
- * gap that used to sit between them moves to the outside of the pair. */
-.stem-group {
-  display: inline-flex;
-  align-items: center;
-  gap: 0;
-  margin-right: 5px;
-}
-/* Facing edges square, and only one border between them. */
-.stem-group .stem-choice[data-stem="vocals"] {
-  border-top-right-radius: 0;
-  border-bottom-right-radius: 0;
-}
-.stem-group .vocal-mode-toggle {
-  border-top-left-radius: 0;
-  border-bottom-left-radius: 0;
-  border-left: none;
-}
-/* The mode buttons take the Vocals chip's border, and only its border, so one
-   outline runs round the three of them.
- *
- * The outline is the grouping cue; the fill is not available for it. Tinting
- * the whole toggle made "Lead + Backing" look selected when it is not, and
- * left the active mode barely distinguishable from the inactive one, because
- * that mode's own 16% was sitting on top of the group's 14%. Inside the
- * outline the three states stay readable: Vocals is tinted because the stem is
- * selected, the active mode is tinted because it is the mode, and the other
- * one is plain.
- *
- * Keyed off the chip's pressed state rather than on the toggle being present,
- * because it is always present: with Vocals off, the group drops back to the
- * plain border and the toggle dims beside it. */
-.stem-group:has(.stem-choice[data-stem="vocals"][aria-pressed="true"]) .vocal-mode-toggle {
-  --color: var(--vocals);
-  border-color: color-mix(in srgb, var(--color) 60%, transparent);
-}
-/* The divider between All and Lead + Backing comes from the same colour, so it
-   reads as an internal seam rather than a second frame. */
-.stem-group:has(.stem-choice[data-stem="vocals"][aria-pressed="true"]) .vocal-mode-btn + .vocal-mode-btn {
-  border-left: 1px solid color-mix(in srgb, var(--color) 60%, transparent);
-}
-
 /* ── The Extract chips, and what happens when they stop fitting ───────────
    The row never wraps and the bar never gets taller. As the window narrows,
    whichever chips no longer fit move into a panel behind a three-dot button,
@@ -6667,17 +6589,14 @@ input, textarea { font-family: inherit; }
    row that overflows, saw nothing to fold. With nowrap, min-content is the
    whole label: the chip keeps its width, the row overflows, and the chip
    that no longer fits goes into the panel whole.
-   The boxes do not shrink either. The mode toggle is overflow: hidden, which
-   drops a flex item's automatic minimum width to 0, so nowrap alone would
-   have clipped "Lead + Backing" where it used to wrap it. */
+   The boxes do not shrink either: a chip's badge ("3/5") is part of its
+   width, and a shrunk chip would clip it. */
 .daw-stem-chips .stem-choice,
-.stem-overflow .stem-choice,
-.vocal-mode-btn {
+.stem-overflow .stem-choice {
   white-space: nowrap;
 }
 .daw-stem-chips > *,
-.stem-overflow > *,
-.stem-group > * {
+.stem-overflow > * {
   flex-shrink: 0;
 }
 
@@ -6699,6 +6618,143 @@ input, textarea { font-family: inherit; }
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.42);
 }
 .stem-overflow.open { display: flex; }
+
+/* ── List chips and their lists (stemRowView.js) ─────────────────────────
+   A chip that groups stems (Strings) or has modes (Vocals) is the same shape
+   as a plain chip. All on is the plain lit state; none on is the plain chip.
+   Only "some on" is its own: aria-pressed="mixed". The list opens on hover,
+   a long press or Enter, and there is no caret: the badge is the only mark. */
+.stem-group-chip {
+  /* A long press opens the list on touch: no text selection or callout. */
+  -webkit-touch-callout: none;
+  user-select: none;
+}
+/* Some on: half lit. A dashed outline, the left half tinted, the label in a
+   softer tint, and the count badge. */
+.stem-group-chip[aria-pressed="mixed"] {
+  border-style: dashed;
+  border-color: color-mix(in srgb, var(--color) 55%, transparent);
+  background: linear-gradient(90deg,
+    color-mix(in srgb, var(--color) 16%, transparent) 0 50%,
+    transparent 50% 100%);
+  color: color-mix(in srgb, var(--color) 70%, var(--muted-2));
+}
+/* While its list is open the chip keeps its colours and gains a faint ring,
+   so it is clear which chip the list belongs to. */
+.stem-group-chip[aria-expanded="true"] {
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--color) 45%, transparent);
+}
+/* "3/5" on a part-lit group, "L+B" on Vocals in Lead + Backing. Drawn from
+   data-badge, so it is never part of the chip's text or its name. */
+.stem-group-chip[data-badge=""]::after { display: none; }
+.stem-group-chip::after {
+  content: attr(data-badge);
+  padding: 0 4px;
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--color) 22%, transparent);
+  color: var(--color);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 15px;
+}
+
+/* Fixed and at the end of <body>, so the row's overflow: hidden cannot clip
+   it, and above the "..." panel (320) a folded chip opens it from. */
+.stem-choice-list {
+  position: fixed;
+  z-index: 340;
+  display: none;
+  flex-direction: column;
+  min-width: 190px;
+  max-width: 280px;
+  padding: 6px;
+  background: var(--panel);
+  border: 1px solid var(--border-strong);
+  border-top: 2px solid color-mix(in srgb, var(--color) 70%, transparent);
+  border-radius: 8px;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.42);
+}
+.stem-choice-list.open { display: flex; }
+/* An invisible strip over the 4px gap, so the pointer crossing from chip to
+   list never leaves both. */
+.stem-choice-list::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: -8px;
+  height: 8px;
+}
+.stem-list-head {
+  padding: 2px 8px 6px;
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+/* A sub-heading inside a long list: quieter than the header. */
+.stem-list-sub {
+  padding: 6px 8px 2px;
+  color: var(--muted-2);
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+.stem-list-sub + .stem-list-item { margin-top: 1px; }
+.stem-list-item + .stem-list-sub { margin-top: 4px; border-top: 1px solid var(--border); }
+
+.stem-list-item {
+  display: grid;
+  grid-template-columns: 10px 1fr 14px;
+  align-items: center;
+  column-gap: 9px;
+  min-height: 30px;
+  padding: 0 8px;
+  border: none;
+  border-radius: 6px;
+  background: none;
+  color: var(--muted-2);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background var(--t-fast), color var(--t-fast);
+}
+.stem-list-item.has-hint {
+  align-items: start;
+  padding: 7px 8px;
+}
+.stem-list-item.has-hint .stem-list-dot,
+.stem-list-item.has-hint .stem-list-check { margin-top: 2px; }
+.stem-list-name { display: flex; flex-direction: column; gap: 2px; }
+.stem-list-hint {
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 400;
+  line-height: 1.3;
+  white-space: normal;
+}
+.stem-list-item:hover,
+.stem-list-item:focus-visible { background: var(--panel-2); color: var(--fg-2); outline: none; }
+.stem-list-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  border: 1.5px solid var(--color);
+  box-sizing: border-box;
+}
+.stem-list-check { display: inline-flex; color: var(--color); visibility: hidden; }
+.stem-list-item[aria-checked="true"] { color: var(--fg); }
+.stem-list-item[aria-checked="true"] .stem-list-dot { background: var(--color); }
+.stem-list-item[aria-checked="true"] .stem-list-check { visibility: visible; }
+/* Lead + Backing on an install that cannot make it (#832): still shown, so
+   the choice is not a mystery, but off, with its reason as the title. */
+.stem-list-item[aria-disabled="true"] { opacity: 0.4; cursor: not-allowed; }
 
 /* Help mode. The Guide button in the rail, below Trash; while it is pressed,
    a ring is drawn around what can be seen of the control being explained,
@@ -6899,6 +6955,8 @@ html:not(.mode-daw) #master-drawer {
 }
 .stems-pop-row:hover:not(.missing) { background: var(--panel-2); color: var(--fg); }
 .stems-pop-row.missing { cursor: default; opacity: 0.5; }
+/* A song shows a family as its parent or as its DeFormer parts (stemsControl.js). */
+.stems-pop-row[hidden] { display: none; }
 .stems-pop-row input { margin: 0; accent-color: var(--accent); cursor: inherit; }
 .stems-pop-row input:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
 .stems-pop-dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; background: var(--stem-c); }

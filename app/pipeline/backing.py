@@ -20,6 +20,13 @@ it removes both; the split files are never mixed in. A job whose vocals.wav
 is missing but whose split exists falls back to the two split files for the
 "everything but X" sum, and leaves both out when Voice is removed.
 
+The same holds for every family of parts (app.core.stem_parts): guitar and
+"other" with the parts a DeFormer song keeps beside them. A part is never
+mixed in next to its parent, which already holds it; the whole family stands
+in for a parent whose file is missing, and leaves with it when it is the stem
+removed. The sums are still sums of the six classic stems: a part is a lane
+choice, never a stem a backing or a rest set is named by.
+
 The mix sums the stems as make_original_track does (amix normalize=0: each
 at its own level), in float, and is written as 16-bit PCM at the stems' rate.
 Demucs stems sum back to about the original song, so leaving one out stays at
@@ -42,8 +49,9 @@ from pathlib import Path
 import numpy as np
 import soundfile as sf
 
-from app.core.config import CACHE_DIR, EXTRA_STEM_NAMES, JOB_ID_RE, STEM_NAMES
-from app.core.stem_files import open_stem, stem_exists, stem_info, stem_path
+from app.core.config import CACHE_DIR, JOB_ID_RE, STEM_NAMES
+from app.core.stem_files import open_stem, stem_info, stem_path
+from app.core.stem_parts import PARTS
 
 logger = logging.getLogger("stemdeck.backing")
 
@@ -80,6 +88,16 @@ def backing_path(job_id: str, remove: str) -> Path:
     return CACHE_ROOT / job_id / f"{_BACKING_PREFIX}{remove}.wav"
 
 
+def stand_in_parts(stems_dir: Path, parent: str) -> list[Path] | None:
+    """The part files that stand in for `parent` when its own file is
+    missing: its whole family (app.core.stem_parts), or None when it has no
+    parts or one of them is missing too (some parts are not the parent)."""
+    family = [stem_path(stems_dir, n) for n in PARTS.get(parent, ())]
+    if family and all(p.is_file() for p in family):
+        return family
+    return None
+
+
 def backing_inputs(stems_dir: Path, remove: str) -> list[Path]:
     """The stem files the backing without `remove` is the sum of."""
     if remove not in REMOVABLE:
@@ -89,12 +107,11 @@ def backing_inputs(stems_dir: Path, remove: str) -> list[Path]:
     # reads each in the stems' own samples.
     paths = [stem_path(stems_dir, n) for n in names]
     present = [p for p in paths if p.is_file()]
-    vocals_gone = not stem_exists(stems_dir, "vocals")
-    if remove != "vocals" and vocals_gone:
-        # No vocals.wav but a finished split: its two halves stand in for it.
-        split = [stem_path(stems_dir, n) for n in EXTRA_STEM_NAMES]
-        if all(p.is_file() for p in split):
-            present += split
+    for name, path in zip(names, paths, strict=True):
+        if not path.is_file():
+            # No file for the stem but its whole family of parts (a finished
+            # lead/backing split, DeFormer's parts): they stand in for it.
+            present += stand_in_parts(stems_dir, name) or []
     return present
 
 
@@ -320,18 +337,19 @@ def rest_path(job_id: str, names: tuple[str, ...]) -> Path:
 def rest_inputs(stems_dir: Path, names: tuple[str, ...]) -> list[Path]:
     """The stem files the rest of `names` sums. Every named stem must be on
     disk (a missing one raises BackingError: the sum would be another song),
-    except Voice, whose lead/backing halves stand in for a missing vocals.wav
-    as they do for the backing. The split halves are never added otherwise:
-    vocals.wav already holds them."""
+    except a stem whose whole family of parts stands in for its missing file
+    (Voice's lead/backing halves, the DeFormer parts of guitar and "other"),
+    as for the backing. The parts are never added otherwise: their parent
+    already holds them."""
     paths: list[Path] = []
     for name in names:
         p = stem_path(stems_dir, name)
         if p.is_file():
             paths.append(p)
             continue
-        split = [stem_path(stems_dir, n) for n in EXTRA_STEM_NAMES]
-        if name == "vocals" and all(s.is_file() for s in split):
-            paths += split
+        family = stand_in_parts(stems_dir, name)
+        if family is not None:
+            paths += family
             continue
         raise BackingError(f"stem {name} is missing")
     return paths

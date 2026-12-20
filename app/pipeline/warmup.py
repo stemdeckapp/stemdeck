@@ -99,7 +99,14 @@ def _extra_models() -> tuple[str, ...]:
         print(f"WARMUP_NOTE separation plan not read: {e}", flush=True)
         return ()
     return tuple(
-        sorted({m for m in plan.values() if m != DEMUCS_MODEL and m in stem_models.MODELS})
+        sorted(
+            {
+                m
+                for m in plan.values()
+                # Weights the person brings (DeFormer) are never fetched.
+                if m != DEMUCS_MODEL and m in stem_models.MODELS and stem_models.MODELS[m].files
+            }
+        )
     )
 
 

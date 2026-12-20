@@ -1035,6 +1035,14 @@ export function trackSourceUrl(trackId) {
   return tracks[trackId]?.sourceUrl || "";
 }
 
+// A song's choice at import as the Extract chips hold it: its stems and the
+// DeFormer parts it picked (the import request leaves out the parent of a
+// part picked, stemParts.js requestStems).
+function songChoice(track) {
+  const parts = track.selectedParts || [];
+  return track.selectedStems && parts.length ? [...track.selectedStems, ...parts] : track.selectedStems;
+}
+
 function stateMetadataToTrack(state, fallbackTrack) {
   return {
     ...fallbackTrack,
@@ -1050,6 +1058,11 @@ function stateMetadataToTrack(state, fallbackTrack) {
     stems: state.selected_stems || fallbackTrack.stems,
     selectedStems: state.selected_stems || fallbackTrack.selectedStems,
     audioStems: state.stems || fallbackTrack.audioStems || [],
+    // A DeFormer song's parts (job.parts) and the ones picked
+    // (job.selected_parts): their own fields, never in audioStems, which the
+    // DJ view and older readers take as the classic stems.
+    audioParts: state.parts ?? fallbackTrack.audioParts ?? [],
+    selectedParts: state.selected_parts ?? fallbackTrack.selectedParts ?? [],
     takes: state.takes ?? fallbackTrack.takes ?? [],
     tracks: state.tracks ?? fallbackTrack.tracks ?? [],
     duration: state.duration || fallbackTrack.duration,
@@ -1436,7 +1449,7 @@ function hadVocalSplit(track) {
 function reimportUnavailableTrack(trackId, track) {
   updateTrackStatus(trackId, "unavailable");
   if (isReimportableSource(track.sourceUrl)) {
-    importFromUrl(track.sourceUrl, { title: track.title, stems: track.selectedStems, vocalSplit: hadVocalSplit(track), replaces: trackId });
+    importFromUrl(track.sourceUrl, { title: track.title, stems: songChoice(track), vocalSplit: hadVocalSplit(track), replaces: trackId });
     return;
   }
   showError(i18nT("track.audioUnavailableError"));
@@ -1537,16 +1550,19 @@ async function loadTrackIntoStudio(trackId) {
   applyServerVersions(trackId, track.versions, track.activeVersion);
   // The open mode's own lanes for this song (modeStems.js), read before the
   // lanes are built: what Practice shows never depends on another mode.
+  // The player reads the parts beside the stems: a family the song has as
+  // parts is laned as them (partChoice.js layoutLanes).
+  const parts = track.audioParts || [];
   await prepareLayout(
     trackId,
-    track.selectedStems || track.stems || [],
-    track.audioStems.filter((s) => s?.url).map((s) => s.name),
+    [...(track.selectedStems || track.stems || []), ...(track.selectedParts || [])],
+    [...track.audioStems, ...parts].filter((s) => s?.url).map((s) => s.name),
     track.vocalSplit || (track.audioStems.some((s) => s?.name === "lead_vocals") ? "done" : "none"),
     track.vocalSplitReason || null,
   );
   if (loadSuperseded(token, trackId)) return;
   // Performance's own track is a lane in Performance only (modeStems.js).
-  wireUpAudio(trackId, [...track.audioStems, ...takeStemsFromJob(track.takes, shownTracks(trackId, track.tracks))], track.duration || 0, track.thumb, track.title || "", peaksPromise, track.hasVideo ?? false, track.videoStatus ?? null);
+  wireUpAudio(trackId, [...track.audioStems, ...parts, ...takeStemsFromJob(track.takes, shownTracks(trackId, track.tracks))], track.duration || 0, track.thumb, track.title || "", peaksPromise, track.hasVideo ?? false, track.videoStatus ?? null);
   initSections(trackId, track.sections, track.duration || 0);
   initTimelineTags(trackId, track.timelineTags, track.duration || 0);
   // Its lanes change when the split ends.
@@ -2645,7 +2661,7 @@ function retryFailedImport(trackId) {
     return;
   }
   dismissFailuresByJobId(trackId);
-  importFromUrl(track.sourceUrl, { title: track.title, stems: track.selectedStems, replaces: trackId });
+  importFromUrl(track.sourceUrl, { title: track.title, stems: songChoice(track), replaces: trackId });
 }
 
 async function extractStoppedTrack(trackId) {
@@ -6840,14 +6856,48 @@ function openLibraryEditor() {
           <p class="settings-group-desc models-open-line"><button class="models-open" type="button" data-open-tab="models" data-i18n="settings.models.open">Add or remove models in Models</button></p>
           <div class="settings-section">
             <div class="stem-models-summary">
+              <p class="settings-row-desc set-stem-models-hardware" hidden></p>
               <p class="settings-row-desc set-stem-models-why" hidden></p>
               <p class="settings-row-desc set-stem-models-estimate" hidden></p>
               <div class="stem-models-actions">
                 <button class="settings-btn set-stem-models-reset" type="button" data-i18n="settings.stemModels.reset">Use recommended</button>
+                <!-- Shown when the server lists DeFormer (separationSettings.js); the note
+                     below says why it cannot be pressed, or what the plan lacks. -->
+                <button class="settings-btn set-stem-models-deformer" type="button" hidden aria-describedby="stemModelsDeformerNote" data-i18n="settings.stemModels.deformerAll">Use DeFormer for all stems</button>
                 <span class="settings-row-desc stem-models-msg" role="status" aria-live="polite"></span>
               </div>
+              <p class="settings-row-desc set-stem-models-deformer-hw" data-i18n="settings.stemModels.hw.deformer" hidden>DeFormer runs on a GPU with 16 GB of memory or more. It runs on the processor only when you turn that on below, on a computer with 48 GB of system memory or more. Otherwise the next track uses the recommended model.</p>
+              <p class="settings-row-desc set-stem-models-deformer-note" id="stemModelsDeformerNote" hidden></p>
             </div>
             <div class="stem-models-rows"></div>
+            <!-- What the person lets DeFormer use; shown with the button above
+                 (separationSettings.js). -->
+            <div class="set-deformer-limits" hidden>
+              <div class="settings-row">
+                <div class="settings-row-text">
+                  <div class="settings-row-title" data-i18n="settings.deformer.cpu.title">Run DeFormer on the processor</div>
+                  <div class="settings-row-desc" data-i18n="settings.deformer.cpu.desc">Very slow, and it needs more than 34 GB of free memory. In a test, a 30 second clip was 7% done after about 7 minutes. Off: without a large enough GPU, the recommended model is used instead.</div>
+                </div>
+                <label class="settings-switch">
+                  <input type="checkbox" class="set-deformer-cpu" aria-label="Run DeFormer on the processor" data-i18n-aria-label="settings.deformer.cpu.title" />
+                  <span class="settings-switch-track"><span class="settings-switch-thumb"></span></span>
+                </label>
+              </div>
+              <div class="settings-row">
+                <div class="settings-row-text">
+                  <div class="settings-row-title" data-i18n="settings.deformer.vram.title">GPU memory DeFormer may use</div>
+                  <div class="settings-row-desc set-deformer-vram-desc"></div>
+                </div>
+                ${unitField('<input type="text" class="settings-num-input set-deformer-vram" inputmode="numeric" maxlength="4" aria-label="GPU memory DeFormer may use" data-i18n-aria-label="settings.deformer.vram.title" data-i18n-placeholder="settings.deformer.limit.auto" placeholder="Automatic" />', "settings.unit.gb", "GB")}
+              </div>
+              <div class="settings-row">
+                <div class="settings-row-text">
+                  <div class="settings-row-title" data-i18n="settings.deformer.ram.title">System memory DeFormer may use</div>
+                  <div class="settings-row-desc set-deformer-ram-desc"></div>
+                </div>
+                ${unitField('<input type="text" class="settings-num-input set-deformer-ram" inputmode="numeric" maxlength="4" aria-label="System memory DeFormer may use" data-i18n-aria-label="settings.deformer.ram.title" data-i18n-placeholder="settings.deformer.limit.auto" placeholder="Automatic" />', "settings.unit.gb", "GB")}
+              </div>
+            </div>
           </div>
         </div>
         <!-- Speed test, drawn by static/js/separationSettings.js. Shown only

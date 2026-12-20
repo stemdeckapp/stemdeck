@@ -30,6 +30,7 @@ from app.core.settings import (
     get_max_duration_sec,
     get_playlist_max_items,
 )
+from app.core.stem_parts import import_choice
 from app.pipeline import jobqueue
 from app.pipeline.download import InvalidPlaylistURL, expand_playlist
 
@@ -132,9 +133,12 @@ async def create_playlist_jobs(request: Request) -> dict[str, Any]:
     except Exception as e:
         raise HTTPException(status_code=422, detail=str(e)) from e
 
-    selected = [s for s in payload.stems if s in STEM_NAMES] if payload.stems else list(STEM_NAMES)
-    if not selected:
-        selected = list(STEM_NAMES)
+    # A part picked lanes its parent and is kept as picked (stem_parts):
+    # never dropped, never every stem instead.
+    try:
+        selected, selected_parts = import_choice(payload.stems, STEM_NAMES)
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e)) from None
 
     result = await _expand(payload.url)
     # Asked again after the expansion, which takes seconds: turned off in the
@@ -155,6 +159,7 @@ async def create_playlist_jobs(request: Request) -> dict[str, Any]:
         job = Job(
             id=uuid.uuid4().hex[:12],
             selected_stems=list(selected),
+            selected_parts=list(selected_parts) if selected_parts else None,
             source_url=item["url"],
             # Pre-filled from the flat metadata so queue rows carry real names
             # immediately, instead of a URL until each download starts.

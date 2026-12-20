@@ -20,8 +20,15 @@ from app.core.config import (
 from app.core.models import Job, JobCancelled, _set, settle_cancelled
 from app.core.online_sources import ONLINE_SOURCES_OFF_CAUSE, OnlineSourcesOff
 from app.core.redact import redact
-from app.core.registry import is_upload, keep_added_time, mark_stems_complete, saved_fields
+from app.core.registry import (
+    is_upload,
+    keep_added_time,
+    mark_stems_complete,
+    parts_on_disk,
+    saved_fields,
+)
 from app.core.registry import persist as persist_registry
+from app.core.stem_parts import NATIVE_PARENTS, parent_of
 from app.pipeline import jobqueue, stem_plan
 from app.pipeline.analyze import analyze, refine_key_from_stems
 from app.pipeline.beatgrid import compute_beat_grid
@@ -172,6 +179,38 @@ def _presence_from_rms(rms_values: dict[str, float]) -> dict[str, int]:
     return {name: max(0, min(100, round(rms / max_rms * 100))) for name, rms in rms_values.items()}
 
 
+def _part_presence(classic_rms: dict[str, float], part_rms: dict[str, float]) -> dict[str, int]:
+    """Each part's presence on the classic stems' 0-100 scale: its RMS as a
+    percentage of the loudest classic stem's (_presence_from_rms), capped at
+    100. Empty when there is no classic stem to measure against."""
+    if not part_rms or not classic_rms:
+        return {}
+    loudest = max(classic_rms.values())
+    if loudest < 1e-9:
+        return dict.fromkeys(part_rms, 0)
+    return {name: max(0, min(100, round(rms / loudest * 100))) for name, rms in part_rms.items()}
+
+
+def _settle_selected_parts(job: Job, part_names: list[str]) -> None:
+    """Keep only the picked parts of a family the job made. A part picked for
+    guitar or other when the job made no parts of that family (a classic
+    model, a mixed plan, a stand-in, a full disk) leaves its parent picked,
+    whole, as jobs.py recorded it: the parent holds that part's signal. The
+    vocal parts are made later, by the split, and are left as they are."""
+    picked = job.selected_parts
+    if not picked:
+        return
+    made = set(part_names)
+    kept = [name for name in picked if parent_of(name) not in NATIVE_PARENTS or name in made]
+    if kept != picked:
+        logger.info(
+            "[%s] parts picked that this job did not make, played as their parent: %s",
+            job.id,
+            ", ".join(name for name in picked if name not in kept),
+        )
+    job.selected_parts = kept or None
+
+
 def _run_common(job: Job, source: Path, job_dir: Path) -> None:
     """Analyze → separate → collect → mix. Shared by both YouTube and local
     upload pipelines after their respective source acquisition steps."""
@@ -198,6 +237,11 @@ def _run_common(job: Job, source: Path, job_dir: Path) -> None:
         release_source(job.id)
         cleanup_source(job_dir)
     job.stems = [{"name": name, "url": f"/api/jobs/{job.id}/stems/{name}.wav"} for name in found]
+    # The part files a DeFormer job keeps beside guitar and other, whole
+    # families only; their own field, never in `stems` (app.core.stem_parts).
+    job.parts = parts_on_disk(job.id, stems_dir)
+    part_names = [entry["name"] for entry in job.parts or ()]
+    _settle_selected_parts(job, part_names)
     _check_cancel(job)
     # The key was first estimated from the mix, before separation. The stems
     # are better evidence, the bass line above all (#726). Keeps the first
@@ -216,21 +260,27 @@ def _run_common(job: Job, source: Path, job_dir: Path) -> None:
             },
         )
     _check_cancel(job)
-    mix_path = make_selected_mix(job, stems_dir, found)
+    mix_path = make_selected_mix(job, stems_dir, found, part_names)
     if mix_path is not None:
         job.mix_url = f"/api/jobs/{job.id}/stems/{mix_path.name}"
     _check_cancel(job)
 
-    all_stem_names = [s["name"] for s in job.stems]
+    all_stem_names = [s["name"] for s in job.stems] + part_names
     if mix_path is not None and mix_path.stem not in all_stem_names:
         all_stem_names.append(mix_path.stem)
     # "original"/"mix" get peaks (all_stem_names) but are excluded from
     # presence (found -- the demucs-produced stems only), matching the old
     # two-pass behavior.
     rms_values = compute_stem_peaks(stems_dir, all_stem_names)
-    job.stem_presence = _presence_from_rms(
-        {name: rms for name, rms in rms_values.items() if name in found}
-    )
+    classic_rms = {name: rms for name, rms in rms_values.items() if name in found}
+    # The parts on the same scale: their RMS against the loudest classic
+    # stem, so a classic song's presence is what it always was.
+    job.stem_presence = {
+        **_presence_from_rms(classic_rms),
+        **_part_presence(
+            classic_rms, {name: rms for name, rms in rms_values.items() if name in part_names}
+        ),
+    }
     # And each stem's RMS itself, with the file it is of: the level a lane's
     # MIDI is played at, on either audio engine (stem_level.py).
     job.stem_rms = level_records(stems_dir, rms_values) or None

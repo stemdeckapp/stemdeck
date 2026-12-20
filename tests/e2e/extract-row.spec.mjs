@@ -1,33 +1,38 @@
-// The Extract row's three controls all describe one fact: which stems will be
-// extracted. They are the six chips, the All button, and the Lead + Backing
-// toggle that only means anything while Vocals is among them.
+// The Extract row's controls all describe one fact: which stems will be
+// extracted. They are the chips (Vocals, Strings with Bass and Guitar in its
+// list, Drums, Piano, Other), the All button, and the Combined / Lead +
+// Backing modes in the Vocals list, which only mean anything while Vocals is
+// among the stems.
 //
 // They used to be painted by whoever changed the selection, and All was synced
 // from a closure reachable only from a click. So the two paths that set the
 // selection without one, the restore on load and opening a track from the
 // library, left it claiming every stem was selected while two chips were lit
 // (#658). These assert the row agrees with itself on the path a click never
-// touches.
+// touches. The lists themselves (hover, badges, keys) are extract-row-lists.
 import { test, expect } from "@playwright/test";
-import { seedLibrary, stubExportEndpoints, stubUpdateCheck } from "./helpers.mjs";
+import { extractRowStems, openStemList, seedLibrary, stubExportEndpoints, stubUpdateCheck } from "./helpers.mjs";
 
 const SEL_KEY = "stemdeck:selected-stems";
 
-const row = (page) =>
-  page.evaluate(() => ({
-    chips: Object.fromEntries(
-      [...document.querySelectorAll(".stem-choice[data-stem]")].map((b) => [
-        b.dataset.stem,
-        b.getAttribute("aria-pressed") === "true",
-      ]),
-    ),
+const row = async (page) => ({
+  chips: await extractRowStems(page),
+  ...(await page.evaluate(() => ({
     all: document.getElementById("stemAllBtn")?.getAttribute("aria-pressed") === "true",
     submitDisabled: !!document.getElementById("submit")?.disabled,
-    vocalToggleShown: !!document.getElementById("vocalModeToggle")?.offsetParent,
-    vocalModePressed: [...document.querySelectorAll(".vocal-mode-btn")]
-      .filter((b) => b.getAttribute("aria-pressed") === "true")
+    // Both modes are in the Vocals list whether vocals are on or not.
+    vocalModesThere: document.querySelectorAll("#stemList-vocals .stem-list-item[data-mode]").length,
+    vocalModePressed: [...document.querySelectorAll("#stemList-vocals .stem-list-item[data-mode]")]
+      .filter((b) => b.getAttribute("aria-checked") === "true")
       .map((b) => b.dataset.mode),
-  }));
+  }))),
+});
+
+// A mode in the Vocals list, pressed the way a mouse does it.
+async function pressMode(page, mode) {
+  const list = await openStemList(page, "vocals");
+  await list.locator(`.stem-list-item[data-mode="${mode}"]`).click();
+}
 
 // Puts a selection in the store the way an earlier session would have left it,
 // before any of the page's own modules run.
@@ -64,14 +69,14 @@ test.describe("extract row", () => {
     expect((await row(page)).all).toBe(true);
   });
 
-  test("with no vocals selected, neither mode is lit", async ({ page }) => {
-    // The pair carries three states, not two, and this is the third. Both dark
-    // is what "vocals are not being extracted" looks like.
+  test("with no vocals selected, neither mode is ticked", async ({ page }) => {
+    // The pair carries three states, not two, and this is the third. Both
+    // clear is what "vocals are not being extracted" looks like.
     await openWithStoredSelection(page, ["drums", "bass"]);
 
     const state = await row(page);
     expect(state.chips.vocals).toBe(false);
-    expect(state.vocalToggleShown).toBe(true);
+    expect(state.vocalModesThere).toBe(2);
     expect(state.vocalModePressed).toEqual([]);
     expect(state.all).toBe(false);
   });
@@ -80,7 +85,7 @@ test.describe("extract row", () => {
     await openWithStoredSelection(page, ["drums", "bass"]);
     expect((await row(page)).chips.vocals).toBe(false);
 
-    await page.locator('.vocal-mode-btn[data-mode="split"]').click();
+    await pressMode(page, "split");
 
     const state = await row(page);
     expect(state.chips.vocals).toBe(true);
@@ -95,7 +100,7 @@ test.describe("extract row", () => {
     await openWithStoredSelection(page, ["vocals", "drums"]);
     expect((await row(page)).vocalModePressed).toEqual(["all"]);
 
-    await page.locator('.vocal-mode-btn[data-mode="all"]').click();
+    await pressMode(page, "all");
 
     const state = await row(page);
     expect(state.chips.vocals).toBe(false);
@@ -106,12 +111,12 @@ test.describe("extract row", () => {
   test("switching between the two modes keeps the vocals on", async ({ page }) => {
     await openWithStoredSelection(page, ["vocals", "drums"]);
 
-    await page.locator('.vocal-mode-btn[data-mode="split"]').click();
+    await pressMode(page, "split");
     let state = await row(page);
     expect(state.chips.vocals).toBe(true);
     expect(state.vocalModePressed).toEqual(["split"]);
 
-    await page.locator('.vocal-mode-btn[data-mode="all"]').click();
+    await pressMode(page, "all");
     state = await row(page);
     expect(state.chips.vocals).toBe(true);
     expect(state.vocalModePressed).toEqual(["all"]);
@@ -119,13 +124,13 @@ test.describe("extract row", () => {
 
   test("the mode is remembered while the vocals are off", async ({ page }) => {
     await openWithStoredSelection(page, ["vocals", "drums"]);
-    await page.locator('.vocal-mode-btn[data-mode="split"]').click();
+    await pressMode(page, "split");
 
-    // Off, then on again, through the same button.
-    await page.locator('.vocal-mode-btn[data-mode="split"]').click();
+    // Off, then on again, through the same mode.
+    await pressMode(page, "split");
     expect((await row(page)).chips.vocals).toBe(false);
 
-    await page.locator('.vocal-mode-btn[data-mode="split"]').click();
+    await pressMode(page, "split");
     const state = await row(page);
     expect(state.chips.vocals).toBe(true);
     expect(state.vocalModePressed).toEqual(["split"]);
@@ -156,12 +161,12 @@ test.describe("extract row", () => {
   });
 
   test("Combined is what the chip means, even after Lead + Backing", async ({ page }) => {
-    // The mode buttons remember their choice across an off and on of their own.
-    // The chip does not restore it, because pressing the chip is not asking for
+    // The modes remember their choice across an off and on of their own. The
+    // chip does not restore it, because pressing the chip is not asking for
     // it: it is the press that does not name a mode.
     await openWithStoredSelection(page, ["vocals", "drums"]);
-    await page.locator('.vocal-mode-btn[data-mode="split"]').click();
-    await page.locator('.vocal-mode-btn[data-mode="split"]').click();
+    await pressMode(page, "split");
+    await pressMode(page, "split");
     expect((await row(page)).chips.vocals).toBe(false);
 
     await page.locator('.stem-choice[data-stem="vocals"]').click();
@@ -174,7 +179,7 @@ test.describe("extract row", () => {
     // guard caught it. The press asked for less and got the most there is.
     await openWithStoredSelection(page, ["vocals"]);
 
-    await page.locator('.vocal-mode-btn[data-mode="all"]').click();
+    await pressMode(page, "all");
 
     const state = await row(page);
     expect(state.chips.vocals).toBe(false);
@@ -189,7 +194,7 @@ test.describe("extract row", () => {
     await openWithStoredSelection(page, ["vocals"]);
     expect((await row(page)).submitDisabled).toBe(false);
 
-    await page.locator('.vocal-mode-btn[data-mode="all"]').click();
+    await pressMode(page, "all");
     expect((await row(page)).submitDisabled).toBe(true);
 
     await page.locator('.stem-choice[data-stem="drums"]').click();
@@ -207,7 +212,7 @@ test.describe("extract row", () => {
       b.disabled = true;
       b.classList.add("loading");
     });
-    await page.locator('.stem-choice[data-stem="bass"]').click();
+    await page.locator('.stem-choice[data-stem="piano"]').click();
 
     expect((await row(page)).submitDisabled).toBe(true);
   });
@@ -224,5 +229,28 @@ test.describe("extract row", () => {
     state = await row(page);
     expect(state.all).toBe(false);
     expect(Object.values(state.chips).some(Boolean)).toBe(false);
+  });
+
+  test("a stem ticked off in a list puts All out", async ({ page }) => {
+    // All counts every stem the row offers, the ones inside lists included.
+    await openWithStoredSelection(page, ["vocals", "drums", "bass", "guitar", "piano", "other"]);
+    expect((await row(page)).all).toBe(true);
+
+    const strings = await openStemList(page, "strings");
+    await strings.locator('.stem-list-item[data-stem="guitar"]').click();
+
+    const state = await row(page);
+    expect(state.chips.guitar).toBe(false);
+    expect(state.chips.bass).toBe(true);
+    expect(state.all).toBe(false);
+  });
+
+  test("the selection a press leaves is the one stored", async ({ page }) => {
+    await openWithStoredSelection(page, ["vocals", "drums"]);
+    await page.locator('.stem-group-chip[data-group="strings"]').click();
+
+    await expect
+      .poll(() => page.evaluate((key) => JSON.parse(localStorage.getItem(key) || "[]").sort(), SEL_KEY))
+      .toEqual(["bass", "drums", "guitar", "vocals"]);
   });
 });

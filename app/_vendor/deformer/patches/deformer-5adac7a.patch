@@ -1,0 +1,23 @@
+--- a/src/deformer/model/deformer.py
++++ b/src/deformer/model/deformer.py
+@@ -93,6 +93,11 @@
+ class DeFormer(nn.Module):
+     """Separates a mixture [B, C, L] into K stems [B, K, C, L] (L = cfg.segment_samples)."""
+ 
++    # StemDeck: whether the body may run under bf16 autocast on a CUDA device. True keeps the
++    # upstream rule (bf16 whenever the input is on CUDA); the separator sets it False for a GPU
++    # without fast bf16, so the body then runs in fp32 there too.
++    body_bf16: bool = True
++
+     def __init__(self, cfg: DeFormerConfig):
+         super().__init__()
+         self.cfg = cfg
+@@ -136,7 +141,7 @@
+     # ------------------------------------------------------------------ body (bf16 on GPU)
+     def _body_autocast(self, x: torch.Tensor):
+         """bf16 autocast for everything between the STFT and the iSTFT (GPU only)."""
+-        return torch.autocast(x.device.type, dtype=torch.bfloat16, enabled=x.is_cuda)
++        return torch.autocast(x.device.type, dtype=torch.bfloat16, enabled=x.is_cuda and self.body_bf16)
+ 
+     def _encode(self, spec: torch.Tensor) -> tp.Tuple[torch.Tensor, list]:
+         """spec [B, 2C, F, T] -> (latent [B, dims[-1], Fr, T], per-level (skip, band sizes after, before))."""

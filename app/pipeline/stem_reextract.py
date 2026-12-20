@@ -50,6 +50,20 @@ and the loudness (the sum is the same song). Lead + Backing is made from the
 vocals, so a vocals re-extract moves the pair into the undo copy and the song
 can be split again; its undo brings the pair back.
 
+The parts a DeFormer song keeps beside its stems (app.core.stem_parts) stay
+a family that adds up to its parent:
+
+- Guitar's parts are made from the guitar it has, so a guitar re-extract
+  moves them into the undo copy as the vocals do their pair, and its undo
+  brings them back. A part is never separated on its own.
+- "rest" is "other" minus its six named instruments, and those never change
+  here, so "rest" takes the same -delta as "other": the family still adds up,
+  sample for sample in a WAV song, through any order of re-extracts and
+  undos. Dropping the other family instead would not survive that order: an
+  undo copy of the parts taken before a second stem changed "other" would no
+  longer add up to it.
+- When every stem is turned down, every part is turned down with them.
+
 Blocking: the caller runs it with asyncio.to_thread, holding _pipeline_lock.
 """
 
@@ -72,10 +86,11 @@ from app.core import stem_models
 from app.core.config import DEMUCS_MODEL, EXTRA_STEM_NAMES, STEM_NAMES
 from app.core.models import Job, JobCancelled, _set
 from app.core.online_sources import OnlineSourcesOff
-from app.core.registry import refresh_stem_urls, stem_revision
+from app.core.registry import parts_on_disk, refresh_stem_urls, stem_revision
 from app.core.settings import fsync_dir
 from app.core.stem_files import STEM_EXTS, open_stem, stem_exists, stem_info, stem_path, stem_url
 from app.core.stem_models import SELECTABLE_STEMS
+from app.core.stem_parts import NATIVE_PART_NAMES, PART_NAMES, PARTS
 from app.pipeline import stem_plan
 from app.pipeline.cancel import check_cancel
 from app.pipeline.collect import merge_stem_peaks, presence_for_split
@@ -91,9 +106,12 @@ UNDO_DIRNAME = "stem-undo"
 # One undo copy's folder and file, as a record names them. Checked on every
 # read: a record is a file on disk.
 _UNDO_DIR_RE = re.compile(r"^(vocals|drums|bass|guitar|piano)-[0-9a-f]{8}\Z")
+# The stem itself, or one of the parts that leave with it (its `extras`).
 _UNDO_FILE_RE = re.compile(
-    r"^(vocals|drums|bass|guitar|piano|lead_vocals|backing_vocals)\.(wav|mp3|opus)\Z"
+    rf"^(vocals|drums|bass|guitar|piano|{'|'.join(PART_NAMES)})\.(wav|mp3|opus)\Z"
 )
+# The part that follows "other" through every re-extract (module docstring).
+_REST = "rest"
 
 # Frames read at a time: about 3 s of audio, a few MB per file.
 _BLOCK = 1 << 17
@@ -544,7 +562,9 @@ def undo_entry(job: Job, job_dir: Path, stem: str) -> UndoEntry | None:
     for name in raw if isinstance(raw, list) else []:
         if not (isinstance(name, str) and _UNDO_FILE_RE.match(name)):
             return None
-        if name.rsplit(".", 1)[0] not in EXTRA_STEM_NAMES:
+        # Only the stem's own parts leave with it (lead/backing with the
+        # vocals, guitar's parts with the guitar).
+        if name.rsplit(".", 1)[0] not in PARTS.get(stem, ()):
             return None
         extra = (folder / name).resolve()
         if not extra.is_relative_to(folder) or not extra.is_file():
@@ -700,24 +720,40 @@ def _composites(job: Job, stems_dir: Path) -> dict[str, frozenset[str]]:
     return out
 
 
-def _peak(stems_dir: Path, stem: str, new: NewStem, frames: int, channels: int) -> float:
-    """The largest sample of the new X and the new "other", before any gain."""
+def _peak(
+    stems_dir: Path,
+    stem: str,
+    new: NewStem,
+    frames: int,
+    channels: int,
+    follows: tuple[str, ...] = ("other",),
+) -> float:
+    """The largest sample of the new X and of each file in ``follows`` ("other",
+    and "rest" when the song has it) once it takes -delta, before any gain."""
     import numpy as np
 
-    x_old = _Reader(stem_path(stems_dir, stem), channels)
-    other = _Reader(stem_path(stems_dir, "other"), channels)
-    x_new = _Reader(new.path, channels)
-    peak = 0.0
+    readers: list[_Reader] = []
     try:
+        x_old = _Reader(stem_path(stems_dir, stem), channels)
+        readers.append(x_old)
+        x_new = _Reader(new.path, channels)
+        readers.append(x_new)
+        followers = []
+        for name in follows:
+            followers.append(_Reader(stem_path(stems_dir, name), channels))
+            readers.append(followers[-1])
+        peak = 0.0
         done = 0
         while done < frames:
             n = min(_BLOCK, frames - done)
             xn = np.rint(x_new.read(n) * new.factor)
-            o = other.read(n) - (xn - x_old.read(n))
-            peak = max(peak, float(np.max(np.abs(xn))), float(np.max(np.abs(o))))
+            delta = xn - x_old.read(n)
+            peak = max(peak, float(np.max(np.abs(xn))))
+            for follower in followers:
+                peak = max(peak, float(np.max(np.abs(follower.read(n) - delta))))
             done += n
     finally:
-        for r in (x_old, other, x_new):
+        for r in readers:
             r.close()
     if not math.isfinite(peak):
         raise RuntimeError("the new stem holds samples that are not numbers")
@@ -747,28 +783,33 @@ def _apply(
     frames, channels, rate = info.frames, info.channels, info.samplerate
     composites = _composites(job, stems_dir)
     vocals = stem == "vocals"
-    # Lead + Backing is the old vocals' split: it leaves with them, into the
-    # undo copy, and an undo puts the saved pair back in place of the
-    # current one.
-    pair_now = [n for n in EXTRA_STEM_NAMES if stem_exists(stems_dir, n)] if vocals else []
+    # The stem's own parts (Lead + Backing of the vocals, guitar's DeFormer
+    # parts) were made from the stem being replaced: they leave with it, into
+    # the undo copy, and an undo puts the saved ones back in place of any
+    # current ones.
+    family = PARTS.get(stem, ())
+    pair_now = [n for n in family if stem_exists(stems_dir, n)]
+    # "other", and "rest" (other minus its six named parts) when the song has
+    # it: both take -delta, so the other family still adds up to "other".
+    follows = ("other", *((_REST,) if stem_exists(stems_dir, _REST) else ()))
 
-    peak = _peak(stems_dir, stem, new, frames, channels)
+    peak = _peak(stems_dir, stem, new, frames, channels, follows)
     gain = 1.0 if peak <= _LIMIT else _LIMIT / (peak * (1.0 + stem_plan.CLAMP_MARGIN))
     exact = new.factor == 1.0 and gain == 1.0
     if gain == 1.0:
-        names = [stem, "other"] + [
+        names = [stem, *follows] + [
             c for c, parts in composites.items() if (stem in parts) != ("other" in parts)
         ]
         rescaled: list[str] = []
     else:
+        # Every file of the song but the ones leaving with the stem, parts
+        # included, so each family still adds up at the new level.
         rescaled = [
             n
-            for n in (*STEM_NAMES, *EXTRA_STEM_NAMES)
-            if stem_exists(stems_dir, n) and n not in (stem, "other")
+            for n in (*STEM_NAMES, *EXTRA_STEM_NAMES, *NATIVE_PART_NAMES)
+            if stem_exists(stems_dir, n) and n != stem and n not in follows and n not in family
         ]
-        if vocals:
-            rescaled = [n for n in rescaled if n not in EXTRA_STEM_NAMES]
-        names = [stem, "other", *composites, *[n for n in rescaled if n not in composites]]
+        names = [stem, *follows, *composites, *[n for n in rescaled if n not in composites]]
     restored_pair: list[tuple[str, Path]] = []
     if restore is not None:
         restored_pair = [(p.name.rsplit(".", 1)[0], p) for p in restore.extras]
@@ -808,7 +849,7 @@ def _apply(
             for name in names:
                 if name == stem:
                     block = x_new
-                elif name == "other":
+                elif name in follows:
                     block = readers[name].read(n) - delta
                 elif name in composites:
                     parts = composites[name]
@@ -857,6 +898,12 @@ def _apply(
         undo_folder.mkdir()
         current = stem_path(stems_dir, stem)
         _keep_file(current, undo_folder / current.name)
+        # The parts leaving with the stem are in the copy before anything
+        # moves too, so a swap that stops part way never leaves the record
+        # naming a part the copy does not hold.
+        for name in pair_now:
+            part = stem_path(stems_dir, name)
+            _keep_file(part, undo_folder / part.name)
         undo_record = {
             **save_undo,
             "dir": undo_folder.name,
@@ -881,15 +928,15 @@ def _apply(
             # (GET .../stems/<name>.mp3), which would otherwise outlive it.
             _drop_sibling(dest)
         if save_undo is not None and undo_folder is not None:
+            # Already in the undo copy: only the song's own names go.
             for name in pair_now:
-                current = stem_path(stems_dir, name)
-                _replace(current, undo_folder / current.name)
+                for ext in STEM_EXTS:
+                    _unlink(stems_dir / f"{name}{ext}")
                 removed.append(name)
-                _drop_sibling(current)
-        elif restore is not None and vocals:
-            # The current pair was split from the vocals going away.
+        elif restore is not None and family:
+            # The current parts were made from the stem going away.
             saved = {name for name, _ in restored_pair}
-            for name in EXTRA_STEM_NAMES:
+            for name in family:
                 if name in saved or not stem_exists(stems_dir, name):
                     continue
                 for ext in STEM_EXTS:
@@ -1009,6 +1056,10 @@ def _after_swap(
         job,
         stem_revisions=revisions,
         stems=stems,
+        # The parts are what is on disk now, whole families only: guitar's
+        # leave with it and come back with its undo. None when there are none,
+        # as for every song without parts.
+        parts=parts_on_disk(job.id, stems_dir),
         stem_gain=None if _gain_of(job.stem_gain) * gain == 1.0 else _gain_of(job.stem_gain) * gain,
     )
     refresh_stem_urls(job, stems_dir)
@@ -1026,7 +1077,15 @@ def _after_swap(
     scan = [*changed, *([reference] if reference and reference not in changed else [])]
     rms = merge_stem_peaks(stems_dir, scan, remove=removed or None)
     if reference:
-        wanted = {stem, "other", *(n for n in changed if n in EXTRA_STEM_NAMES)}
+        # What changed other than by the shared gain: the stem, what follows
+        # "other", and the parts that came back with the stem.
+        family = PARTS.get(stem, ())
+        wanted = {
+            stem,
+            "other",
+            *(n for n in changed if n in EXTRA_STEM_NAMES or n in family),
+            *((_REST,) if _REST in changed and _REST in presence else ()),
+        }
         extra = presence_for_split(
             {k: v for k, v in rms.items() if k in wanted or k == reference},
             presence,

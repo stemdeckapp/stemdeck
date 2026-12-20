@@ -22,6 +22,9 @@ from app.main import app
 KIM = "kim_mel_roformer"
 SIX = "htdemucs_6s"
 FT = "htdemucs_ft"
+# The DeFormers: offered for every stem after the models StemDeck fetches itself.
+DM = "deformer_m"
+DS = "deformer_s"
 ALL_AUTO = dict.fromkeys(SELECTABLE_STEMS, "auto")
 NEW_KEYS = {
     "stem_models",
@@ -129,8 +132,8 @@ def test_an_empty_choice_writes_nothing(client):
     assert _on_disk() is None
 
 
-_ONE_OF_VOCALS = f"stem_models.vocals must be one of: auto, {SIX}, {KIM}"
-_ONE_OF_DRUMS = f"stem_models.drums must be one of: auto, {SIX}, {FT}"
+_ONE_OF_VOCALS = f"stem_models.vocals must be one of: auto, {SIX}, {KIM}, {DM}, {DS}"
+_ONE_OF_DRUMS = f"stem_models.drums must be one of: auto, {SIX}, {FT}, {DM}, {DS}"
 _NOT_AN_OBJECT = "stem_models must be an object of stem to model"
 _UNKNOWN_STEM = "stem_models: unknown stem; choose from vocals, drums, bass, guitar, piano"
 
@@ -289,8 +292,8 @@ def test_a_usable_user_model_is_a_choice_that_round_trips_and_runs(client, store
     assert body["stem_models_recommended"]["drums"] == SIX
     catalog = body["stem_model_catalog"]
     rows = {row["stem"]: row for row in catalog["stems"]}
-    assert rows["drums"]["choices"] == [SIX, FT, USER_A]
-    assert rows["vocals"]["choices"] == [SIX, KIM]
+    assert rows["drums"]["choices"] == [SIX, FT, DM, DS, USER_A]
+    assert rows["vocals"]["choices"] == [SIX, KIM, DM, DS]
     assert catalog["models"][USER_A]["user"] is True
     assert USER_B not in catalog["models"]
 
@@ -317,7 +320,10 @@ def test_a_user_model_that_is_not_a_choice_answers_422_without_echoing(client, s
 def test_the_422_lists_the_user_models_that_are_choices(client, store):
     r = client.post("/api/settings", json={"stem_models": {"drums": "best_drums"}})
     assert r.status_code == 422
-    assert r.json()["detail"] == f"stem_models.drums must be one of: auto, {SIX}, {FT}, {USER_A}"
+    assert (
+        r.json()["detail"]
+        == f"stem_models.drums must be one of: auto, {SIX}, {FT}, {DM}, {DS}, {USER_A}"
+    )
 
 
 def test_a_saved_user_model_that_stops_being_usable_reads_as_auto(client, store):
@@ -351,3 +357,88 @@ def test_a_speed_test_plan_never_overrides_a_user_model(machine, store, monkeypa
     plan = _settings.resolve_stem_models("cpu")
     assert plan["drums"] == USER_A
     assert plan["bass"] == FT
+
+
+# ── what the person lets DeFormer use ──
+
+
+def _big_computer(monkeypatch, vram_mb: int | None = 24576) -> None:
+    from app.core import device_reason
+
+    gpu = None
+    if vram_mb is not None:
+        gpu = {"name": "NVIDIA", "driver": "616.64", "cuda": "13.4", "memory_mb": vram_mb}
+    monkeypatch.setattr(device_reason, "nvidia_gpu", lambda: gpu)
+
+
+def test_deformer_starts_off_the_processor_with_automatic_limits(monkeypatch):
+    _big_computer(monkeypatch)
+    with TestClient(app) as c:
+        body = c.get("/api/settings").json()
+    assert body["deformer_cpu"] is False
+    assert body["deformer_vram_limit_gb"] is None and body["deformer_ram_limit_gb"] is None
+    # Never more than this computer has (64 GB, the 24 GB card).
+    assert body["deformer_vram_limit_range"] == [10, 24]
+    assert body["deformer_ram_limit_range"] == [12, 64]
+
+
+@pytest.mark.parametrize("vram_mb", [None, 10240])
+def test_a_card_too_small_for_deformer_takes_no_gpu_limit(monkeypatch, vram_mb):
+    _big_computer(monkeypatch, vram_mb)
+    with TestClient(app) as c:
+        assert c.get("/api/settings").json()["deformer_vram_limit_range"] is None
+        r = c.post("/api/settings", json={"deformer_vram_limit_gb": 10})
+    assert r.status_code == 422
+
+
+def test_deformer_choices_are_kept_and_cleared(monkeypatch):
+    _big_computer(monkeypatch)
+    with TestClient(app) as c:
+        body = c.post(
+            "/api/settings",
+            json={"deformer_cpu": True, "deformer_vram_limit_gb": 20, "deformer_ram_limit_gb": 48},
+        ).json()
+        assert body["deformer_cpu"] is True
+        assert (body["deformer_vram_limit_gb"], body["deformer_ram_limit_gb"]) == (20, 48)
+        policy = _settings.deformer_policy()
+        assert (policy.cpu, policy.vram_limit_mb, policy.ram_limit_mb) == (True, 20480, 49152)
+        body = c.post("/api/settings", json={"deformer_ram_limit_gb": None}).json()
+    assert body["deformer_ram_limit_gb"] is None and body["deformer_vram_limit_gb"] == 20
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"deformer_cpu": "true"},
+        {"deformer_cpu": 1},
+        {"deformer_ram_limit_gb": 65},  # more than this computer has
+        {"deformer_ram_limit_gb": 11},
+        {"deformer_ram_limit_gb": 20.5},
+        {"deformer_ram_limit_gb": "20"},
+        {"deformer_ram_limit_gb": True},
+        {"deformer_vram_limit_gb": 25},
+    ],
+)
+def test_a_bad_deformer_value_changes_nothing(monkeypatch, bad):
+    _big_computer(monkeypatch)
+    with TestClient(app) as c:
+        r = c.post("/api/settings", json={"deformer_cpu": True, **bad})
+        assert r.status_code == 422, r.text
+        body = c.get("/api/settings").json()
+    assert body["deformer_cpu"] is False and body["deformer_ram_limit_gb"] is None
+
+
+def test_a_saved_limit_is_held_to_a_smaller_computer(monkeypatch):
+    from app.core import memory
+
+    _settings.set_deformer_limit("ram", 60)
+    monkeypatch.setattr(memory, "total_ram_mb", lambda: 32768)
+    assert _settings.get_deformer_limit("ram") == 32
+
+
+def test_the_processor_stays_off_where_free_memory_cannot_be_read(monkeypatch):
+    from app.core import memory
+
+    _settings.set_deformer_cpu(True)
+    monkeypatch.setattr(memory, "available_ram_mb", lambda: None)
+    assert _settings.deformer_policy().cpu is False
