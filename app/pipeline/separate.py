@@ -22,6 +22,7 @@ from app.core.settings import (
     get_stem_model_choices,
     resolve_stem_models,
 )
+from app.core.stem_parts import NATIVE_PART_NAMES
 from app.pipeline import deformer, idle_unload, jobqueue, stem_plan
 from app.pipeline.errors import SeparationError, classify_failure
 from app.pipeline.idle_unload import IdleResource
@@ -721,6 +722,11 @@ def _separate(
     else:
         auto = {stem for stem, choice in get_stem_model_choices().items() if choice == "auto"}
         job.stem_models = resolve_stem_models(device)
+        if set(job.selected_parts or ()) & set(NATIVE_PART_NAMES):
+            # A part picked in the Extract row needs DeFormer's one pass over
+            # the whole song (stem_models.promote_for_parts): every stem then
+            # comes from that run, whatever the other slots were set to.
+            job.stem_models = stem_models.promote_for_parts(job.stem_models)
         if device != "cpu":
             # A chosen DeFormer that fits the GPU may not fit system memory:
             # the CPU retry replaces it, as it does an "auto" stem.

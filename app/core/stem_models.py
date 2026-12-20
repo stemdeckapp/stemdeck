@@ -637,6 +637,26 @@ def single_deformer(plan: Mapping[str, str] | None) -> str | None:
     return model_id
 
 
+def promote_for_parts(plan: Mapping[str, str]) -> dict[str, str]:
+    """``plan`` made to keep DeFormer's parts: one DeFormer for all five
+    selectable stems. A song's parts add up to their parent only when one pass
+    of one model made both (single_deformer), so a job that must make parts
+    runs DeFormer for the whole song and every stem comes from that pass.
+    The model is the one ``plan`` already names for a stem: the larger when
+    both sizes are named, else the one named. A plan with no DeFormer in it is
+    returned unchanged (nothing here can run one). Always a new dict."""
+    out = dict(plan)
+    named = [
+        plan[stem]
+        for stem in SELECTABLE_STEMS
+        if isinstance(plan.get(stem), str) and engine_of(plan[stem]) == "deformer"
+    ]
+    if not named:
+        return out
+    pick = "deformer_m" if "deformer_m" in named else named[0]
+    return dict.fromkeys(SELECTABLE_STEMS, pick)
+
+
 def user_model_entry(model_id: str) -> dict | None:
     """The store's public record of a model the person added, or None when
     there is none by that id."""

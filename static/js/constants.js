@@ -22,6 +22,13 @@ export let EXTRA_STEM_NAMES = ["lead_vocals", "backing_vocals"];
 export const STEM_SETS = Object.freeze(["classic", "deformer"]);
 export let ACTIVE_STEMS = [...STEM_NAMES];
 export let STEM_SET = "classic";
+// The parts a DeFormer chosen in Settings would make but this computer cannot
+// run it for (GET /api/config "locked_stems"), shown greyed in the Extract
+// row, and why ("locked_reason": cannot_run, not_set_up or no_fit; null when
+// nothing is locked).
+export const LOCKED_REASONS = Object.freeze(["cannot_run", "not_set_up", "no_fit"]);
+export let LOCKED_STEMS = [];
+export let LOCKED_REASON = null;
 
 /**
  * Read the stem vocabulary from the server. Called at load, and again by the
@@ -46,6 +53,11 @@ export async function syncStemNamesFromAPI() {
       : [];
     ACTIVE_STEMS = active.length > 0 ? active : [...STEM_NAMES];
     STEM_SET = STEM_SETS.includes(data.stem_set) ? data.stem_set : "classic";
+    const locked = Array.isArray(data.locked_stems)
+      ? data.locked_stems.filter((n) => typeof n === "string")
+      : [];
+    LOCKED_REASON = LOCKED_REASONS.includes(data.locked_reason) ? data.locked_reason : null;
+    LOCKED_STEMS = LOCKED_REASON ? locked : [];
   } catch (e) {
     console.warn("[constants] failed to sync stem names from API:", e);
   }

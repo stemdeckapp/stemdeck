@@ -170,7 +170,7 @@ eq("only S ready: it writes S", readyChoice(settings({ s: { available: true } })
 eq("ready and unused: the hint", allStemsView(settings({ m: { available: true } }), t).note,
   { kind: "unused", text: "DeFormer is set up, but no stem uses it." });
 eq("some stems on it: the mixed note", allStemsView(settings({ m: { available: true }, resolved: { vocals: "deformer_m" } }), t).note,
-  { kind: "mixed", text: "The extra instruments need DeFormer for every stem." });
+  { kind: "mixed", text: "Picking an extra instrument runs DeFormer on the whole song, so every stem comes from it." });
 eq("M and S mixed over all five count as all DeFormer",
   planKind(settings({ resolved: { ...ALL_M, piano: "deformer_s" } })), "all");
 eq("all five on it: no note", allStemsView(settings({ m: { available: true }, resolved: ALL_M }), t).note, null);

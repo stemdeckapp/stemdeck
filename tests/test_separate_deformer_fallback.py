@@ -476,3 +476,35 @@ def test_the_cpu_retry_drops_a_chosen_deformer_the_system_memory_cannot_hold(
         ("cuda", plan),
         ("cpu", plan if kept else ALL_6S),
     ]
+
+
+def test_a_part_picked_with_a_mixed_plan_runs_one_deformer_for_the_whole_song(
+    worker, weights, monkeypatch, tmp_path
+):
+    """DeFormer on Guitar only, a part picked in the Extract row: the job runs
+    DeFormer for all five stems and keeps its parts (one pass of one model)."""
+    _settings_plan(monkeypatch, "cuda", {**ALL_6S, "guitar": DS})
+    job = Job(id="abcdefabc977", selected_parts=["keys"])
+    job_dir = _job_dir(tmp_path)
+
+    sep_mod.separate(job, tmp_path / "source.wav", job_dir)
+
+    (request,) = _requests(job_dir)
+    assert request["plan"] == dict.fromkeys(STEMS, DS)
+    assert request["keep_native"] is True
+    assert job.stem_models == dict.fromkeys(STEMS, DS)
+
+
+def test_without_a_part_picked_a_mixed_plan_stays_mixed_and_makes_no_parts(
+    worker, weights, monkeypatch, tmp_path
+):
+    plan = {**ALL_6S, "guitar": DS}
+    _settings_plan(monkeypatch, "cuda", plan)
+    job = Job(id="abcdefabc978")
+    job_dir = _job_dir(tmp_path)
+
+    sep_mod.separate(job, tmp_path / "source.wav", job_dir)
+
+    (request,) = _requests(job_dir)
+    assert request["plan"] == plan
+    assert "keep_native" not in request

@@ -67,6 +67,23 @@ The endpoints the web app itself uses. They are not a stable public interface an
 | DELETE | `/api/my-models/{id}` | Remove a model and its files: `200 {removed: id}` |
 | GET | `/api/speed-test` | `{state, step, pct, error, error_code, result}`: `state` is `idle`, `running`, `done`, `failed` or `cancelled`; `step` is `disk`, `cpu`, `cuda`, `mps` or null; `pct` is 0 to 100; `error` is null or a fixed sentence; `error_code` is null or why a failed run failed: `torch-missing`, `model-missing` (`htdemucs_6s` is not downloaded yet), `timeout`, `stalled` or `failed`; `result` is the saved benchmark result below in every state, or null when no benchmark was ever run |
 
+## Stems the Extract row offers
+
+`GET /api/config` answers `{stem_names, extra_stem_names, active_stems, stem_set, locked_stems, locked_reason}`.
+
+| Field | Meaning |
+|---|---|
+| `stem_names` | The classic six, whatever the models |
+| `active_stems` | What the Extract row offers, in order. The thirteen leaves (guitar and other as their DeFormer parts) as soon as one stem is saved on a DeFormer that can run here; else the classic six |
+| `stem_set` | `"deformer"` when `active_stems` holds the parts, else `"classic"` |
+| `locked_stems` | The nine DeFormer parts, listed only when a DeFormer is saved for some stem but cannot run here. The page shows them greyed and never offers them. Empty otherwise |
+| `locked_reason` | Why, when `locked_stems` is not empty: `cannot_run` (no DeFormer engine in this install), `not_set_up` (no checked weights, or the terms not accepted) or `no_fit` (the GPU or system memory, MPS, or the limits you set). `null` otherwise |
+
+With no DeFormer saved nothing extra is listed. A job that picks a part runs
+one DeFormer for all five stems (the larger when both sizes are saved), so the
+other stems come from that pass too; a job that picks no part keeps the plan as
+saved.
+
 ## Separation settings
 
 `GET /api/settings` carries these beside the settings that were already there.
