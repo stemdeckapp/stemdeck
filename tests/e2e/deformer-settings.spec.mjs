@@ -286,7 +286,7 @@ test("a computer DeFormer does not fit: the button is disabled and the row warns
   state.saved.vocals = "deformer_m";
   await openSeparation(page);
   await expect(allBtn(page)).toBeDisabled();
-  await expect(note(page)).toContainText("16 GB of memory, or 24 GB of system memory");
+  await expect(note(page)).toContainText("16 GB of memory, or Run DeFormer on the processor turned on and 48 GB of system memory");
   await expect(page.locator("#setStemModel-vocals-warn")).toContainText("DeFormer does not fit this computer");
   expect(state.posts).toEqual([]);
 });
