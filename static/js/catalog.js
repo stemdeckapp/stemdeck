@@ -178,6 +178,17 @@ const FRIEND_GROUPS = [
         logo: "/img/friends/tiziano-alimonti.jpg",
         avatar: true,
       },
+      {
+        name: "Hold Me Tight",
+        isNew: true,
+        roleKey: "friends.role.holdMeTight",
+        links: [
+          { label: "Instagram", url: "https://www.instagram.com/holdmetightband" },
+          { label: "Spotify", url: "https://open.spotify.com/artist/393hXDE11Rqi6q49x8KwXO" },
+        ],
+        logo: "/img/friends/hold-me-tight.jpg",
+        avatar: true,
+      },
     ],
   },
   {
