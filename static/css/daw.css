@@ -5087,6 +5087,9 @@ input, textarea { font-family: inherit; }
 .lyrics-status:empty { display: none; }
 .lyrics-status.muted { color: var(--muted); }
 .lyrics-status.error { color: var(--danger); }
+/* Heard, not seen (lyrics.js sayUnseen): it keeps the height it had. */
+.lyrics-status.said { overflow: hidden; color: transparent; }
+.lyrics-status.nowhere { position: absolute; width: 1px; clip-path: inset(50%); }
 
 .lyrics-versions:empty { display: none; }
 .lyrics-versions { display: flex; flex-direction: column; gap: 4px; padding-top: 4px; border-top: 1px solid var(--border); }
@@ -5109,6 +5112,15 @@ input, textarea { font-family: inherit; }
 /* Replace lyrics, armed: the first press said what goes with the old lyrics,
    the second picks the file (lyrics.js importButton). */
 .lyrics-link.armed { color: var(--danger); text-align: start; }
+
+/* A line being edited (double-click), in its place in the list. */
+.lyrics-edit {
+  display: block; width: 100%; box-sizing: border-box; margin: 0; padding: 3px 7px;
+  font: inherit; font-size: 13px; color: var(--fg); background: var(--panel);
+  border: 1px solid var(--accent); border-radius: 6px;
+}
+.lyrics-edit:read-only { opacity: 0.6; cursor: progress; }
+.lyrics-text:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 
 /* The Align panel: under the tools row, the sidebar's width, every control a
    button so the keys reach them all. The nudges sit either side of the

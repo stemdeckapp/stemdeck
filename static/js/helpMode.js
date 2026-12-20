@@ -203,6 +203,8 @@ const HELP = [
   // The Lyrics view of the sidebar (lyrics.js). Align and Sync lines come
   // before the plain links, which share their class.
   ["#lyricsPanel .lyrics-line", "help.lyricsLine"],
+  ["#lyricsPanel .lyrics-text[tabindex]", "help.lyricsText"],
+  ["#lyricsPanel .lyrics-edit", "help.lyricsEdit"],
   // The Align panel and the Sync lines panel under the links, and the
   // controls of the line in hand while syncing.
   ["#lyricsAlign .lyrics-align-start", "help.lyricsAlignStart"],
@@ -228,6 +230,9 @@ const HELP = [
   // Import .lrc, and Replace lyrics once the song has some.
   ["#lyricsPanel .lyrics-import", "help.lyricsImport"],
   ["#lyricsPanel .lyrics-link[aria-expanded]", "help.lyricsVersions"],
+  ["#lyricsPanel .lyrics-detect", "help.lyricsDetect"],
+  ["#lyricsPanel .lyrics-detect-cancel", "help.lyricsDetectCancel"],
+  ["#lyricsPanel .lyrics-remove", "help.lyricsRemove"],
   ["#lyricsPanel .lyrics-link", "help.lyricsLookUp"],
   // The sections bar (sections.js): the lock and the cross sit inside a block.
   ["#sectionsAddBtn", "help.addSection"],
