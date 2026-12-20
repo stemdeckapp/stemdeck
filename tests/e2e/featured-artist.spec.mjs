@@ -8,10 +8,8 @@
 // static/js/featuredArtist.js alone. A part the current entry does not have
 // (a track, a quote) is checked to be absent instead.
 //
-// The "Previously featured" row is checked only while the list has one entry:
-// it draws only with two or more. What it draws and which card an avatar goes
-// to are pure functions (previousFaces, findFriendCard), covered in
-// tests/js/featured-artist.test.mjs.
+// There is no "Previously featured" row: an earlier featured artist is an
+// ordinary partner in the grid again.
 
 import { test, expect } from "@playwright/test";
 
@@ -64,6 +62,8 @@ test.describe("We Recommend: featured artist", () => {
     const role = card.locator(".featured-role");
     await expect(role).toBeVisible();
     await expect(role).not.toHaveText(/^friends\./);
+    // An entry with a bioKey shows that text in place of the short role.
+    if (CURRENT.bioKey && EN[CURRENT.bioKey]) await expect(role).toHaveText(EN[CURRENT.bioKey]);
 
     const quote = card.locator(".featured-quote");
     if (CURRENT.quoteKey && EN[CURRENT.quoteKey]) {
@@ -142,16 +142,15 @@ test.describe("We Recommend: featured artist", () => {
     await expect(page.locator("#friendsDialog")).toBeHidden();
   });
 
-  test("the Previously featured row matches the list", async ({ page }) => {
+  test("there is no Previously featured row, and an earlier featured artist is in the grid", async ({ page }) => {
     await openWeRecommend(page);
     await expect(page.locator(".featured-artist")).toBeVisible();
-    const earlier = new Set(FEATURED_ARTISTS.slice(0, -1).map((e) => e.name).filter((n) => n !== CURRENT.name));
-    if (earlier.size === 0) {
-      await expect(page.locator(".featured-prev")).toHaveCount(0);
-      await expect(page.locator(".featured-prev-btn")).toHaveCount(0);
-    } else {
-      await expect(page.getByRole("group", { name: en("friends.featured.previous") })).toBeVisible();
-      await expect(page.locator(".featured-prev-btn")).toHaveCount(earlier.size);
+    await expect(page.locator(".featured-prev")).toHaveCount(0);
+    await expect(page.locator(".featured-prev-btn")).toHaveCount(0);
+    await expect(page.getByText(/previously featured/i)).toHaveCount(0);
+    const names = await page.locator("#friendsDialogGrid .lib-friend").evaluateAll((els) => els.map((el) => el.dataset.friend));
+    for (const e of FEATURED_ARTISTS.slice(0, -1)) {
+      if (e.name !== CURRENT.name) expect(names).toContain(e.name);
     }
   });
 
