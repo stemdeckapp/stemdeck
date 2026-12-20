@@ -149,6 +149,16 @@ experimental: no complete separation has been run with it yet. They run only whe
 | CPU, only when turned on | 46000 MiB of system memory (48 GB computers pass) | 35000 MiB of system memory |
 | Apple MPS | never | |
 
+The extra instruments DeFormer makes (acoustic and electric guitar, strings,
+sitar, pitched percussion, keys, wind, SFX and the rest of the mix) are offered
+in the Extract row as soon as one stem is saved on a DeFormer. They are parts
+of one pass of one model, so a job that picks one runs DeFormer for the whole
+song: all five stems are set to that DeFormer (the larger, when both sizes are
+saved) whatever the other slots said. A job that picks none keeps the plan as
+saved. Where DeFormer cannot run (no weights, MPS, too little memory, or the
+processor switch off) the parts still show, greyed, with the reason
+(`GET /api/config` `locked_stems`, `locked_reason`).
+
 On the CPU it is off until "Run DeFormer on the processor" is turned on in
 Settings, Separation (`deformer_cpu`). One measurement, DeFormer-S on a 30 s
 clip on a computer with 64 GB: the worker grew to 33.5 GB and was 7% done after

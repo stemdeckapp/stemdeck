@@ -6755,6 +6755,16 @@ input, textarea { font-family: inherit; }
 /* Lead + Backing on an install that cannot make it (#832): still shown, so
    the choice is not a mystery, but off, with its reason as the title. */
 .stem-list-item[aria-disabled="true"] { opacity: 0.4; cursor: not-allowed; }
+/* The one line under a list that holds greyed parts: why they cannot be picked. */
+.stem-list-note {
+  margin-top: 4px;
+  padding: 6px 8px 2px;
+  border-top: 1px solid var(--border);
+  color: var(--muted-2);
+  font-size: 10.5px;
+  line-height: 1.35;
+  max-width: 260px;
+}
 
 /* Help mode. The Guide button in the rail, below Trash; while it is pressed,
    a ring is drawn around what can be seen of the control being explained,

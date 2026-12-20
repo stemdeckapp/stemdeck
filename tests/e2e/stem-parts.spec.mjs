@@ -97,3 +97,69 @@ test.describe("DeFormer parts in the Extract row", () => {
     expect(body().stems).toEqual(["vocals", "guitar_acoustic", "keys"]);
   });
 });
+
+// A DeFormer is saved for some stem but this computer cannot run it
+// (GET /api/config "locked_stems", "locked_reason"): the parts still show,
+// greyed, with the reason, and nothing can select them.
+test.describe("DeFormer parts that cannot run here", () => {
+  const LOCKED = LEAVES.filter((n) => !SIX.includes(n));
+
+  async function openLocked(page, reason) {
+    await seedLibrary(page);
+    await stubExportEndpoints(page);
+    await stubUpdateCheck(page);
+    await allowOnlineSources(page);
+    await page.route("**/api/config", (route) =>
+      route.fulfill({
+        json: {
+          stem_names: SIX,
+          extra_stem_names: ["lead_vocals", "backing_vocals"],
+          active_stems: SIX,
+          stem_set: "classic",
+          locked_stems: LOCKED,
+          locked_reason: reason,
+        },
+      }));
+    await page.setViewportSize({ width: 1600, height: 900 });
+    await page.goto("/", { waitUntil: "domcontentloaded" });
+    await expect(page.locator('#stemChips .stem-group-chip[data-group="vocals"]')).toBeVisible();
+  }
+
+  test("the Strings list shows every string part greyed, with the reason", async ({ page }) => {
+    await openLocked(page, "no_fit");
+    await page.locator('.stem-group-chip[data-group="strings"]').hover();
+    const list = page.locator("#stemList-strings");
+    await expect(list).toBeVisible();
+    for (const id of ["guitar_acoustic", "guitar_electric", "strings", "sitar"]) {
+      const item = list.locator(`.stem-list-item[data-stem="${id}"]`);
+      await expect(item).toHaveAttribute("aria-disabled", "true");
+      await expect(item).toHaveAttribute("aria-checked", "false");
+    }
+    // Bass and Guitar stay selectable.
+    await expect(list.locator('.stem-list-item[data-stem="bass"]')).not.toHaveAttribute("aria-disabled", "true");
+    await expect(list.locator(".stem-list-note")).toHaveText(
+      "DeFormer cannot run on this computer as it is set.",
+    );
+  });
+
+  test("a press on a greyed part selects nothing", async ({ page }) => {
+    await openLocked(page, "not_set_up");
+    await page.locator('.stem-group-chip[data-group="strings"]').hover();
+    await page.locator('#stemList-strings .stem-list-item[data-stem="sitar"]').click({ force: true });
+    const saved = await page.evaluate((k) => JSON.parse(localStorage.getItem(k) || "[]"), SEL_KEY);
+    expect(saved).not.toContain("sitar");
+    await expect(page.locator("#stemList-strings .stem-list-note")).toContainText("Set up DeFormer");
+  });
+
+  test("with no DeFormer chosen, no extra instrument is listed", async ({ page }) => {
+    await openLocked(page, null);
+    await page.route("**/api/config", (route) =>
+      route.fulfill({
+        json: { stem_names: SIX, extra_stem_names: [], active_stems: SIX, stem_set: "classic", locked_stems: [], locked_reason: null },
+      }));
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await page.locator('.stem-group-chip[data-group="strings"]').hover();
+    await expect(page.locator("#stemList-strings .stem-list-item")).toHaveCount(2);
+    await expect(page.locator("#stemList-strings .stem-list-note")).toHaveCount(0);
+  });
+});

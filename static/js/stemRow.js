@@ -110,10 +110,16 @@ export const STEM_ROW = Object.freeze([
  * @param {ReadonlyArray<object>} row  STEM_ROW, or a test's own table
  * @param {Iterable<string>} activeIds  the stems the models make
  * @param {boolean} [nativeSaved]  whether DeFormer's own stems are saved
+ * @param {Iterable<string>} [lockedIds]  parts a chosen DeFormer would make
+ *   but this computer cannot run it for (GET /api/config "locked_stems"). A
+ *   member of a group that only DeFormer makes is listed with `locked: true`
+ *   and is never part of the group's `stems`, so nothing can select it.
  */
-export function groupsFor(row, activeIds, nativeSaved = NATIVE_STEMS_SAVED) {
+export function groupsFor(row, activeIds, nativeSaved = NATIVE_STEMS_SAVED, lockedIds = []) {
   const active = new Set(offeredStems(activeIds, nativeSaved));
-  const offered = (m) => active.has(m.id) && (nativeSaved || !m.deformerOnly);
+  const locked = new Set(lockedIds);
+  const isLocked = (m) => nativeSaved && m.deformerOnly && locked.has(m.id) && !active.has(m.id);
+  const offered = (m) => (active.has(m.id) && (nativeSaved || !m.deformerOnly)) || isLocked(m);
   const out = [];
   for (const entry of row) {
     if (entry.modes) {
@@ -131,7 +137,7 @@ export function groupsFor(row, activeIds, nativeSaved = NATIVE_STEMS_SAVED) {
     }
     const members = entry.members.filter(offered);
     if (members.length === 0) continue;
-    if (members.length === 1) {
+    if (members.length === 1 && !isLocked(members[0])) {
       const { id, labelKey, color } = members[0];
       out.push({ kind: "single", id, labelKey, color });
       continue;
@@ -141,9 +147,12 @@ export function groupsFor(row, activeIds, nativeSaved = NATIVE_STEMS_SAVED) {
     const keepSections = [...perSection.values()].some((n) => n > 1);
     out.push({
       kind: "list", id: entry.id, labelKey: entry.labelKey, color: entry.color,
-      stems: members.map((m) => m.id),
-      members: members.map(({ id, labelKey, color, section }) =>
-        keepSections && section ? { id, labelKey, color, section } : { id, labelKey, color }),
+      stems: members.filter((m) => !isLocked(m)).map((m) => m.id),
+      members: members.map((m) => {
+        const { id, labelKey, color, section } = m;
+        const out = keepSections && section ? { id, labelKey, color, section } : { id, labelKey, color };
+        return isLocked(m) ? { ...out, locked: true } : out;
+      }),
     });
   }
   return out;

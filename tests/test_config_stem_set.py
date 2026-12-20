@@ -1,15 +1,17 @@
 """GET /api/config: the stems the Extract row offers, and which set makes them.
 
-    {"stem_names", "extra_stem_names", "active_stems", "stem_set"}
+    {"stem_names", "extra_stem_names", "active_stems", "stem_set",
+     "locked_stems", "locked_reason"}
 
-stem_set is "deformer" exactly when the plan the next job would run has a
-DeFormer for all five selectable stems; anything else is "classic". A
-DeFormer choice that cannot run here resolves to the recommendation, which
-is never a DeFormer, so it counts as classic. stem_names stays the classic
-six for the clients that read it. active_stems is the thirteen leaves (guitar
-and other as their DeFormer parts, in the Extract row's order) when one
-DeFormer model runs all five stems, the rule the pipeline keeps the parts by;
-the classic six for every other plan, two DeFormer sizes mixed included.
+stem_set is "deformer" as soon as one stem is saved on a DeFormer that can run
+here: a job that picks a part runs one DeFormer for the whole song
+(stem_models.promote_for_parts), so active_stems is the thirteen leaves (guitar
+and other as their DeFormer parts, in the Extract row's order). A DeFormer
+chosen that cannot run here (no engine, no weights, MPS, memory too small)
+leaves "classic" and the classic six, with locked_stems (the parts, shown
+greyed) and locked_reason ("cannot_run", "not_set_up" or "no_fit"). No
+DeFormer chosen: no locked_stems, no reason. stem_names stays the classic six
+for the clients that read it.
 """
 
 from __future__ import annotations
@@ -106,49 +108,89 @@ def test_the_leaves_are_the_six_with_guitar_and_other_as_their_parts():
     assert set(leaves) == (set(STEM_NAMES) - set(NATIVE_PARENTS)) | set(NATIVE_PART_NAMES)
 
 
-def test_both_deformer_sizes_mixed_count_but_keep_no_parts(client):
-    # No one pass makes every native slot: the classic six, not the parts.
+def test_both_deformer_sizes_mixed_make_one_deformer_and_keep_the_parts(client):
+    # The job promotes the plan to one DeFormer (the larger), so the parts
+    # are offered.
     _choose({**_all(DM), "bass": DS, "piano": DS})
     body = client.get("/api/config").json()
     assert body["stem_set"] == "deformer"
-    assert body["active_stems"] == CLASSIC_SIX
+    assert body["active_stems"] == LEAVES
+    assert body["locked_stems"] == []
 
 
-def test_one_stem_on_another_model_is_classic(client):
-    _choose({**_all(DM), "drums": SIX})
+@pytest.mark.parametrize("stem", SELECTABLE_STEMS)
+def test_one_stem_on_a_deformer_lists_every_part(client, stem):
+    # The maintainer's case: DeFormer for guitar only, the rest on auto.
+    _choose({stem: DS})
     body = client.get("/api/config").json()
-    assert body["stem_set"] == "classic"
+    assert body["stem_set"] == "deformer"
+    assert body["active_stems"] == LEAVES
+    assert body["locked_reason"] is None
+
+
+def test_a_deformer_with_other_models_on_the_rest_offers_the_parts(client):
+    _choose({**_all(SIX), "guitar": DM})
+    assert client.get("/api/config").json()["active_stems"] == LEAVES
+
+
+def test_no_deformer_chosen_shows_no_extra_instrument_and_nothing_locked(client):
+    _choose(_all(SIX))
+    body = client.get("/api/config").json()
     assert body["active_stems"] == CLASSIC_SIX
+    assert body["locked_stems"] == []
+    assert body["locked_reason"] is None
 
 
-def test_a_deformer_that_is_not_available_counts_as_classic(client, machine):
+def test_a_deformer_that_is_not_set_up_shows_the_parts_locked(client, machine):
     # Saved while the weights were there; then the folder went, or the terms
     # were taken back: the plan falls back to the recommendation.
-    _choose(_all(DM))
+    _choose({**_all(SIX), "guitar": DM})
     machine(available=lambda model_id: model_id in MODELS and model_id != DM)
     body = client.get("/api/config").json()
     assert body["stem_set"] == "classic"
-    # A stand-in makes the classic six: no parts are offered.
     assert body["active_stems"] == CLASSIC_SIX
+    assert body["locked_stems"] == [s for s in LEAVES if s not in CLASSIC_SIX]
+    assert body["locked_reason"] == "not_set_up"
 
 
-def test_deformer_on_mps_counts_as_classic(client, machine):
-    _choose(_all(DM))
+def test_deformer_on_mps_locks_the_parts(client, machine):
+    _choose({"guitar": DM})
     machine("mps")
-    assert client.get("/api/config").json()["stem_set"] == "classic"
+    body = client.get("/api/config").json()
+    assert body["stem_set"] == "classic"
+    assert body["locked_reason"] == "no_fit"
+    assert body["locked_stems"]
 
 
-def test_a_gpu_too_small_counts_as_classic(client, machine):
-    _choose(_all(DM))
+def test_a_gpu_too_small_locks_the_parts_until_it_fits(client, machine):
+    _choose({"guitar": DM})
     machine("cuda", memory_mb=MODELS[DM].min_vram_mb - 1)
-    assert client.get("/api/config").json()["stem_set"] == "classic"
+    body = client.get("/api/config").json()
+    assert body["stem_set"] == "classic"
+    assert body["active_stems"] == CLASSIC_SIX
+    assert body["locked_reason"] == "no_fit"
     machine("cuda", memory_mb=MODELS[DM].min_vram_mb)
     body = client.get("/api/config").json()
     assert body["stem_set"] == "deformer"
     assert body["active_stems"] == LEAVES
+    assert body["locked_stems"] == []
 
 
-def test_the_device_is_not_probed_unless_every_choice_is_deformer(client, monkeypatch):
+def test_a_cpu_without_the_switch_locks_the_parts(client, machine):
+    _settings.set_deformer_cpu(False)
+    _choose({"guitar": DS})
+    machine("cpu")
+    assert client.get("/api/config").json()["locked_reason"] == "no_fit"
+
+
+def test_an_install_without_the_engine_locks_the_parts(client, machine, monkeypatch):
+    _choose({"guitar": DM})
+    monkeypatch.setattr(stem_models, "deformer_installed", lambda: False)
+    machine(available=lambda model_id: model_id in MODELS and model_id not in (DM, DS))
+    assert client.get("/api/config").json()["locked_reason"] == "cannot_run"
+
+
+def test_the_device_is_not_probed_unless_a_choice_is_deformer(client, monkeypatch):
     calls = []
 
     def probe():
@@ -156,10 +198,10 @@ def test_the_device_is_not_probed_unless_every_choice_is_deformer(client, monkey
         return "cpu"
 
     monkeypatch.setattr(_settings, "get_demucs_device", probe)
-    _choose({**_all(DM), "vocals": "auto"})
+    _choose({**_all(SIX), "vocals": "auto"})
     assert client.get("/api/config").json()["stem_set"] == "classic"
     assert calls == []
-    _choose(_all(DM))
+    _choose({"guitar": DM})
     assert client.get("/api/config").json()["stem_set"] == "deformer"
     assert calls == [1]
 
@@ -174,6 +216,26 @@ def test_an_error_answers_classic_and_still_draws_the_row(client, monkeypatch):
     body = client.get("/api/config").json()
     assert body["stem_set"] == "classic"
     assert body["active_stems"] == CLASSIC_SIX
+    assert body["locked_stems"] == []
+
+
+# ── promote_for_parts: what a mixed plan does when a part is picked ──
+
+
+def test_promote_makes_one_deformer_for_every_stem():
+    plan = {**_all(SIX), "guitar": DS}
+    out = stem_models.promote_for_parts(plan)
+    assert out == _all(DS)
+    assert stem_models.single_deformer(out) == DS
+    assert plan["vocals"] == SIX  # the given plan is not changed
+
+
+def test_promote_takes_the_larger_when_both_are_named():
+    assert stem_models.promote_for_parts({**_all(DS), "bass": DM}) == _all(DM)
+
+
+def test_promote_leaves_a_plan_with_no_deformer_alone():
+    assert stem_models.promote_for_parts(_all(SIX)) == _all(SIX)
 
 
 def test_the_set_names_are_the_two_the_page_knows():

@@ -73,6 +73,8 @@ const HELP = [
   // Inside a chip's list: a stem's tick, and the two Vocals modes.
   ['.stem-list-item[data-mode="all"]', "help.vocalCombined"],
   ['.stem-list-item[data-mode="split"]', "help.vocalSplit"],
+  // A part DeFormer would make, greyed because DeFormer cannot run here.
+  ['.stem-list-item[data-stem][aria-disabled="true"]', "help.stemLocked", chipName],
   [".stem-list-item[data-stem]", "help.stemChip", chipName],
   // The Mode menu (modeUi.js): Practice and Advanced, and the two views
   // that are entered only from it, Karaoke and Performance.

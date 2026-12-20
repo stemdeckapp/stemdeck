@@ -23,7 +23,7 @@
 // Settings changes the model choice or the device.
 
 import { t, onLanguageChange } from "./i18n.js";
-import { ACTIVE_STEMS, syncStemNamesFromAPI } from "./constants.js";
+import { ACTIVE_STEMS, LOCKED_REASON, LOCKED_STEMS, syncStemNamesFromAPI } from "./constants.js";
 import {
   STEM_ROW, badgeFor, groupState, groupsFor, listHead, modeChecked, rowStemIds,
 } from "./stemRow.js";
@@ -47,7 +47,8 @@ let handlers = {
 
 // What is drawn. `groups` is computed at load from the classic fallback, so
 // the All rule and paint have an answer before the row is built.
-let groups = groupsFor(STEM_ROW, ACTIVE_STEMS);
+const groupsNow = () => groupsFor(STEM_ROW, ACTIVE_STEMS, undefined, LOCKED_STEMS);
+let groups = groupsNow();
 let builtKey = "";
 const ui = {
   row: null,
@@ -60,7 +61,21 @@ let openId = null;
 let pinned = false; // opened by keyboard or a long press: stays open off hover
 let closeTimer = 0;
 
-const keyOf = (gs) => gs.map((g) => `${g.kind}:${g.id}:${g.kind === "list" ? g.stems.join("+") : ""}`).join(",");
+// The locked parts and their reason are part of what is drawn.
+const keyOf = (gs) =>
+  gs
+    .map((g) => `${g.kind}:${g.id}:${g.kind === "list" ? g.stems.join("+") : ""}`)
+    .join(",") +
+  `|${LOCKED_REASON}:${gs.flatMap((g) => (g.members || []).filter((m) => m.locked).map((m) => m.id)).join("+")}`;
+
+// The one line under a list that holds greyed parts, and the longer text on
+// each of them: the Settings sentences, so the wording is the same everywhere.
+const LOCKED_NOTE_KEYS = {
+  cannot_run: "settings.stemModels.deformerCannotRun",
+  not_set_up: "settings.stemModels.deformerNotSetUp",
+  no_fit: "extract.locked.noFit",
+};
+const LOCKED_TITLE_KEYS = { ...LOCKED_NOTE_KEYS, no_fit: "settings.stemModels.deformerNoFit" };
 
 function el(tag, cls, attrs = {}) {
   const node = document.createElement(tag);
@@ -138,9 +153,22 @@ function buildList(group) {
         list.append(sub);
       }
       const item = buildItem(m, m.color, "checkbox", { "data-stem": m.id });
-      item.addEventListener("click", () => handlers.onMember(m.id));
+      if (m.locked) {
+        // Shown, not selectable: DeFormer cannot run here (stemRow.js lockedIds).
+        item.setAttribute("aria-disabled", "true");
+        item.classList.add("is-locked");
+        item.dataset.titleKey = LOCKED_TITLE_KEYS[LOCKED_REASON] || LOCKED_TITLE_KEYS.no_fit;
+        item.addEventListener("click", (e) => e.preventDefault());
+      } else {
+        item.addEventListener("click", () => handlers.onMember(m.id));
+      }
       items.set(m.id, item);
       list.append(item);
+    }
+    if (group.members.some((m) => m.locked)) {
+      const note = el("div", "stem-list-note");
+      note.dataset.labelKey = LOCKED_NOTE_KEYS[LOCKED_REASON] || LOCKED_NOTE_KEYS.no_fit;
+      list.append(note);
     }
   }
   // A press inside the list is a press on a control, not a click away from
@@ -355,6 +383,7 @@ export function paintStemRow({ selected, mode, splitUnavailable }) {
     for (const [id, item] of items) {
       const checked = group.modes ? modeChecked(selected, id, mode) : selected.has(id);
       item.setAttribute("aria-checked", String(checked));
+      if (item.dataset.titleKey) item.title = t(item.dataset.titleKey);
       if (!group.modes || id !== "split") continue;
       // Lead + Backing on an install that cannot make it (#832): shown, off,
       // with its reason, the way OGG is in the export menu without its encoder.
@@ -375,7 +404,7 @@ export function paintStemRow({ selected, mode, splitUnavailable }) {
  */
 export function applyActiveStems() {
   if (!ui.row) return false;
-  const next = groupsFor(STEM_ROW, ACTIVE_STEMS);
+  const next = groupsNow();
   if (keyOf(next) === builtKey) return false;
   build(next);
   handlers.onRebuilt();
@@ -420,7 +449,7 @@ export function initStemRow(h) {
   ui.allBtn = document.getElementById("stemAllBtn");
   if (!ui.row) return;
   handlers = { ...handlers, ...h };
-  build(groupsFor(STEM_ROW, ACTIVE_STEMS));
+  build(groupsNow());
 
   // A click away from the open chip and its list closes the list.
   document.addEventListener("click", (e) => {

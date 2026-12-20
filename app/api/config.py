@@ -67,6 +67,13 @@ def _refusal(code: str) -> JSONResponse:
 STEM_SET_CLASSIC = "classic"
 STEM_SET_DEFORMER = "deformer"
 
+# Why the parts are shown but cannot be picked (GET /api/config
+# "locked_reason"); the page words each with the Settings sentence of the same
+# meaning (static/js/stemRowView.js).
+REASON_CANNOT_RUN = "cannot_run"
+REASON_NOT_SET_UP = "not_set_up"
+REASON_NO_FIT = "no_fit"
+
 # What the Extract row offers when a job keeps DeFormer's parts beside the
 # classic six: guitar and other as their parts (app.core.stem_parts), in the
 # row's order (static/js/stemRow.js STEM_ROW): Vocals, then Strings (bass and
@@ -88,54 +95,49 @@ PART_STEMS: tuple[str, ...] = (
 )
 
 
-def _resolved_plan() -> dict[str, str] | None:
-    """The plan the next job would run (settings.resolve_stem_models, on the
-    device it would run on) when every saved choice names a DeFormer, else
-    None without probing the device. A choice that cannot run here (no
-    weights, terms not accepted, MPS, a GPU too small) resolves to the
-    recommendation, which is never a DeFormer."""
-    from app.core import settings
-
-    choices = settings.get_stem_model_choices()
-    if not all(
-        stem_models.engine_of(choices.get(stem, "auto")) == "deformer"
-        for stem in stem_models.SELECTABLE_STEMS
-    ):
-        return None
-    return settings.resolve_stem_models(settings.get_demucs_device())
+def _blocked_reason(chosen: list[str]) -> str:
+    """Why none of the DeFormers chosen can run here, as one code the page
+    words with the Settings sentence of the same name: "cannot_run" (this
+    install has no DeFormer engine), "not_set_up" (no weights, or the terms
+    not accepted) or "no_fit" (the GPU or system memory, or the limits the
+    person set, are not enough)."""
+    if not stem_models.deformer_installed():
+        return REASON_CANNOT_RUN
+    if not any(stem_models.model_available(model_id) for model_id in chosen):
+        return REASON_NOT_SET_UP
+    return REASON_NO_FIT
 
 
-def _is_deformer_set(plan: dict[str, str]) -> bool:
-    """A DeFormer for all five selectable stems, either size."""
-    return all(
-        stem_models.engine_of(plan.get(stem, "")) == "deformer"
-        for stem in stem_models.SELECTABLE_STEMS
-    )
+def _stem_set() -> tuple[str, bool, str | None]:
+    """(stem set, keeps the parts, why the parts are blocked).
 
-
-def _keeps_parts(plan: dict[str, str]) -> bool:
-    """Whether a job on `plan` keeps DeFormer's parts: ONE DeFormer model runs
-    all five selectable stems, the same rule the pipeline uses for
-    keep_native. Two sizes mixed are the DeFormer set, but no one pass makes
-    every native slot, so they make the classic six only."""
-    return stem_models.single_deformer(plan) is not None
-
-
-def _stem_set() -> tuple[str, bool]:
-    """Which set of stems the next job makes, and whether it keeps the parts:
-    ("deformer", keeps) exactly when the plan it would run has a DeFormer for
-    all five selectable stems, else ("classic", False). Only when every saved
-    choice names a DeFormer is the plan worked out at all: any other choice
-    already answers "classic" without probing the device. Never fails the
-    page: on any error the answer is the classic set, which every install
-    makes."""
+    As soon as one stem is saved on a DeFormer the row lists every part
+    DeFormer makes. A job that picks a part runs ONE DeFormer for the whole
+    song (stem_models.promote_for_parts, applied in app/pipeline/separate.py),
+    so the parts are offered whenever a DeFormer can run here: ("deformer",
+    True, None). A DeFormer chosen that cannot (no engine, no weights, MPS, a
+    GPU or memory too small) gives ("classic", False, code): the parts still
+    show, greyed, with the reason. No DeFormer chosen: ("classic", False,
+    None) without probing the device. Never fails the page: on any error the
+    answer is the classic set with no parts, which every install makes."""
     try:
-        plan = _resolved_plan()
-        if plan is not None and _is_deformer_set(plan):
-            return STEM_SET_DEFORMER, _keeps_parts(plan)
+        from app.core import settings
+
+        choices = settings.get_stem_model_choices()
+        chosen = [
+            choices[stem]
+            for stem in stem_models.SELECTABLE_STEMS
+            if stem_models.engine_of(choices.get(stem, "auto")) == "deformer"
+        ]
+        if not chosen:
+            return STEM_SET_CLASSIC, False, None
+        plan = settings.resolve_stem_models(settings.get_demucs_device())
+        if stem_models.single_deformer(stem_models.promote_for_parts(plan)) is not None:
+            return STEM_SET_DEFORMER, True, None
+        return STEM_SET_CLASSIC, False, _blocked_reason(chosen)
     except Exception:  # noqa: BLE001 -- the Extract row must still draw
         logger.warning("could not work out the stem set; showing the classic stems", exc_info=True)
-    return STEM_SET_CLASSIC, False
+    return STEM_SET_CLASSIC, False, None
 
 
 @router.get("/config")
@@ -152,12 +154,18 @@ def get_config() -> dict:
     # thirteen leaves, guitar and other as their parts; any other job the
     # classic six. stem_names stays the six whatever the set, for the clients
     # that read it.
-    stem_set, keeps_parts = _stem_set()
+    stem_set, keeps_parts, locked_reason = _stem_set()
+    # locked_stems: the parts a DeFormer chosen would make but this computer
+    # cannot run it for; shown greyed with locked_reason, never offered.
+    # Empty, with no reason, when no DeFormer is chosen.
+    locked = [s for s in PART_STEMS if s not in STEM_NAMES] if locked_reason else []
     return {
         "stem_names": list(STEM_NAMES),
         "extra_stem_names": list(EXTRA_STEM_NAMES),
         "active_stems": list(PART_STEMS if keeps_parts else STEM_NAMES),
         "stem_set": stem_set,
+        "locked_stems": locked,
+        "locked_reason": locked_reason,
     }
 
 

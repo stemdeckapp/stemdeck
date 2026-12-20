@@ -87,6 +87,45 @@ check("offeredStems folds parts only while unsaved",
   eq(offeredStems(["guitar_acoustic", "guitar_electric", "wind"], false), ["guitar", "other"])
   && eq(offeredStems(["guitar_acoustic", "wind"], true), ["guitar_acoustic", "wind"]));
 
+// ── A DeFormer chosen that cannot run here: its parts shown greyed ──
+
+const LOCKED = LEAVES.filter((n) => !CLASSIC.includes(n));
+const locked = groupsFor(STEM_ROW, CLASSIC, true, LOCKED);
+check("locked parts sit in their groups beside the classic stems",
+  eq(shape(locked), [
+    "vocals[all,split]",
+    "strings[bass,guitar]",
+    "percussion[drums]",
+    "keys[piano]",
+    "others[other]",
+  ]), JSON.stringify(shape(locked)));
+const lockedIds = (g) => (g.members || []).filter((m) => m.locked).map((m) => m.id);
+check("the Strings list names every string part DeFormer makes, as locked",
+  eq(lockedIds(locked.find((g) => g.id === "strings")), ["guitar_acoustic", "guitar_electric", "strings", "sitar"]));
+check("Percussion, Keys and Others list theirs",
+  eq(lockedIds(locked.find((g) => g.id === "percussion")), ["pitched_percussion"])
+  && eq(lockedIds(locked.find((g) => g.id === "keys")), ["keys"])
+  && eq(lockedIds(locked.find((g) => g.id === "others")), ["wind", "sfx", "rest"]));
+check("a locked part is never one a press can select",
+  eq(sorted(rowStemIds(locked)), sorted(CLASSIC)) && LOCKED.every((n) => !rowStemIds(locked).includes(n)));
+check("a group with only locked parts beside one stem is a list, not a plain chip",
+  locked.filter((g) => g.kind === "list").length === 5);
+check("no locked parts, no extra instrument shown at all",
+  eq(shape(groupsFor(STEM_ROW, CLASSIC, true, [])), shape(groupsFor(STEM_ROW, CLASSIC, true)))
+  && groupsFor(STEM_ROW, CLASSIC, true, []).every((g) => g.kind === "single" || g.id === "vocals" || !lockedIds(g).length));
+check("a part the row offers is never also locked", eq(shape(groupsFor(STEM_ROW, LEAVES, true, LOCKED)), shape(saved)));
+check("locked parts are not shown while the parts are not saved",
+  eq(shape(groupsFor(STEM_ROW, CLASSIC, false, LOCKED)), shape(groupsFor(STEM_ROW, CLASSIC, false))));
+check("a name that is no part of any group is ignored", eq(shape(groupsFor(STEM_ROW, CLASSIC, true, ["nope"])), shape(groupsFor(STEM_ROW, CLASSIC, true))));
+
+const NEW_KEYS = ["extract.locked.noFit", "help.stemLocked"];
+for (const lang of ["en", "pl", "ja", "zh-Hans", "de", "fr", "es", "pt", "id", "ko"]) {
+  const table = TRANSLATIONS[lang];
+  check(`${lang} words the locked parts`, NEW_KEYS.every((k) => typeof table[k] === "string" && table[k].length > 0));
+  check(`${lang} locked help names the part`, table["help.stemLocked"].includes("{name}"));
+  check(`${lang} has no em dash in them`, NEW_KEYS.every((k) => !table[k].includes(String.fromCodePoint(0x2014))));
+}
+
 // ── The import request (app/core/stem_parts.py import_choice) ──
 
 check("a picked part is named as itself", eq(requestStems(["vocals", "guitar_acoustic", "keys"]), ["vocals", "guitar_acoustic", "keys"]));
