@@ -365,7 +365,9 @@ def test_a_speed_test_plan_never_overrides_a_user_model(machine, store, monkeypa
 def _big_computer(monkeypatch, vram_mb: int | None = 24576) -> None:
     from app.core import device_reason
 
-    gpu = None if vram_mb is None else {"name": "NVIDIA", "memory_mb": vram_mb}
+    gpu = None
+    if vram_mb is not None:
+        gpu = {"name": "NVIDIA", "driver": "616.64", "cuda": "13.4", "memory_mb": vram_mb}
     monkeypatch.setattr(device_reason, "nvidia_gpu", lambda: gpu)
 
 
