@@ -131,7 +131,6 @@ const HELP = [
   [".friends-playlist a", "help.friendsPlaylist"],
   [".featured-track", "help.featuredTrack", featuredName],
   [".featured-pill", "help.featuredLink", featuredName],
-  [".featured-prev-btn", "help.featuredPrevious", (el) => el.dataset.name || ""],
   [".lib-friend-pill", "help.friendPill", friendName],
   ["a.lib-friend", "help.friendCard", friendName],
   [".lib-friend-multi", "help.friendCardMulti", friendName],

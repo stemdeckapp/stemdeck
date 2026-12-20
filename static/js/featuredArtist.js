@@ -1,18 +1,19 @@
 // The featured artist at the top of the We Recommend dialog (#1092): the
-// list of featured artists, which entry is current, which came before it, and
-// what the partner grid leaves out. Pure, with no DOM, so node and the browser
+// list of featured artists, which entry is current, and what the partner grid
+// leaves out. Pure, with no DOM, so node and the browser
 // tests import the list from here: changing the featured artist is a change
 // to FEATURED_ARTISTS alone. catalog.js holds the partners (FRIEND_GROUPS) and
 // draws the card.
 //
 // The last entry of the list is the current one. There is no date and no
-// clock: the order of the list alone says who is current and who came before,
-// and the card stays until the next entry is added.
+// clock: the order of the list alone says who is current, and the card stays
+// until the next entry is added. Earlier entries are not shown anywhere: they
+// are ordinary partners in the grid again.
 
 /**
- * The featured artists, newest last. The last entry is the current one; the
- * ones before it are "Previously featured". Add an entry to feature someone
- * new; never remove one that was shown, or it drops out of that row.
+ * The featured artists, newest last. The last entry is the current one. Add
+ * an entry to feature someone new; an earlier entry has no effect beyond
+ * staying in the list, and may be removed.
  *
  * - `name` must be a member of FRIEND_GROUPS in catalog.js, which gives the
  *   photo and the role line. An entry that names nobody is skipped. The
@@ -81,21 +82,10 @@ export function resolveFeatured(featured, groups) {
 
 /**
  * `current` is the last entry that names a member, or null when there is
- * none (the card is then not drawn). `previous` is everyone featured before
- * it, most recent first, once each, never the current artist.
+ * none (the card is then not drawn).
  */
 export function pickFeatured(featured, groups) {
-  const resolved = resolveFeatured(featured, groups);
-  const current = resolved.at(-1) ?? null;
-  const previous = [];
-  const seen = new Set(current ? [current.entry.name] : []);
-  for (let i = resolved.length - 2; i >= 0; i--) {
-    const { name } = resolved[i].entry;
-    if (seen.has(name)) continue;
-    seen.add(name);
-    previous.push(resolved[i]);
-  }
-  return { current, previous };
+  return { current: resolveFeatured(featured, groups).at(-1) ?? null };
 }
 
 /**
@@ -119,29 +109,4 @@ export function groupsWithout(groups, name) {
 export function imageShape(member) {
   if (!member?.logo) return "none";
   return member.avatar ? "photo" : "logo";
-}
-
-/** The first letter of a name, for a slot with no image. */
-export function initialOf(name) {
-  return String(name ?? "").trim().charAt(0).toUpperCase() || "?";
-}
-
-/**
- * What the "Previously featured" row draws: one face per artist, in the order
- * pickFeatured gave them, with the image, how to draw it, and the letter to
- * fall back on.
- */
-export function previousFaces(previous) {
-  return (previous || []).map(({ entry, member }) => ({
-    name: entry.name,
-    image: member.logo || "",
-    shape: imageShape(member),
-    initial: initialOf(entry.name),
-  }));
-}
-
-/** The grid card whose `data-friend` is `name`, or null. */
-export function findFriendCard(cards, name) {
-  for (const card of cards || []) if (card?.dataset?.friend === name) return card;
-  return null;
 }

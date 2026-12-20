@@ -44,7 +44,7 @@ import { renderReleaseNotes, showBadgeTextOnError } from "./releaseNotes.js";
 import { searchSettings, countBySection, highlightParts, nextTabIndex } from "./settingsNav.js";
 import { isOnlineSourcesRefusal, onlineSourcesFrom, onlineSourcesOn, setOnlineSourcesState } from "./onlineSources.js";
 import { crashReportsAvailable, readCrashReportExample, readCrashReports, saveCrashReports } from "./crashReports.js";
-import { FEATURED_ARTISTS, featuredTextKey, findFriendCard, groupsWithout, imageShape, pickFeatured, previousFaces } from "./featuredArtist.js";
+import { FEATURED_ARTISTS, featuredTextKey, groupsWithout, imageShape, pickFeatured } from "./featuredArtist.js";
 import { keepTabInside } from "./dialogFocus.js";
 import { t as i18nT, hasKey as i18nHasKey, plural as i18nPlural, LANGUAGES, getLanguage, setLanguage, onLanguageChange, applyTranslations, fillTranslation } from "./i18n.js";
 
@@ -4307,7 +4307,7 @@ function friendCard(f) {
   const a = multi ? document.createElement("div") : friendLink(f.url);
   a.className = multi ? "lib-friend lib-friend-multi" : "lib-friend";
   a.title = f.name;
-  // How a "Previously featured" avatar finds this card (locateFriend).
+  // The partner a card belongs to: the Guide reads it to name the card (helpMode.js).
   a.dataset.friend = f.name;
 
   // A recently added entry: a gold edge and a small "New" tag, dropped by removing
@@ -4428,25 +4428,13 @@ function i18nSpan(cls, key, tag = "span") {
   return el;
 }
 
-/** Scroll to the partner card of `name` in the grid and give it focus. */
-function locateFriend(grid, name) {
-  const card = findFriendCard(grid.querySelectorAll(".lib-friend"), name);
-  if (!card) return;
-  // A card with several links is a plain div: focusable only from script.
-  if (card.tagName !== "A") card.tabIndex = -1;
-  card.classList.add("lib-friend-located");
-  card.addEventListener("blur", () => card.classList.remove("lib-friend-located"), { once: true });
-  card.scrollIntoView({ block: "nearest" });
-  card.focus({ preventScroll: true });
-}
-
 /**
  * The featured artist card (#1092) above the partner grid: photo, the
  * "Featured artist" label, name, role (or the longer bio), the maintainer's quote, one track to
- * start with, the artist's links, and the artists featured before. `paint` sets the text built from
+ * start with, and the artist's links. `paint` sets the text built from
  * templates, which data-i18n cannot re-resolve on a language switch.
  */
-function featuredCard({ current, previous }, grid) {
+function featuredCard({ current }) {
   const { entry, member } = current;
   const section = document.createElement("section");
   section.className = "featured-artist";
@@ -4500,7 +4488,6 @@ function featuredCard({ current, previous }, grid) {
 
   let track = null;
   let trackMeta = null;
-  const prevButtons = [];
   if (entry.track?.url) {
     body.appendChild(i18nSpan("featured-start", "friends.featured.startHere", "p"));
     // The whole row is one link: one place to press, one destination.
@@ -4539,43 +4526,6 @@ function featuredCard({ current, previous }, grid) {
     }
     foot.appendChild(row);
   }
-  // Absent, not empty, while no one has been featured before.
-  if (previous.length) {
-    // A group named by its label, so a screen reader says "Previously
-    // featured" before the names.
-    const prev = document.createElement("div");
-    prev.className = "featured-prev";
-    prev.setAttribute("role", "group");
-    prev.setAttribute("aria-labelledby", "featuredPrevLabel");
-    const prevLabel = i18nSpan("featured-prev-label", "friends.featured.previous");
-    prevLabel.id = "featuredPrevLabel";
-    prev.appendChild(prevLabel);
-    const faces = document.createElement("div");
-    faces.className = "featured-prev-faces";
-    for (const face of previousFaces(previous)) {
-      const b = document.createElement("button");
-      b.type = "button";
-      b.className = "featured-prev-btn";
-      // The tooltip is the name; the accessible name says where it goes.
-      b.title = face.name;
-      b.dataset.name = face.name;
-      if (face.shape === "none") {
-        b.textContent = face.initial;
-      } else {
-        const img = document.createElement("img");
-        img.src = face.image;
-        img.alt = "";
-        if (face.shape === "logo") img.className = "featured-prev-logo";
-        img.addEventListener("error", () => img.replaceWith(face.initial));
-        b.appendChild(img);
-      }
-      b.addEventListener("click", () => locateFriend(grid, face.name));
-      prevButtons.push(b);
-      faces.appendChild(b);
-    }
-    prev.appendChild(faces);
-    foot.appendChild(prev);
-  }
   if (foot.childElementCount) body.appendChild(foot);
   section.appendChild(body);
 
@@ -4587,7 +4537,6 @@ function featuredCard({ current, previous }, grid) {
         : kind || String(entry.track.year || "");
       track.setAttribute("aria-label", i18nT("friends.featured.trackAria", { title: entry.track.title, artist: entry.name }));
     }
-    for (const b of prevButtons) b.setAttribute("aria-label", i18nT("friends.featured.previousGo", { name: b.dataset.name }));
   };
   paint();
   return { el: section, paint };
@@ -4615,7 +4564,7 @@ function wireSupportersDialog(languageReady) {
     // shown twice. With no entry there is no card, and the grid is whole.
     const pick = pickFeatured(FEATURED_ARTISTS, FRIEND_GROUPS);
     if (pick.current) {
-      const card = featuredCard(pick, grid);
+      const card = featuredCard(pick);
       grid.before(card.el);
       onLanguageChange(card.paint);
     }
