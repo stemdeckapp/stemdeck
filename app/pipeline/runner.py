@@ -28,6 +28,7 @@ from app.core.registry import (
     saved_fields,
 )
 from app.core.registry import persist as persist_registry
+from app.core.settings import get_cookies_file
 from app.core.stem_parts import NATIVE_PARENTS, parent_of
 from app.pipeline import jobqueue, stem_plan
 from app.pipeline.analyze import analyze, refine_key_from_stems
@@ -492,7 +493,11 @@ def _quarantine_failed_job(job: Job, job_dir: Path, jobs_dir: Path, exc: Excepti
     fetched again, an upload is the one copy StemDeck has, and a failure (out
     of memory, disk full, a killed worker) says nothing about the file."""
     tail: list[str] = getattr(exc, "tail", None) or []
-    cause = classify_failure("\n".join([*tail, repr(exc)]))
+    cause = classify_failure(
+        "\n".join([*tail, repr(exc)]),
+        source_url=job.source_url,
+        cookies_set=get_cookies_file() is not None,
+    )
     detail = cause
     # error_detail reaches the client directly (job state, notification card,
     # and the report URL's "what" field) -- redact before the [:200] truncation,

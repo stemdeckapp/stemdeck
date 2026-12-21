@@ -94,15 +94,30 @@ const restore = (page, url) =>
 test.describe("a failed link import", () => {
   test("says its cause in a sentence, with the server's words below it", async ({ page }) => {
     await stubSubmit(page, () => ({ json: { job_id: FAILED } }));
-    await stubJob(page, FAILED, failedState(FAILED, LINK, `source-blocked ${DASH} Sign in to confirm you're not a bot`));
+    await stubJob(page, FAILED, failedState(FAILED, LINK, `source-bot-check ${DASH} Sign in to confirm you're not a bot`));
     await openApp(page, { [SIBLING_JOB_ID]: fixtureTrack(SIBLING_JOB_ID, SIBLING_TITLE) });
 
     await restore(page, LINK);
     const box = page.locator("#error");
-    await expect(box.locator(".error-msg")).toContainText(en["job.cause.sourceBlocked"]);
+    await expect(box.locator(".error-msg")).toContainText(en["job.cause.sourceBotCheck"]);
     await expect(box.locator(".error-detail")).toHaveText("Sign in to confirm you're not a bot");
-    await expect(box).not.toContainText("source-blocked");
+    await expect(box).not.toContainText("source-bot-check");
     await expect(box).not.toContainText(SERVER_WORDS);
+  });
+
+  test("a YouTube bot check also reaches the bell once, with the sentence and YouTube's words", async ({ page }) => {
+    await stubSubmit(page, () => ({ json: { job_id: FAILED } }));
+    await stubJob(page, FAILED, failedState(FAILED, LINK, `source-bot-check ${DASH} Sign in to confirm you're not a bot`));
+    await openApp(page, { [SIBLING_JOB_ID]: fixtureTrack(SIBLING_JOB_ID, SIBLING_TITLE) });
+
+    await restore(page, LINK);
+    await expect(page.locator("#notifBadge")).toBeVisible();
+    await page.locator("#notifBtn").click();
+    const cards = page.locator(".daw-notif-error");
+    await expect(cards).toHaveCount(1);
+    await expect(cards.first()).toContainText(en["job.cause.sourceBotCheck"]);
+    await expect(cards.first().locator(".daw-notif-card-detail")).toHaveText("Sign in to confirm you're not a bot");
+    await expect(cards.first()).not.toContainText("source-bot-check");
   });
 
   test("Try again imports the job's own link again, with its stems", async ({ page }) => {

@@ -67,6 +67,17 @@ The endpoints the web app itself uses. They are not a stable public interface an
 | DELETE | `/api/my-models/{id}` | Remove a model and its files: `200 {removed: id}` |
 | GET | `/api/speed-test` | `{state, step, pct, error, error_code, result}`: `state` is `idle`, `running`, `done`, `failed` or `cancelled`; `step` is `disk`, `cpu`, `cuda`, `mps` or null; `pct` is 0 to 100; `error` is null or a fixed sentence; `error_code` is null or why a failed run failed: `torch-missing`, `model-missing` (`htdemucs_6s` is not downloaded yet), `timeout`, `stalled` or `failed`; `result` is the saved benchmark result below in every state, or null when no benchmark was ever run |
 
+## Why an import failed
+
+A job that ends with `status: "error"` carries `error_detail`: the cause, then ` — `, then the last line of what failed, redacted of paths and addresses and cut to 200 characters (`<cause> — <words>`; a bare `<cause>` when there are no words). The page turns the cause into a sentence in the chosen language and shows the words under it, in the banner and in the bell.
+
+Causes: `out-of-memory`, `unsupported-device`, `disk-full`, `model-download`, `source-bot-check`, `source-bot-check-cookies`, `source-blocked`, `source-unavailable`, `source-network`, `bad-input`, `unknown`.
+
+- `source-bot-check`: YouTube turned the connection away (its sign-in check, or a 429 on a YouTube link), common on a VPN or a shared address. The sentence says to turn the VPN off for the import or pick another server, and names the YouTube cookies setting (Settings, Experimental).
+- `source-bot-check-cookies`: the same, while a cookies file is already set. The sentence says the file did not help and to export a fresh one. The file's path is never in `error_detail`.
+- `source-blocked`: a 429 or 403 from any other site.
+- `source-network`: yt-dlp could not reach the site (`Unable to download webpage`, a timeout, a reset connection).
+
 ## Stems the Extract row offers
 
 `GET /api/config` answers `{stem_names, extra_stem_names, active_stems, stem_set, locked_stems, locked_reason}`.

@@ -42,8 +42,15 @@ from app.pipeline.errors import SeparationError, classify_failure
         ("", "unknown"),
         # Source-fetch failures (#434). Strings taken verbatim from the yt-dlp
         # output in the issue rather than paraphrased.
-        ("ERROR: [youtube] abc: Sign in to confirm you're not a bot.", "source-blocked"),
+        ("ERROR: [youtube] abc: Sign in to confirm you're not a bot.", "source-bot-check"),
         ("HTTP Error 429: Too Many Requests", "source-blocked"),
+        ("HTTP Error 403: Forbidden", "source-blocked"),
+        (
+            "ERROR: [youtube] abc: Unable to download webpage: <urlopen error "
+            "[Errno 11001] getaddrinfo failed>",
+            "source-network",
+        ),
+        ("TransportError: Read timed out", "source-network"),
         ("ERROR: [youtube] abc: Requested format is not available", "source-unavailable"),
         ("WARNING: Only images are available for download.", "source-unavailable"),
         ("n challenge solving failed: Some formats may be missing.", "source-unavailable"),
@@ -69,7 +76,7 @@ def test_bot_check_matches_regardless_of_apostrophe():
     """yt-dlp has changed the quoting of this message between releases, so the
     pattern deliberately stops before the apostrophe."""
     for variant in ("you're not a bot", "you’re not a bot", "you are not a bot"):
-        assert classify_failure(f"Sign in to confirm {variant}.") == "source-blocked"
+        assert classify_failure(f"Sign in to confirm {variant}.") == "source-bot-check"
 
 
 def test_classify_is_case_insensitive():
@@ -87,3 +94,34 @@ def test_separation_error_defaults():
     err = SeparationError("plain")
     assert err.tail == []
     assert err.device is None
+
+
+YT = "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+BOT = "ERROR: [youtube] dQw4w9WgXcQ: Sign in to confirm you're not a bot."
+RATE = "ERROR: [youtube] dQw4w9WgXcQ: Unable to download webpage: HTTP Error 429: Too Many Requests"
+
+
+@pytest.mark.parametrize(
+    ("text", "url", "cookies", "expected"),
+    [
+        # The VPN case: the bot check, with and without a cookies file set.
+        (BOT, YT, False, "source-bot-check"),
+        (BOT, YT, True, "source-bot-check-cookies"),
+        # A 429 on a YouTube link is the same block; wherever it is spelled.
+        (RATE, YT, False, "source-bot-check"),
+        (RATE, "https://youtu.be/dQw4w9WgXcQ", True, "source-bot-check-cookies"),
+        (RATE, "https://music.youtube.com/watch?v=x", False, "source-bot-check"),
+        # A 429 anywhere else is not about YouTube or its cookies.
+        (RATE, "https://soundcloud.com/a/b", False, "source-blocked"),
+        (RATE, "https://soundcloud.com/a/b", True, "source-blocked"),
+        (RATE, None, False, "source-blocked"),
+        # A look-alike host is not YouTube.
+        (RATE, "https://notyoutube.com/x", False, "source-blocked"),
+        # Network and unknown failures ignore the cookies file.
+        ("Unable to download webpage: <urlopen error timed out>", YT, True, "source-network"),
+        ("something entirely novel went wrong", YT, True, "unknown"),
+        ("", YT, False, "unknown"),
+    ],
+)
+def test_bot_check_cause_follows_the_source_and_the_cookies_file(text, url, cookies, expected):
+    assert classify_failure(text, source_url=url, cookies_set=cookies) == expected

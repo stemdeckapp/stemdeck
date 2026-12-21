@@ -463,6 +463,7 @@ input, textarea { font-family: inherit; }
 .daw-notif-card-body { flex: 1; min-width: 0; }
 .daw-notif-card-title { font-size: 12px; font-weight: 600; color: var(--fg); }
 .daw-notif-card-desc { font-size: 11px; color: var(--muted); margin-top: 2px; }
+.daw-notif-card-detail { font-size: 11px; color: var(--muted); margin-top: 2px; opacity: 0.8; overflow-wrap: anywhere; word-break: break-word; }
 .daw-notif-badge {
   position: absolute; top: 4px; right: 4px;
   width: 7px; height: 7px;

@@ -13,6 +13,7 @@
 
 import { storeGet, storeSet } from "./utils.js";
 import { t, plural } from "./i18n.js";
+import { failureCause } from "./errorReason.js";
 
 const FAILURES_KEY = "stemdeck:failures";
 // Enough to cover a bad session without letting a crash loop fill the store.
@@ -374,6 +375,16 @@ function buildCard(record) {
   // bare cause key is for the report's title.
   desc.textContent = `${(record.kind !== "import" && record.cause) || record.message} · ${relativeTime(record.at)}`;
   body.append(title, desc);
+  // The server's own words under the sentence (already redacted and cut to 200
+  // characters by _quarantine_failed_job), so a failure the app has no
+  // sentence for still says what happened without opening the report.
+  const words = record.kind === "import" ? failureCause(record.detail).message : "";
+  if (words) {
+    const detailEl = document.createElement("div");
+    detailEl.className = "daw-notif-card-detail";
+    detailEl.textContent = words;
+    body.append(detailEl);
+  }
 
   const dismiss = document.createElement("button");
   dismiss.className = "daw-notif-dismiss";

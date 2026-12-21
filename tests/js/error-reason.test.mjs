@@ -148,6 +148,9 @@ const CAUSE_KEYS = {
   "disk-full": "job.cause.diskFull",
   "model-download": "job.cause.modelDownload",
   "source-blocked": "job.cause.sourceBlocked",
+  "source-bot-check": "job.cause.sourceBotCheck",
+  "source-bot-check-cookies": "job.cause.sourceBotCheckCookies",
+  "source-network": "job.cause.sourceNetwork",
   "source-unavailable": "job.cause.sourceUnavailable",
   "bad-input": "job.cause.badInput",
   unknown: "job.cause.unknown",
@@ -167,6 +170,26 @@ for (const [cause, key] of Object.entries(CAUSE_KEYS)) {
   }
 }
 check("the server's own words are never the sentence", !Object.values(CAUSE_KEYS).some((key) => en[key] === SERVER_WORDS));
+
+// YouTube's bot check (#434), common on a VPN: the sentence names the VPN and
+// the real Settings label, and the cookies variant does not offer to add a file
+// that is already set.
+const botCheck = importFailure(failedLink(detail("source-bot-check", "Sign in to confirm you're not a bot")));
+check("the bot check says YouTube is blocking the connection", /YouTube is blocking this connection/.test(botCheck.message));
+check("the bot check names the VPN", /VPN/.test(botCheck.message));
+check("the bot check names the cookies setting by its label", botCheck.message.includes(en["settings.cookies.title"]) && botCheck.message.includes(en["settings.tab.experimental"]));
+eq("the bot check keeps YouTube's words as the detail", botCheck.detail, "Sign in to confirm you're not a bot");
+const botCheckCookies = importFailure(failedLink(detail("source-bot-check-cookies", "HTTP Error 429")));
+check("with a cookies file set, it says the file did not help", /even with your cookies file/.test(botCheckCookies.message));
+check("the two bot check sentences differ", botCheck.message !== botCheckCookies.message);
+for (const lang of ["pl", "ja", "zh-Hans", "de", "pt", "id", "fr", "es", "ko"]) {
+  const label = TRANSLATIONS[lang]["settings.cookies.title"];
+  for (const key of ["job.cause.sourceBotCheck", "job.cause.sourceBotCheckCookies"]) {
+    check(`${key} in ${lang} names the cookies setting as the Settings label`, TRANSLATIONS[lang][key].includes(label.replace(/^YouTube\s*/, "").replace(/\s*YouTube$/, "")) || TRANSLATIONS[lang][key].includes(label));
+  }
+}
+const noWords = importFailure({ status: "error", error_detail: "source-bot-check", source_url: LINK });
+eq("a bare bot check still says its sentence", noWords.message, en["job.cause.sourceBotCheck"]);
 
 eq("a bare unknown still says a sentence", importFailure(failedLink("unknown")).message, en["job.cause.unknown"]);
 eq("a bare unknown has no detail line", importFailure(failedLink("unknown")).detail, "");
