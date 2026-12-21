@@ -312,11 +312,11 @@ test("only DeFormer-S set up: the button writes S", async ({ page }) => {
   expect(state.posts).toEqual([{ stem_models: Object.fromEntries(STEMS5.map((s) => [s, "deformer_s"])) }]);
 });
 
-test("DeFormer for some stems only: the note says the extra instruments need every stem", async ({ page }) => {
+test("DeFormer for some stems only: the note says an extra instrument runs DeFormer on the whole song", async ({ page }) => {
   await stubSeparation(page, { ready: ["deformer_m"] });
   await openSeparation(page);
   await select(page, "vocals").selectOption("deformer_m");
-  await expect(note(page)).toHaveText("The extra instruments need DeFormer for every stem.");
+  await expect(note(page)).toHaveText("Picking an extra instrument runs DeFormer on the whole song, so every stem comes from it.");
   await expect(page.locator("#setStemModel-vocals-note")).toContainText("The larger DeFormer model");
 });
 
