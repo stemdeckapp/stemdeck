@@ -130,7 +130,6 @@ const FRIEND_GROUPS = [
       },
       {
         name: "Sassy",
-        isNew: true,
         roleKey: "friends.role.sassy",
         url: "https://www.instagram.com/sassysingz/",
         logo: "/img/friends/sassy.jpg",
