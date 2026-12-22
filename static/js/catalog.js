@@ -42,7 +42,7 @@ import { wireDonateDialog } from "./donate.js";
 import { isDevVersion, isNewerRelease } from "./releaseVersion.js";
 import { renderReleaseNotes, showBadgeTextOnError } from "./releaseNotes.js";
 import { searchSettings, countBySection, highlightParts, nextTabIndex } from "./settingsNav.js";
-import { isOnlineSourcesRefusal, onlineSourcesFrom, onlineSourcesOn, setOnlineSourcesState } from "./onlineSources.js";
+import { isOnlineSourcesRefusal, onlineSourcesFrom, setOnlineSourcesState } from "./onlineSources.js";
 import { crashReportsAvailable, readCrashReportExample, readCrashReports, saveCrashReports } from "./crashReports.js";
 import { FEATURED_ARTISTS, featuredTextKey, groupsWithout, imageShape, pickFeatured } from "./featuredArtist.js";
 import { keepTabInside } from "./dialogFocus.js";

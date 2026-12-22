@@ -805,10 +805,12 @@ def measure_disk(
             try:
                 os.close(fd)
             except OSError:
+                # Best-effort close of the temp file descriptor; the descriptor may already be closed.
                 pass
         try:
             path.unlink()
         except FileNotFoundError:
+            # Already gone: nothing to remove.
             pass
         except OSError as exc:
             logger.error("speed test: could not remove %s: %s", path, exc)
@@ -999,11 +1001,13 @@ def signal_tree(proc: subprocess.Popen, *, hard: bool) -> None:
         try:
             proc.kill()
         except OSError:
+            # Process already exited: nothing left to kill.
             pass
         return
     try:
         os.killpg(proc.pid, signal.SIGKILL if hard else signal.SIGTERM)
     except (ProcessLookupError, PermissionError):
+        # Process group already gone or not ours to signal: nothing to do.
         pass
     except OSError as exc:
         logger.warning("speed test: could not signal the worker group: %s", exc)
@@ -1016,6 +1020,7 @@ def stop_process(proc: subprocess.Popen) -> None:
         try:
             proc.wait(timeout=KILL_WAIT_SEC)
         except subprocess.TimeoutExpired:
+            # Still running after the wait: the caller force-kills next.
             pass
     # Its children too, even when the worker itself has exited.
     signal_tree(proc, hard=True)
@@ -1134,6 +1139,7 @@ def run_device(
             try:
                 proc.stdout.close()
             except OSError:
+                # Best-effort close of the worker's stdout; the process is already finished.
                 pass
         register(None)
 

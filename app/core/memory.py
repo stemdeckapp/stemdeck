@@ -194,6 +194,7 @@ def available_ram_mb() -> int | None:
                 available = int(line.split()[1]) * 1024
                 break
     except (OSError, ValueError, IndexError):
+        # No readable /proc/meminfo: leave `available` unset; this function never raises and returns None when unknown.
         pass
     _, room = _cgroup_memory()
     if room is not None:

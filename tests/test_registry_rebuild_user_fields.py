@@ -189,17 +189,18 @@ def test_a_hand_edited_remeasure_basis_does_not_load(jobs_dir, value):
 def test_changes_made_after_the_song_finished_survive_a_rebuild(jobs_dir):
     _finished(jobs_dir, selected_stems=["vocals", "drums"], source_url="local:Song")
     client = TestClient(app)
-    assert client.put(f"/api/jobs/{SONG}/favorite", json={"favorite": True}).status_code == 200
+    put_response = client.put(f"/api/jobs/{SONG}/favorite", json={"favorite": True})
+    assert put_response.status_code == 200
     made = client.post(
         f"/api/jobs/{SONG}/versions", json={"name": "Drums", "stems": ["drums"], "select": True}
     )
     assert made.status_code == 201
     vid = made.json()["version"]["id"]
-    assert (
-        client.patch(f"/api/jobs/{SONG}/versions/{vid}", json={"name": "Beat"}).status_code == 200
-    )
+    renamed = client.patch(f"/api/jobs/{SONG}/versions/{vid}", json={"name": "Beat"})
+    assert renamed.status_code == 200
     gone = client.post(f"/api/jobs/{SONG}/versions", json={"stems": ["bass"]}).json()["version"]
-    assert client.delete(f"/api/jobs/{SONG}/versions/{gone['id']}").status_code == 200
+    deleted = client.delete(f"/api/jobs/{SONG}/versions/{gone['id']}")
+    assert deleted.status_code == 200
     assert client.post(f"/api/jobs/{SONG}/versions/main/select").status_code == 200
     assert client.post(f"/api/jobs/{SONG}/trash").status_code == 200
     before = _registry.get(SONG)

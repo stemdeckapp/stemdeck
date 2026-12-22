@@ -289,7 +289,8 @@ def test_a_job_that_arrives_during_an_unload_waits_and_then_loads_afresh(
     monkeypatch.setattr(sep_mod, "_kill_worker", slow_kill)
     unloader = threading.Thread(target=sep_mod.WORKER.unload_if_idle, args=(10 * MIN,))
     unloader.start()
-    assert entered.wait(5)
+    finished = entered.wait(5)
+    assert finished
 
     result: list[object] = []
     job = threading.Thread(target=lambda: result.append(_separate(tmp_path, "bbbb")))
@@ -327,7 +328,8 @@ def test_a_cancel_during_an_unload_leaves_no_worker(tmp_path, clock, spawns, mon
     monkeypatch.setattr(sep_mod, "_kill_worker", slow_kill)
     unloader = threading.Thread(target=sep_mod.WORKER.unload_if_idle, args=(10 * MIN,))
     unloader.start()
-    assert entered.wait(5)
+    finished = entered.wait(5)
+    assert finished
 
     job = registry.register(Job(id="eeeeeeeeeeee", status="separating"))
     (tmp_path / "source.wav").write_bytes(b"RIFF")
@@ -408,7 +410,8 @@ def test_shutdown_waits_for_an_unload_in_progress(tmp_path, clock, spawns, monke
     monkeypatch.setattr(sep_mod, "_kill_worker", slow_kill)
     unloader = threading.Thread(target=sep_mod.WORKER.unload_if_idle, args=(10 * MIN,))
     unloader.start()
-    assert entered.wait(5)
+    finished = entered.wait(5)
+    assert finished
 
     def shutdown_kill() -> None:
         kills.append("shutdown")
@@ -712,6 +715,7 @@ class Wedged:
             try:
                 f.close()
             except OSError:
+                # Best-effort close of fake pipe ends in teardown.
                 pass
 
 

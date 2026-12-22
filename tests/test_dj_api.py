@@ -172,9 +172,12 @@ def test_unknown_job_and_list_are_404(client, songs):
         == 404
     )
     assert client.get("/api/dj/cues/ffffffffffff").status_code == 404
-    assert client.put("/api/dj/cues/ffffffffffff", json={"cues": [1.0]}).status_code == 404
-    assert client.patch("/api/dj/crates/c000000000000", json={"name": "B"}).status_code == 404
-    assert client.delete("/api/dj/crates/c000000000000").status_code == 404
+    put_response = client.put("/api/dj/cues/ffffffffffff", json={"cues": [1.0]})
+    assert put_response.status_code == 404
+    patched = client.patch("/api/dj/crates/c000000000000", json={"name": "B"})
+    assert patched.status_code == 404
+    deleted = client.delete("/api/dj/crates/c000000000000")
+    assert deleted.status_code == 404
 
 
 def test_a_song_still_separating_cannot_be_listed(client):
@@ -195,8 +198,10 @@ def test_names_are_unique_ignoring_case(client):
 
 
 def test_recently_played_cannot_be_renamed_or_deleted(client):
-    assert client.patch("/api/dj/crates/recent", json={"name": "X"}).json()["code"] == "fixed_list"
-    assert client.delete("/api/dj/crates/recent").status_code == 409
+    patched = client.patch("/api/dj/crates/recent", json={"name": "X"})
+    assert patched.json()["code"] == "fixed_list"
+    deleted = client.delete("/api/dj/crates/recent")
+    assert deleted.status_code == 409
 
 
 def test_the_number_of_lists_is_capped(client, monkeypatch):
@@ -415,7 +420,8 @@ def test_a_song_in_the_trash_is_not_in_the_queue(client, songs):
     client.put("/api/dj/queue", json={"songs": [JOB, OTHER]})
     _jobs[JOB].trashed_at = 1.0
     assert client.get("/api/dj/queue").json()["songs"] == [OTHER]
-    assert client.put("/api/dj/queue", json={"songs": [JOB, OTHER]}).json()["songs"] == [OTHER]
+    put_response = client.put("/api/dj/queue", json={"songs": [JOB, OTHER]})
+    assert put_response.json()["songs"] == [OTHER]
 
 
 @pytest.mark.parametrize(

@@ -146,6 +146,7 @@ def _reap_left_behind() -> set[str]:
         try:
             proc.kill()
         except OSError:
+            # Process already exited: nothing left to kill.
             pass
         blocking.add(entry.device)
     return blocking
@@ -223,6 +224,7 @@ def shutdown_worker() -> None:
             try:
                 entry.proc.kill()
             except OSError:
+                # Process already exited: nothing left to kill.
                 pass
             logger.error(
                 "demucs worker %s (%s) still running at shutdown", entry.proc.pid, entry.device
@@ -255,6 +257,7 @@ def _get_worker(device: str) -> subprocess.Popen:
         env.setdefault("SSL_CERT_FILE", certifi.where())
         env.setdefault("REQUESTS_CA_BUNDLE", certifi.where())
     except ModuleNotFoundError:
+        # certifi is optional; without it the system CA store is used.
         pass
 
     proc = subprocess.Popen(
@@ -550,6 +553,7 @@ def _run_worker(
                     try:
                         msg = json.loads(msg)
                     except json.JSONDecodeError:
+                        # Not JSON: keep the raw line as the error message.
                         pass
                     tail.append(str(msg))
                     said_error = True

@@ -484,6 +484,7 @@ async def _create_local_job(request: Request) -> dict[str, str]:
             if int(cl_header) > _MAX_UPLOAD_BYTES + 4096:
                 raise HTTPException(status_code=422, detail="File exceeds 400 MB limit")
         except ValueError:
+            # A malformed Content-Length is ignored; the streamed size check below still enforces the limit.
             pass
 
     form = await request.form()

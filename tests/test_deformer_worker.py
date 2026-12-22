@@ -436,7 +436,8 @@ def test_a_tiny_release_checkpoint_loads_on_the_cpu_in_eval_mode(tmp_path):
     deformer.check_file(file)
     model = deformer.load(file)
     assert not model.training
-    assert next(model.parameters()).device.type == "cpu"
+    found = next(model.parameters())
+    assert found.device.type == "cpu"
 
 
 # ── the request ──
@@ -771,6 +772,7 @@ def test_a_worker_killed_mid_pass_leaves_no_stems(tmp_path):
                 try:
                     pipe.close()
                 except OSError:
+                    # Close failures during teardown are harmless; the process is already terminated.
                     pass
     assert not (job_dir / SIX).exists()
     assert list(job_dir.iterdir()) == []
@@ -918,7 +920,8 @@ def test_a_pass_that_runs_out_of_memory_midway_is_stopped(engine, monkeypatch):
     policy = stem_models.DeformerPolicy(cpu=True)
     with deformer.memory_limit(DM, "cpu", policy, stop):
         monkeypatch.setattr(memory, "available_ram_mb", lambda: 100)
-        assert stopped.wait(5)
+        finished = stopped.wait(5)
+        assert finished
     assert said_why == ["only 100 MiB of system memory is free"]
 
 

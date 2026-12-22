@@ -226,7 +226,8 @@ def test_whisper_file_names():
 
 def test_the_route_is_read_only(client, folders):
     assert client.post("/api/models").status_code == 405
-    assert client.delete("/api/models").status_code == 405
+    deleted = client.delete("/api/models")
+    assert deleted.status_code == 405
 
 
 def test_the_second_piano_engine_is_listed_with_its_download(client, folders):
