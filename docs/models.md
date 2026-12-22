@@ -6,7 +6,7 @@ license file are documented here.
 
 ## About the models
 
-StemDeck does not ship these models, apart from the small Basic Pitch one. They are listed in Settings > Models as a convenience: most are downloaded from their publisher the first time you need them, and a few use weights you bring yourself. Each model comes under its own licence, and some are not MIT. Using them is your own responsibility, so take a moment to read the licence shown on each row.
+StemDeck does not ship these models, apart from the small Basic Pitch one. They are listed in Settings > Models as a convenience: most are downloaded from their publisher the first time you need them, and a few use weights you bring yourself. Each model comes under its own licence, and how you use them is your own responsibility, so take a moment to read the licence shown on each row.
 
 ## Where each model comes from
 
