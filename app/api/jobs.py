@@ -1066,7 +1066,9 @@ def _cancel_pipeline(job: Job) -> None:
     with its files kept when the stop came from the Trash.
     """
     job_id = job.id
-    job.cancel_requested = True
+    # Through _set so the version moves: the Queue stream sends a frame when a
+    # fingerprint changes, and this flag now takes the job off the Queue.
+    _set(job, cancel_requested=True)
 
     # Still waiting: the worker will never pick it up, so finalise it here.
     # Previously a queued job only honoured cancel once its turn arrived, kept

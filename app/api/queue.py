@@ -42,7 +42,10 @@ def _snapshot() -> dict[str, Any]:
     running = None
     if running_id is not None:
         job = registry_get(running_id)
-        if job is not None:
+        # A job asked to stop (Cancel or the Trash) is gone as far as the user
+        # is concerned. The run settles a moment later, after its current step
+        # ends; listing it until then left a row for a song they had thrown away.
+        if job is not None and not job.cancel_requested:
             running = job.to_queue_state()
 
     queued = []
@@ -79,6 +82,8 @@ def _fingerprint() -> tuple:
     out: list[object] = [jobqueue.is_paused()]
     for job_id in ids:
         job = registry_get(job_id)
+        if job is not None and job.cancel_requested:
+            continue
         out.append((job_id, job.version if job is not None else -1))
     return tuple(out)
 
