@@ -6962,7 +6962,7 @@ ${transcriptionLaneRows()}
         </div>
         <div class="settings-group models-builtin-group" hidden>
           <h4 class="settings-group-title" data-i18n="settings.models.builtIn.title">Supported models</h4>
-          <p class="settings-group-desc" data-i18n="settings.models.builtIn.desc">The models StemDeck works with. Each one is downloaded from its publisher the first time a track needs it and stays on this computer.</p>
+          <p class="settings-group-desc" data-i18n="settings.models.builtIn.desc">These are the models StemDeck can work with. Apart from the small Basic Pitch model, StemDeck does not ship them. They are listed here as a convenience: most are downloaded from their publisher the first time you need them, and a few use weights you bring yourself. Each model comes under its own licence, and some are not MIT. Using them is your own responsibility, so take a moment to read the licence shown on each row.</p>
           <div class="models-inventory"></div>
           <p class="settings-row-desc models-remove-note" data-i18n="settings.models.removeNote">Supported models cannot be removed here: a separation that is running may be reading one, and the next track would download it again.</p>
         </div>
