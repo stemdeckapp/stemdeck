@@ -119,7 +119,6 @@ const FRIEND_GROUPS = [
       },
       {
         name: "The Designer of Things",
-        isNew: true,
         roleKey: "friends.role.designerOfThings",
         links: [
           { label: "Website", url: "https://thedesignerofthings.com" },
@@ -168,7 +167,6 @@ const FRIEND_GROUPS = [
       },
       {
         name: "Tiziano Alimonti",
-        isNew: true,
         roleKey: "friends.role.tizianoAlimonti",
         links: [
           { label: "Instagram", url: "https://www.instagram.com/lion_brutus/" },
