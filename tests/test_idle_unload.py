@@ -48,6 +48,10 @@ os.makedirs(d, exist_ok=True)
 open(os.path.join(d, "vocals.wav"), "wb").write(b"RIFF")
 sys.stderr.write("100%\\n@@DONE@@\\n")
 sys.stderr.flush()
+# Stay warm like the real worker, until it is stopped: a stub that exits here
+# is gone a moment after the job, and whether a test sees it loaded then is a
+# race between the exit and the test's next line.
+sys.stdin.read()
 """
 
 MIN = 60.0
