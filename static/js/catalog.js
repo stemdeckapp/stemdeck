@@ -7956,7 +7956,7 @@ async function resyncLibrary() {
         let refused = "";
         const jobId = await importFromUrl(t.sourceUrl, {
           title: t.title,
-          stems: t.selectedStems,
+          stems: songChoice(t),
           vocalSplit: hadVocalSplit(t),
           replaces: t.id,
           onRefused: (message) => { refused = message; },
