@@ -257,6 +257,23 @@ def _isolate_job_queue():
 
 
 @pytest.fixture(autouse=True)
+def _isolate_registry_jobs():
+    """The registry's job table is module-global, and most tests put a job in it
+    with `_jobs[job.id] = job`, which no monkeypatch undoes. Several files never
+    cleared it, and tests share ids ("abcdefabcdef"), so the job one test left
+    (a song with takes, say) showed up in the next test that asserts an empty
+    registry. Which file runs before which changes with the xdist split, so the
+    failure came and went between runs of the same commit."""
+    from app.core import registry as _registry
+
+    with _registry._lock:
+        _registry._jobs.clear()
+    yield
+    with _registry._lock:
+        _registry._jobs.clear()
+
+
+@pytest.fixture(autouse=True)
 def _isolate_library_answers():
     """The library list keeps each song's disk answer module-wide (#976). Tests
     reuse job ids, so one test's kept answer must not meet the next test."""
