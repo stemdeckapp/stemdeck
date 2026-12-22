@@ -459,40 +459,48 @@ async def test_a_slow_disk_does_not_hold_up_other_requests(songs, monkeypatch):
     async routes, so a slow disk (or the lock held by another save) stalled
     every other request and stream the backend serves until it was done."""
     import asyncio
-    import time
+    import threading
 
     import httpx
 
     from app.main import app
 
     real_write = dj_mod._write
+    # Every save's write blocks here until another request has been answered.
+    # Causality, not a stopwatch: on a loop the saves held up, the health
+    # request cannot be answered while a write is parked, so the wait times
+    # out and the save reports it.
+    parked = threading.Event()
+    answered = threading.Event()
+    woken_by_the_answer: list[bool] = []
 
     def slow_write(name, data):
-        time.sleep(0.6)
+        parked.set()
+        woken_by_the_answer.append(answered.wait(5))
         real_write(name, data)
 
     monkeypatch.setattr(dj_mod, "_write", slow_write)
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://testserver"
     ) as c:
-        start = time.perf_counter()
 
         async def health_meanwhile():
-            await asyncio.sleep(0.1)
+            # Once a save's write is parked on the disk.
+            await asyncio.to_thread(parked.wait, 5)
             r = await c.get("/api/health")
-            return r.status_code, time.perf_counter() - start
+            answered.set()
+            return r.status_code
 
         saves = [
             c.put("/api/dj/queue", json={"songs": [JOB]}),
             c.put(f"/api/dj/cues/{JOB}", json={"cues": [1.0]}),
             c.post("/api/dj/crates", json={"name": "Set"}),
         ]
-        *answers, (status, at) = await asyncio.gather(*saves, health_meanwhile())
+        *answers, status = await asyncio.gather(*saves, health_meanwhile())
     assert [r.status_code for r in answers] == [200, 200, 201]
     assert status == 200
-    # Answered while the saves still write (three, one after another under
-    # the lock: about 1.8 s), not after them.
-    assert at < 0.5, at
+    # Each write was still parked when the other request was answered.
+    assert woken_by_the_answer == [True] * 3
 
 
 # --- the Queue's transitions ---------------------------------------------------
