@@ -1,7 +1,7 @@
 """The app's configuration, and Settings > Models.
 
     GET  /api/config
-    GET  /api/models                         every built-in model, with "download"
+    GET  /api/models                         every supported model, with "download"
     POST /api/models/{model_id}/download     202 {"state": "running"}
     POST /api/models/download/cancel         200 the download's state
     GET  /api/models/download                the download's state
@@ -171,7 +171,7 @@ def get_config() -> dict:
 
 @router.get("/models")
 def list_models() -> dict:
-    """Settings, Models: every built-in model, its purpose, and its state and
+    """Settings, Models: every supported model, its purpose, and its state and
     size on disk (app/core/model_inventory.py), with the Download button's
     run. No path in the answer. A plain def: FastAPI runs it in the thread
     pool, since it looks at files and may import torch to find torch.hub's
@@ -261,7 +261,7 @@ def _task_done(task: asyncio.Task) -> None:
 
 @router.post("/models/{model_id}/download", status_code=202)
 async def start_download(model_id: str) -> JSONResponse:
-    """Download one built-in model now, the way the first job that needs it
+    """Download one supported model now, the way the first job that needs it
     would. Answers at once; GET /api/models/download has the progress."""
     global _task
     from app.pipeline.runner import _pipeline_lock

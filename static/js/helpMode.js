@@ -735,7 +735,7 @@ const SETTINGS = [
     ["settings.midi.detail.title", "help.set.midiDetail"],
     ["settings.models.openTranscription", "help.set.modelsOpenTranscription"],
   ]],
-  // Every model in one place: the built-in ones by purpose (modelsSettings.js),
+  // Every model in one place: the supported ones by purpose (modelsSettings.js),
   // then My models (myModels.js): the section, its form, and each model's
   // buttons. "Add a model..." in a stem's list is in the stem sentences.
   ["settings.tab.models", [
@@ -743,9 +743,9 @@ const SETTINGS = [
     // app only; the row is removed elsewhere.
     ["settings.modelsLocation.title", "help.set.modelsLocation"],
     ["settings.models.builtIn.title", "help.set.modelsBuiltIn"],
-    // Each row's "Source" line, built-in and added alike, and its link.
+    // Each row's "Source" line, supported and added alike, and its link.
     ["settings.models.sourceName", "help.set.modelsSource"],
-    // A built-in model's Download, and its Cancel while it runs.
+    // A supported model's Download, and its Cancel while it runs.
     ["settings.models.download", "help.set.modelsDownload"],
     ["settings.models.downloadCancel", "help.set.modelsDownloadCancel"],
     // MuScriptor's row (muscriptorSetup.js): the folder of the weights the

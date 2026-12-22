@@ -546,7 +546,7 @@
 .my-model-used { margin: 0; color: var(--fg-2); }
 .my-model-used:empty { display: none; }
 
-/* ── Models: the built-in models by purpose (static/js/modelsSettings.js),
+/* ── Models: the supported models by purpose (static/js/modelsSettings.js),
    then My models above. ── */
 .models-inventory { display: flex; flex-direction: column; gap: 14px; }
 .models-group-title {

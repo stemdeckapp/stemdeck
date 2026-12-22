@@ -4,9 +4,13 @@ Records the license basis for ML checkpoints StemDeck downloads at runtime.
 Not exhaustive -- only entries where the decision wasn't a simple upstream
 license file are documented here.
 
+## About the models
+
+StemDeck does not ship these models, apart from the small Basic Pitch one. They are listed in Settings > Models as a convenience: most are downloaded from their publisher the first time you need them, and a few use weights you bring yourself. Each model comes under its own licence, and how you use them is your own responsibility, so take a moment to read the licence shown on each row.
+
 ## Where each model comes from
 
-Settings > Models shows a **Source** line under every built-in model: who
+Settings > Models shows a **Source** line under every supported model: who
 made it, and a link to the page they publish it on. The link is always the
 original author's own page, never a re-upload or a mirror, and it opens in
 your web browser (in the desktop app too). Each fact below was read on that
