@@ -44,6 +44,7 @@ import { createChunkedAudioEngine } from "./chunkedAudioEngine.js";
 import { effectivePitch } from "./pitchBus.js";
 import { addVisualOnlyStems, buildPlaybackStems, hasCompressedStems, stemFileExt, sumPeaks } from "./playbackStems.js";
 import { layoutLanes, originalSource, jobOriginalSet, layoutSignature, baseLanes } from "./partChoice.js";
+import { NATIVE_PART_NAMES, PARTS, nativeFamiliesDone, parentOf } from "./stemParts.js";
 import { applyAllLaneEq, exportFxParam } from "./eqEngine.js";
 import { applyAllLaneChains, setChainTempo, exportChainLanes } from "./fxEngine.js";
 import { ensurePrints, knownPrints, requestPrints } from "./fx/fxPrint.js";
@@ -1093,8 +1094,10 @@ export function renderEmptyShell() {
   mixerEl.innerHTML = "";
   // lead_vocals/backing_vocals (#275) get rows too, built once here like the
   // base 6 -- applyStemSelectionFilter (below) hides them by default since no
-  // job is loaded yet, and shows them in place of "vocals" once one is.
-  for (const name of ["original", ...STEM_NAMES, ...EXTRA_STEM_NAMES]) {
+  // job is loaded yet, and shows them in place of "vocals" once one is. So do
+  // the nine parts a DeFormer song keeps beside guitar and other (job.parts):
+  // hidden until a song has the whole family, then shown in its parent's place.
+  for (const name of ["original", ...STEM_NAMES, ...EXTRA_STEM_NAMES, ...NATIVE_PART_NAMES]) {
     const { row } = renderMixerRow({ name, url: "#" });
     mixerEl.appendChild(row);
   }
@@ -1187,7 +1190,8 @@ export function buildStripStems() {
   container.innerHTML = "";
   for (const name of STEM_NAMES) {
     const color = STEM_COLORS[name];
-    const active = selectedStems.has(name);
+    // A parent is lit when it or any of its DeFormer parts is picked.
+    const active = selectedStems.has(name) || (PARTS[name] || []).some((p) => selectedStems.has(p));
     const sq = document.createElement("div");
     sq.className = "strip-sq strip-sq-stem" + (active ? "" : " inactive");
     sq.dataset.stem = name;
@@ -1339,7 +1343,12 @@ export function wireUpAudio(jobId, stems, duration, thumbnail, title = "", peaks
   resetMasterForSong();
   setTotalDuration(duration || 0);
   refreshMixerVisuals();
-  const mixReady = loadMixIntoState(jobId, stems.map((s) => s.name))
+  // The parts of a family the open mode's layout did not pick open muted
+  // (partChoice.js layoutLanes): the family stays whole as lanes.
+  const mutedParts = _laneLayout.jobId === jobId
+    ? layoutLanes(_laneLayout, new Set(rawStems.map((s) => s.name))).muted
+    : [];
+  const mixReady = loadMixIntoState(jobId, stems.map((s) => s.name), { muted: mutedParts })
     .then(() => {
       if (currentJobId !== jobId) return;
       refreshMixerVisuals();
@@ -1408,11 +1417,18 @@ export function wireUpAudio(jobId, stems, duration, thumbnail, title = "", peaks
     _shownLayout = { jobId, ...shown, sig: layoutSignature(shown) };
   } else {
     const wantsVocals = selectedStems.has("vocals");
+    // A family the song has as DeFormer parts is all of its parts or nothing,
+    // never its parent: wanted when the chips hold the parent or any part.
+    const asParts = new Set(nativeFamiliesDone(rawPresent));
+    const wantsFamily = (parent) => selectedStems.has(parent) || PARTS[parent].some((p) => selectedStems.has(p));
     stems = stems.filter((s) => {
       if (s.name === "original") return true;
       if (isTakeName(s.name)) return true;
       if (s.name === "vocals") return wantsVocals && !splitDone;
       if (s.name === "lead_vocals" || s.name === "backing_vocals") return wantsVocals && splitDone;
+      if (asParts.has(s.name)) return false;
+      const parent = NATIVE_PART_NAMES.includes(s.name) ? parentOf(s.name) : null;
+      if (parent) return asParts.has(parent) && wantsFamily(parent);
       return selectedStems.has(s.name);
     });
   }

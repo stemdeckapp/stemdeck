@@ -11,21 +11,27 @@
 export const PANEL_KINDS = Object.freeze(["graph", "drum", "bass", "guitar", "keys", "voice"]);
 
 const VOICE_LANES = new Set(["vocals", "lead_vocals", "backing_vocals"]);
+// Written out rather than imported: this module has no imports (see above).
+const GUITAR_LANES = new Set(["guitar", "guitar_acoustic", "guitar_electric"]);
+const KEYS_LANES = new Set(["piano", "keys"]);
 
 /**
  * The one panel kind a lane gets.
  *   bass -> Bass EQ, guitar -> Guitar EQ, drums -> Drum EQ (graphical),
  *   piano -> Keys EQ, vocals / lead / backing -> the voice placeholder,
  *   original, other and recording tracks -> the general graphical EQ.
+ *   A DeFormer part takes its instrument's panel: the acoustic and electric
+ *   guitars the Guitar EQ, Keyboard the Keys EQ; the other parts of "other"
+ *   (strings, sitar, pitched percussion, wind, SFX, the rest) the graphical EQ.
  * A recording track whose input is a microphone (`inputKind` "voice") gets
  * the voice placeholder, like a vocal stem.
  */
 export function panelKindFor(lane, { isTrack = false, inputKind = null } = {}) {
   if (isTrack) return inputKind === "voice" ? "voice" : "graph";
   if (lane === "bass") return "bass";
-  if (lane === "guitar") return "guitar";
+  if (GUITAR_LANES.has(lane)) return "guitar";
   if (lane === "drums") return "drum";
-  if (lane === "piano") return "keys";
+  if (KEYS_LANES.has(lane)) return "keys";
   if (VOICE_LANES.has(lane)) return "voice";
   return "graph";
 }

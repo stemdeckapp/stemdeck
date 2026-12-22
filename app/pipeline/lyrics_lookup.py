@@ -93,6 +93,7 @@ from app.core.config import (
 from app.core.models import Job, _set, clean_identity
 from app.pipeline.artist_lookup import _ssl_context, artist_name_key
 from app.pipeline.lyrics_align import align_lyrics
+from app.pipeline.lyrics_edit import LineChanged, edit_entry
 from app.pipeline.lyrics_repair import restore_letters, words_of
 from app.pipeline.lyrics_retime import clean_aligned, clean_user_synced, lyric_line_texts
 from app.pipeline.name_aliases import artist_aliases, fold, has_cjk, name_key, name_weight
@@ -1204,6 +1205,10 @@ def clean_lyrics(value: Any) -> dict[str, Any] | None:
     offset = clean_offset(value.get("offset_sec"))
     if offset is not None:
         entry["offset_sec"] = offset
+    # The user has changed words in the Lyrics tab (lyrics_edit.py): theirs
+    # now, so nothing replaces or drops them on its own.
+    if value.get("edited") is True:
+        entry["edited"] = True
     # Timing made for these lines by lyrics_retime.py, and the user's own
     # from the sync editor: each dropped when it is malformed or is not of
     # these lines any more (another version, letters mended since).
@@ -1397,6 +1402,28 @@ def set_user_synced(job: Job, job_dir: Path, synced: str | None) -> dict[str, An
                 raise NotTheseLyrics("not a timing of these lyrics")
             entry["user_synced"] = cleaned
         return entry if write_lyrics(job, job_dir, entry) else None
+
+
+def edit_line(job: Job, job_dir: Path, line: int, old: str, text: str) -> dict[str, Any] | None:
+    """Keep ``text`` as the words of one line of the job's lyrics
+    (lyrics_edit.edit_entry) and return the entry as written. None when the
+    job has no lyrics or they could not be written. Raises LineChanged when
+    that line does not say ``old`` any more, or its timings could not all be
+    kept with the new words."""
+    with _OFFSET_LOCK:
+        entry = read_lyrics(job_dir)
+        if entry is None:
+            return None
+        edited = edit_entry(entry, line, old, text)
+        cleaned = clean_lyrics(edited)
+        # Never a write that quietly loses a timing, or cuts the text short.
+        if cleaned is None or any(
+            key in entry and key not in cleaned for key in ("aligned", "user_synced")
+        ):
+            raise LineChanged("the edit does not fit these lyrics")
+        if any(cleaned[key] != edited[key] for key in ("synced", "plain")):
+            raise LineChanged("the edit does not fit these lyrics")
+        return write_cleaned_lyrics(job, job_dir, edited)
 
 
 class NoLyricsInText(ValueError):

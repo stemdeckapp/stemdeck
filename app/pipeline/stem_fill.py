@@ -13,6 +13,17 @@ plays; only its stem list, presence and peaks gain the new stems. Everything
 the separation writes goes into a scratch folder inside the song's folder,
 removed afterwards whatever happens.
 
+A fill never makes a part (app.core.stem_parts): only the classic stems
+missing are placed, whatever else the run wrote. A missing guitar or "other"
+whose whole family of DeFormer parts is on disk is not separated again: it is
+the sum of those parts, written from them, so the family still adds up to its
+parent and no part is dropped. A separated parent would not be the one the
+parts were made from, and the parts would have to go with no undo to keep
+them. A family missing a part is no family (parts_on_disk does not list it),
+so its parent is separated as before, and the part files left are not
+touched. The vocals keep what they always did: a missing vocals is separated
+again and Lead + Backing stay as they are.
+
 Blocking: the caller runs it with asyncio.to_thread under _pipeline_lock.
 """
 
@@ -28,8 +39,10 @@ from pathlib import Path
 from app.core import stem_models
 from app.core.config import DEMUCS_MODEL, STEM_NAMES, TIMEOUT_FFMPEG, ffmpeg_executable
 from app.core.models import Job
-from app.core.stem_files import stem_exists, stem_url
+from app.core.registry import parts_on_disk
+from app.core.stem_files import open_stem, stem_exists, stem_info, stem_path, stem_url
 from app.core.stem_models import MODELS, model_available
+from app.core.stem_parts import NATIVE_PARENTS, PARTS
 from app.pipeline import stem_plan
 from app.pipeline.cancel import check_cancel, run_registered
 from app.pipeline.collect import merge_stem_peaks, presence_for_split
@@ -163,25 +176,81 @@ def _place(src: Path, dest: Path) -> bool:
         tmp.unlink(missing_ok=True)
 
 
+def from_parts(stems_dir: Path, missing: list[str]) -> list[str]:
+    """The stems of `missing` made again as the sum of their parts: guitar
+    and "other" when every part of their family is on disk."""
+    return [
+        name
+        for name in missing
+        if name in NATIVE_PARENTS and all(stem_exists(stems_dir, p) for p in PARTS[name])
+    ]
+
+
+# Frames summed at a time: about 1.5 s of audio.
+_SUM_BLOCK = 1 << 16
+
+
+def _sum_parts(stems_dir: Path, parent: str, dest: Path) -> None:
+    """Write the sum of `parent`'s parts to `dest`, a 16-bit WAV at their
+    rate, in one pass a block at a time. A sum past full scale is clipped
+    there, as the parent itself was written under it."""
+    import numpy as np
+    import soundfile as sf
+
+    paths = [stem_path(stems_dir, p) for p in PARTS[parent]]
+    infos = [stem_info(p) for p in paths]
+    rate, channels = infos[0].samplerate, max(i.channels for i in infos)
+    if any(i.samplerate != rate for i in infos):
+        raise RuntimeError("the parts are at different sample rates")
+    frames = max(i.frames for i in infos)
+    handles = []
+    try:
+        for p in paths:
+            handles.append(open_stem(p))
+        with sf.SoundFile(
+            str(dest), "w", samplerate=rate, channels=channels, subtype="PCM_16", format="WAV"
+        ) as out:
+            done = 0
+            while done < frames:
+                n = min(_SUM_BLOCK, frames - done)
+                acc = np.zeros((n, channels), dtype=np.float64)
+                for h in handles:
+                    data = h.read(n, dtype="float64", always_2d=True)
+                    if data.shape[1] == 1 and channels > 1:
+                        data = np.repeat(data, channels, axis=1)
+                    acc[: data.shape[0]] += data
+                out.write(np.clip(np.rint(acc * 32768.0), -32768, 32767).astype(np.int16))
+                done += n
+    finally:
+        for h in handles:
+            h.close()
+
+
 def fill_stems(job: Job, job_dir: Path, wanted: list[str], source: Path | None) -> list[str]:
     """Separate the stems of `wanted` the song has no file for and add them.
 
     `source`: the upload kept beside the song, or None for a link, which is
     downloaded again. Returns the names added (empty when none was missing).
     Raises FillRefused when the song cannot be filled the way it was
-    separated, and any separation error as it is."""
+    separated, and any separation error as it is. A missing parent whose
+    parts are all on disk is their sum, with no separation (module
+    docstring)."""
     stems_dir = job_dir / "stems"
     missing = missing_stems(stems_dir, wanted)
     if not missing:
         return []
-    model = job.separation_model or DEMUCS_MODEL
-    if model != DEMUCS_MODEL:
-        # A different model's stems would not add up with these.
-        raise FillRefused("model")
-    plan = recorded_plan(job)
+    summed = from_parts(stems_dir, missing)
+    separated = [n for n in missing if n not in summed]
+    plan: dict[str, str] | None = None
     url = None if source is not None else (job.source_url or "")
-    if source is None and (not url or url.startswith("local:")):
-        raise FillRefused("no_source")
+    if separated:
+        model = job.separation_model or DEMUCS_MODEL
+        if model != DEMUCS_MODEL:
+            # A different model's stems would not add up with these.
+            raise FillRefused("model")
+        plan = recorded_plan(job)
+        if source is None and (not url or url.startswith("local:")):
+            raise FillRefused("no_source")
 
     with _STAND_INS_LOCK:
         # A cancel sent while the fill waited for the pipeline is on the song.
@@ -197,15 +266,24 @@ def fill_stems(job: Job, job_dir: Path, wanted: list[str], source: Path | None) 
     try:
         check_cancel(stand_in)
         work.mkdir()
-        src = download(stand_in, url, work) if source is None else source
-        src = _as_wav(stand_in, src, work)
-        # The separation only looks at the flag once it is over.
-        check_cancel(stand_in)
-        quality = job.separation_quality or FALLBACK_QUALITY
-        stems_root = separate(stand_in, src, work, quality=quality, plan=plan)
-        for name in missing:
-            if _place(stems_root / f"{name}.wav", stems_dir / f"{name}.wav"):
+        for name in summed:
+            dest = work / "parts" / f"{name}.wav"
+            dest.parent.mkdir(exist_ok=True)
+            _sum_parts(stems_dir, name, dest)
+            check_cancel(stand_in)
+            if _place(dest, stems_dir / f"{name}.wav"):
                 added.append(name)
+        if separated:
+            src = download(stand_in, url, work) if source is None else source
+            src = _as_wav(stand_in, src, work)
+            # The separation only looks at the flag once it is over.
+            check_cancel(stand_in)
+            quality = job.separation_quality or FALLBACK_QUALITY
+            stems_root = separate(stand_in, src, work, quality=quality, plan=plan)
+            # Only the classic stems missing: never a part the run also wrote.
+            for name in separated:
+                if _place(stems_root / f"{name}.wav", stems_dir / f"{name}.wav"):
+                    added.append(name)
     finally:
         with _STAND_INS_LOCK:
             _STAND_INS.pop(job.id, None)
@@ -228,5 +306,10 @@ def fill_stems(job: Job, job_dir: Path, wanted: list[str], source: Path | None) 
     for name in added:
         if name not in known:
             job.stems.append({"name": name, "url": stem_url(job.id, stems_dir, name)})
+    # Unchanged by a fill, but the record says what is on disk. Left alone
+    # when it already does, so a song without parts keeps parts None.
+    parts = parts_on_disk(job.id, stems_dir)
+    if [p["name"] for p in parts or []] != [p.get("name") for p in job.parts or []]:
+        job.parts = parts
     logger.info("[%s] filled missing stems: %s", job.id, ", ".join(added))
     return added

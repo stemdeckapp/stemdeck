@@ -218,6 +218,14 @@ jobs:
       # (1.5.3 is latest). joblib is a transitive dep via demucs/librosa;
       # StemDeck does not directly invoke joblib serialization. Drop once
       # a patched release is available.
+      #
+      # pillow CVE-2026-137940 (GHSA-rr9w-vmjp-9cg9; ImageMath INT32_MIN / -1
+      # crashes the process, moderate) -- no fix released as of 2026-12-22
+      # (13.0.0 is latest; fix is python-pillow/Pillow#10641). pillow is a
+      # transitive dep via matplotlib and all-in-one-infer; StemDeck never
+      # imports PIL or ImageMath, and users submit audio, not TIFF images.
+      # Drop once a patched pillow is released and uv.lock moves with a
+      # release that ships the full download anyway (#1355).
       - run: |
           uv tool run pip-audit -r /tmp/requirements.txt --strict \
             --ignore-vuln CVE-2025-2953 \
@@ -251,7 +259,8 @@ jobs:
             --ignore-vuln CVE-2025-2998 \
             --ignore-vuln CVE-2025-2999 \
             --ignore-vuln CVE-2025-3000 \
-            --ignore-vuln CVE-2025-3001
+            --ignore-vuln CVE-2025-3001 \
+            --ignore-vuln CVE-2026-137940
 
   trivy:
     runs-on: ubuntu-latest

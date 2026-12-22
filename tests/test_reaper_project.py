@@ -33,7 +33,9 @@ def test_build_rpp_is_balanced_and_names_every_file():
     assert 'NAME "Lead Vocals"' in text
     assert "<SOURCE FLAC" in text
     assert "LENGTH 212.500000" in text
-    assert rpp_files(text) == ["Song_lead_vocals.flac", "Song_drums.flac"]
+    assert rpp_files(text) == ["Media/Song_lead_vocals.flac", "Media/Song_drums.flac"]
+    assert '  RECORD_PATH "Media" ""' in text
+    assert 'NAME "Song_drums.flac"' in text
 
 
 @pytest.mark.parametrize("bpm", [None, 0, -3, 5000])
@@ -62,4 +64,4 @@ def test_items_do_not_loop_their_source():
 
 def test_a_name_with_quotes_stays_one_token():
     text = build_rpp([("x", 'it\'s "odd".wav')], "wav", 44100, 1.0, 100)
-    assert 'FILE `it\'s "odd".wav`' in text
+    assert 'FILE `Media/it\'s "odd".wav`' in text

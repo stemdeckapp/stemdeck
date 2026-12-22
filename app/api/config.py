@@ -5,6 +5,10 @@
     POST /api/models/{model_id}/download     202 {"state": "running"}
     POST /api/models/download/cancel         200 the download's state
     GET  /api/models/download                the download's state
+    GET    /api/models/deformer              the DeFormer weights the person set up
+    POST   /api/models/deformer              {"folder", "accept_terms": true}
+    DELETE /api/models/deformer              forget the folder (its files stay)
+    POST   /api/models/deformer/terms        {"accepted": true | false}
 
 The Download button (app/core/model_get.py has the rules): one download at
 a time. A refusal is {"detail": <fixed sentence>, "code": <code>}, checked in
@@ -12,6 +16,12 @@ this order: the model (404 not_found, an id that is not a model with a
 Download button here), whether it is there already (409 downloaded),
 whether a download holds the slot or anything that may read the model's
 files runs (409 busy).
+
+DeFormer has no Download button: its weights are the person's own download
+(Meta, CC BY-NC 4.0), never StemDeck's, as for MuScriptor. The person
+accepts the terms and names the folder that holds deformer_m.pt and/or
+deformer_s.pt (app/core/deformer_weights.py checks it, settings keep it).
+A refusal is {"detail": <fixed sentence>, "code": <code>}, never the path.
 """
 
 from __future__ import annotations
@@ -19,11 +29,13 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from pathlib import Path
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
+from pydantic import BaseModel, ConfigDict, Field, StrictBool
 
-from app.core import model_get, model_inventory
+from app.core import config, deformer_weights, model_get, model_inventory, stem_models
 from app.core.config import EXTRA_STEM_NAMES, STEM_NAMES
 
 logger = logging.getLogger("stemdeck.api.models")
@@ -52,6 +64,82 @@ def _refusal(code: str) -> JSONResponse:
     return JSONResponse({"detail": detail, "code": code}, status_code=status)
 
 
+STEM_SET_CLASSIC = "classic"
+STEM_SET_DEFORMER = "deformer"
+
+# Why the parts are shown but cannot be picked (GET /api/config
+# "locked_reason"); the page words each with the Settings sentence of the same
+# meaning (static/js/stemRowView.js).
+REASON_CANNOT_RUN = "cannot_run"
+REASON_NOT_SET_UP = "not_set_up"
+REASON_NO_FIT = "no_fit"
+
+# What the Extract row offers when a job keeps DeFormer's parts beside the
+# classic six: guitar and other as their parts (app.core.stem_parts), in the
+# row's order (static/js/stemRow.js STEM_ROW): Vocals, then Strings (bass and
+# the guitars, strings, sitar), Percussion, Keys and Others.
+PART_STEMS: tuple[str, ...] = (
+    "vocals",
+    "bass",
+    "guitar_acoustic",
+    "guitar_electric",
+    "strings",
+    "sitar",
+    "drums",
+    "pitched_percussion",
+    "piano",
+    "keys",
+    "wind",
+    "sfx",
+    "rest",
+)
+
+
+def _blocked_reason(chosen: list[str]) -> str:
+    """Why none of the DeFormers chosen can run here, as one code the page
+    words with the Settings sentence of the same name: "cannot_run" (this
+    install has no DeFormer engine), "not_set_up" (no weights, or the terms
+    not accepted) or "no_fit" (the GPU or system memory, or the limits the
+    person set, are not enough)."""
+    if not stem_models.deformer_installed():
+        return REASON_CANNOT_RUN
+    if not any(stem_models.model_available(model_id) for model_id in chosen):
+        return REASON_NOT_SET_UP
+    return REASON_NO_FIT
+
+
+def _stem_set() -> tuple[str, bool, str | None]:
+    """(stem set, keeps the parts, why the parts are blocked).
+
+    As soon as one stem is saved on a DeFormer the row lists every part
+    DeFormer makes. A job that picks a part runs ONE DeFormer for the whole
+    song (stem_models.promote_for_parts, applied in app/pipeline/separate.py),
+    so the parts are offered whenever a DeFormer can run here: ("deformer",
+    True, None). A DeFormer chosen that cannot (no engine, no weights, MPS, a
+    GPU or memory too small) gives ("classic", False, code): the parts still
+    show, greyed, with the reason. No DeFormer chosen: ("classic", False,
+    None) without probing the device. Never fails the page: on any error the
+    answer is the classic set with no parts, which every install makes."""
+    try:
+        from app.core import settings
+
+        choices = settings.get_stem_model_choices()
+        chosen = [
+            choices[stem]
+            for stem in stem_models.SELECTABLE_STEMS
+            if stem_models.engine_of(choices.get(stem, "auto")) == "deformer"
+        ]
+        if not chosen:
+            return STEM_SET_CLASSIC, False, None
+        plan = settings.resolve_stem_models(settings.get_demucs_device())
+        if stem_models.single_deformer(stem_models.promote_for_parts(plan)) is not None:
+            return STEM_SET_DEFORMER, True, None
+        return STEM_SET_CLASSIC, False, _blocked_reason(chosen)
+    except Exception:  # noqa: BLE001 -- the Extract row must still draw
+        logger.warning("could not work out the stem set; showing the classic stems", exc_info=True)
+    return STEM_SET_CLASSIC, False, None
+
+
 @router.get("/config")
 def get_config() -> dict:
     # extra_stem_names (#275) are produced only when a job's on-demand
@@ -59,7 +147,26 @@ def get_config() -> dict:
     # existing clients that assume "every job produces exactly these stems"
     # are unaffected; new clients merge it into their lane vocab (see
     # syncStemNamesFromAPI in static/js/constants.js).
-    return {"stem_names": list(STEM_NAMES), "extra_stem_names": list(EXTRA_STEM_NAMES)}
+    #
+    # active_stems is what the Extract row offers, in order, and stem_set says
+    # which models make them ("classic" or "deformer", _stem_set). A job that
+    # keeps DeFormer's parts (one DeFormer for all five stems) offers the
+    # thirteen leaves, guitar and other as their parts; any other job the
+    # classic six. stem_names stays the six whatever the set, for the clients
+    # that read it.
+    stem_set, keeps_parts, locked_reason = _stem_set()
+    # locked_stems: the parts a DeFormer chosen would make but this computer
+    # cannot run it for; shown greyed with locked_reason, never offered.
+    # Empty, with no reason, when no DeFormer is chosen.
+    locked = [s for s in PART_STEMS if s not in STEM_NAMES] if locked_reason else []
+    return {
+        "stem_names": list(STEM_NAMES),
+        "extra_stem_names": list(EXTRA_STEM_NAMES),
+        "active_stems": list(PART_STEMS if keeps_parts else STEM_NAMES),
+        "stem_set": stem_set,
+        "locked_stems": locked,
+        "locked_reason": locked_reason,
+    }
 
 
 @router.get("/models")
@@ -194,6 +301,162 @@ async def cancel_download() -> dict:
     while time.monotonic() < deadline and model_get.is_running():
         await asyncio.sleep(0.05)
     return model_get.snapshot()
+
+
+# -- DeFormer's weights (app/core/deformer_weights.py)
+#
+# The person points StemDeck at the folder of weights they downloaded from
+# Hugging Face. A user-supplied path on the server (the security skill), so
+# the MuScriptor rules (app/api/midi.py): from another device only a folder
+# inside the models folder (the data volume of a Docker or Unraid install);
+# from the computer StemDeck runs on any local folder. Network paths never.
+# The terms are accepted with every folder that is set, and may be taken back
+# on their own (POST .../terms), which keeps the folder and the choices but
+# makes every DeFormer choice resolve to the recommendation. No busy check:
+# nothing here writes, moves or removes a file, and a separation already
+# running keeps the file path its request line carried.
+
+# The folder under the models folder that Settings suggests.
+DEFORMER_SUGGESTED_DIRNAME = "deformer"
+
+_DEFORMER_REFUSALS: dict[str, tuple[int, str]] = {
+    "terms": (400, "Accept the DeFormer weights' terms to use them."),
+    "outside": (
+        403,
+        "From another device, only a folder inside StemDeck's models folder can be chosen.",
+    ),
+    "network": (422, "Choose a folder on this computer, not a network location."),
+    "not_a_folder": (422, "That folder does not exist."),
+    "missing_files": (422, "The folder must hold deformer_m.pt or deformer_s.pt."),
+    "unknown_weights": (
+        422,
+        "A weights file in that folder is not the published DeFormer file. "
+        "Download it again from Hugging Face.",
+    ),
+}
+
+
+class DeformerFolderBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    folder: str = Field(min_length=1, max_length=deformer_weights.MAX_PATH_CHARS)
+    accept_terms: StrictBool = False
+
+
+class DeformerTermsBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    # Strict: only a JSON true or false, never "true", 1 or null.
+    accepted: StrictBool
+
+
+def _deformer_refusal(code: str) -> JSONResponse:
+    status, detail = _DEFORMER_REFUSALS[code]
+    return JSONResponse({"detail": detail, "code": code}, status_code=status)
+
+
+def _from_host(request: Request) -> bool:
+    """Whether the request comes from the computer StemDeck runs on: the
+    network gate's own test (app/main.py), asked at request time because
+    main imports this router."""
+    from app.main import _is_host_request
+
+    return _is_host_request(request.client.host if request.client else None)
+
+
+def _deformer_root() -> Path:
+    """The folder a person on another device may choose weights inside: the
+    models folder, read when asked."""
+    return config.MODELS_DIR
+
+
+def _deformer_state(anywhere: bool) -> dict:
+    """What Settings shows for DeFormer. One stat per weights file, never a
+    hash: a file counts as ready while it is the size and age it was when
+    checked (settings.get_deformer_stamp)."""
+    from app.core.settings import get_deformer_dir, get_deformer_file, get_deformer_terms
+
+    folder = get_deformer_dir()
+    models: dict[str, dict] = {}
+    any_ready = False
+    any_there = False
+    for model_id in stem_models.BROUGHT:
+        brought = stem_models.MODELS[model_id].brought
+        if brought is None:
+            continue
+        ready = folder is not None and get_deformer_file(model_id) is not None
+        if folder is not None and not ready:
+            try:
+                any_there = any_there or (Path(folder) / brought.name).exists()
+            except (OSError, ValueError):
+                pass  # an unreadable or malformed folder path counts as no file there
+        any_ready = any_ready or ready
+        models[model_id] = {"file": brought.name, "size": brought.size, "ready": ready}
+    if folder is None:
+        state, error = "not_set", None
+    elif any_ready:
+        state, error = "ready", None
+    else:
+        # The folder kept no longer holds a file that was checked: changed or
+        # replaced since (unknown_weights), or gone (missing_files).
+        state, error = "invalid", ("unknown_weights" if any_there else "missing_files")
+    return {
+        "folder": folder,
+        "state": state,
+        "error": error,
+        "terms_accepted": get_deformer_terms(),
+        "installable": stem_models.model_installable("deformer_m"),
+        "models": models,
+        # Where Settings suggests the files go, the one place another device
+        # may choose; and whether this request may choose any other.
+        "suggested_folder": str(_deformer_root() / DEFORMER_SUGGESTED_DIRNAME),
+        "anywhere": anywhere,
+    }
+
+
+@router.get("/models/deformer")
+async def deformer_settings(request: Request) -> dict:
+    return await asyncio.to_thread(_deformer_state, _from_host(request))
+
+
+@router.post("/models/deformer", response_model=None)
+async def set_deformer(request: Request, body: DeformerFolderBody) -> dict | JSONResponse:
+    """Keep the folder of DeFormer weights the person downloaded, and their
+    acceptance of the weights' terms. Each deformer_m.pt or deformer_s.pt in
+    it is hashed once here and must be the published file. Nothing is
+    copied: the folder is named in settings and read where it is."""
+    from app.core.settings import set_deformer_dir, set_deformer_terms
+
+    if body.accept_terms is not True:
+        return _deformer_refusal("terms")
+    anywhere = _from_host(request)
+    root = None if anywhere else _deformer_root()
+    try:
+        await asyncio.to_thread(set_deformer_dir, body.folder, root=root)
+    except deformer_weights.WeightsError as exc:
+        return _deformer_refusal(exc.code)
+    set_deformer_terms(True)
+    return await asyncio.to_thread(_deformer_state, anywhere)
+
+
+@router.delete("/models/deformer")
+async def forget_deformer(request: Request) -> dict:
+    """Forget the folder. Its files stay where they are: they are the
+    person's, and StemDeck never deletes them. Choices naming a DeFormer
+    stay saved and resolve to the recommendation until a folder is set again."""
+    from app.core.settings import set_deformer_dir
+
+    await asyncio.to_thread(set_deformer_dir, None, root=None)
+    return await asyncio.to_thread(_deformer_state, _from_host(request))
+
+
+@router.post("/models/deformer/terms")
+async def set_deformer_terms_route(request: Request, body: DeformerTermsBody) -> dict:
+    """Accept the DeFormer weights' terms, or take the acceptance back."""
+    from app.core.settings import set_deformer_terms
+
+    set_deformer_terms(body.accepted)
+    return await asyncio.to_thread(_deformer_state, _from_host(request))
 
 
 def cancel_all() -> None:

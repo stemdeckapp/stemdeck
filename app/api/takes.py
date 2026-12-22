@@ -124,6 +124,7 @@ from app.core.registry import get as registry_get
 from app.core.registry import persist as registry_persist
 from app.core.settings import get_export_sample_rate
 from app.core.stem_files import stem_path
+from app.core.stem_parts import NATIVE_PART_NAMES, PARTS
 from app.core.takes import (
     DRAW_AGE_MAX_MS,
     SYNC_NUDGE_MAX_MS,
@@ -325,7 +326,7 @@ def _reference_stem(job_id: str) -> Path | None:
     stems_dir = (JOBS_DIR / job_id / "stems").resolve()
     if not stems_dir.is_relative_to(JOBS_DIR.resolve()):
         return None
-    for name in (*STEM_NAMES, *EXTRA_STEM_NAMES, "original"):
+    for name in (*STEM_NAMES, *EXTRA_STEM_NAMES, *NATIVE_PART_NAMES, "original"):
         # WAV or MP3 (#783): an MP3 stem decodes to the WAV's exact frame
         # count, which stem_storage verified before keeping it.
         path = stem_path(stems_dir, name)
@@ -2175,13 +2176,13 @@ def _render_lanes(
 
 
 def removed_stems(remove: str | None) -> frozenset[str]:
-    """The lanes and components a removed stem takes out: Voice is the
-    vocals stem and, after a lead/backing split, both of its halves."""
+    """The lanes and components a removed stem takes out: the stem and every
+    part of it (app.core.stem_parts). Voice is the vocals stem and, after a
+    lead/backing split, both of its halves; guitar and other take their
+    DeFormer parts with them."""
     if not remove:
         return frozenset()
-    if remove == "vocals":
-        return frozenset({"vocals", "lead_vocals", "backing_vocals"})
-    return frozenset({remove})
+    return frozenset({remove, *PARTS.get(remove, ())})
 
 
 def _backing_lanes(job_id: str, take_id: str, body: RenderBody) -> list[tuple[AudioLane, str]]:

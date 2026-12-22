@@ -108,6 +108,11 @@ const CAUSE_KEYS = {
   "disk-full": "job.cause.diskFull",
   "model-download": "job.cause.modelDownload",
   "source-blocked": "job.cause.sourceBlocked",
+  // YouTube turning the connection away (common on a VPN), told apart by
+  // whether a cookies file is already set (classify_failure, errors.py).
+  "source-bot-check": "job.cause.sourceBotCheck",
+  "source-bot-check-cookies": "job.cause.sourceBotCheckCookies",
+  "source-network": "job.cause.sourceNetwork",
   "source-unavailable": "job.cause.sourceUnavailable",
   "bad-input": "job.cause.badInput",
   unknown: "job.cause.unknown",

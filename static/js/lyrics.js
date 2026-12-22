@@ -35,6 +35,16 @@
 // over the lyrics' own at the Align offset (lyricsSync.js timingOf); the
 // offset applies to the last only, and the Align panel says so.
 //
+// A double-click (or F2) on a line edits its words (POST .../lyrics/line):
+// Enter or leaving the field saves, Escape cancels, and no timing moves. The
+// single click before it has already put the playhead on the line, so the
+// line being corrected is the one heard.
+//
+// Detect lyrics (POST .../lyrics/detect) transcribes the vocals of a song that
+// is already imported, offered wherever the tab has no lyrics to show. The
+// server asks for a yes before it downloads a speech model an import would not
+// have, or replaces lyrics the song has.
+//
 // Everything that came from the network or a file's tags goes in with
 // textContent, never as HTML: anyone can edit LRCLIB or a tag, and this page
 // can reach the desktop app's native commands.
@@ -70,6 +80,16 @@ import {
   applyTime,
   SyncSession,
 } from "./lyricsSync.js";
+import {
+  LINE_MAX_CHARS,
+  plainLineText,
+  tidyLineText,
+  sungIndex,
+  withEdit,
+  detectionMessage,
+  formatBytes,
+  DETECT_REASONS,
+} from "./lyricsEdit.js";
 import {
   showLane,
   hideLane,
@@ -146,6 +166,22 @@ const lookUpAsked = new Set();
 let envelope = null;
 let envelopeFor = null;
 let envelopeAsked = null; // the track whose envelope is being fetched
+// The line being edited: { input, row, index, old, saving }.
+let editing = null;
+// A click seeks, and the list then scrolls to that line. It waits this long
+// first, or the second click of a double-click would land on another line.
+const DOUBLE_CLICK_MS = 600;
+let scrollHeldUntil = 0;
+let scrollTimer = 0;
+// The line a double-click's first click was on, which is the one to edit even
+// if the list moved before the second.
+let firstClicked = -1;
+// Lyrics detections under way, by track: what the server last said of each.
+const detections = new Map();
+// How often a detection is asked how it is getting on, and how many asks in a
+// row may go unanswered before it is given up.
+const DETECT_POLL_MS = 1000;
+const DETECT_MISSES = 10;
 
 function el(tag, className, text) {
   const node = document.createElement(tag);
@@ -163,6 +199,16 @@ function announceChange() {
 function setStatus(message = "", kind = "") {
   statusEl.textContent = message;
   statusEl.className = `lyrics-status${kind ? ` ${kind}` : ""}`;
+  statusEl.style.height = "";
+}
+
+/** Put `message` in the status line, a polite live region, without showing it
+ * or moving what is under it: for words a pressed button already shows. */
+function sayUnseen(message) {
+  const height = statusEl.offsetHeight;
+  setStatus(message, "said");
+  statusEl.style.height = `${height}px`;
+  statusEl.classList.toggle("nowhere", !height);
 }
 
 function fmtLength(seconds) {
@@ -171,6 +217,8 @@ function fmtLength(seconds) {
 }
 
 function clearLyrics() {
+  // Before the field goes, so its blur saves nothing into what replaces it.
+  editing = null;
   closeSync(false, { keepOpen: true });
   flushSave();
   lines = [];
@@ -217,8 +265,25 @@ function lineButton(line, nextTime, index) {
   const row = tagLang(el("button", "lyrics-line"), line.text);
   row.type = "button";
   row.title = t("lyrics.seekTitle");
+  const edit = (e) => {
+    const at = e.type === "dblclick" && lineEls[firstClicked] ? firstClicked : index;
+    const shown = lines[at];
+    if (!shown?.text.trim()) return;
+    startEdit(lineEls[at] ?? row, sungIndex(lines, at), shown.text, e.type === "keydown");
+  };
+  row.addEventListener("dblclick", edit);
+  row.addEventListener("keydown", (e) => {
+    if (e.key !== "F2") return;
+    e.preventDefault();
+    edit(e);
+  });
   row.addEventListener("click", (e) => {
+    if (e.detail > 0) scrollHeldUntil = performance.now() + DOUBLE_CLICK_MS;
+    if (e.detail === 1) firstClicked = index;
     if (sync) {
+      // The line tools move to this line. Leaving their room for a moment
+      // keeps it under the pointer: a second click would hit a nudge button.
+      if (e.detail > 0 && sync.session.cursor < index) holdPlace(sync.lineTools);
       // In Sync lines a line is taken in hand, and the playhead goes to it
       // (a little before, with the lead-in, to hear into it).
       selectLine(index, { seek: true });
@@ -236,6 +301,15 @@ function lineButton(line, nextTime, index) {
   });
   lineWords.push(fillLine(row, line, nextTime));
   return row;
+}
+
+/** Keep `node`'s height where it is until a double-click would be over. */
+function holdPlace(node) {
+  if (!node.isConnected) return;
+  const gap = el("div");
+  gap.style.height = `${node.offsetHeight}px`;
+  node.before(gap);
+  setTimeout(() => gap.remove(), DOUBLE_CLICK_MS);
 }
 
 /** A line's words as spans in `row`, timed for the wipe: [{ el, start, end }]. */
@@ -278,6 +352,7 @@ function show(entry, others = [], from = "store") {
       entry.album,
       entry.source === "file" ? t("lyrics.fromFile") : "",
       entry.source === "whisper" ? t("lyrics.transcribed") : "",
+      entry.edited ? t("lyrics.edited") : "",
     ].filter(Boolean).join(" · ")),
   );
   const tools = el("div", "lyrics-tools");
@@ -304,17 +379,20 @@ function show(entry, others = [], from = "store") {
   if (entry.synced || entry.plain) tools.append(syncToggle(), alignToggle());
   tools.append(importButton(true));
   if (baseLines.length && alignOpen && !syncOpen) tools.after(alignPanel());
-  const remove = el("button", "lyrics-link", t("lyrics.remove"));
-  remove.type = "button";
-  remove.addEventListener("click", () => removeLyrics());
-  tools.append(remove);
+  tools.append(removeButton());
 
   if (lines.length) {
     renderLines();
     loadEnvelope(shownTrackId);
   } else if (entry.plain) {
     // Composed, as parseLrc does for synced lines.
-    for (const text of entry.plain.normalize("NFC").split(/\r?\n/)) bodyEl.append(tagLang(el("p", "lyrics-text", text || " "), text));
+    let index = 0;
+    for (const text of entry.plain.normalize("NFC").split(/\r?\n/)) {
+      const row = tagLang(el("p", "lyrics-text", text || " "), text);
+      const old = plainLineText(text);
+      if (old) editablePlain(row, index++, old);
+      bodyEl.append(row);
+    }
   }
   bodyEl.scrollTop = 0;
   if (syncOpen && lines.length) openSync();
@@ -406,6 +484,194 @@ function retime() {
       words[k].end = word.end;
     });
   });
+}
+
+// ── Editing a line ──
+
+/** A line of text-only lyrics: edited like a timed one. */
+function editablePlain(row, index, old) {
+  row.tabIndex = 0;
+  row.title = t("lyrics.edit.plainTitle");
+  row.addEventListener("dblclick", () => startEdit(row, index, old, false));
+  row.addEventListener("keydown", (e) => {
+    if (e.key !== "F2") return;
+    e.preventDefault();
+    startEdit(row, index, old, true);
+  });
+}
+
+/** Put a text field where `row` is, holding `old`, the words of the line
+ * `index` counts among the lines with words. */
+function startEdit(row, index, old, byKeys) {
+  if (editing) return;
+  const input = tagLang(el("input", "lyrics-edit"), old);
+  input.type = "text";
+  input.value = old;
+  input.maxLength = LINE_MAX_CHARS;
+  input.title = t("lyrics.edit.hint");
+  input.setAttribute("aria-label", t("lyrics.edit.aria"));
+  editing = { input, row, index, old, byKeys, saving: false };
+  input.addEventListener("blur", () => {
+    // Still the active element: the window lost focus, not the field. The
+    // words being copied from another window stay where they are.
+    if (document.activeElement !== input) saveEdit(input, { leaving: true });
+  });
+  row.replaceWith(input);
+  input.focus();
+  input.select();
+}
+
+/** Escape: the line as it was. */
+function cancelEdit() {
+  const edit = editing;
+  if (!edit || edit.saving) return;
+  editing = null;
+  setStatus("");
+  edit.input.replaceWith(edit.row);
+  if (edit.byKeys) edit.row.focus();
+}
+
+/**
+ * Keep what the field holds. Lyrics the server keeps are rewritten there;
+ * lyrics kept in this browser are sent along, rewritten by the same code and
+ * saved here. Either way every timing stays. A save that fails leaves the
+ * field open with what was typed.
+ */
+async function saveEdit(input, { leaving = false } = {}) {
+  const edit = editing;
+  if (!edit || edit.input !== input || edit.saving) return;
+  const text = tidyLineText(input.value);
+  if (text === edit.old || (!text && leaving)) return cancelEdit();
+  if (!text) return setStatus(t("lyrics.edit.empty"), "error");
+  edit.saving = true;
+  input.readOnly = true;
+  setStatus(t("lyrics.edit.saving"), "loading");
+  // Taken now: the save goes through even if another track is opened while
+  // it waits.
+  const trackId = shownTrackId;
+  const from = shownFrom;
+  const entry = shownEntry;
+  const others = shownOthers;
+  const fail = (key) => {
+    if (editing !== edit) return;
+    edit.saving = false;
+    input.readOnly = false;
+    setStatus(t(key), "error");
+  };
+  try {
+    // A timing still on its way names the old words, and would be refused
+    // after them.
+    await flushSave();
+    const body = { line: edit.index, old: edit.old, text };
+    if (from === "store") {
+      Object.assign(body, {
+        synced: entry.synced || "",
+        plain: entry.plain || "",
+        user_synced: entry.userSynced || undefined,
+        aligned: entry.aligned?.synced || undefined,
+      });
+    }
+    const res = await fetch(`/api/jobs/${encodeURIComponent(trackId)}/lyrics/line`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    if (!res.ok) {
+      console.warn(`lyrics edit -> ${res.status}`);
+      const keys = { 409: "lyrics.edit.changed", 422: "lyrics.edit.invalid" };
+      return fail(keys[res.status] || "lyrics.edit.failed");
+    }
+    const edited = withEdit(entry, await res.json());
+    if (from === "store" && !(await storeSet(storeKey(trackId), { entry: edited, others }))) {
+      return fail("lyrics.edit.failed");
+    }
+    if (editing !== edit || shownTrackId !== trackId) return;
+    editing = null;
+    const scroll = bodyEl.scrollTop;
+    show(edited, others, from);
+    bodyEl.scrollTop = scroll;
+    if (edit.byKeys) lineEls.find((row, i) => lines[i]?.text && sungIndex(lines, i) === edit.index)?.focus();
+  } catch (err) {
+    console.warn("lyrics edit failed", err);
+    fail("lyrics.edit.failed");
+  }
+}
+
+/** The keys of the line's field. Ahead of every other handler, so typing is
+ * never a shortcut: not the studio's, Sync lines' or Karaoke's. */
+function onEditKey(e) {
+  if (!editing || e.target !== editing.input) return false;
+  e.stopImmediatePropagation();
+  // Enter and Escape while an input method composes belong to it.
+  if (e.isComposing || e.keyCode === 229) return true;
+  if (e.key === "Enter") {
+    e.preventDefault();
+    saveEdit(editing.input);
+  } else if (e.key === "Escape") {
+    e.preventDefault();
+    cancelEdit();
+  }
+  return true;
+}
+
+// ── A second press ──
+
+/**
+ * For a button whose action loses something: the answered function arms it
+ * with `sentence`, naming what goes, and returns false; pressed again while
+ * armed (or with no sentence) it returns true. Leaving the button, or time,
+ * disarms it.
+ */
+function armable(button, onDisarm = () => {}) {
+  let timer = 0;
+  let armed = null; // the button's own content, and the status it covered
+  const disarm = () => {
+    clearTimeout(timer);
+    if (!armed) return;
+    const { content, before, sentence } = armed;
+    armed = null;
+    button.classList.remove("armed");
+    button.replaceChildren(...content);
+    // Put back what the status said, unless something else has said more.
+    if (statusEl.textContent === sentence) setStatus(before.text, before.kind);
+    onDisarm();
+  };
+  button.addEventListener("blur", disarm);
+  return (sentence) => {
+    if (sentence && !armed) {
+      armed = {
+        content: [...button.childNodes],
+        before: { text: statusEl.textContent, kind: statusEl.className.replace(/^lyrics-status\s*/, "") },
+        sentence,
+      };
+      button.classList.add("armed");
+      button.textContent = sentence;
+      // Said again in the status line: a screen reader does not read a
+      // button's new text while focus stays on it. Unseen, so the button
+      // stays under the pointer for the second press.
+      sayUnseen(sentence);
+      timer = setTimeout(disarm, REPLACE_ARMED_MS);
+      return false;
+    }
+    disarm();
+    return true;
+  };
+}
+
+/** Whether what is shown carries work by hand that must not go unasked. */
+const handWork = () => Boolean(shownEntry?.edited || shownEntry?.userSynced);
+
+function removeButton() {
+  const button = el("button", "lyrics-link lyrics-remove", t("lyrics.remove"));
+  button.type = "button";
+  const press = armable(button);
+  button.addEventListener("click", () => {
+    // Lyrics kept on the server come back with Look up again; those kept
+    // here are gone.
+    const lost = shownFrom === "store" && handWork() ? workLostByReplace() : [];
+    if (press(lost.length ? t("lyrics.removeConfirm", { lost: listOf(lost.map((key) => t(key))) }) : "")) removeLyrics();
+  });
+  return button;
 }
 
 // ── Align ──
@@ -1202,6 +1468,7 @@ function anotherEditorOpen() {
  * other handler: Backspace also moves the open track to the Trash, and the
  * arrows would scroll the list. */
 function onSyncKey(e) {
+  if (onEditKey(e)) return;
   if (!sync || !visible || isTyping(e.target)) return;
   const mod = e.ctrlKey || e.metaKey;
   // The keyboard belongs to whatever else is open on top: the beat-grid
@@ -1258,7 +1525,13 @@ function versionList(matches, all) {
         t(match.synced ? "lyrics.synced" : "lyrics.plain"),
       ].filter(Boolean).join(" · ")),
     );
-    pick.addEventListener("click", () => keep(match, all.filter((m) => m.id !== match.id)));
+    const press = armable(pick);
+    pick.addEventListener("click", () => {
+      const lost = handWork() ? workLostByReplace() : [];
+      if (press(lost.length ? t("lyrics.replaceConfirm", { lost: listOf(lost.map((key) => t(key))) }) : "")) {
+        keep(match, all.filter((m) => m.id !== match.id));
+      }
+    });
     item.append(pick);
     list.append(item);
   }
@@ -1270,7 +1543,7 @@ function versionList(matches, all) {
 function offer(matches) {
   clearLyrics();
   setStatus(t("lyrics.pickVersion"), "muted");
-  versionsEl.append(versionList(matches, matches), importButton());
+  versionsEl.append(versionList(matches, matches), detectButton(), importButton());
 }
 
 /** Save `match` on the open track and show it, with `others` still offered. */
@@ -1283,6 +1556,7 @@ async function keep(match, others) {
   delete entry.offsetSec;
   delete entry.userSynced;
   delete entry.aligned;
+  delete entry.edited;
   await dropStoreSave();
   await storeSet(storeKey(info.id), { entry, others });
   answered.delete(info.id);
@@ -1305,7 +1579,7 @@ async function removeLyrics() {
 function showRemoved() {
   clearLyrics();
   setStatus(t("lyrics.removed"), "muted");
-  versionsEl.append(lookAgainButton(), importButton());
+  versionsEl.append(lookAgainButton(), detectButton(), importButton());
   announceChange();
 }
 
@@ -1354,6 +1628,7 @@ const IMPORT_TIMEOUT_MS = 30_000;
 function workLostByReplace() {
   if (!shownEntry) return [];
   return [
+    shownEntry.edited ? "lyrics.lostEdits" : "",
     shownEntry.userSynced ? "lyrics.lostUserSynced" : "",
     shownEntry.aligned ? "lyrics.lostAligned" : "",
     offset || shownEntry.offsetSec ? "lyrics.lostOffset" : "",
@@ -1398,18 +1673,7 @@ function importButton(replace = false) {
   const button = el("button", "lyrics-link lyrics-import", label);
   button.type = "button";
   button.title = t("lyrics.importTitle");
-  let armTimer = 0;
-  let before = null; // the status line the armed sentence took the place of
-  const disarm = () => {
-    clearTimeout(armTimer);
-    armTimer = 0;
-    if (!button.classList.contains("armed")) return;
-    button.classList.remove("armed");
-    button.textContent = label;
-    // Put back what the status said, unless something else has said more.
-    if (before && statusEl.textContent === before.armedText) setStatus(before.text, before.kind);
-    before = null;
-  };
+  const press = armable(button);
   button.addEventListener("click", () => {
     const trackId = getCurrentTrackInfo()?.id;
     if (!trackId) return;
@@ -1418,21 +1682,10 @@ function importButton(replace = false) {
       return;
     }
     const lost = replace ? workLostByReplace() : [];
-    if (lost.length && !button.classList.contains("armed")) {
-      const sentence = t("lyrics.replaceConfirm", { lost: listOf(lost.map((key) => t(key))) });
-      button.classList.add("armed");
-      button.textContent = sentence;
-      // Said again in the status line, a polite live region: a screen reader
-      // does not read a button's new text while focus stays on it.
-      before = { text: statusEl.textContent, kind: statusEl.className.replace(/^lyrics-status\s*/, ""), armedText: sentence };
-      setStatus(sentence, "error");
-      armTimer = setTimeout(disarm, REPLACE_ARMED_MS);
-      return;
+    if (press(lost.length ? t("lyrics.replaceConfirm", { lost: listOf(lost.map((key) => t(key))) }) : "")) {
+      pickLyricsFile(trackId);
     }
-    disarm();
-    pickLyricsFile(trackId);
   });
-  button.addEventListener("blur", disarm);
   return button;
 }
 
@@ -1555,6 +1808,174 @@ async function importLyricsFile(file, trackId) {
   }
 }
 
+// ── Detect lyrics ──
+
+const detectUrl = (trackId) => `/api/jobs/${encodeURIComponent(trackId)}/lyrics/detect`;
+
+/** GET .../lyrics/detect, or null when it cannot be read. */
+async function detectStatus(trackId) {
+  try {
+    const res = await fetch(detectUrl(trackId));
+    return res.ok ? await res.json() : null;
+  } catch (err) {
+    console.warn("lyrics detection status failed", err);
+    return null;
+  }
+}
+
+/**
+ * "Detect lyrics", for the open track. Greyed, and saying why, when it cannot
+ * run. A detection already under way (the page was reloaded) is picked up.
+ * What the server wants a yes for (a model download, lyrics it would replace)
+ * arms the button with the question.
+ */
+function detectButton() {
+  const trackId = shownTrackId;
+  const button = el("button", "lyrics-link lyrics-detect", t("lyrics.detect.button"));
+  button.type = "button";
+  button.title = t("lyrics.detect.title");
+  const yes = {}; // what the user has agreed to
+  let asked = ""; // what the armed button is asking for
+  let busy = false;
+  const press = armable(button, () => { asked = ""; });
+  const refuse = (reason) => {
+    button.setAttribute("aria-disabled", "true");
+    button.title = t(DETECT_REASONS[reason]);
+  };
+  detectStatus(trackId).then((status) => {
+    if (!status || !button.isConnected || shownTrackId !== trackId) return;
+    if (status.state === "running") watchDetection(trackId, status);
+    else if (DETECT_REASONS[status.reason]) refuse(status.reason);
+  });
+  button.addEventListener("click", async () => {
+    if (button.getAttribute("aria-disabled") === "true") {
+      setStatus(button.title, "muted");
+      return;
+    }
+    if (busy) return;
+    // A question left to lapse takes the earlier answers with it.
+    if (asked) yes[asked] = true;
+    else for (const key of Object.keys(yes)) delete yes[key];
+    press("");
+    busy = true;
+    try {
+      const res = await fetch(detectUrl(trackId), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(yes),
+      });
+      const data = await res.json().catch(() => null);
+      if (res.ok) {
+        watchDetection(trackId, data);
+        return;
+      }
+      if (!button.isConnected || shownTrackId !== trackId) return;
+      if (data?.detail === "needs_download") {
+        asked = "download";
+        press(t("lyrics.detect.downloadConfirm", { size: formatBytes(data.bytes, getLanguage()) }));
+      } else if (data?.detail === "has_lyrics") {
+        asked = "replace";
+        const lost = (data.lost || []).map((what) => t({
+          edited: "lyrics.lostEdits",
+          user_synced: "lyrics.lostUserSynced",
+          aligned: "lyrics.lostAligned",
+          offset: "lyrics.lostOffset",
+        }[what]));
+        press(lost.length ? t("lyrics.replaceConfirm", { lost: listOf(lost) }) : t("lyrics.detect.replaceConfirm"));
+      } else if (DETECT_REASONS[data?.detail]) {
+        setStatus(t(DETECT_REASONS[data.detail]), "error");
+      } else {
+        throw new Error(`lyrics detection -> ${res.status}`);
+      }
+    } catch (err) {
+      console.warn("lyrics detection failed to start", err);
+      if (shownTrackId === trackId) setStatus(t("lyrics.detect.failed"), "error");
+    } finally {
+      busy = false;
+    }
+  });
+  return button;
+}
+
+/** The tab while the open track's lyrics are being detected. */
+function renderDetection(trackId) {
+  const view = detections.get(trackId);
+  if (!view) return;
+  let cancel = versionsEl.querySelector(".lyrics-detect-cancel");
+  if (!cancel) {
+    // A load still on its way would draw over this.
+    loadToken++;
+    clearLyrics();
+    cancel = el("button", "lyrics-link lyrics-detect-cancel", t("lyrics.detect.cancel"));
+    cancel.type = "button";
+    cancel.addEventListener("click", () => cancelDetection(trackId));
+    versionsEl.append(cancel);
+  }
+  const { key, percent } = detectionMessage(view);
+  setStatus(t(key, { percent }), "loading");
+}
+
+/** Follow a detection to its end, whichever track is on screen. */
+async function watchDetection(trackId, first) {
+  if (detections.has(trackId)) return;
+  const run = { ...first, state: "running" };
+  detections.set(trackId, run);
+  if (shownTrackId === trackId) renderDetection(trackId);
+  let misses = 0;
+  for (;;) {
+    await new Promise((resolve) => setTimeout(resolve, DETECT_POLL_MS));
+    if (detections.get(trackId) !== run) return; // cancelled from here
+    const status = await detectStatus(trackId);
+    if (detections.get(trackId) !== run) return;
+    if (!status) {
+      if (++misses < DETECT_MISSES) continue;
+      return detectionEnded(trackId, "failed");
+    }
+    misses = 0;
+    if (status.state !== "running") return detectionEnded(trackId, status.state);
+    Object.assign(run, status);
+    if (shownTrackId === trackId) renderDetection(trackId);
+  }
+}
+
+/** Say `key` under the tab's state without lyrics, offering another try. */
+async function backToTrack(trackId, key, kind) {
+  if (shownTrackId !== trackId || !visible) return;
+  await loadForCurrentTrack();
+  if (shownTrackId !== trackId) return;
+  setStatus(t(key), kind);
+  // Not after a cancel, which was asked for.
+  const again = kind === "error" ? versionsEl.querySelector(".lyrics-detect") : null;
+  if (again) again.textContent = t("lyrics.detect.retry");
+}
+
+async function detectionEnded(trackId, state) {
+  detections.delete(trackId);
+  if (state === "done" || state === "changed") {
+    // The server's lyrics are the ones to show now: not a version or a
+    // removal this browser kept from before.
+    await storeSet(storeKey(trackId), null);
+    answered.delete(trackId);
+    if (visible && shownTrackId === trackId) await loadForCurrentTrack();
+    document.dispatchEvent(new CustomEvent("stemdeck:lyrics-changed", { detail: { id: trackId } }));
+    return;
+  }
+  // "idle": it was stopped somewhere else, or the server restarted.
+  const key = { empty: "lyrics.detect.empty", idle: "lyrics.detect.stopped" }[state] || "lyrics.detect.failed";
+  await backToTrack(trackId, key, "error");
+}
+
+async function cancelDetection(trackId) {
+  detections.delete(trackId);
+  try {
+    const res = await fetch(detectUrl(trackId), { method: "DELETE" });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  } catch (err) {
+    console.warn("lyrics detection cancel failed", err);
+  }
+  await backToTrack(trackId, "lyrics.detect.cancelled", "muted");
+}
+
 /**
  * Ask the server to look the open track up on LRCLIB (#719).
  *
@@ -1589,7 +2010,7 @@ async function lookUp(info, { song }) {
     if (res.status === 404 && data?.nothing_known) {
       setStatus(t("lyrics.nothingKnown"), "muted");
       nothingKnownFor = info.id;
-      versionsEl.append(importButton());
+      versionsEl.append(detectButton(), importButton());
       return;
     }
     const found = fromServerLyrics(data);
@@ -1605,7 +2026,7 @@ async function lookUp(info, { song }) {
     console.warn("lyrics lookup failed", err);
     setStatus(t("lyrics.offline"), "error");
     // There is no search box to press again, so the retry is offered here.
-    versionsEl.replaceChildren(lookAgainButton(), importButton());
+    versionsEl.replaceChildren(lookAgainButton(), detectButton(), importButton());
   } finally {
     if (searchController === controller) searchController = null;
   }
@@ -1616,7 +2037,7 @@ function showAnswer({ song, matches }) {
   if (matches.length) offer(matches);
   else {
     setStatus(t("lyrics.notFound", { song }), "muted");
-    versionsEl.append(importButton());
+    versionsEl.append(detectButton(), importButton());
   }
 }
 
@@ -1694,7 +2115,8 @@ function knownSong(info) {
  * a cover say, is their choice.
  */
 function keptForAnotherSong(entry, info) {
-  if (entry?.source !== "lrclib") return false;
+  // Words the user corrected are kept whatever the names say.
+  if (entry?.source !== "lrclib" || entry.edited) return false;
   const { song } = knownSong(info);
   if (!song || !entry.track) return false;
   const titles = [song, info.identity?.title, ...(info.identity?.titleAliases || [])].filter(Boolean);
@@ -1705,6 +2127,8 @@ async function loadForCurrentTrack() {
   const info = getCurrentTrackInfo();
   // The Align panel stays open while the same track is shown again.
   if ((info?.id ?? null) !== shownTrackId) {
+    // The song moved on (a playlist) under a line being typed: keep it.
+    if (editing) saveEdit(editing.input, { leaving: true });
     alignOpen = false;
     syncOpen = false;
   }
@@ -1719,6 +2143,10 @@ async function loadForCurrentTrack() {
     return;
   }
   setStatus("");
+  if (detections.has(info.id)) {
+    renderDetection(info.id);
+    return;
+  }
   let saved = null;
   try {
     saved = await storeGet(storeKey(info.id), null);
@@ -1785,14 +2213,14 @@ async function loadForCurrentTrack() {
       lookUpAsked.add(info.id);
       loadForCurrentTrack();
     });
-    versionsEl.replaceChildren(now, importButton());
+    versionsEl.replaceChildren(now, importButton(), detectButton());
     return;
   }
   if (token !== loadToken) return;
   if (!song) {
     setStatus(t("lyrics.nothingKnown"), "muted");
     nothingKnownFor = info.id;
-    versionsEl.append(importButton());
+    versionsEl.append(detectButton(), importButton());
     return;
   }
   if (answered.has(info.id)) {
@@ -1842,8 +2270,18 @@ function moveTo(index) {
   const line = lineEls[index];
   if (!line) return;
   line.classList.add("current");
-  // Only the lyrics box scrolls: scrollIntoView would also move the sidebar
-  // and the page if they had anything to give.
+  clearTimeout(scrollTimer);
+  const wait = scrollHeldUntil - performance.now();
+  if (wait > 0) scrollTimer = setTimeout(() => scrollToLine(line), wait);
+  else scrollToLine(line);
+}
+
+/** Bring `line` to the middle, if it is still the one being sung. Only the
+ * lyrics box scrolls: scrollIntoView would also move the sidebar and the page
+ * if they had anything to give. The list holds still under the field being
+ * typed in. */
+function scrollToLine(line) {
+  if (editing || lineEls[currentIndex] !== line) return;
   bodyEl.scrollTo({
     top: line.offsetTop - bodyEl.clientHeight / 2 + line.offsetHeight / 2,
     behavior: reducedMotion.matches ? "auto" : "smooth",

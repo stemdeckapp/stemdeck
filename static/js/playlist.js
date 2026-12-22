@@ -12,6 +12,7 @@ import { showError, showOnlineSourcesOff } from "./job.js";
 import { responseErrorMessage } from "./errorReason.js";
 import { isOnlineSourcesRefusal } from "./onlineSources.js";
 import { t, plural } from "./i18n.js";
+import { stemFields } from "./stemParts.js";
 
 /** Does this URL look like a playlist we should offer to expand? Deliberately
  *  permissive -- the server is the authority, this only decides which flow the
@@ -133,7 +134,7 @@ export async function importPlaylist(url, stems) {
     const res = await fetch("/api/playlist", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ url, stems }),
+      body: JSON.stringify({ url, ...(stems ? stemFields(stems) : {}) }),
     });
     result = await res.json();
     if (isOnlineSourcesRefusal(result)) {

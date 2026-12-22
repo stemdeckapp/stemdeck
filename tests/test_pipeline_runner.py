@@ -177,9 +177,38 @@ async def test_download_failure_carries_its_message(tmp_path: Path):
 
     assert job.status == "error"
     assert job.error_detail is not None
-    assert job.error_detail.startswith("source-blocked")
+    assert job.error_detail.startswith("source-bot-check")
     assert "Sign in to confirm" in job.error_detail
-    assert job.error_detail != "source-blocked"
+    assert job.error_detail != "source-bot-check"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("cookies", "cause"),
+    [(None, "source-bot-check"), ("/secret/cookies.txt", "source-bot-check-cookies")],
+)
+async def test_bot_check_cause_depends_on_the_cookies_file(tmp_path: Path, cookies, cause):
+    """A VPN user whose YouTube import is turned away gets a cause that says
+    whether the cookies file is already set, so the notification does not
+    offer to add one that is there. The path is never part of error_detail."""
+    job = Job(id="abcdefabcde9", source_url="https://www.youtube.com/watch?v=dQw4w9WgXcQ")
+    job_dir = tmp_path / job.id
+    job_dir.mkdir(parents=True)
+    source = job_dir / "source.wav"
+    source.write_bytes(b"RIFF" + bytes(64))
+
+    def boom(*args, **kwargs):
+        raise RuntimeError("HTTP Error 429: Too Many Requests")
+
+    with (
+        patch("app.pipeline.runner._run_local_blocking", side_effect=boom),
+        patch("app.pipeline.runner.get_cookies_file", return_value=cookies),
+    ):
+        await run_local_pipeline(job, source, tmp_path)
+
+    assert job.status == "error"
+    assert job.error_detail.startswith(f"{cause} ")
+    assert "/secret" not in job.error_detail
 
 
 @pytest.mark.asyncio

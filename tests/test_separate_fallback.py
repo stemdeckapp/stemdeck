@@ -567,7 +567,7 @@ sys.stdin.read()
 def test_a_model_download_failure_is_not_retried_on_cpu(job, tmp_path, monkeypatch):
     attempts: list[str] = []
 
-    def fake_run(job, source, job_dir, device):
+    def fake_run(job, source, job_dir, device, keep_native=False):
         attempts.append(device)
         return 1, ["model download failed: http://h/m.th; put the file in /c (HTTP 403)"]
 

@@ -14,7 +14,8 @@
 // group is separation, transcription or analysis; use is stems,
 // lead_backing, midi (Basic Pitch), midi_piano (ByteDance Piano
 // Transcription), midi_multi (YourMT3+), midi_user (MuScriptor, weights the
-// person brings), lyrics, lyrics_gpu, lyrics_cpu or beats; state is
+// person brings), lyrics, lyrics_gpu, lyrics_cpu or beats, or deformer for the
+// one row deformerView.foldEntries makes of DeFormer-M and -S; state is
 // downloaded, partial, not_downloaded, built_in, unknown, or for MuScriptor
 // not_set or invalid.
 //
@@ -51,6 +52,8 @@ const USES = {
   midi_piano: "settings.models.purpose.midiPiano",
   midi_multi: "settings.models.purpose.midiMulti",
   midi_user: "settings.models.purpose.midiUser",
+  // DeFormer-M and -S, folded into one row (deformerView.foldEntries).
+  deformer: "settings.models.purpose.deformer",
   lyrics: "settings.models.purpose.lyrics",
   lyrics_gpu: "settings.models.purpose.lyricsGpu",
   lyrics_cpu: "settings.models.purpose.lyricsCpu",
@@ -124,9 +127,11 @@ export function usedForLine(entry, settings, t, locale) {
     }
     return t("settings.models.usedFor", { stems: listText(lanes.map((l) => t(laneNameKey(l))), locale) });
   }
-  if (entry.use !== "stems") return "";
+  if (entry.use !== "stems" && entry.use !== "deformer") return "";
   if (!isObj(settings) || !isObj(settings.stem_models_resolved)) return "";
-  const stems = usedForStems(settings, entry.id);
+  // The folded DeFormer row: the stems either of its models separates.
+  const ids = entry.use === "deformer" && Array.isArray(entry.ids) ? entry.ids : [entry.id];
+  const stems = PLAN_STEMS.filter((s) => ids.some((id) => usedForStems(settings, id).includes(s)));
   if (!stems.length) return t("settings.models.usedForNone");
   return t("settings.models.usedFor", { stems: listText(stems.map((s) => stemLabel(s, t)), locale) });
 }

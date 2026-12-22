@@ -64,10 +64,18 @@ const HELP = [
   ["#search-panel .search-preview-btn", "help.searchPreview"],
   ["#search-panel .search-row", "help.searchResult"],
   ["#stemAllBtn", "help.stemAll"],
+  // The Extract row's chips (stemRowView.js): Vocals and the chips that group
+  // stems open a list, so they come before the plain stem chip they also are.
+  ['.stem-group-chip[data-stem="vocals"]', "help.stemVocals"],
+  [".stem-group-chip[data-group]", "help.stemGroup", chipName],
   [".stem-choice[data-stem]", "help.stemChip", chipName],
   ["#stemMoreBtn", "help.stemMore"],
-  ['.vocal-mode-btn[data-mode="all"]', "help.vocalCombined"],
-  ['.vocal-mode-btn[data-mode="split"]', "help.vocalSplit"],
+  // Inside a chip's list: a stem's tick, and the two Vocals modes.
+  ['.stem-list-item[data-mode="all"]', "help.vocalCombined"],
+  ['.stem-list-item[data-mode="split"]', "help.vocalSplit"],
+  // A part DeFormer would make, greyed because DeFormer cannot run here.
+  ['.stem-list-item[data-stem][aria-disabled="true"]', "help.stemLocked", chipName],
+  [".stem-list-item[data-stem]", "help.stemChip", chipName],
   // The Mode menu (modeUi.js): Practice and Advanced, and the two views
   // that are entered only from it, Karaoke and Performance.
   ['.mode-item[data-mode="practice"]', "help.modePractice"],
@@ -125,7 +133,6 @@ const HELP = [
   [".friends-playlist a", "help.friendsPlaylist"],
   [".featured-track", "help.featuredTrack", featuredName],
   [".featured-pill", "help.featuredLink", featuredName],
-  [".featured-prev-btn", "help.featuredPrevious", (el) => el.dataset.name || ""],
   [".lib-friend-pill", "help.friendPill", friendName],
   ["a.lib-friend", "help.friendCard", friendName],
   [".lib-friend-multi", "help.friendCardMulti", friendName],
@@ -197,6 +204,8 @@ const HELP = [
   // The Lyrics view of the sidebar (lyrics.js). Align and Sync lines come
   // before the plain links, which share their class.
   ["#lyricsPanel .lyrics-line", "help.lyricsLine"],
+  ["#lyricsPanel .lyrics-text[tabindex]", "help.lyricsText"],
+  ["#lyricsPanel .lyrics-edit", "help.lyricsEdit"],
   // The Align panel and the Sync lines panel under the links, and the
   // controls of the line in hand while syncing.
   ["#lyricsAlign .lyrics-align-start", "help.lyricsAlignStart"],
@@ -222,6 +231,9 @@ const HELP = [
   // Import .lrc, and Replace lyrics once the song has some.
   ["#lyricsPanel .lyrics-import", "help.lyricsImport"],
   ["#lyricsPanel .lyrics-link[aria-expanded]", "help.lyricsVersions"],
+  ["#lyricsPanel .lyrics-detect", "help.lyricsDetect"],
+  ["#lyricsPanel .lyrics-detect-cancel", "help.lyricsDetectCancel"],
+  ["#lyricsPanel .lyrics-remove", "help.lyricsRemove"],
   ["#lyricsPanel .lyrics-link", "help.lyricsLookUp"],
   // The sections bar (sections.js): the lock and the cross sit inside a block.
   ["#sectionsAddBtn", "help.addSection"],
@@ -240,6 +252,10 @@ const HELP = [
   [".lyr-mark", "help.lyricsMark"],
   // The Stems control in the mixer header and its popover (stemsControl.js).
   ["#laneStemsBtn", "help.stemsButton"],
+  // A DeFormer part's row (stemsControl.js): unticked beside a ticked part of
+  // its instrument it stays a lane, muted. Before the general row, which
+  // would match it too.
+  [".stems-pop-row[data-part]", "help.stemsPart", stemsRowName],
   [".stems-pop-row", "help.stemsLane", stemsRowName],
   ['.stems-pop-seg-btn[data-form="combined"]', "help.stemsVoiceCombined"],
   ['.stems-pop-seg-btn[data-form="split"]', "help.stemsVoiceSplit"],
@@ -700,6 +716,11 @@ const SETTINGS = [
     ["stem.piano", "help.set.stemPiano"],
     ["stem.other", "help.set.stemOther"],
     ["settings.stemModels.reset", "help.set.stemModelsReset"],
+    // Shown when the server lists DeFormer, whose weights the person brings.
+    ["settings.stemModels.deformerAll", "help.set.stemModelsDeformer"],
+    ["settings.deformer.cpu.title", "help.set.deformerCpu"],
+    ["settings.deformer.vram.title", "help.set.deformerVramLimit"],
+    ["settings.deformer.ram.title", "help.set.deformerRamLimit"],
     ["settings.speedTest.run", "help.set.speedTestRun"],
     ["settings.speedTest.cancel", "help.set.speedTestCancel"],
     ["settings.speedTest.showAll", "help.set.speedTestDevices"],
@@ -735,6 +756,12 @@ const SETTINGS = [
     ["settings.models.muscriptor.accept", "help.set.muscriptorAccept"],
     ["settings.models.muscriptor.use", "help.set.muscriptorUse"],
     ["settings.models.muscriptor.forget", "help.set.muscriptorForget"],
+    // DeFormer's row (deformerSetup.js): the same, for the separation model
+    // whose weights the person downloaded. No folder picker.
+    ["settings.models.deformer.folder.label", "help.set.deformerFolder"],
+    ["settings.models.deformer.accept", "help.set.deformerAccept"],
+    ["settings.models.deformer.use", "help.set.deformerUse"],
+    ["settings.models.deformer.forget", "help.set.deformerForget"],
     ["settings.myModels.title", "help.set.myModels"],
     ["settings.myModels.link.label", "help.set.myModelsLink"],
     ["settings.myModels.file.choose", "help.set.myModelsFile"],

@@ -16,8 +16,10 @@ import { readSavedMix, getMixMode, mixKey } from "./mixer.js";
 import { laneLabel } from "./constants.js";
 import { t } from "./i18n.js";
 import {
-  BASE_STEMS, choiceKey, LANE_MODES, mergeChoice, STEM_MODES, serializeChoice, stemsReasonKey,
+  BASE_STEMS, baseLanes, choiceKey, laneNames, LANE_MODES, mergeChoice, STEM_MODES, serializeChoice,
+  stemsReasonKey,
 } from "./partChoice.js";
+import { isNativePart } from "./stemParts.js";
 import {
   activeVersionId, nextVersionNumber, setSongVersions, songVersions, versionWithStems,
 } from "./versionScope.js";
@@ -81,11 +83,16 @@ export function versionStemsText(stems) {
  * or "combined") is written for the modes that choose lanes; `copyMix`
  * starts it from the mix of the version open now, in every mode, else from
  * the defaults. `filesChanged`: stems were just separated for it (openVersion).
+ * A version's stems on the server are base stems: a DeFormer part in `lanes`
+ * asks for its parent, and the parts picked are written as the lanes of the
+ * modes that choose lanes, so the version shows them (the others muted).
  * Resolves the new version.
  */
 export async function createVersion(jobId, { name = null, lanes, voice = null, copyMix = false, filesChanged = false } = {}) {
   const from = activeVersionId(jobId);
-  const stems = BASE_STEMS.filter((n) => (lanes || []).includes(n));
+  const stems = baseLanes(lanes);
+  const picked = laneNames(lanes);
+  const withParts = picked.some(isNativePart);
   const mixes = {};
   if (copyMix) {
     for (const mode of STEM_MODES) mixes[mode] = await readSavedMix(jobId, mode, from);
@@ -98,8 +105,9 @@ export async function createVersion(jobId, { name = null, lanes, voice = null, c
   for (const [mode, mix] of Object.entries(mixes)) {
     if (mix) records[mixKey(jobId, mode, vid)] = mix;
   }
-  if (voice) {
-    for (const mode of LANE_MODES) records[choiceKey(jobId, mode, vid)] = serializeChoice({ voice });
+  if (voice || withParts) {
+    const choice = { ...(voice ? { voice } : {}), ...(withParts ? { lanes: picked } : {}) };
+    for (const mode of LANE_MODES) records[choiceKey(jobId, mode, vid)] = serializeChoice(choice);
   }
   await storeSetMany(records);
   applyServerVersions(jobId, data.versions, data.active_version);
@@ -193,7 +201,9 @@ export async function extractAsVersion(stems, voice, onBusy = () => {}, expectJo
   // A take recording or a Streamer take open keeps the lanes it began with.
   const why = layoutBlockedReason();
   if (why) return { handled: true, text: t(stemsReasonKey(why)) };
-  const lanes = BASE_STEMS.filter((n) => (stems || []).includes(n));
+  // The chips may hold DeFormer parts: a version's stems are their parents,
+  // and the parts picked become its lanes (createVersion).
+  const lanes = baseLanes(stems);
   if (!lanes.length) return { handled: false };
   const present = new Set(state.present);
   const splitDone = present.has("lead_vocals") && present.has("backing_vocals");
@@ -236,7 +246,7 @@ export async function extractAsVersion(stems, voice, onBusy = () => {}, expectJo
       return { handled: true, text: t("versions.opened", { name: versionLabel(same, versions.indexOf(same)) }) };
     }
     const name = t("versions.unnamed", { n: nextVersionNumber(versions) });
-    await createVersion(jobId, { name, lanes, voice: wantSplit ? "split" : null, filesChanged });
+    await createVersion(jobId, { name, lanes: [...lanes, ...(stems || []).filter(isNativePart)], voice: wantSplit ? "split" : null, filesChanged });
     return { handled: true, text: t("versions.created", { name }) };
   } catch (err) {
     console.warn("[versions] extract as a version failed:", err);

@@ -515,11 +515,11 @@ async def test_zip_of_an_opus_song(client, opus_job, jobs_dir):
         assert r.status_code == 200
         with zipfile.ZipFile(io.BytesIO(r.content)) as zf:
             names = sorted(zf.namelist())
-            assert "Storage_vocals.opus" in names and "Storage.rpp" in names
+            assert "Media/Storage_vocals.opus" in names and "Storage.rpp" in names
             assert "<SOURCE OPUS" in zf.read("Storage.rpp").decode("utf-8")
             # The stored file itself, never encoded a second time.
             stored = (jobs_dir / opus_job.id / "stems" / "vocals.opus").read_bytes()
-            assert zf.read("Storage_vocals.opus") == stored
+            assert zf.read("Media/Storage_vocals.opus") == stored
 
 
 async def test_opus_export_of_the_mix(client, wav_job):

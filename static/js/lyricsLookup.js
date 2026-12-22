@@ -76,6 +76,8 @@ export function fromServerLyrics(data) {
         ...(offsetSec ? { offsetSec } : {}),
         ...(userSynced ? { userSynced } : {}),
         ...(aligned ? { aligned } : {}),
+        // Words changed by the user (double-click on a line).
+        ...(data.edited === true ? { edited: true } : {}),
       },
       others,
     };

@@ -2051,7 +2051,12 @@ def retime_after_separation(job: Any, job_dir: Path) -> bool:
 @dataclass
 class RetimeRun:
     """One on-demand run of a job, for GET .../lyrics/retime: "running"
-    until it ends "done", "unsure", "failed" or, cancelled, "idle"."""
+    until it ends "done", "unsure", "failed" or, cancelled, "idle".
+
+    Detecting lyrics (POST .../lyrics/detect) is a run of kind "detect": one
+    lyrics run at a time per job, stopped and waited for the same way. It ends
+    "done", "empty" (no words heard), "changed" (other lyrics landed
+    meanwhile), "failed" or "idle"."""
 
     state: str = "running"
     progress: float = 0.0
@@ -2063,6 +2068,9 @@ class RetimeRun:
     # Set when its task has finished, whatever the outcome: from then on it
     # holds no file of the job open (wait_run_ended).
     ended: threading.Event = field(default_factory=threading.Event)
+    kind: str = "retime"
+    # The worker's phase, for a detection: "load", "download" or "transcribe".
+    phase: str = ""
 
     def view(self) -> dict[str, Any]:
         out: dict[str, Any] = {"state": self.state}
@@ -2081,13 +2089,13 @@ _RUNS: dict[str, RetimeRun] = {}
 _RUNS_LOCK = threading.Lock()
 
 
-def claim_run(job_id: str) -> RetimeRun | None:
+def claim_run(job_id: str, kind: str = "retime") -> RetimeRun | None:
     """A new run for ``job_id``, or None while one is running already."""
     with _RUNS_LOCK:
         current = _RUNS.get(job_id)
         if current is not None and current.state == "running":
             return None
-        run = RetimeRun()
+        run = RetimeRun(kind=kind)
         _RUNS[job_id] = run
         return run
 

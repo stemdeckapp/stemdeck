@@ -153,7 +153,17 @@
         "static/js/modeUi.js", "static/js/mixMode.js", "static/js/modeStems.js", "static/js/partChoice.js",
         "static/js/stemChoice.js", "static/js/stemsControl.js", "static/js/playbackStems.js"
       ],
-      "specs": ["modes", "help-mode", "mode-stems", "partial-stems", "extract-row", "stem-chip-overflow", "karaoke", "streamer", "streamer-media", "panel-toggles", "transpose-switch-song", "dj-decks"]
+      "specs": ["modes", "help-mode", "mode-stems", "partial-stems", "extract-row", "stem-chip-overflow", "karaoke", "streamer", "streamer-media", "panel-toggles", "transpose-switch-song", "dj-decks", "stem-parts"]
+    },
+    {
+      "why": "The grouped Extract row: the groups and their rules (stemRow.js), the chips, lists, badges and fold it draws (stemRowView.js), and the stem set GET /api/config gives it (app/api/config.py, constants.js)",
+      "paths": ["static/js/stemRow.js", "static/js/stemRowView.js", "static/js/stemChoice.js", "app/api/config.py"],
+      "specs": ["extract-row", "extract-row-lists", "stem-chip-overflow", "mode-stems", "vocal-split-failure", "vocal-split-request", "composer-arming", "library-job-rows", "help-mode", "stem-parts"]
+    },
+    {
+      "why": "The parts a stem can be heard as (stemParts.js, the page's copy of app/core/stem_parts.py): the Extract row's parts and the import request, the lanes of a DeFormer song, playback and the exports, and the EQ panel of a part",
+      "paths": ["static/js/stemParts.js", "static/js/eq/eqPanelKinds.js", "app/core/stem_parts.py"],
+      "specs": ["stem-parts", "extract-row", "extract-row-lists", "mode-stems", "partial-stems", "export-all-stems", "eq-panels", "help-mode"]
     },
     {
       "why": "Lead + Backing: whether this install can make it (/api/health vocal_split), and what a split that did not work says and offers (#832). The e2e fixture never runs a real split, so the worker files only reach these specs through the state they report.",
@@ -195,8 +205,8 @@
     },
     {
       "why": "Settings > Separation: the per-stem model rows and their pure view (labels, Recommended tag, estimate, what a choice posts), the registry and settings behind /api/settings stem_models, and the moved device, quality and idle rows",
-      "paths": ["static/js/separationSettings.js", "static/js/stemModelsView.js", "app/core/stem_models.py"],
-      "specs": ["separation-settings", "my-models", "speed-test", "settings-nav", "settings-scroll", "help-mode", "device-why", "idle-unload-setting", "transcribe-setting", "lane-model"]
+      "paths": ["static/js/separationSettings.js", "static/js/stemModelsView.js", "static/js/deformerView.js", "app/core/stem_models.py"],
+      "specs": ["separation-settings", "deformer-settings", "my-models", "speed-test", "settings-nav", "settings-scroll", "help-mode", "device-why", "idle-unload-setting", "transcribe-setting", "lane-model"]
     },
     {
       "why": "The left column's width (--daw-col-w, 334 px in Advanced mode for the lane header's Model chip column): the stems panel, the label cell over the lanes and the master drawer's settings column are sized from it, and the waveform column takes what is left",
@@ -453,8 +463,8 @@
     },
     {
       "why": "Settings > Models: the built-in models by purpose and their pure view (grouping, Used for, the Source line and its link, the state badge and size, the Download button and its Cancel), the read-only /api/models route and inventory behind it, and the links from Separation and Transcription; My models lives in this tab",
-      "paths": ["static/js/modelsSettings.js", "static/js/modelsView.js", "static/js/sourceLink.js", "static/js/muscriptorSetup.js", "static/js/muscriptorView.js", "static/js/domKeep.js", "app/core/model_inventory.py", "app/core/model_get.py", "app/pipeline/model_get_worker.py", "app/api/config.py", "static/js/catalog.js", "static/css/settings.css"],
-      "specs": ["models-settings", "muscriptor-settings", "my-models", "settings-nav", "help-mode"]
+      "paths": ["static/js/modelsSettings.js", "static/js/modelsView.js", "static/js/sourceLink.js", "static/js/muscriptorSetup.js", "static/js/muscriptorView.js", "static/js/deformerSetup.js", "static/js/deformerView.js", "static/js/domKeep.js", "app/core/model_inventory.py", "app/core/model_get.py", "app/pipeline/model_get_worker.py", "app/api/config.py", "static/js/catalog.js", "static/css/settings.css"],
+      "specs": ["models-settings", "muscriptor-settings", "deformer-settings", "my-models", "settings-nav", "help-mode"]
     },
     {
       "why": "MIDI controllers (#1147): the pipeline under static/js/controller/, the Studio provider and the attributes Learn finds (mixer.js rows, the transport buttons), the footer indicator and its stylesheet, the /api/controllers store, and the keyboard rule they share (appFocus.js)",

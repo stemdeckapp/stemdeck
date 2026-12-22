@@ -13,7 +13,7 @@ import threading
 import uuid
 import zipfile
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import asdict
 from pathlib import Path
 from typing import NamedTuple
@@ -54,6 +54,7 @@ from app.core.stem_files import (
     stem_media_type,
     stem_path,
 )
+from app.core.stem_parts import NATIVE_PART_NAMES, PART_NAMES, overlap_detail, overlaps, parents_of
 from app.core.takes import take_dir
 from app.pipeline.audio_encoders import transpose_export, unavailable_detail
 from app.pipeline.audio_stats import vocal_envelope
@@ -92,7 +93,7 @@ from app.pipeline.mastering import (
     trim_filter,
 )
 from app.pipeline.midi import MIDI_DIRNAME
-from app.pipeline.reaper_project import build_rpp
+from app.pipeline.reaper_project import MEDIA_DIR, build_rpp
 from app.pipeline.take_render import (
     AAC_ENCODE_ARGS,
     AAC_ENCODE_ARGS_ALT,
@@ -106,26 +107,35 @@ router = APIRouter(tags=["stems"])
 
 # Stem files served by this endpoint: the 6 demucs stems + two
 # pipeline-produced extras, plus the on-demand lead/backing vocal split
-# (#275, EXTRA_STEM_NAMES) when a job has requested it. "original" is the
-# re-encoded source song (added when the user picked a strict subset), "mix"
-# is the ffmpeg amix of the user's selected stems.
-_ALLOWED_NAMES = frozenset(STEM_NAMES) | frozenset(EXTRA_STEM_NAMES) | {"original", "mix"}
+# (#275, EXTRA_STEM_NAMES) when a job has requested it, plus the parts a
+# DeFormer song keeps beside guitar and other (app.core.stem_parts). "original"
+# is the re-encoded source song (added when the user picked a strict subset),
+# "mix" is the ffmpeg amix of the user's selected stems.
+_STEM_FILE_NAMES = frozenset(STEM_NAMES) | frozenset(EXTRA_STEM_NAMES) | frozenset(PART_NAMES)
+_ALLOWED_NAMES = _STEM_FILE_NAMES | {"original", "mix"}
 
 # Lanes the dynamic mixdown may sum: the 6 stems plus "original" (the complement
 # track shown when the user picked a subset) plus lead/backing vocals when a
-# job has split them. "mix" is excluded -- it is the static pre-render this
-# endpoint replaces. Gains are linear; the studio caps a lane at 2.0, so this
-# generous bound just rejects abusive values.
-_MIXDOWN_NAMES = frozenset(STEM_NAMES) | frozenset(EXTRA_STEM_NAMES) | {"original"}
+# job has split them, plus the parts a song keeps. "mix" is excluded -- it is
+# the static pre-render this endpoint replaces. Gains are linear; the studio
+# caps a lane at 2.0, so this generous bound just rejects abusive values.
+_MIXDOWN_NAMES = _STEM_FILE_NAMES | {"original"}
 # A recorded take is a lane too, named by its id (^t[0-9a-f]{8}$, never a stem
 # name) and resolved to takes/<take_id>/audio.wav, which is already in the
 # stems' format, aligned to song 0 and the song's length: export applies no
 # offset and no resample to it.
 _MIXDOWN_MAX_GAIN = 4.0
-# lead_vocals/backing_vocals are a decomposition of vocals, not an independent
-# signal -- summing vocals alongside either would double-count the vocal
-# energy in the mix (#275).
-_VOCAL_DECOMPOSITION_NAMES = frozenset(EXTRA_STEM_NAMES)
+
+
+def _refuse_overlap(names: Iterable[str]) -> None:
+    """A 422 when a stem is named with one of its own parts. lead_vocals and
+    backing_vocals are a decomposition of vocals (#275), and the DeFormer parts
+    of guitar and other: summing a parent alongside any part would carry that
+    signal twice in the mix, and a zip would hold it twice."""
+    both = overlaps(names)
+    if both:
+        raise HTTPException(status_code=422, detail=overlap_detail(both[0]))
+
 
 # Output encoders by container/extension, shared by the dynamic mixdown and the
 # stems zip. WAV is lossless PCM, FLAC is lossless compressed, MP3 is VBR ~190 kbps,
@@ -197,7 +207,7 @@ _stem_decode_locks: dict[str, list] = {}
 # The stems zip's click entry (#805) shares the zip's namespace with the stems
 # and the takes. Takes are named "<label>_<take id>" or "<take id>", never a bare
 # word, so only a stem could collide: refuse to start rather than overwrite one.
-if CLICK_STEM_NAME in (*STEM_NAMES, *EXTRA_STEM_NAMES, "original", "mix"):
+if CLICK_STEM_NAME in _ALLOWED_NAMES:
     raise RuntimeError("CLICK_STEM_NAME collides with a stem name")
 
 CLICK_SOUND_QUERY_DESCRIPTION = (
@@ -748,11 +758,7 @@ def _parse_lane_gains(stems: str, gains: str) -> tuple[list[str], list[float]]:
         raise HTTPException(status_code=422, detail="gain out of range")
     if not all(n in _MIXDOWN_NAMES or _is_recorded_lane(n) for n in names):
         raise HTTPException(status_code=422, detail="unknown stem requested")
-    if "vocals" in names and _VOCAL_DECOMPOSITION_NAMES & set(names):
-        raise HTTPException(
-            status_code=422,
-            detail="vocals cannot be combined with lead_vocals/backing_vocals (same signal)",
-        )
+    _refuse_overlap(names)
     return names, parsed_gains
 
 
@@ -1304,11 +1310,11 @@ def _expand_render_lanes(
         return _expand_mode_lanes(job_id, names, gains, pitches, remove, lanes)
     lanes_out: list[_RenderLane] = []
     unpitched: list[str] = []
-    selected = set(names)
-    # A completed lead/backing split stands in for the base vocals source, so
-    # vocals is not also part of the complement (mirrors buildPlaybackStems).
-    if {"lead_vocals", "backing_vocals"} <= selected:
-        selected.add("vocals")
+    # A family laned as its parts (the lead/backing split, a DeFormer song's
+    # guitars or the instruments of other) stands in for its parent, so the
+    # parent is not also part of the complement. ANY part counts: a part not
+    # requested is its family's muted lane, never back inside Original.
+    selected = set(names) | parents_of(names)
 
     for name, gain, pitch in zip(names, gains, pitches, strict=True):
         # Validate first, always. Whether a lane exists is a property of the
@@ -1390,10 +1396,9 @@ def _expand_mode_lanes(
     Original = every base stem that is neither in `lanes` nor removed, always,
     whatever was muted. A base stem requested as a lane must be in `lanes`:
     otherwise it would also be inside Original and play twice."""
-    laned = set(lanes)
-    if {"lead_vocals", "backing_vocals"} & set(names):
-        # The split halves are the Voice lane: vocals is not in Original.
-        laned.add("vocals")
+    # A family's parts are its lane (the split halves are the Voice lane):
+    # the parent of any part requested is not in Original.
+    laned = set(lanes) | parents_of(names)
     for name in names:
         if name in STEM_NAMES and name not in laned and name not in remove:
             raise HTTPException(status_code=422, detail="lanes: a requested stem is not a lane")
@@ -2730,19 +2735,20 @@ def _arcname(prefix: str, name: str, ext: str) -> str:
 
 
 def _build_stems_zip(
-    sources: list[tuple[str, Path]], fmt: str, dest: Path, prefix: str = ""
+    sources: list[tuple[str, Path]], fmt: str, dest: Path, prefix: str = "", folder: str = ""
 ) -> None:
     """Blocking: write the stems into a ZIP. A file already in `fmt` is stored
     as-is (a WAV in a WAV zip, and an MP3-stored stem in an MP3 zip, which is
     not encoded a second time, and an Opus-stored stem in an Opus zip);
     anything else is transcoded per stem via ffmpeg, an Opus stem decoded to
     its WAV's rate and length first. ZIP_STORED throughout - audio doesn't
-    meaningfully compress, and STORED keeps the build fast. Runs in a
-    thread."""
+    meaningfully compress, and STORED keeps the build fast. `folder` puts
+    every entry in that folder of the zip. Runs in a thread."""
+    into = f"{folder}/" if folder else ""
     if all(p.suffix.lower() == f".{fmt}" for _name, p in sources):
         with zipfile.ZipFile(dest, "w", zipfile.ZIP_STORED) as zf:
             for name, p in sources:
-                zf.write(p, arcname=_arcname(prefix, name, fmt))
+                zf.write(p, arcname=into + _arcname(prefix, name, fmt))
         return
     encode = _ENCODE_ARGS[fmt]
     # Beside the zip, so the startup sweep finds what a killed build left.
@@ -2750,7 +2756,7 @@ def _build_stems_zip(
     with work as td, zipfile.ZipFile(dest, "w", zipfile.ZIP_STORED) as zf:
         for name, p in sources:
             if p.suffix.lower() == f".{fmt}":
-                zf.write(p, arcname=_arcname(prefix, name, fmt))
+                zf.write(p, arcname=into + _arcname(prefix, name, fmt))
                 continue
             out = os.path.join(td, f"{name}.{fmt}")
             codec = [*_stem_decode_args(p), *encode]
@@ -2776,7 +2782,7 @@ def _build_stems_zip(
             if proc.returncode != 0:
                 tail = proc.stderr[-2000:].decode("utf-8", "replace")
                 raise RuntimeError(f"ffmpeg failed for {name}: {tail}")
-            zf.write(out, arcname=_arcname(prefix, name, fmt))
+            zf.write(out, arcname=into + _arcname(prefix, name, fmt))
 
 
 class _ClickStem(NamedTuple):
@@ -2874,11 +2880,11 @@ def _render_click_stem(click: _ClickStem, reference: Path, fmt: str, workdir: Pa
 def _add_reaper_project(
     sources: list[tuple[str, Path]], fmt: str, dest: Path, prefix: str, bpm: float | None
 ) -> None:
-    """Blocking: add `<song>.rpp` to the finished zip, naming each of its
-    entries by the same arcname, so the project opens wherever the zip is
-    unpacked. The first source is the length and rate reference, as for the
-    click: every stem shares the song's frame count, and a transcode keeps
-    the rate."""
+    """Blocking: add `<song>.rpp` to the top of the finished zip, naming the
+    entries of its Media folder by relative path, so the project opens
+    wherever the zip is unpacked. The first source is the length and rate
+    reference, as for the click: every stem shares the song's frame count,
+    and a transcode keeps the rate."""
     info = stem_info(sources[0][1])
     files = [(name, _arcname(prefix, name, fmt)) for name, _p in sources]
     text = build_rpp(files, fmt, int(info.samplerate), info.frames / info.samplerate, bpm)
@@ -2886,14 +2892,17 @@ def _add_reaper_project(
         zf.writestr(f"{prefix or 'stems'}.rpp", text.encode("utf-8"))
 
 
-def _add_midi_files(midi: list[tuple[str, Path]], dest: Path, prefix: str) -> None:
+def _add_midi_files(
+    midi: list[tuple[str, Path]], dest: Path, prefix: str, folder: str = ""
+) -> None:
     """Blocking: add each stem's MIDI file to the finished zip, named as its
     stem is (`<song>_<stem>.mid` beside `<song>_<stem>.<format>`). A file a
     MIDI run is replacing meanwhile is still whole: the run renames its new
     file into place (app/pipeline/midi.py)."""
+    into = f"{folder}/" if folder else ""
     with zipfile.ZipFile(dest, "a", zipfile.ZIP_STORED) as zf:
         for name, path in midi:
-            zf.write(path, arcname=_arcname(prefix, name, "mid"))
+            zf.write(path, arcname=into + _arcname(prefix, name, "mid"))
 
 
 def _build_stems_zip_with_click(
@@ -2908,21 +2917,23 @@ def _build_stems_zip_with_click(
 ) -> None:
     """Blocking: _build_stems_zip, plus the click entry when one is asked for,
     plus a REAPER project for them all when `reaper` is set, plus the MIDI
-    files in `midi`. The first source is the length reference: every stem
+    files in `midi`. With a project, every file but the .rpp goes in the
+    zip's Media folder. The first source is the length reference: every stem
     and take shares the song's frame count."""
+    folder = MEDIA_DIR if reaper else ""
     if click is None:
-        _build_stems_zip(sources, fmt, dest, prefix)
+        _build_stems_zip(sources, fmt, dest, prefix, folder)
         if reaper:
             _add_reaper_project(sources, fmt, dest, prefix, reaper_bpm)
     else:
         with tempfile.TemporaryDirectory(prefix=".zipwork-", dir=dest.parent) as td:
             path = _render_click_stem(click, sources[0][1], fmt, Path(td))
             extra = [(CLICK_STEM_NAME, path)] if path is not None else []
-            _build_stems_zip([*sources, *extra], fmt, dest, prefix)
+            _build_stems_zip([*sources, *extra], fmt, dest, prefix, folder)
             if reaper:
                 _add_reaper_project([*sources, *extra], fmt, dest, prefix, reaper_bpm)
     if midi:
-        _add_midi_files(midi, dest, prefix)
+        _add_midi_files(midi, dest, prefix, folder)
 
 
 @router.get("/jobs/{job_id}/stems/all.zip")
@@ -2952,10 +2963,11 @@ async def get_all_stems_zip(
     stems asked for. A song with none gets the zip it would have had without
     it.
 
-    `reaper` adds `<song>.rpp`: a REAPER project with one track per file in
-    the zip (the click too, when asked for), at the song's sample rate and
-    tempo, each file named relative to the project so it opens wherever the
-    zip is unpacked. Without it the zip is exactly as before.
+    `reaper` adds `<song>.rpp`: a REAPER project with one track per audio
+    file in the zip (the click too, when asked for), at the song's sample
+    rate and tempo. Every other file then goes in a Media folder, named
+    relative to the project so it opens wherever the zip is unpacked.
+    Without it the zip is exactly as before.
 
     `stems` is the active subset selected in the DAW (whitelisted). When omitted,
     every available stem is included.
@@ -2987,7 +2999,7 @@ async def get_all_stems_zip(
 
     # Resolve the requested subset (whitelisted) or fall back to all stems.
     # Takes go in only when asked for by id: "all stems" means the separation.
-    all_names = (*STEM_NAMES, *EXTRA_STEM_NAMES)
+    all_names = (*STEM_NAMES, *EXTRA_STEM_NAMES, *NATIVE_PART_NAMES)
     take_names: list[str] = []
     if stems:
         requested = {s for s in stems.split(",") if s}
@@ -2995,11 +3007,7 @@ async def get_all_stems_zip(
         requested -= set(take_names)
         if not requested <= set(all_names):
             raise HTTPException(status_code=422, detail="unknown stem requested")
-        if "vocals" in requested and _VOCAL_DECOMPOSITION_NAMES & requested:
-            raise HTTPException(
-                status_code=422,
-                detail="vocals cannot be combined with lead_vocals/backing_vocals (same signal)",
-            )
+        _refuse_overlap(requested)
         wanted = [name for name in all_names if name in requested]
     else:
         wanted = list(all_names)

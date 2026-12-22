@@ -62,9 +62,13 @@ from app.core.config import (
 )
 from app.core.models import Job, JobCancelled, _set
 from app.core.registry import set_proc
-from app.core.settings import lyrics_mending_enabled, transcribe_lyrics_enabled
+from app.core.settings import (
+    get_transcribe_lyrics,
+    lyrics_mending_enabled,
+    transcribe_lyrics_enabled,
+)
 from app.core.stem_files import decoded_wav, stem_exists, stem_path
-from app.pipeline.lyrics_lookup import lyrics_path, read_lyrics, write_lyrics
+from app.pipeline.lyrics_lookup import _OFFSET_LOCK, lyrics_path, read_lyrics, write_lyrics
 from app.pipeline.lyrics_repair import looks_stripped, mend_from_transcript, words_of
 from app.pipeline.lyrics_retime import save_transcript
 
@@ -538,6 +542,74 @@ def transcribe_lyrics(job: Job, job_dir: Path) -> bool:
     return True
 
 
+# ── asked for in the Lyrics tab ──
+
+
+def worker_device(device: str | None) -> str:
+    """The worker's device for a song separated on ``device`` (_device)."""
+    return "cuda" if device == "cuda" else "cpu"
+
+
+def detect_blocker(job: Job, job_dir: Path) -> str | None:
+    """Why lyrics cannot be detected for a finished song, or None: the
+    transcribe_lyrics setting is "off", there is no vocals stem, or it is too
+    quiet to hold words. "auto" does not block: it only says what an import
+    does by itself, and this is asked for."""
+    if get_transcribe_lyrics() == "off":
+        return "disabled"
+    if not stem_exists(job_dir / "stems", "vocals"):
+        return "no_vocals"
+    presence = (job.stem_presence or {}).get("vocals")
+    if isinstance(presence, int) and presence < TRANSCRIBE_MIN_VOCAL_PRESENCE:
+        return "quiet"
+    return None
+
+
+def detect_lyrics(
+    job: Job,
+    job_dir: Path,
+    *,
+    device: str | None,
+    before: dict[str, Any] | None,
+    cancelled: Callable[[], bool],
+    report: Callable[[str, int | None], None],
+) -> str:
+    """Transcribe a finished song's vocals into lyrics.json: "done", "empty"
+    when no words were heard, "changed" when the lyrics are not ``before``
+    any more (imported or edited meanwhile: those are kept), or "failed".
+    ``before`` is what the song had when the user asked, and agreed to
+    replace. Nothing is written but on "done". Raises JobCancelled."""
+    if cancelled():
+        raise JobCancelled()
+    vocals = stem_path(job_dir / "stems", "vocals")
+    with worker_audio(vocals) as audio:
+        result = (
+            _run_worker(
+                job,
+                _spawn_worker_cmd(audio, worker_device(device)),
+                cancelled=cancelled,
+                report=report,
+            )
+            if audio
+            else None
+        )
+    if result is None:
+        return "failed"
+    entry = build_lyrics(result, job)
+    if entry is None:
+        return "empty"
+    with _OFFSET_LOCK:
+        if cancelled():
+            raise JobCancelled()
+        if read_lyrics(job_dir) != before:
+            return "changed"
+        if not write_lyrics(job, job_dir, entry):
+            return "failed"
+    # The same words time the lyrics line by line without a second pass.
+    save_transcript(job_dir, result)
+    return "done"
+
+
 # ── lyrics that lost their accents ──
 
 
@@ -581,7 +653,7 @@ def mend_lyrics(job: Job, job_dir: Path) -> bool:
     Called by transcribe_lyrics once the setting allows a transcription, and
     shares its contract: never raises but JobCancelled."""
     entry = read_lyrics(job_dir)
-    if entry is None or entry["source"] != "lrclib" or "repaired" in entry:
+    if entry is None or entry["source"] != "lrclib" or "repaired" in entry or "edited" in entry:
         return False
     if not looks_stripped(entry["synced"] or entry["plain"]):
         return False

@@ -475,6 +475,40 @@ export async function stubVocalSplitHealth(page, capability) {
     fulfillFromServer(route, (body, response) => ({ response, json: { ...body, vocal_split: capability } })));
 }
 
+/**
+ * Open the list of an Extract row chip (stemRowView.js: "vocals", "strings")
+ * the way a mouse does, by pointing at it, and wait until it shows. Returns
+ * the list. A chip folded behind "..." is reached by opening that panel first.
+ */
+export async function openStemList(page, group) {
+  const chip = page.locator(`.stem-group-chip[data-group="${group}"]`);
+  if (await page.locator(`#stemOverflow .stem-group-chip[data-group="${group}"]`).count()) {
+    await page.locator("#stemMoreBtn").click();
+  }
+  await chip.hover();
+  const list = page.locator(`#stemList-${group}`);
+  await list.waitFor({ state: "visible", timeout: 5000 });
+  return list;
+}
+
+/**
+ * What the Extract row shows selected, per stem: a plain chip's or the Vocals
+ * chip's aria-pressed, and a tick's aria-checked in a list (Bass and Guitar
+ * are in the Strings list). Read from the DOM, whether a list is open or not.
+ */
+export function extractRowStems(page) {
+  return page.evaluate(() => {
+    const out = {};
+    for (const b of document.querySelectorAll(".stem-choice[data-stem]")) {
+      out[b.dataset.stem] = b.getAttribute("aria-pressed") === "true";
+    }
+    for (const i of document.querySelectorAll(".stem-list-item[data-stem]")) {
+      out[i.dataset.stem] = i.getAttribute("aria-checked") === "true";
+    }
+    return out;
+  });
+}
+
 export const exportUi = (page) => ({
   button: page.locator("#t-export-btn"),
   panel: page.locator("#t-export-panel"),

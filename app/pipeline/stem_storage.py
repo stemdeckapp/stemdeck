@@ -77,14 +77,22 @@ from app.core.stem_files import (
     stem_info,
     stem_url,
 )
+from app.core.stem_parts import NATIVE_PART_NAMES
 
 logger = logging.getLogger("stemdeck.pipeline")
 
 # Opus always decodes at this rate, whatever the input's was.
 _OPUS_RATE = 48000
 
-# Every stem file a finished song can hold.
-STORED_NAMES: tuple[str, ...] = (*STEM_NAMES, *EXTRA_STEM_NAMES, "original", "mix")
+# Every stem file a finished song can hold: the parts a DeFormer song keeps
+# beside guitar and other (app.core.stem_parts) are kept in its format too.
+STORED_NAMES: tuple[str, ...] = (
+    *STEM_NAMES,
+    *EXTRA_STEM_NAMES,
+    *NATIVE_PART_NAMES,
+    "original",
+    "mix",
+)
 # The alignment check compares the loudest block of this many seconds of each
 # stem, found in one sequential pass over both files (no seeking, constant
 # memory). After the exact length check it catches an output that decodes to
@@ -557,19 +565,26 @@ def _record(job: Job, kept: Kept | None) -> None:
 
 
 def _refresh_urls(job: Job, stems_dir: Path) -> None:
-    """Point the job's stem URLs (and the mix link, when it is a stem file) at
-    the files now on disk."""
-    stems = []
-    for entry in job.stems:
-        name = entry.get("name", "")
-        stems.append({**entry, "url": stem_url(job.id, stems_dir, name)} if name else entry)
+    """Point the job's stem and part URLs (and the mix link, when it is a stem
+    file) at the files now on disk."""
+
+    def refreshed(entries: list[dict[str, str]]) -> list[dict[str, str]]:
+        out = []
+        for entry in entries:
+            name = entry.get("name", "")
+            out.append({**entry, "url": stem_url(job.id, stems_dir, name)} if name else entry)
+        return out
+
     prefix = f"/api/jobs/{job.id}/stems/"
     mix_url = job.mix_url
     if mix_url and mix_url.startswith(prefix):
         name = Path(mix_url[len(prefix) :]).stem
         if name in STORED_NAMES:
             mix_url = stem_url(job.id, stems_dir, name)
-    _set(job, stems=stems, mix_url=mix_url)
+    changes: dict = {"stems": refreshed(job.stems), "mix_url": mix_url}
+    if job.parts is not None:
+        changes["parts"] = refreshed(job.parts)
+    _set(job, **changes)
 
 
 def store_stems(job: Job, job_dir: Path) -> None:

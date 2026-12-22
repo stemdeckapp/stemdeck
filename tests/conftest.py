@@ -9,6 +9,17 @@ from app.pipeline import jobqueue as _jobqueue
 
 
 @pytest.fixture(autouse=True)
+def _ample_memory(monkeypatch):
+    """Every test runs on a computer with 64 GB of system memory, whatever the
+    machine it really runs on, so what DeFormer fits (stem_models.fits,
+    deformer.memory_limit) does not change between machines."""
+    from app.core import memory as _memory
+
+    monkeypatch.setattr(_memory, "total_ram_mb", lambda: 65536)
+    monkeypatch.setattr(_memory, "available_ram_mb", lambda: 49152)
+
+
+@pytest.fixture(autouse=True)
 def _no_wikidata(monkeypatch):
     """No test reaches Wikidata. A job with an artist tag looks its band up
     while it runs (#699), so any pipeline or endpoint test with tags would
@@ -243,6 +254,23 @@ def _isolate_job_queue():
     _jobqueue._stopping = False
     _registry._pending_resume.clear()
     _registry._deleted.clear()
+
+
+@pytest.fixture(autouse=True)
+def _isolate_registry_jobs():
+    """The registry's job table is module-global, and most tests put a job in it
+    with `_jobs[job.id] = job`, which no monkeypatch undoes. Several files never
+    cleared it, and tests share ids ("abcdefabcdef"), so the job one test left
+    (a song with takes, say) showed up in the next test that asserts an empty
+    registry. Which file runs before which changes with the xdist split, so the
+    failure came and went between runs of the same commit."""
+    from app.core import registry as _registry
+
+    with _registry._lock:
+        _registry._jobs.clear()
+    yield
+    with _registry._lock:
+        _registry._jobs.clear()
 
 
 @pytest.fixture(autouse=True)

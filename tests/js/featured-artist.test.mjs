@@ -1,11 +1,7 @@
 // The featured artist at the top of We Recommend (static/js/featuredArtist.js, #1092):
-// which entry is current, who came before, what the grid leaves out,
-// how an image is drawn, and the "Previously featured" row.
-//
-// The row only draws with two entries or more, and FEATURED_ARTISTS has one, so
-// no browser test can reach it without changing the data. What the row draws
-// (previousFaces) and which grid card an avatar goes to (findFriendCard) are
-// therefore tested here; featured-artist.spec.mjs checks the row is absent.
+// which entry is current, what the grid leaves out, and how an image is drawn.
+// There is no "Previously featured" row: an earlier featured artist is an
+// ordinary partner in the grid again.
 //
 // Run:  node tests/js/featured-artist.test.mjs
 
@@ -15,9 +11,7 @@ import {
   pickFeatured,
   groupsWithout,
   imageShape,
-  initialOf,
-  previousFaces,
-  findFriendCard,
+  featuredTextKey,
   FEATURED_ARTISTS,
 } from "../../static/js/featuredArtist.js";
 import { TRANSLATIONS, hasKey } from "../../static/js/i18n.js";
@@ -49,53 +43,32 @@ check("no groups is null", findMember(undefined, "Ana") === null);
 
 // ── pickFeatured: current ──
 {
-  const { current, previous } = pickFeatured([entry("Ana")], GROUPS);
+  const { current } = pickFeatured([entry("Ana")], GROUPS);
   check("one entry is the current one", current?.entry.name === "Ana");
   check("the current entry carries its member (photo, role)", current?.member.logo === "/a.webp");
-  check("one entry has no one before it", same(previous, []));
 }
 {
   const { current } = pickFeatured([entry("Ana", "2026-11"), entry("Bea", "2026-12")], GROUPS);
   check("the last entry is the current one", current?.entry.name === "Bea");
 }
 {
-  const { current, previous } = pickFeatured([], GROUPS);
+  const { current } = pickFeatured([], GROUPS);
   check("an empty list has no current entry, so no card", current === null);
-  check("an empty list has no one before it", same(previous, []));
 }
 check("no list at all has no current entry", pickFeatured(undefined, GROUPS).current === null);
 
 // ── pickFeatured: an entry that names nobody ──
 {
-  const { current, previous } = pickFeatured([entry("Ana"), entry("Zed")], GROUPS);
+  const { current } = pickFeatured([entry("Ana"), entry("Zed")], GROUPS);
   check("a last entry that names nobody is skipped: the one before is current", current?.entry.name === "Ana");
-  check("and it is not listed as before", same(previous, []));
 }
 {
-  const { current, previous } = pickFeatured([entry("Zed"), entry("Ana")], GROUPS);
-  check("an earlier entry that names nobody is skipped", current?.entry.name === "Ana" && previous.length === 0);
+  const { current } = pickFeatured([entry("Zed"), entry("Ana")], GROUPS);
+  check("an earlier entry that names nobody is skipped", current?.entry.name === "Ana");
 }
 check("only entries that name nobody: no card", pickFeatured([entry("Zed")], GROUPS).current === null);
 check("resolveFeatured keeps only entries that name a member",
   same(resolveFeatured([entry("Zed"), entry("Bea"), null], GROUPS).map((r) => r.entry.name), ["Bea"]));
-
-// ── pickFeatured: previously featured ──
-{
-  const list = [entry("Ana", "2026-11"), entry("Bea", "2026-12"), entry("Cid", "2027-01")];
-  const { previous } = pickFeatured(list, GROUPS);
-  check("previously featured is most recent first", same(previous.map((p) => p.entry.name), ["Bea", "Ana"]));
-}
-{
-  const list = [entry("Ana", "2026-11"), entry("Bea", "2026-12"), entry("Ana", "2027-01"), entry("Dan", "2027-02")];
-  const { previous } = pickFeatured(list, GROUPS);
-  check("someone featured twice is listed once", same(previous.map((p) => p.entry.name), ["Ana", "Bea"]));
-}
-{
-  const list = [entry("Ana", "2026-11"), entry("Bea", "2026-12"), entry("Ana", "2027-01")];
-  const { current, previous } = pickFeatured(list, GROUPS);
-  check("the current artist is never listed as before, even if featured earlier too",
-    current?.entry.name === "Ana" && same(previous.map((p) => p.entry.name), ["Bea"]));
-}
 
 // ── groupsWithout ──
 {
@@ -119,37 +92,6 @@ check("a profile photo is a photo", imageShape({ logo: "/a.jpg", avatar: true })
 check("an image without avatar is a wordmark", imageShape({ logo: "/w.png" }) === "logo");
 check("no image is none", imageShape({ name: "X" }) === "none");
 check("no member is none", imageShape(undefined) === "none");
-
-// ── initialOf ──
-check("the initial is the first letter, upper case", initialOf("  dead roses") === "D");
-check("no name is a question mark", initialOf("") === "?" && initialOf(undefined) === "?");
-
-// ── previousFaces: what the "Previously featured" row draws ──
-{
-  const groups = [{ members: [
-    { name: "Ana", logo: "/a.jpg", avatar: true },
-    { name: "Bea", logo: "/b.png" },
-    { name: "Cid" },
-    { name: "Dan", logo: "/d.jpg", avatar: true },
-  ] }];
-  const list = [entry("Ana", "2026-09"), entry("Bea", "2026-10"), entry("Cid", "2026-11"), entry("Dan", "2026-12")];
-  const faces = previousFaces(pickFeatured(list, groups).previous);
-  check("one face per earlier artist, most recent first", same(faces.map((f) => f.name), ["Cid", "Bea", "Ana"]));
-  check("a photo face is cropped", same(faces[2], { name: "Ana", image: "/a.jpg", shape: "photo", initial: "A" }));
-  check("a wordmark face is shown whole", faces[1].shape === "logo" && faces[1].image === "/b.png");
-  check("a face with no image draws its initial", faces[0].shape === "none" && faces[0].image === "" && faces[0].initial === "C");
-  check("no earlier artist draws no face", same(previousFaces(pickFeatured([entry("Ana")], groups).previous), []));
-  check("nothing draws nothing", same(previousFaces(undefined), []));
-}
-
-// ── findFriendCard: where an avatar goes ──
-{
-  const card = (name) => ({ dataset: { friend: name } });
-  const cards = [card("Ana"), card("Bea"), {}, card("Cid")];
-  check("the card named by data-friend is found", findFriendCard(cards, "Bea") === cards[1]);
-  check("a name with no card is null", findFriendCard(cards, "Zed") === null);
-  check("no cards is null", findFriendCard(undefined, "Ana") === null);
-}
 
 // ── FEATURED_ARTISTS itself: read from the data, so a new featured artist
 //    is a change to the list alone ──
@@ -190,9 +132,28 @@ check("no name is a question mark", initialOf("") === "?" && initialOf(undefined
   // The list as the card sees it: groups made from the entries' own names, so
   // this checks the list (order, duplicates), not who is in FRIEND_GROUPS.
   const groups = [{ members: FEATURED_ARTISTS.map((e) => ({ name: e.name })) }];
-  const { current, previous } = pickFeatured(FEATURED_ARTISTS, groups);
+  const { current } = pickFeatured(FEATURED_ARTISTS, groups);
   check("the last entry is the current one", current?.entry === FEATURED_ARTISTS.at(-1));
-  check("the current artist is never also listed as before", !previous.some((p) => p.entry.name === current?.entry.name));
+  check("pickFeatured offers no earlier-artist list", !("previous" in pickFeatured(FEATURED_ARTISTS, groups)));
+}
+
+// ── bioKey: a longer text in place of the short role ──
+{
+  const member = { name: "Ana", roleKey: "friends.role.ana" };
+  const has = (k) => k === "friends.role.ana" || k === "bio.ana";
+  check("a bioKey a table has replaces the role", featuredTextKey({ bioKey: "bio.ana" }, member, has) === "bio.ana");
+  check("no bioKey shows the role", featuredTextKey({}, member, has) === "friends.role.ana");
+  check("a bioKey no table has falls back to the role", featuredTextKey({ bioKey: "bio.nobody" }, member, has) === "friends.role.ana");
+  check("no bioKey and no role is null", featuredTextKey({}, { name: "Bea" }, has) === null);
+  for (const e of FEATURED_ARTISTS) {
+    if (!e.bioKey) continue;
+    const missing = Object.entries(TRANSLATIONS)
+      .filter(([lang, table]) => lang !== "pt-PT" && !(e.bioKey in table)).map(([lang]) => lang);
+    check(`${e.id}: its bio is in every full table`, missing.length === 0, missing.join(", "));
+  }
+  check("GOATWOLF is the current featured artist", FEATURED_ARTISTS.at(-1)?.name === "GOATWOLF");
+  check("GOATWOLF has Instagram as the only link",
+    same(FEATURED_ARTISTS.at(-1)?.links, [{ label: "Instagram", url: "https://www.instagram.com/prodbygoatwolf/" }]));
 }
 
 // ── hasKey: how the card decides to draw a quote at all ──
@@ -203,7 +164,7 @@ check("a key no table has is not, so the card draws no quote", !hasKey("friends.
 const KEYS = [
   "friends.taglineAsk", "friends.featured.label", "friends.featured.startHere",
   "friends.featured.kind.single", "friends.featured.release", "friends.featured.listen",
-  "friends.featured.trackAria", "friends.featured.previous", "friends.featured.previousGo",
+  "friends.featured.trackAria",
 ];
 for (const [lang, table] of Object.entries(TRANSLATIONS)) {
   if (lang === "pt-PT") continue; // a variant: resolves through pt
@@ -211,14 +172,18 @@ for (const [lang, table] of Object.entries(TRANSLATIONS)) {
   check(`${lang} has every featured-artist string`, missing.length === 0, missing.join(", "));
   check(`${lang} track name keeps {title} and {artist}`,
     table["friends.featured.trackAria"]?.includes("{title}") && table["friends.featured.trackAria"]?.includes("{artist}"));
-  check(`${lang} avatar name keeps its {name}`, table["friends.featured.previousGo"]?.includes("{name}"));
 }
 // The design has no monthly cadence: the card stays until the next entry.
 const monthly = /del mes|of the month|du mois|do mês|des Monats/i;
 const promises = Object.values(TRANSLATIONS).flatMap((table) =>
-  ["friends.featured.label", "friends.featured.previous", "help.featuredPrevious", "help.recommend"]
+  ["friends.featured.label", "help.recommend"]
     .filter((k) => monthly.test(table[k] || "")).map((k) => `${k}: ${table[k]}`));
 check("no label promises a featured artist every month", promises.length === 0, promises.join(" | "));
+// The removed row leaves no string behind in any table.
+const leftovers = Object.entries(TRANSLATIONS).flatMap(([lang, table]) =>
+  ["friends.featured.previous", "friends.featured.previousGo", "help.featuredPrevious"]
+    .filter((k) => k in table).map((k) => `${lang}:${k}`));
+check("no Previously featured string is left in any table", leftovers.length === 0, leftovers.join(", "));
 const allText = Object.values(TRANSLATIONS)
   .flatMap((table) => Object.entries(table))
   .filter(([k]) => k.startsWith("friends.") || k.startsWith("help.featured") || k.startsWith("help.friend") || k === "help.recommend")

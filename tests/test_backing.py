@@ -222,6 +222,50 @@ def test_without_vocals_wav_the_split_stands_in(jobs_dir):
     assert not names & {"lead_vocals.wav", "backing_vocals.wav", "vocals.wav"}
 
 
+_GUITAR_PARTS = ("guitar_acoustic", "guitar_electric")
+_OTHER_PARTS = ("strings", "sitar", "pitched_percussion", "keys", "wind", "sfx", "rest")
+
+
+def test_a_part_is_never_summed_beside_its_parent(jobs_dir):
+    _make_job(jobs_dir, names=(*FREQ, *_GUITAR_PARTS, *_OTHER_PARTS))
+    stems = jobs_dir / JOB / "stems"
+    parts = {f"{n}.wav" for n in (*_GUITAR_PARTS, *_OTHER_PARTS)}
+    for remove in FREQ:
+        names = {p.name for p in backing_mod.backing_inputs(stems, remove)}
+        assert names == {f"{n}.wav" for n in FREQ if n != remove}
+        assert not names & parts
+    paths = backing_mod.rest_inputs(stems, ("guitar", "other"))
+    assert [p.name for p in paths] == ["guitar.wav", "other.wav"]
+
+
+def test_without_its_file_a_whole_family_stands_in_for_its_parent(jobs_dir):
+    names = [n for n in FREQ if n not in ("guitar", "other")]
+    _make_job(jobs_dir, names=(*names, *_GUITAR_PARTS, *_OTHER_PARTS))
+    stems = jobs_dir / JOB / "stems"
+    got = {p.name for p in backing_mod.backing_inputs(stems, "bass")}
+    assert {f"{n}.wav" for n in (*_GUITAR_PARTS, *_OTHER_PARTS)} <= got
+    # Removed: the parent leaves with all of its parts.
+    got = {p.name for p in backing_mod.backing_inputs(stems, "guitar")}
+    assert not got & {f"{n}.wav" for n in _GUITAR_PARTS}
+    assert {f"{n}.wav" for n in _OTHER_PARTS} <= got
+    paths = backing_mod.rest_inputs(stems, ("other",))
+    assert [p.name for p in paths] == [f"{n}.wav" for n in _OTHER_PARTS]
+    # The sum of the family is what the parent's lane would have been.
+    out, _built = backing_mod.ensure_rest(JOB, jobs_dir / JOB, ("other",))
+    expect = sum(_read(stems / f"{n}.wav") for n in _OTHER_PARTS)
+    assert np.max(np.abs(_read(out) - expect)) <= 2 / 32768
+
+
+def test_a_family_missing_a_part_does_not_stand_in(jobs_dir):
+    names = [n for n in FREQ if n != "guitar"]
+    _make_job(jobs_dir, names=(*names, "guitar_acoustic"))
+    stems = jobs_dir / JOB / "stems"
+    got = {p.name for p in backing_mod.backing_inputs(stems, "bass")}
+    assert "guitar_acoustic.wav" not in got
+    with pytest.raises(backing_mod.BackingError):
+        backing_mod.rest_inputs(stems, ("guitar",))
+
+
 def test_unknown_stems_are_refused_by_the_builder(jobs_dir):
     with pytest.raises(ValueError):
         backing_mod.backing_inputs(jobs_dir, "../bass")
@@ -465,7 +509,8 @@ async def test_deleting_the_song_drops_its_sums_and_locks(jobs_dir, client):
         assert (await c.get(f"/api/jobs/{JOB}/backing/bass.wav")).status_code == 200
         assert (await c.get(f"/api/jobs/{JOB}/rest/drums.wav")).status_code == 200
         assert _job_locks()
-        assert (await c.delete(f"/api/jobs/{JOB}")).status_code == 200
+        deleted = await c.delete(f"/api/jobs/{JOB}")
+        assert deleted.status_code == 200
     assert not _cache().exists()
     assert not _job_locks()
 
@@ -476,7 +521,8 @@ async def test_a_held_lock_outlives_the_delete(jobs_dir, client):
     try:
         with lock:
             async with client as c:
-                assert (await c.delete(f"/api/jobs/{JOB}")).status_code == 200
+                deleted = await c.delete(f"/api/jobs/{JOB}")
+                assert deleted.status_code == 200
             assert backing_mod._locks.get((JOB, "backing_without_bass.wav")) is lock
     finally:
         backing_mod._locks.pop((JOB, "backing_without_bass.wav"), None)
@@ -490,7 +536,8 @@ async def test_songs_made_and_deleted_leave_no_locks_behind(jobs_dir, client):
             _make_job(jobs_dir, job_id=job_id)
             assert (await c.get(f"/api/jobs/{job_id}/backing/bass.wav")).status_code == 200
             assert (await c.get(f"/api/jobs/{job_id}/rest/drums.wav")).status_code == 200
-            assert (await c.delete(f"/api/jobs/{job_id}")).status_code == 200
+            deleted = await c.delete(f"/api/jobs/{job_id}")
+            assert deleted.status_code == 200
     assert len(backing_mod._locks) == before
 
 

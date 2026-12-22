@@ -1,9 +1,11 @@
 """A REAPER project (.rpp) for a set of exported stems.
 
-The project sits next to the stems in the export zip and names each one by
-its file name alone. REAPER resolves a relative FILE against the folder the
-.rpp is in, so once the zip is unpacked the project opens with every stem on
-its own track, all starting at 0 and lined up exactly as in StemDeck.
+The project sits at the top of the export zip with the audio in a Media
+folder beside it, and names each file "Media/<file>". REAPER resolves a
+relative FILE against the folder the .rpp is in, so once the zip is unpacked
+the project opens with every stem on its own track, all starting at 0 and
+lined up exactly as in StemDeck. The project's recording path is the same
+folder, so what REAPER records or renders into the project lands there too.
 
 Kept to what REAPER needs to load the project as intended: the sample rate
 (so nothing is resampled on open), the song's tempo (so the grid and a click
@@ -23,6 +25,10 @@ import time
 # REAPER's source block type for each export format.
 # Ogg Opus (.opus) is "OPUS", the type REAPER itself saves for one.
 _SOURCE_TYPES = {"wav": "WAVE", "flac": "FLAC", "mp3": "MP3", "ogg": "VORBIS", "opus": "OPUS"}
+
+# The folder beside the .rpp that holds its files. Written with "/" in the
+# project and in the zip, which every platform reads.
+MEDIA_DIR = "Media"
 
 DEFAULT_BPM = 120.0
 _MIN_BPM = 1.0
@@ -53,7 +59,7 @@ def build_rpp(
     bpm: float | None,
 ) -> str:
     """The project text. `files` is (track name, file name) per track, in
-    order; each file name is relative to the .rpp."""
+    order; each file name is a file in the MEDIA_DIR folder beside the .rpp."""
     source_type = _SOURCE_TYPES[fmt]
     tempo = bpm if bpm and _MIN_BPM <= bpm <= _MAX_BPM else DEFAULT_BPM
     lines = [
@@ -61,6 +67,7 @@ def build_rpp(
         "  RIPPLE 0",
         f"  SAMPLERATE {int(sample_rate)} 0 0",
         f"  TEMPO {tempo:.6g} 4 4",
+        f'  RECORD_PATH {_quote(MEDIA_DIR)} ""',
     ]
     for track, file in files:
         lines += [
@@ -75,7 +82,7 @@ def build_rpp(
             "      LOOP 0",
             f"      NAME {_quote(file)}",
             f"      <SOURCE {source_type}",
-            f"        FILE {_quote(file)}",
+            f"        FILE {_quote(f'{MEDIA_DIR}/{file}')}",
             "      >",
             "    >",
             "  >",

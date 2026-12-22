@@ -20,7 +20,8 @@ import soundfile as sf
 from app.core import stem_models
 from app.core.config import STEM_NAMES
 from app.core.models import Job
-from app.core.registry import _jobs
+from app.core.registry import _jobs, parts_on_disk
+from app.core.stem_parts import PARTS
 from app.pipeline import stem_reextract as rx
 from tests.ffmpeg_probe import skip_without_ffmpeg
 
@@ -320,6 +321,188 @@ def test_vocals_take_their_lead_and_backing_into_the_undo_copy(jobs_dir, monkeyp
     assert {"lead_vocals", "backing_vocals"} <= {s["name"] for s in job.stems}
 
 
+# -- The parts of a DeFormer song (app.core.stem_parts) stay whole families
+
+GUITAR_PARTS = PARTS["guitar"]
+OTHER_PARTS = PARTS["other"]
+NAMED_OTHER = tuple(p for p in OTHER_PARTS if p != "rest")
+
+
+def _song_with_parts(jobs_dir: Path, **kw) -> tuple[Job, dict]:
+    """A song with every DeFormer part beside its stems: guitar's two parts
+    add up to guitar, other's seven to other ("rest" is the remainder)."""
+    job, values = _song(jobs_dir, **kw)
+    stems_dir = jobs_dir / JOB / "stems"
+    amp = kw.get("amp", 0.05)
+    acoustic = values["guitar"] // 2
+    parts = {"guitar_acoustic": acoustic, "guitar_electric": values["guitar"] - acoustic}
+    for i, name in enumerate(NAMED_OTHER):
+        parts[name] = _noise(200 + i, amp / 4)
+    parts["rest"] = values["other"] - sum(parts[n] for n in NAMED_OTHER)
+    for name, data in parts.items():
+        _write(stems_dir / f"{name}.wav", data)
+    job.parts = parts_on_disk(JOB, stems_dir)
+    return job, {**values, **parts}
+
+
+def _six(values: dict) -> dict:
+    return {n: values[n] for n in STEM_NAMES}
+
+
+def _family_sum(stems_dir: Path, parent: str) -> np.ndarray:
+    return sum(_read(stems_dir / f"{n}.wav") for n in PARTS[parent])
+
+
+def _part_names(job: Job) -> list[str]:
+    return [p["name"] for p in job.parts or []]
+
+
+def test_guitar_takes_its_parts_into_the_undo_copy_and_back(jobs_dir, monkeypatch):
+    job, values = _song_with_parts(jobs_dir)
+    stems_dir = jobs_dir / JOB / "stems"
+    before = {n: (stems_dir / f"{n}.wav").read_bytes() for n in (*GUITAR_PARTS, *OTHER_PARTS)}
+    new = _noise(99)
+    monkeypatch.setattr(rx, "separate", FakeRun(_six(values), "guitar", new))
+    assert _run(job, jobs_dir)["state"] == "done"
+    # Made from the guitar that left: they left with it, into its undo copy.
+    for name in GUITAR_PARTS:
+        assert not rx.stem_exists(stems_dir, name)
+    assert _part_names(job) == list(OTHER_PARTS)
+    entry = rx.undo_entry(job, jobs_dir / JOB, "guitar")
+    assert entry is not None
+    assert sorted(p.name for p in entry.extras) == sorted(f"{n}.wav" for n in GUITAR_PARTS)
+    # "rest" took the same -delta as "other": the family still adds up.
+    assert np.array_equal(_read(stems_dir / "rest.wav"), values["rest"] - (new - values["guitar"]))
+    assert np.array_equal(_family_sum(stems_dir, "other"), _read(stems_dir / "other.wav"))
+    assert {s["name"] for s in job.stems} == set(STEM_NAMES)
+
+    rx.undo_stem(job, jobs_dir / JOB, "guitar")
+    for name in (*GUITAR_PARTS, *OTHER_PARTS):
+        assert (stems_dir / f"{name}.wav").read_bytes() == before[name], name
+    assert _part_names(job) == [*GUITAR_PARTS, *OTHER_PARTS]
+    assert np.array_equal(_family_sum(stems_dir, "guitar"), _read(stems_dir / "guitar.wav"))
+    assert job.stem_undo is None
+    assert not (jobs_dir / JOB / rx.UNDO_DIRNAME).exists()
+    urls = {p["name"]: p["url"] for p in job.parts}
+    assert urls["rest"] == f"/api/jobs/{JOB}/stems/rest.wav?v=2"
+
+
+def test_every_re_extract_keeps_the_other_family_adding_up(jobs_dir, monkeypatch):
+    job, values = _song_with_parts(jobs_dir)
+    stems_dir = jobs_dir / JOB / "stems"
+    named = {n: (stems_dir / f"{n}.wav").read_bytes() for n in NAMED_OTHER}
+    guitar_parts = {n: (stems_dir / f"{n}.wav").read_bytes() for n in GUITAR_PARTS}
+    new_drums = _noise(77)
+    monkeypatch.setattr(rx, "separate", FakeRun(_six(values), "drums", new_drums))
+    assert _run(job, jobs_dir, "drums")["state"] == "done"
+    delta = new_drums - values["drums"]
+    assert np.array_equal(_read(stems_dir / "rest.wav"), values["rest"] - delta)
+    assert np.array_equal(_family_sum(stems_dir, "other"), _read(stems_dir / "other.wav"))
+    # The six named instruments and guitar's parts are not touched.
+    for name, data in {**named, **guitar_parts}.items():
+        assert (stems_dir / f"{name}.wav").read_bytes() == data
+    assert job.stem_revisions == {"drums": 1, "other": 1, "rest": 1}
+    assert _part_names(job) == [*GUITAR_PARTS, *OTHER_PARTS]
+    rx.undo_stem(job, jobs_dir / JOB, "drums")
+    assert np.array_equal(_read(stems_dir / "rest.wav"), values["rest"])
+
+
+def test_undos_out_of_order_keep_every_family_adding_up(jobs_dir, monkeypatch):
+    job, values = _song_with_parts(jobs_dir)
+    stems_dir = jobs_dir / JOB / "stems"
+    before = _sum_on_disk(stems_dir)
+    monkeypatch.setattr(rx, "separate", FakeRun(_six(values), "guitar", _noise(99)))
+    _run(job, jobs_dir, "guitar")
+    now = {n: _read(stems_dir / f"{n}.wav") for n in STEM_NAMES}
+    monkeypatch.setattr(rx, "separate", FakeRun(now, "bass", _noise(77)))
+    _run(job, jobs_dir, "bass")
+    rx.undo_stem(job, jobs_dir / JOB, "guitar")
+    assert np.array_equal(_sum_on_disk(stems_dir), before)
+    for parent in ("guitar", "other"):
+        assert np.array_equal(_family_sum(stems_dir, parent), _read(stems_dir / f"{parent}.wav"))
+    assert _part_names(job) == [*GUITAR_PARTS, *OTHER_PARTS]
+    assert set(job.stem_undo) == {"bass"}
+
+
+def test_a_turned_down_song_turns_its_parts_down_too(jobs_dir, monkeypatch):
+    job, values = _song_with_parts(jobs_dir, amp=0.003)
+    stems_dir = jobs_dir / JOB / "stems"
+    burst = np.zeros((FRAMES, 2), dtype=np.int64)
+    burst[1000:3000] = 32200
+    run_values = {n: values[n] for n in STEM_NAMES}
+    run_values["drums"] = values["drums"] - burst
+    fake = FakeRun(
+        run_values, "drums", values["drums"] + burst, mix=sum(values[n] for n in STEM_NAMES)
+    )
+    monkeypatch.setattr(rx, "separate", fake)
+    # Drums gains the burst, so "other" and "rest" lose it: both would clip.
+    state = _run(job, jobs_dir, "drums")
+    assert state["state"] == "done"
+    gain = job.stem_gain
+    assert gain is not None and 0.9 < gain < 1.0
+    for name in (*GUITAR_PARTS, *NAMED_OTHER):
+        got = _read(stems_dir / f"{name}.wav")
+        assert np.max(np.abs(got - np.rint(values[name] * gain))) <= 1, name
+        assert job.stem_revisions[name] == 1
+    for parent in ("guitar", "other"):
+        diff = _family_sum(stems_dir, parent) - _read(stems_dir / f"{parent}.wav")
+        assert np.max(np.abs(diff)) <= len(PARTS[parent]), parent
+    assert np.max(np.abs(_read(stems_dir / "rest.wav"))) <= rx._LIMIT
+    # The undo puts drums back at this level; the families still add up.
+    rx.undo_stem(job, jobs_dir / JOB, "drums")
+    for parent in ("guitar", "other"):
+        diff = _family_sum(stems_dir, parent) - _read(stems_dir / f"{parent}.wav")
+        assert np.max(np.abs(diff)) <= len(PARTS[parent]) + 1, parent
+
+
+def test_guitar_undo_puts_its_parts_back_at_the_level_the_song_has_now(jobs_dir, monkeypatch):
+    job, values = _song_with_parts(jobs_dir, amp=0.003)
+    stems_dir = jobs_dir / JOB / "stems"
+    monkeypatch.setattr(rx, "separate", FakeRun(_six(values), "guitar", _noise(99, 0.003)))
+    _run(job, jobs_dir, "guitar")
+    now = {n: _read(stems_dir / f"{n}.wav") for n in STEM_NAMES}
+    burst = np.zeros((FRAMES, 2), dtype=np.int64)
+    burst[1000:3000] = 32200
+    run_values = dict(now)
+    run_values["drums"] = now["drums"] - burst
+    monkeypatch.setattr(
+        rx, "separate", FakeRun(run_values, "bass", now["bass"] + burst, mix=sum(now.values()))
+    )
+    _run(job, jobs_dir, "bass")
+    gain = job.stem_gain
+    assert gain is not None and gain < 1.0
+    rx.undo_stem(job, jobs_dir / JOB, "guitar")
+    for name in GUITAR_PARTS:
+        got = _read(stems_dir / f"{name}.wav")
+        assert np.max(np.abs(got - np.rint(values[name] * gain))) <= 1, name
+    assert np.max(np.abs(_family_sum(stems_dir, "guitar") - _read(stems_dir / "guitar.wav"))) <= 2
+    assert _part_names(job) == [*GUITAR_PARTS, *OTHER_PARTS]
+
+
+def test_an_undo_record_takes_only_the_stems_own_parts(jobs_dir, monkeypatch):
+    job, values = _song_with_parts(jobs_dir)
+    monkeypatch.setattr(rx, "separate", FakeRun(_six(values), "guitar", _noise(99)))
+    _run(job, jobs_dir, "guitar")
+    record = job.stem_undo["guitar"]
+    assert sorted(record["extras"]) == sorted(f"{n}.wav" for n in GUITAR_PARTS)
+    # A part of another family named in the record: the record is damaged.
+    job.stem_undo = {"guitar": {**record, "extras": [*record["extras"], "lead_vocals.wav"]}}
+    assert rx.undo_entry(job, jobs_dir / JOB, "guitar") is None
+    job.stem_undo = {"guitar": {**record, "extras": ["../rest.wav"]}}
+    assert rx.undo_entry(job, jobs_dir / JOB, "guitar") is None
+
+
+def test_a_song_without_parts_keeps_a_record_without_them(jobs_dir, monkeypatch):
+    job, values = _song(jobs_dir)
+    stems_dir = jobs_dir / JOB / "stems"
+    monkeypatch.setattr(rx, "separate", FakeRun(_six(values), "drums", _noise(99)))
+    _run(job, jobs_dir, "drums")
+    assert job.parts is None and "parts" not in job.to_record()
+    assert not any(stems_dir.glob("rest.*"))
+    rx.undo_stem(job, jobs_dir / JOB, "drums")
+    assert job.parts is None and "parts" not in job.to_record()
+
+
 # -- What leaves the song as it was
 
 
@@ -355,7 +538,8 @@ def test_a_cancel_during_the_separation_changes_nothing(jobs_dir, monkeypatch):
     monkeypatch.setattr(rx, "separate", fake)
     worker = threading.Thread(target=_run, args=(job, jobs_dir))
     worker.start()
-    assert fake.started.wait(5)
+    finished = fake.started.wait(5)
+    assert finished
     assert rx.cancel(JOB)
     fake.gate.set()
     worker.join(10)

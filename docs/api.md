@@ -31,7 +31,7 @@ The endpoints the web app itself uses. They are not a stable public interface an
 | GET | `/api/jobs/{id}/stems/{name}.wav` | Stream a single stem as the song stores it: WAV, MP3 (`audio/mpeg`) for a song stored as MP3 (#783), or Ogg Opus (`audio/ogg`) for one stored as Opus (#1178) |
 | GET | `/api/jobs/{id}/stems/{name}.opus` | A stem of a song stored as Opus, as stored, with Range. `?as=wav` serves a WAV of its exact samples instead, decoded once and cached, for a browser that cannot decode Ogg Opus (#1178) |
 | GET | `/api/jobs/{id}/stems/{name}.mp3` | A stem as MP3: the stored file for a song stored as MP3, else a cached transcode |
-| GET | `/api/jobs/{id}/stems/all.zip` | The chosen stems (and takes) as one ZIP, named after the song. Query: `format`, `stems`, and the click options. `reaper=1` (default off) adds `<song>.rpp`, a REAPER project with one track per file in the zip (the click too), at the stems' sample rate and the beat grid's tempo (the detected grid's median tempo, or the tempo fitted to the beats of a grid you edited or made; 120 without a grid), each file named relative to the project; the download is then named `<song>_reaper.zip`. Without it the zip is unchanged (#1071). `midi=1` (default off) adds the MIDI file of each stem in the zip (only the asked stems when `stems` is given), `<song>_<stem>.mid` beside `<song>_<stem>.<format>`; a song with none gets the zip it would have had |
+| GET | `/api/jobs/{id}/stems/all.zip` | The chosen stems (and takes) as one ZIP, named after the song. Query: `format`, `stems`, and the click options. `reaper=1` (default off) adds `<song>.rpp`, a REAPER project with one track per audio file in the zip (the click too), at the stems' sample rate and the beat grid's tempo (the detected grid's median tempo, or the tempo fitted to the beats of a grid you edited or made; 120 without a grid), with `<song>.rpp` at the top of the zip and every other file (audio and MIDI) in a `Media` folder beside it, named by relative path (`Media/<file>`) and set as the project's recording path; the download is then named `<song>_reaper.zip`. Without it the zip is unchanged (#1071). `midi=1` (default off) adds the MIDI file of each stem in the zip (only the asked stems when `stems` is given), `<song>_<stem>.mid` beside `<song>_<stem>.<format>`; a song with none gets the zip it would have had |
 | GET | `/api/jobs/{id}/video.mp4` | Mux the current mix with the source video (MP4 upload or YouTube) into an MP4 |
 | DELETE | `/api/jobs/{id}` | Remove job dir from disk (terminal jobs only) |
 | GET | `/api/jobs/{id}/takes/{take_id}/sync` | A recorded take's picture sync: `{video_sync, camera_start_sec}`. See [Take picture sync](#take-picture-sync) |
@@ -67,6 +67,34 @@ The endpoints the web app itself uses. They are not a stable public interface an
 | DELETE | `/api/my-models/{id}` | Remove a model and its files: `200 {removed: id}` |
 | GET | `/api/speed-test` | `{state, step, pct, error, error_code, result}`: `state` is `idle`, `running`, `done`, `failed` or `cancelled`; `step` is `disk`, `cpu`, `cuda`, `mps` or null; `pct` is 0 to 100; `error` is null or a fixed sentence; `error_code` is null or why a failed run failed: `torch-missing`, `model-missing` (`htdemucs_6s` is not downloaded yet), `timeout`, `stalled` or `failed`; `result` is the saved benchmark result below in every state, or null when no benchmark was ever run |
 
+## Why an import failed
+
+A job that ends with `status: "error"` carries `error_detail`: the cause, then ` — `, then the last line of what failed, redacted of paths and addresses and cut to 200 characters (`<cause> — <words>`; a bare `<cause>` when there are no words). The page turns the cause into a sentence in the chosen language and shows the words under it, in the banner and in the bell.
+
+Causes: `out-of-memory`, `unsupported-device`, `disk-full`, `model-download`, `source-bot-check`, `source-bot-check-cookies`, `source-blocked`, `source-unavailable`, `source-network`, `bad-input`, `unknown`.
+
+- `source-bot-check`: YouTube turned the connection away (its sign-in check, or a 429 on a YouTube link), common on a VPN or a shared address. The sentence says to turn the VPN off for the import or pick another server, and names the YouTube cookies setting (Settings, Experimental).
+- `source-bot-check-cookies`: the same, while a cookies file is already set. The sentence says the file did not help and to export a fresh one. The file's path is never in `error_detail`.
+- `source-blocked`: a 429 or 403 from any other site.
+- `source-network`: yt-dlp could not reach the site (`Unable to download webpage`, a timeout, a reset connection).
+
+## Stems the Extract row offers
+
+`GET /api/config` answers `{stem_names, extra_stem_names, active_stems, stem_set, locked_stems, locked_reason}`.
+
+| Field | Meaning |
+|---|---|
+| `stem_names` | The classic six, whatever the models |
+| `active_stems` | What the Extract row offers, in order. The thirteen leaves (guitar and other as their DeFormer parts) as soon as one stem is saved on a DeFormer that can run here; else the classic six |
+| `stem_set` | `"deformer"` when `active_stems` holds the parts, else `"classic"` |
+| `locked_stems` | The nine DeFormer parts, listed only when a DeFormer is saved for some stem but cannot run here. The page shows them greyed and never offers them. Empty otherwise |
+| `locked_reason` | Why, when `locked_stems` is not empty: `cannot_run` (no DeFormer engine in this install), `not_set_up` (no checked weights, or the terms not accepted) or `no_fit` (the GPU or system memory, MPS, or the limits you set). `null` otherwise |
+
+With no DeFormer saved nothing extra is listed. A job that picks a part runs
+one DeFormer for all five stems (the larger when both sizes are saved), so the
+other stems come from that pass too; a job that picks no part keeps the plan as
+saved.
+
 ## Separation settings
 
 `GET /api/settings` carries these beside the settings that were already there.
@@ -79,10 +107,17 @@ backing are not chosen.
 | `stem_models_resolved` | The model the next song uses on this machine, per stem |
 | `stem_models_recommended` | What `"auto"` would pick per stem |
 | `stem_models_reason` | Why the vocals recommendation is what it is: `gpu`, `cpu`, `mps`, `low-vram`, `unavailable`, or `over-budget` when a benchmark that still matches this machine moved the vocals on a CUDA GPU from Kim to `htdemucs_6s` |
-| `stem_model_catalog` | `{stems, models, min_vram_mb, deployment}`. `stems` lists a row per stem: `choices` for a stem you can choose, or `fixed` for one you cannot (`lead_backing` with `available` and `reason`, the code `/api/health` gives under `vocal_split` when it cannot be made or null, `other`, and every stem when a deployment pins the model). `models` maps a model id to `name`, `user`, `engine` (`demucs`, `mel_roformer`, or `user_roformer` for a model you added), `stems` (the stems it can supply, sorted), `license`, `source_url`, `download_bytes`, `cpu_rtf`, `gpu_rtf`, `available`, `downloaded` and `note_key`. A model you added also has `size` and `estimated` (see [My models](#my-models)). `deployment` is the pinned model id, or null |
+| `deformer_cpu` | Whether DeFormer may run on the processor. `false` until turned on |
+| `deformer_vram_limit_gb`, `deformer_ram_limit_gb` | The most GPU and system memory DeFormer may use, whole GB, or null for automatic |
+| `deformer_vram_limit_range`, `deformer_ram_limit_range` | `[lowest, highest]` GB each limit takes on this computer (never more than it has), or null when it has too little to set one |
+| `stem_model_catalog` | `{stems, models, min_vram_mb, deployment}`. `stems` lists a row per stem: `choices` for a stem you can choose, or `fixed` for one you cannot (`lead_backing` with `available` and `reason`, the code `/api/health` gives under `vocal_split` when it cannot be made or null, `other`, and every stem when a deployment pins the model). `models` maps a model id to `name`, `user`, `engine` (`demucs`, `mel_roformer`, or `user_roformer` for a model you added), `stems` (the stems it can supply, sorted), `license`, `source_url`, `download_bytes`, `cpu_rtf`, `gpu_rtf`, `available`, `downloaded` and `note_key`. A DeFormer (weights you bring) also has `brought`, `requires_terms`, `terms_accepted`, `installable`, `weights_file`, `weights_bytes`, `native`, `min_vram_mb`, `min_ram_mb` and `fits` (whether this computer's memory can hold it on the device the next job runs on). A model you added also has `size` and `estimated` (see [My models](#my-models)). `deployment` is the pinned model id, or null |
 | `speed_test` | The last benchmark result, or null when it was never run. `stale: true` when this machine no longer matches the one it ran on |
 
 If the registry cannot be read, the endpoint still answers, with `htdemucs_6s` recommended and the reason `unavailable`.
+
+`POST /api/settings` also takes `deformer_cpu` (a JSON boolean),
+`deformer_vram_limit_gb` and `deformer_ram_limit_gb` (a whole number inside its
+range, or null for automatic). Anything else is a 422 and nothing changes.
 
 `POST /api/settings` takes a partial `stem_models`, for example
 `{"stem_models": {"vocals": "kim_mel_roformer", "drums": "auto"}}`. Stems left

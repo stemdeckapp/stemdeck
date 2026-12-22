@@ -344,13 +344,14 @@ def cheap_to_measure(model_id: str, device: str, factor: float) -> bool:
 
 
 def device_table(device: str, measured: Mapping[str, Mapping[str, object]]) -> dict:
-    """Every registry model's speed on ``device``: the measured ones as
+    """Every timed registry model's speed on ``device`` (stem_models.SPEED_TESTED:
+    not DeFormer, whose weights the person brings): the measured ones as
     measured, the rest estimated from the measured 6s. ``measured`` maps a
     model id to {"rtf", "peak_mb"} and must hold the 6s."""
     six = measured[MEASURED_MODEL]
     factor = machine_factor(float(six["rtf"]), device)
     table: dict[str, dict] = {}
-    for model_id in stem_models.MODELS:
+    for model_id in stem_models.SPEED_TESTED:
         got = measured.get(model_id)
         if got is not None:
             table[model_id] = {
@@ -581,7 +582,9 @@ def _clean_table(raw: object) -> dict | None:
     if not isinstance(six, Mapping) or six.get("measured") is not True:
         return None
     table: dict[str, dict] = {}
-    for model_id in stem_models.MODELS:
+    # The timed models only: a saved result from before DeFormer existed, or
+    # one taken with it set up, reads the same.
+    for model_id in stem_models.SPEED_TESTED:
         entry = raw.get(model_id)
         if not isinstance(entry, Mapping):
             return None
@@ -802,10 +805,12 @@ def measure_disk(
             try:
                 os.close(fd)
             except OSError:
+                # Best-effort close of the temp file descriptor; the descriptor may already be closed.
                 pass
         try:
             path.unlink()
         except FileNotFoundError:
+            # Already gone: nothing to remove.
             pass
         except OSError as exc:
             logger.error("speed test: could not remove %s: %s", path, exc)
@@ -941,7 +946,7 @@ def check_worker_result(device: str, raw: object) -> tuple[dict | None, str | No
         return None, "failed", torch
     measured: dict[str, dict] = {}
     for model_id, entry in models.items():
-        if model_id not in stem_models.MODELS or not isinstance(entry, Mapping):
+        if model_id not in stem_models.SPEED_TESTED or not isinstance(entry, Mapping):
             continue
         rtf = _finite(entry.get("rtf"), 0.0, 1000.0)
         if rtf is None:
@@ -996,11 +1001,13 @@ def signal_tree(proc: subprocess.Popen, *, hard: bool) -> None:
         try:
             proc.kill()
         except OSError:
+            # Process already exited: nothing left to kill.
             pass
         return
     try:
         os.killpg(proc.pid, signal.SIGKILL if hard else signal.SIGTERM)
     except (ProcessLookupError, PermissionError):
+        # Process group already gone or not ours to signal: nothing to do.
         pass
     except OSError as exc:
         logger.warning("speed test: could not signal the worker group: %s", exc)
@@ -1013,6 +1020,7 @@ def stop_process(proc: subprocess.Popen) -> None:
         try:
             proc.wait(timeout=KILL_WAIT_SEC)
         except subprocess.TimeoutExpired:
+            # Still running after the wait: the caller force-kills next.
             pass
     # Its children too, even when the worker itself has exited.
     signal_tree(proc, hard=True)
@@ -1131,6 +1139,7 @@ def run_device(
             try:
                 proc.stdout.close()
             except OSError:
+                # Best-effort close of the worker's stdout; the process is already finished.
                 pass
         register(None)
 

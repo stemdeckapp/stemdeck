@@ -69,7 +69,9 @@ def test_lists_every_built_in_model_by_purpose(client, folders):
         assert entry["name"] == model.name
         assert set(entry["stems"]) == set(model.stems)
         assert entry["license"] == model.license
-        assert entry["download_bytes"] == model.download_bytes
+        # Weights the person brings (DeFormer) are never downloaded here.
+        expected = None if model.brought is not None else model.download_bytes
+        assert entry["download_bytes"] == expected, model.id
     assert models["uvr_karaoke_2"]["use"] == "lead_backing"
     assert models["uvr_karaoke_2"]["stems"] == ["lead_backing"]
     assert models["uvr_karaoke_2"]["license"] == "MIT"
@@ -98,7 +100,7 @@ def test_missing_folders_read_as_not_downloaded(client, folders):
     for model_id, entry in models.items():
         if model_id == "basic_pitch":
             continue
-        if model_id == "muscriptor":
+        if model_id in ("muscriptor", "deformer_m", "deformer_s"):
             # Never downloaded: the person has not pointed StemDeck at theirs.
             assert (entry["state"], entry["download_bytes"]) == ("not_set", None)
             assert entry["downloadable"] is False
@@ -224,7 +226,8 @@ def test_whisper_file_names():
 
 def test_the_route_is_read_only(client, folders):
     assert client.post("/api/models").status_code == 405
-    assert client.delete("/api/models").status_code == 405
+    deleted = client.delete("/api/models")
+    assert deleted.status_code == 405
 
 
 def test_the_second_piano_engine_is_listed_with_its_download(client, folders):
@@ -294,6 +297,8 @@ SOURCES = {
     "ymt3": ("Sungkyun Chang", "https://huggingface.co/mimbres/YourMT3"),
     # The weights the person brings: their authors' own organization page.
     "muscriptor": ("Kyutai and Mirelo", "https://huggingface.co/MuScriptor"),
+    "deformer_m": ("Meta AI (Tal, Adi)", "https://huggingface.co/facebook/DeFormer"),
+    "deformer_s": ("Meta AI (Tal, Adi)", "https://huggingface.co/facebook/DeFormer"),
     "whisper_turbo": ("OpenAI", "https://github.com/openai/whisper"),
     "whisper_small": ("OpenAI", "https://github.com/openai/whisper"),
     "beat_this": ("Foscarin, Schlüter and Widmer (JKU Linz)", "https://github.com/CPJKU/beat_this"),
@@ -312,6 +317,9 @@ LICENCES = {
     "ymt3": "Apache-2.0",
     # The weights' licence (the code is MIT): non-commercial.
     "muscriptor": "CC BY-NC 4.0",
+    # Code and weights, Meta's repository and model card: non-commercial.
+    "deformer_m": "CC BY-NC 4.0",
+    "deformer_s": "CC BY-NC 4.0",
     "whisper_turbo": "MIT",
     "whisper_small": "MIT",
     # Its README: the code and the published weights are MIT. It said no

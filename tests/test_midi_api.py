@@ -396,7 +396,8 @@ async def test_a_run_writes_the_file_and_serves_its_state(jobs_dir, client, work
     meta = await _saved_meta(jobs_dir / JOB, "piano", state["midi"]["piano"])
     assert meta["midi"]["piano"]["state"] == "done"
     registry = json.loads((jobs_dir / "registry.json").read_text(encoding="utf-8"))
-    assert next(j for j in registry["jobs"] if j["id"] == JOB)["midi"]["piano"]["notes"] == 7
+    found = next(j for j in registry["jobs"] if j["id"] == JOB)
+    assert found["midi"]["piano"]["notes"] == 7
     assert not list((jobs_dir / JOB / "midi").glob(".*"))
     assert midi_run.current() is None
 
@@ -536,7 +537,8 @@ async def test_one_run_at_a_time_across_the_server(jobs_dir, client, worker):
             r = await c.post(f"/api/jobs/{job_id}/midi", json={"stem": stem})
             _refused(r, 409, "busy")
         # The song is busy for everything else that writes into it.
-        assert (await c.delete(f"/api/jobs/{JOB}")).status_code == 409
+        deleted = await c.delete(f"/api/jobs/{JOB}")
+        assert deleted.status_code == 409
         _refused(await c.delete(f"/api/jobs/{JOB}/midi/piano"), 409, "busy")
         assert (await c.post(f"/api/jobs/{JOB}/midi/piano/cancel")).json() == {"state": "cancelled"}
         assert (await c.post(f"/api/jobs/{OTHER}/midi", json={"stem": "bass"})).status_code == 202
@@ -691,7 +693,8 @@ async def test_deleting_the_song_takes_its_midi(jobs_dir, client, worker):
     async with client as c:
         await c.post(f"/api/jobs/{JOB}/midi", json={"stem": "piano"})
         await _settled(c)
-        assert (await c.delete(f"/api/jobs/{JOB}")).status_code == 200
+        deleted = await c.delete(f"/api/jobs/{JOB}")
+        assert deleted.status_code == 200
     assert not (jobs_dir / JOB).exists()
 
 
@@ -717,7 +720,8 @@ async def test_traversal_and_unknown_names(jobs_dir, client, worker):
         ):
             # Refused, by the stem whitelist or by no route matching at all
             # (405 when the decoded path lands on another route's shape).
-            assert (await c.delete(url)).status_code in (400, 404, 405), url
+            deleted = await c.delete(url)
+            assert deleted.status_code in (400, 404, 405), url
             assert (await c.post(url + "/cancel")).status_code in (400, 404, 405), url
         assert (jobs_dir / JOB / "midi" / "piano.mid").is_file()
 
@@ -771,6 +775,18 @@ async def test_an_audio_and_midi_download_of_one_stem_carries_its_own_file_only(
     ]
     names = set(zipfile.ZipFile(io.BytesIO(every.content)).namelist())
     assert {"Song_bass.mid", "Song_piano.mid"} <= names
+
+
+async def test_a_reaper_zip_keeps_the_midi_with_the_audio_in_media(jobs_dir, client, worker):
+    _song(jobs_dir)
+    async with client as c:
+        await c.post(f"/api/jobs/{JOB}/midi", json={"stem": "bass"})
+        await _settled(c, "bass")
+        r = await c.get(f"/api/jobs/{JOB}/stems/all.zip?stems=bass&midi=1&reaper=1")
+    assert r.status_code == 200, r.text
+    archive = zipfile.ZipFile(io.BytesIO(r.content))
+    assert sorted(archive.namelist()) == ["Media/Song_bass.mid", "Media/Song_bass.wav", "Song.rpp"]
+    assert 'FILE "Media/Song_bass.wav"' in archive.read("Song.rpp").decode("utf-8")
 
 
 # -- the notes of a file (the piano roll)
