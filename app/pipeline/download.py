@@ -134,6 +134,39 @@ def _cancellable(job: Job, fn):
     return result.get("value")
 
 
+def _cancel_aware(job: Job, ydl):
+    """Make a YoutubeDL stop at its next request or message once ``job`` is cancelled.
+
+    yt-dlp calls the progress hook only while bytes arrive. Resolving a link
+    (page, player response, the challenge solver's warnings) can run for many
+    seconds before the first one, and a song trashed in that stretch kept
+    resolving, then fetching, until the first chunk came. Every step of that
+    work makes a request or reports a warning, so raising from those two
+    stops it at the next step, in the job's own thread, with nothing left
+    running that could write into the job's folder afterwards. A step that is
+    mid-request ends when the request does; the socket timeout bounds it.
+
+    Set on the instance, so a stand-in YoutubeDL without these methods is
+    left as it is.
+    """
+
+    def guard(name: str) -> None:
+        original = getattr(ydl, name, None)
+        if original is None:
+            return
+
+        def checked(*args, **kwargs):
+            if job.cancel_requested:
+                raise JobCancelled()
+            return original(*args, **kwargs)
+
+        setattr(ydl, name, checked)
+
+    guard("urlopen")
+    guard("report_warning")
+    return ydl
+
+
 # YouTube refusing to serve us at all, as opposed to a video being unavailable.
 # Cookies are the only remedy in-tree: yt-dlp ships no PO token generator.
 _BOT_CHECK = ("sign in to confirm", "http error 429", "too many requests")
@@ -555,6 +588,7 @@ def _download_video_track(job: Job, url: str, job_dir: Path, *, use_cookies: boo
     failed = False
     try:
         with YoutubeDL(ydl_opts) as ydl:
+            _cancel_aware(job, ydl)
             ydl.extract_info(url, download=True)
     except JobCancelled:
         raise
@@ -593,6 +627,7 @@ def download(job: Job, url: str, job_dir: Path) -> Path:
 
         def ask() -> dict:
             with YoutubeDL(opts) as ydl:
+                _cancel_aware(job, ydl)
                 return ydl.extract_info(url, download=False) or {}
 
         return _cancellable(job, ask)
@@ -638,6 +673,7 @@ def download(job: Job, url: str, job_dir: Path) -> Path:
             "progress_hooks": [hook],
         }
         with YoutubeDL(ydl_opts) as ydl:
+            _cancel_aware(job, ydl)
             return ydl.extract_info(url, download=True) or {}
 
     # If the probe already needed cookies, this request will too -- go straight
@@ -667,8 +703,13 @@ def download(job: Job, url: str, job_dir: Path) -> Path:
     # Best-effort: fetch the real video stream for the MP4 export.
     # Non-fatal -- on any failure the job proceeds audio-only.
     if is_youtube:
+        # A cancel that landed while the fetch ended must not start another one.
+        if job.cancel_requested:
+            raise JobCancelled()
         _download_video_track(job, url, job_dir, use_cookies=needs_cookies)
 
+    if job.cancel_requested:
+        raise JobCancelled()
     candidates = sorted(job_dir.glob("source.*"))
     if not candidates:
         raise RuntimeError("yt-dlp finished but no source file was produced")
