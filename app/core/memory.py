@@ -67,7 +67,7 @@ def _inactive_file(folder: Path, key: str) -> int:
             if name == key:
                 return int(value)
     except (OSError, ValueError):
-        pass
+        pass  # no memory.stat or a non-numeric value: report no reclaimable cache
     return 0
 
 

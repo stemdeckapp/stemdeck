@@ -292,7 +292,8 @@ def test_room_counts_the_wavs_the_job_writes(tmp_path, monkeypatch):
     assert float(tensor.abs().max()) == 0.0
     assert acc.path is not None and acc.path.stat().st_size == size
     del tensor
-    assert acc.close() is True
+    closed = acc.close()
+    assert closed is True
     assert list(tmp_path.iterdir()) == []
 
 

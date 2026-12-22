@@ -493,8 +493,8 @@ def test_every_code_is_one_the_record_accepts():
 
     for code in deformer.FAILURE_CODES | {"crashed", "stalled"}:
         assert _FALLBACK_CODE_RE.match(code), code
-    with pytest.raises(ValueError):
-        deformer.DeFormerError("not_a_code")
+    with pytest.raises(ValueError, match="failure code"):
+        raise deformer.DeFormerError("not_a_code")
 
 
 # ── the real worker process ──

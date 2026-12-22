@@ -389,7 +389,7 @@ def _deformer_state(anywhere: bool) -> dict:
             try:
                 any_there = any_there or (Path(folder) / brought.name).exists()
             except (OSError, ValueError):
-                pass
+                pass  # an unreadable or malformed folder path counts as no file there
         any_ready = any_ready or ready
         models[model_id] = {"file": brought.name, "size": brought.size, "ready": ready}
     if folder is None:
