@@ -241,7 +241,8 @@ def test_detection_can_be_cancelled_and_one_runs_at_a_time(client, monkeypatch):
     cancelled = client.delete(DETECT)
     assert cancelled.status_code == 200
     assert wait_for(client)["state"] == "idle"
-    assert rt.current_run(JOB_ID).ended.wait(10)
+    finished = rt.current_run(JOB_ID).ended.wait(10)
+    assert finished
     assert not lyrics_file().exists()
     cancelled_again = client.delete(DETECT)
     assert cancelled_again.status_code == 200

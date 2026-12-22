@@ -211,7 +211,8 @@ async def test_deleting_versions_never_deletes_a_stem(jobs_dir, client):
             r = await c.post(f"/api/jobs/{JOB}/versions", json={"stems": stems})
             made.append(r.json()["version"]["id"])
         for vid in made:
-            assert (await c.delete(f"/api/jobs/{JOB}/versions/{vid}")).status_code == 200
+            deleted = await c.delete(f"/api/jobs/{JOB}/versions/{vid}")
+            assert deleted.status_code == 200
     assert _stem_bytes(jobs_dir) == before
 
 
@@ -242,7 +243,8 @@ async def test_bad_bodies_are_422_not_500(jobs_dir, client):
         assert r.status_code == 422
         rename = f"{url}/{DEFAULT_VERSION_ID}"
         for body in ({}, {"name": ""}, {"name": "   \n"}, {"name": 5}):
-            assert (await c.patch(rename, json=body)).status_code == 422, body
+            patched = await c.patch(rename, json=body)
+            assert patched.status_code == 422, body
         fill = f"/api/jobs/{JOB}/fill-stems"
         for body in ({}, {"stems": []}, {"stems": ["kazoo"]}, {"stems": "drums"}):
             assert (await c.post(fill, json=body)).status_code == 422, body
@@ -266,7 +268,8 @@ async def test_unknown_jobs_versions_and_traversal_are_404(jobs_dir, client):
         assert (await c.get("/api/jobs/ffffffffffff/versions")).status_code == 404
         r = await c.patch(f"/api/jobs/{JOB}/versions/zz99", json={"name": "x"})
         assert r.status_code == 404
-        assert (await c.delete(f"/api/jobs/{JOB}/versions/zz99")).status_code == 404
+        deleted = await c.delete(f"/api/jobs/{JOB}/versions/zz99")
+        assert deleted.status_code == 404
         r = await c.delete(f"/api/jobs/{JOB}/versions/..%2F..%2Fregistry.json")
         assert r.status_code in (404, 405)
         r = await c.post("/api/jobs/..%2F..%2Fetc/fill-stems", json={"stems": ["drums"]})

@@ -717,11 +717,14 @@ def test_a_lookup_that_keeps_nothing_leaves_the_candidates(tmp_path: Path, monke
 def test_nothing_to_look_for_starts_nothing(tmp_path: Path, monkeypatch):
     lrclib = _answer()
     monkeypatch.setattr(ll, "_fetch_json", lrclib)
-    assert LyricsLookup.start(Job(id="abcdefabc324", title="A video"), tmp_path) is None
+    started = LyricsLookup.start(Job(id="abcdefabc324", title="A video"), tmp_path)
+    assert started is None
     write_candidates(Job(id="abcdefabc325"), tmp_path, [])
-    assert LyricsLookup.start(_tagged_job("abcdefabc325"), tmp_path) is None, "asked lately"
+    started = LyricsLookup.start(_tagged_job("abcdefabc325"), tmp_path)
+    assert started is None, "asked lately"
     (tmp_path / "lyrics.json").write_text("{}", encoding="utf-8")
-    assert LyricsLookup.start(_tagged_job("abcdefabc325"), tmp_path) is None, "already has some"
+    started = LyricsLookup.start(_tagged_job("abcdefabc325"), tmp_path)
+    assert started is None, "already has some"
     assert lrclib.asked == []
 
 
@@ -737,7 +740,8 @@ def test_the_identity_still_being_found_is_waited_for(tmp_path: Path, monkeypatc
     identified = threading.Event()
 
     def wait_identity():
-        assert identified.wait(5)
+        finished = identified.wait(5)
+        assert finished
         return {"title": "Popular", "artist": "Ariana Grande", "album": "Wicked: The Soundtrack"}
 
     lookup = LyricsLookup.start(job, tmp_path, identity=wait_identity)
@@ -898,7 +902,8 @@ async def test_a_job_cancelled_while_the_lookup_is_out_gets_no_lyrics(tmp_path: 
     job = Job(id="abcdefabc344")
 
     def cancelled_mid_separation(job, source, job_dir):
-        assert lrclib.called.wait(5)
+        finished = lrclib.called.wait(5)
+        assert finished
         job.cancel_requested = True
         gate.set()
         raise JobCancelled()

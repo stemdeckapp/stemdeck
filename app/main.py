@@ -197,6 +197,7 @@ configure_portable_environment()
 try:
     import librosa  # noqa: F401  -- intentional warm-up import
 except ImportError:
+    # librosa is optional; analyze() degrades gracefully without it.
     pass
 
 _log = logging.getLogger("stemdeck")
@@ -232,6 +233,7 @@ def app_version() -> str:
     try:
         return package_version("stemdeck")
     except PackageNotFoundError:
+        # Not installed as a package: fall through to the generated version file.
         pass
     try:
         from app._version import __version__

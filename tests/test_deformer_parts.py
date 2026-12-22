@@ -444,6 +444,7 @@ def test_a_worker_stopped_mid_pass_leaves_a_file_the_parent_removes(tmp_path):
                 try:
                     pipe.close()
                 except OSError:
+                    # Best-effort pipe close in teardown; the process is already terminated.
                     pass
 
     separate._remove_accumulators(job_dir)

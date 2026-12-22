@@ -43,6 +43,7 @@ def _rmtree(path: Path) -> None:
     try:
         shutil.rmtree(path)
     except FileNotFoundError:
+        # Already removed: the goal of the delete is met.
         pass
     except Exception:
         logger.warning("failed to remove %s", path, exc_info=True)

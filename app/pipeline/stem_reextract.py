@@ -587,6 +587,7 @@ def _forget_undo(job: Job, job_dir: Path, stem: str) -> None:
     try:
         root.rmdir()  # only when empty
     except OSError:
+        # Folder not empty or already gone: leave it in place.
         pass
 
 

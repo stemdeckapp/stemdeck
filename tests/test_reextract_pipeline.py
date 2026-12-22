@@ -538,7 +538,8 @@ def test_a_cancel_during_the_separation_changes_nothing(jobs_dir, monkeypatch):
     monkeypatch.setattr(rx, "separate", fake)
     worker = threading.Thread(target=_run, args=(job, jobs_dir))
     worker.start()
-    assert fake.started.wait(5)
+    finished = fake.started.wait(5)
+    assert finished
     assert rx.cancel(JOB)
     fake.gate.set()
     worker.join(10)

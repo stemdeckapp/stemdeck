@@ -509,7 +509,8 @@ async def test_deleting_the_song_drops_its_sums_and_locks(jobs_dir, client):
         assert (await c.get(f"/api/jobs/{JOB}/backing/bass.wav")).status_code == 200
         assert (await c.get(f"/api/jobs/{JOB}/rest/drums.wav")).status_code == 200
         assert _job_locks()
-        assert (await c.delete(f"/api/jobs/{JOB}")).status_code == 200
+        deleted = await c.delete(f"/api/jobs/{JOB}")
+        assert deleted.status_code == 200
     assert not _cache().exists()
     assert not _job_locks()
 
@@ -520,7 +521,8 @@ async def test_a_held_lock_outlives_the_delete(jobs_dir, client):
     try:
         with lock:
             async with client as c:
-                assert (await c.delete(f"/api/jobs/{JOB}")).status_code == 200
+                deleted = await c.delete(f"/api/jobs/{JOB}")
+                assert deleted.status_code == 200
             assert backing_mod._locks.get((JOB, "backing_without_bass.wav")) is lock
     finally:
         backing_mod._locks.pop((JOB, "backing_without_bass.wav"), None)
@@ -534,7 +536,8 @@ async def test_songs_made_and_deleted_leave_no_locks_behind(jobs_dir, client):
             _make_job(jobs_dir, job_id=job_id)
             assert (await c.get(f"/api/jobs/{job_id}/backing/bass.wav")).status_code == 200
             assert (await c.get(f"/api/jobs/{job_id}/rest/drums.wav")).status_code == 200
-            assert (await c.delete(f"/api/jobs/{job_id}")).status_code == 200
+            deleted = await c.delete(f"/api/jobs/{job_id}")
+            assert deleted.status_code == 200
     assert len(backing_mod._locks) == before
 
 
