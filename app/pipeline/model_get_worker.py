@@ -1,4 +1,4 @@
-"""One built-in model downloaded for Settings > Models, in a process of its own.
+"""One supported model downloaded for Settings > Models, in a process of its own.
 
 Run as ``python -m app.pipeline.model_get_worker --model <id> --token <hex>``
 by app/core/model_get.py, which can stop it at any moment. The model's plan

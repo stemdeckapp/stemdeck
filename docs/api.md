@@ -53,8 +53,8 @@ The endpoints the web app itself uses. They are not a stable public interface an
 | GET | `/api/controllers/export` | Query `device` (a device id, or `all`, the default): the export file (`stemdeck.controller-mapping`), without device ids, port ids or binding ids, as `stemdeck-controller-<name>.json`; `404` for an unknown or malformed id |
 | POST | `/api/speed-test` | Start the benchmark (Settings > Separation): `202 {"state": "running"}`; `409` with `code: "busy"` and a fixed `detail` while a song is separating, a song waits in a queue that is not paused, a stem fill or a Lead + Backing split holds the pipeline, a benchmark is already running, the server is stopping, or a stems folder move is in progress. A running benchmark holds the pipeline, so a song imported meanwhile waits for it |
 | POST | `/api/speed-test/cancel` | Cancel a running benchmark; answers the state as the GET does |
-| GET | `/api/models` | Every built-in model (Settings > Models): its purpose, licence, source, and state and size on disk, with the Download button's run. See [Built-in models](#built-in-models) |
-| POST | `/api/models/{id}/download` | Download one built-in model now: `202 {state: "running"}`, or `404`/`409` `{detail, code}` |
+| GET | `/api/models` | Every supported model (Settings > Models): its purpose, licence, source, and state and size on disk, with the Download button's run. See [Supported models](#supported-models) |
+| POST | `/api/models/{id}/download` | Download one supported model now: `202 {state: "running"}`, or `404`/`409` `{detail, code}` |
 | GET | `/api/models/download` | The Download button's run: state, model, phase, bytes, total, error code |
 | GET | `/api/settings/models-location` | Where the models are kept, their size, and whether Settings may move them. See [Models location](#models-location) |
 | POST | `/api/settings/models-location` | Move the models to another folder: JSON `{path}` → `200 {path, files, bytes_moved, kept, old_path, restart_required: true}`, or a refusal `{detail, code}` |
@@ -415,9 +415,9 @@ works on it is refused with `409 job_busy`, as for every other run on a
 finished song. Deleting a song, emptying the Trash and the factory reset
 remove its `midi/` folder and `midi.json` with the rest of it.
 
-## Built-in models
+## Supported models
 
-`GET /api/models` lists every model StemDeck comes with, for Settings > Models:
+`GET /api/models` lists every model StemDeck supports, for Settings > Models. It does not ship the models: each is downloaded from its publisher the first time a track needs it:
 
 ```
 {
@@ -452,7 +452,7 @@ verified (a model a deployment swapped in); the list is in
 used for comes from `stem_models_resolved` and `transcribe_<stem>` /
 `transcribe_<stem>_engine` in `GET /api/settings`, not from here. The song-sections
 model is not listed: the Hugging Face hub caches it under a layout only its
-package names. Built-in models are never removed through the API (`remove` is
+package names. Supported models are never removed through the API (`remove` is
 false): a running separation may be reading the file.
 
 `downloadable` says the Download button can fetch the model here: one this

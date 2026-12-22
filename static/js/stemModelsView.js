@@ -120,7 +120,7 @@ export function modelAvailable(d, id) {
   return models(d)[id]?.available !== false;
 }
 
-/** Whether a built-in model's weights are the person's own download (DeFormer). */
+/** Whether a supported model's weights are the person's own download (DeFormer). */
 export function isBrought(d, id) {
   return models(d)[id]?.brought === true;
 }
