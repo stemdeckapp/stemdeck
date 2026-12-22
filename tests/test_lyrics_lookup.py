@@ -793,19 +793,36 @@ async def test_a_link_finishes_with_its_lyrics_on_disk_and_costs_no_time(
     """The lookup starts once the download has the tags and runs while the job
     separates, so the job is done with lyrics.json written, the flag in its
     state and registry record, the text in neither, and waiting cost nothing."""
-    lrclib = _answer()
+    # Causality, not a stopwatch: separation ends only once the lookup's
+    # thread has, so finish() has nothing to wait for. Whether it waited is
+    # read off the thread at the moment finish() is called.
+    started: list[ll.LyricsLookup] = []
+    waited_for_the_thread: list[bool] = []
+    real_start = ll.LyricsLookup.start.__func__
+    real_finish = ll.LyricsLookup.finish
 
-    def answer_slowly(endpoint, params):
-        time.sleep(0.1)
-        return lrclib(endpoint, params)
+    def start(cls, *args, **kwargs):
+        lookup = real_start(cls, *args, **kwargs)
+        started.append(lookup)
+        return lookup
 
-    monkeypatch.setattr(ll, "_fetch_json", answer_slowly)
+    def finish(self, *args, **kwargs):
+        waited_for_the_thread.append(self._thread.is_alive())
+        return real_finish(self, *args, **kwargs)
+
+    def separate_until_the_lookup_is_in(job, source, job_dir):
+        (job_dir / "stems").mkdir(parents=True, exist_ok=True)
+        started[0]._thread.join(30)
+
+    monkeypatch.setattr(ll.LyricsLookup, "start", classmethod(start))
+    monkeypatch.setattr(ll.LyricsLookup, "finish", finish)
+    monkeypatch.setattr(ll, "_fetch_json", _answer())
     job = Job(id="abcdefabc340")
     _jobs[job.id] = job
     try:
         with (
             patch("app.pipeline.runner.download", side_effect=_download_with_tags),
-            patch("app.pipeline.runner._run_common", side_effect=_separation(0.8)),
+            patch("app.pipeline.runner._run_common", side_effect=separate_until_the_lookup_is_in),
         ):
             await run_pipeline(job, URL, tmp_path)
     finally:
@@ -816,7 +833,7 @@ async def test_a_link_finishes_with_its_lyrics_on_disk_and_costs_no_time(
     state = job.to_state()
     assert state["has_lyrics"] is True
     assert "line 3" not in json.dumps(state), "the text stays out of the state"
-    assert job.stage_timings["lyrics_wait"] < 0.1, "the answer was already waiting"
+    assert waited_for_the_thread == [False], "the answer was already waiting"
     registry = (tmp_path / "registry.json").read_text(encoding="utf-8")
     [record] = [r for r in json.loads(registry)["jobs"] if r["id"] == job.id]
     assert record["has_lyrics"] is True
