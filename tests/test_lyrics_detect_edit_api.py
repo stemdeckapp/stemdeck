@@ -238,11 +238,13 @@ def test_detection_can_be_cancelled_and_one_runs_at_a_time(client, monkeypatch):
     again = client.post(DETECT)
     assert (again.status_code, again.json()["detail"]) == (409, "busy")
     time.sleep(0.5)
-    assert client.delete(DETECT).status_code == 200
+    cancelled = client.delete(DETECT)
+    assert cancelled.status_code == 200
     assert wait_for(client)["state"] == "idle"
     assert rt.current_run(JOB_ID).ended.wait(10)
     assert not lyrics_file().exists()
-    assert client.delete(DETECT).status_code == 200
+    cancelled_again = client.delete(DETECT)
+    assert cancelled_again.status_code == 200
 
 
 def test_the_jobs_cancel_stops_a_detection_too(client, monkeypatch):
@@ -258,7 +260,8 @@ def test_deleting_the_job_stops_the_detection(client, monkeypatch):
     sleeping_worker(monkeypatch)
     client.post(DETECT)
     time.sleep(0.3)
-    assert client.delete(f"/api/jobs/{JOB_ID}").status_code == 200
+    deleted = client.delete(f"/api/jobs/{JOB_ID}")
+    assert deleted.status_code == 200
     assert not (jobs_mod.JOBS_DIR / JOB_ID).exists()
 
 
@@ -285,7 +288,8 @@ def test_unknown_or_malformed_jobs_are_404(client, route, job_id):
     url = route.replace(JOB_ID, job_id)
     assert client.get(url).status_code in (404, 405)
     assert client.post(url, json={"line": 0, "old": "a", "text": "b"}).status_code in (404, 405)
-    assert client.delete(url).status_code in (404, 405)
+    deleted = client.delete(url)
+    assert deleted.status_code in (404, 405)
 
 
 def test_a_body_that_is_not_a_yes_is_422(client):
