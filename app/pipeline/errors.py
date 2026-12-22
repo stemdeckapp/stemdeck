@@ -88,8 +88,10 @@ _CAUSE_PATTERNS: tuple[tuple[str, tuple[str, ...]], ...] = (
         (
             # Apostrophe-insensitive: yt-dlp's wording is "Sign in to confirm
             # you're not a bot", and the quoting has changed between releases.
-            # YouTube's own check, so the cause says YouTube.
-            "sign in to confirm",
+            # YouTube's own check, so the cause says YouTube. Not the words
+            # "sign in to confirm" alone: "Sign in to confirm your age" is a
+            # video, not the connection (source-unavailable below).
+            "not a bot",
         ),
     ),
     (
@@ -109,6 +111,9 @@ _CAUSE_PATTERNS: tuple[tuple[str, tuple[str, ...]], ...] = (
             "video unavailable",
             "private video",
             "has been removed",
+            # An age-restricted video, which YouTube serves to a signed-in
+            # account only.
+            "confirm your age",
         ),
     ),
     # yt-dlp's own words for a request that never got an answer. After the
