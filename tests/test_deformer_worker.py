@@ -647,9 +647,16 @@ def test_the_worker_runs_a_deformer_job_end_to_end(tmp_path):
     assert lines.index(percents[-1]) < lines.index("@@DONE@@")
     out = job_dir / SIX / "song"
     written = {n: np.load(out / f"{n}.wav") for n in (*SELECTABLE_STEMS, "other")}
-    scale = next((float(ln[len("@@SCALE@@") :]) for ln in lines if ln.startswith("@@SCALE@@")), 1.0)
-    # Six stems that add up to the song, with one shared scale.
-    np.testing.assert_allclose(sum(written.values()), mix / scale, atol=1e-5)
+    said = next((float(ln[len("@@SCALE@@") :]) for ln in lines if ln.startswith("@@SCALE@@")), 1.0)
+    # Six stems that add up to the song, with one shared scale. The worker says
+    # that scale to four decimals, so the exact one is read back from the
+    # stems: the least-squares divisor of the song. It has to be the said one,
+    # to the rounding of the line, and then the stems have to match the song
+    # divided by it, with no slack for the rounding.
+    total = sum(written.values()).astype(np.float64)
+    scale = float((mix.astype(np.float64) * total).sum() / (total * total).sum())
+    assert abs(scale - said) <= 0.5e-4 + 1e-6
+    np.testing.assert_allclose(total, mix / scale, atol=1e-5)
     assert sorted(p.name for p in out.iterdir()) == sorted(f"{n}.wav" for n in written)
 
 
