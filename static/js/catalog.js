@@ -6939,7 +6939,7 @@ ${transcriptionLaneRows()}
           </div>
         </div>
       </div>
-      <!-- Models: every built-in model by purpose, drawn by static/js/modelsSettings.js
+      <!-- Models: every supported model by purpose, drawn by static/js/modelsSettings.js
            from GET /api/models (hidden on a server without the route), then My models. -->
       <div class="settings-pane hidden" data-pane="models" id="settings-pane-models" role="tabpanel" aria-labelledby="settings-tab-models">
         <!-- Where the models are kept (#1252), wired by wireModelsLocation.
@@ -6961,10 +6961,10 @@ ${transcriptionLaneRows()}
           </div>
         </div>
         <div class="settings-group models-builtin-group" hidden>
-          <h4 class="settings-group-title" data-i18n="settings.models.builtIn.title">Built-in models</h4>
-          <p class="settings-group-desc" data-i18n="settings.models.builtIn.desc">The models StemDeck comes with. Each one downloads the first time a track needs it and stays on this computer.</p>
+          <h4 class="settings-group-title" data-i18n="settings.models.builtIn.title">Supported models</h4>
+          <p class="settings-group-desc" data-i18n="settings.models.builtIn.desc">The models StemDeck works with. Each one is downloaded from its publisher the first time a track needs it and stays on this computer.</p>
           <div class="models-inventory"></div>
-          <p class="settings-row-desc models-remove-note" data-i18n="settings.models.removeNote">Built-in models cannot be removed here: a separation that is running may be reading one, and the next track would download it again.</p>
+          <p class="settings-row-desc models-remove-note" data-i18n="settings.models.removeNote">Supported models cannot be removed here: a separation that is running may be reading one, and the next track would download it again.</p>
         </div>
         <!-- My models, wired by static/js/myModels.js (from separationSettings.js,
              whose stem selects offer them). Shown only when the server answers

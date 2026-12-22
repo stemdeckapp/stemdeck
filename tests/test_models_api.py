@@ -1,4 +1,4 @@
-"""GET /api/models: Settings, Models' list of the built-in models.
+"""GET /api/models: Settings, Models' list of the supported models.
 
 What each model is for, whether its files are on disk and how much they hold,
 read from the folders the downloading code uses. Read-only, and never a path in

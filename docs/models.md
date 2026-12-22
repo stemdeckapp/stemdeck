@@ -6,7 +6,7 @@ license file are documented here.
 
 ## Where each model comes from
 
-Settings > Models shows a **Source** line under every built-in model: who
+Settings > Models shows a **Source** line under every supported model: who
 made it, and a link to the page they publish it on. The link is always the
 original author's own page, never a re-upload or a mirror, and it opens in
 your web browser (in the desktop app too). Each fact below was read on that

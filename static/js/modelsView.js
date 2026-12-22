@@ -154,7 +154,7 @@ export function licenceLine(entry, t) {
 }
 
 /**
- * A built-in model's "Source" line: who made it and the page they publish
+ * A supported model's "Source" line: who made it and the page they publish
  * it on, linked; "Source: not verified" with no link when the server has
  * no verified source for it (a model a deployment swapped in).
  */

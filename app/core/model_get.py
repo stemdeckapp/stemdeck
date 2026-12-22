@@ -1,4 +1,4 @@
-"""Settings > Models: the Download button of a built-in model.
+"""Settings > Models: the Download button of a supported model.
 
 POST /api/models/{id}/download (app/api/config.py) starts a download, which
 runs in a process of its own (app/pipeline/model_get_worker.py) so the

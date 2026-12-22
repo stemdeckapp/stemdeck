@@ -1,5 +1,5 @@
 // A translated sentence with one external link inside it: the "Source" lines
-// of Settings > Models (modelsView.js for the built-in models, myModelsView.js
+// of Settings > Models (modelsView.js for the supported models, myModelsView.js
 // for the ones a person added). linkedSentence() is pure, so
 // tests/js/models-view.test.mjs runs it under node; linkedLine() draws it.
 

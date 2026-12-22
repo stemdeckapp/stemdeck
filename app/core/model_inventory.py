@@ -1,4 +1,4 @@
-"""Settings, Models: every built-in model, what it is for, and what it holds on disk.
+"""Settings, Models: every supported model, what it is for, and what it holds on disk.
 
 Read-only. GET /api/models (app/api/config.py) serves inventory(), and the page
 groups it by purpose and adds what each model is used for from the per-stem
@@ -60,7 +60,7 @@ are left out: the song-sections model, which the Hugging Face hub caches under
 a layout only allin1_infer names, and the models a person added, which
 GET /api/my-models lists with their sizes.
 
-Removing a built-in model is not offered: a separation or a split that is
+Removing a supported model is not offered: a separation or a split that is
 running may be reading the file, and torch.hub or audio-separator would fetch
 it again on the next job anyway. That needs its own design (holding the
 pipeline lock, and a state for "removed, fetch on next use").
@@ -551,7 +551,7 @@ def inventory() -> dict[str, Any]:
         entry["downloadable"] = _downloadable(entry)
     return {
         "models": models,
-        # Built-in models are listed, never removed here (the module docstring).
+        # Supported models are listed, never removed here (the module docstring).
         "remove": False,
         # The Download button's run, if any (model_get.snapshot).
         "download": model_get.snapshot(),

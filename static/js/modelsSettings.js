@@ -1,4 +1,4 @@
-// Settings > Models, "Built-in models": every model StemDeck comes with,
+// Settings > Models, "Supported models": every model StemDeck works with,
 // grouped by what it is for (Separation, Transcription, Lyrics and beat grid),
 // with its licence, its source, whether it is downloaded and the space it
 // takes, and what it is used for now. MuScriptor, whose weights the person
