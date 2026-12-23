@@ -54,12 +54,14 @@ pub const NATIVE_FILE_DROP: bool = cfg!(target_os = "linux");
 
 /// The largest file that will be read back into the page.
 ///
-/// Mirrors the server's `_MAX_UPLOAD_BYTES` and `MAX_UPLOAD_BYTES` in
-/// `static/js/main.js`; `tests/test_upload_limit_parity.py` holds all three to
-/// the same number. The page refuses larger files before it asks for them, so
-/// this is the backstop that keeps a stale or hostile caller from reading an
-/// arbitrarily large file into memory.
-pub const MAX_DROPPED_FILE_BYTES: u64 = 400 * 1024 * 1024;
+/// The upload limit is a setting (Max file size, 50 MB to 2048 MB), so this is
+/// the setting's ceiling, not its default: the shell cannot know the value the
+/// user chose, and a backstop below it would refuse a file the page and the
+/// server accept. `tests/test_upload_limit_parity.py` holds this to the
+/// server's ceiling (`UPLOAD_MAX_MB`). The page refuses files over the chosen
+/// limit before it asks for them, so this only keeps a stale or hostile caller
+/// from reading an arbitrarily large file into memory.
+pub const MAX_DROPPED_FILE_BYTES: u64 = 2048 * 1024 * 1024;
 
 /// How long `next_signal` waits before answering "nothing yet".
 ///

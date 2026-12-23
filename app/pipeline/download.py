@@ -641,7 +641,9 @@ def download(job: Job, url: str, job_dir: Path) -> Path:
     max_duration = get_max_duration_sec()
     if duration > max_duration:
         mins = max_duration // 60
-        raise RuntimeError(f"Video is {int(duration // 60)} min -- limit is {mins} min")
+        raise RuntimeError(
+            f"Video is {int(duration // 60)} min, limit is {mins} min. You can change the limit in Settings."
+        )
 
     def hook(d: dict) -> None:
         # yt-dlp calls this on each chunk; raising here aborts the download.

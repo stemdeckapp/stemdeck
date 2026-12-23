@@ -5749,6 +5749,8 @@ function wirePrivacySettings(overlay) {
 async function wireGeneralSettings(overlay) {
   const durInput = overlay.querySelector(".set-max-duration");
   const durDesc = overlay.querySelector(".set-max-duration-desc");
+  const sizeInput = overlay.querySelector(".set-max-upload");
+  const sizeDesc = overlay.querySelector(".set-max-upload-desc");
   const playlistInput = overlay.querySelector(".set-playlist-max");
   const heightSel = overlay.querySelector(".set-video-height");
   const sampleRateSel = overlay.querySelector(".set-export-samplerate");
@@ -5814,6 +5816,14 @@ async function wireGeneralSettings(overlay) {
       durDesc.textContent = i18nT("settings.maxDuration.desc", {
         max: Math.round(d.max_duration_max_sec / 60),
       });
+    }
+    if (sizeInput && d.max_upload_mb) {
+      sizeInput.value = String(d.max_upload_mb);
+      // main.js screens files against this, so tell it the value now in force.
+      window.dispatchEvent(new CustomEvent("stemdeck:upload-limit", { detail: { mb: d.max_upload_mb } }));
+    }
+    if (sizeDesc && d.max_upload_max_mb) {
+      sizeDesc.textContent = i18nT("settings.maxUpload.desc", { max: d.max_upload_max_mb });
     }
     if (playlistInput && d.playlist_max_items) playlistInput.value = String(d.playlist_max_items);
     if (heightSel && d.video_max_height) heightSel.value = String(d.video_max_height);
@@ -5944,6 +5954,7 @@ async function wireGeneralSettings(overlay) {
     if (cleaned !== input.value) input.value = cleaned;
   });
   digitsOnly(durInput);
+  digitsOnly(sizeInput);
   digitsOnly(playlistInput);
   digitsOnly(portInput);
   digitsOnly(autoDeleteDays);
@@ -5977,6 +5988,11 @@ async function wireGeneralSettings(overlay) {
     // and apply() writes that back, so it stays the single authority.
     const mins = Math.max(1, parseInt(durInput.value, 10) || 20);
     post({ max_duration_sec: mins * 60 });
+  });
+  sizeInput?.addEventListener("change", () => {
+    // The server clamps (50 MB to 2048 MB) and apply() writes back what it kept.
+    const mb = Math.max(1, parseInt(sizeInput.value, 10) || 400);
+    post({ max_upload_mb: mb });
   });
   playlistInput?.addEventListener("change", () => {
     const items = Math.max(1, Math.min(200, parseInt(playlistInput.value, 10) || 50));
@@ -6758,6 +6774,13 @@ function openLibraryEditor() {
                 <div class="settings-row-desc set-max-duration-desc">Longest track accepted for processing, in minutes (max 60).</div>
               </div>
               ${unitField('<input type="text" class="settings-num-input set-max-duration" inputmode="numeric" maxlength="2" aria-label="Max track length in minutes" data-i18n-aria-label="settings.maxDuration.title" />', "settings.unit.minutes", "min")}
+            </div>
+            <div class="settings-row">
+              <div class="settings-row-text">
+                <div class="settings-row-title" data-i18n="settings.maxUpload.title">Max file size</div>
+                <div class="settings-row-desc set-max-upload-desc">Largest file accepted for import, in MB (max 2048).</div>
+              </div>
+              ${unitField('<input type="text" class="settings-num-input set-max-upload" inputmode="numeric" maxlength="4" aria-label="Max file size in MB" data-i18n-aria-label="settings.maxUpload.title" />', "settings.unit.mb", "MB")}
             </div>
             <div class="settings-row">
               <div class="settings-row-text">
