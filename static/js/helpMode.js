@@ -699,6 +699,7 @@ const SETTINGS = [
   ["settings.tab.general", [
     ["settings.language.title", "help.set.language"],
     ["settings.maxDuration.title", "help.set.maxDuration"],
+    ["settings.maxUpload.title", "help.set.maxUpload"],
     ["settings.playlistLimit.title", "help.set.playlistLimit"],
   ]],
   // The device, the quality and the idle unload, then the model for each

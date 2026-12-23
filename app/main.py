@@ -72,6 +72,8 @@ from app.core.settings import (
     DURATION_MAX_SEC,
     DURATION_MIN_SEC,
     MIDI_SETTING_KEYS,
+    UPLOAD_MAX_MB,
+    UPLOAD_MIN_MB,
     acoustid_api_key_hint,
     acoustid_key_format_ok,
     check_deformer_limit,
@@ -97,6 +99,7 @@ from app.core.settings import (
     get_idle_unload_minutes,
     get_jobs_dir,
     get_max_duration_sec,
+    get_max_upload_mb,
     get_models_dir,
     get_online_sources,
     get_playlist_max_items,
@@ -127,6 +130,7 @@ from app.core.settings import (
     set_idle_unload_minutes,
     set_jobs_dir,
     set_max_duration_sec,
+    set_max_upload_mb,
     set_midi_setting,
     set_online_sources,
     set_playlist_max_items,
@@ -633,6 +637,11 @@ def _settings_payload() -> dict[str, object]:
         # symptom was a user typing 60 and silently getting 20 back.
         "max_duration_min_sec": DURATION_MIN_SEC,
         "max_duration_max_sec": DURATION_MAX_SEC,
+        # Largest file one upload may carry. The page reads it to refuse a
+        # file before sending it, with the bounds for the Settings row.
+        "max_upload_mb": get_max_upload_mb(),
+        "max_upload_min_mb": UPLOAD_MIN_MB,
+        "max_upload_max_mb": UPLOAD_MAX_MB,
         "playlist_max_items": get_playlist_max_items(),
         "video_max_height": get_video_max_height(),
         "export_sample_rate": get_export_sample_rate(),
@@ -834,6 +843,7 @@ async def update_settings(request: Request) -> dict[str, object]:
     for key, setter in (
         ("auto_delete_days", set_auto_delete_days),
         ("max_duration_sec", set_max_duration_sec),
+        ("max_upload_mb", set_max_upload_mb),
         ("playlist_max_items", set_playlist_max_items),
         ("video_max_height", set_video_max_height),
         ("port", set_port),
