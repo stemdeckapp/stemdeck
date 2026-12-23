@@ -294,6 +294,11 @@ function isAudioBufferLike(value) {
   return value && typeof value.getChannelData === "function";
 }
 
+// When the audio output last had to be rebuilt, and the shortest gap between two
+// such rebuilds (audioHealth.js).
+let _lastAudioRebuild = -Infinity;
+const AUDIO_REBUILD_WINDOW_MS = 30000;
+
 /**
  * Destroy the multitrack view, and close the AudioContext it made for itself
  * (Multitrack creates one per instance and its destroy() leaves it open: one
@@ -1764,6 +1769,18 @@ export function wireUpAudio(jobId, stems, duration, thumbnail, title = "", peaks
         updateStopVisual();
       };
       teardownMetronome();
+      // The audio output stopped under a playhead that kept moving (audioHealth.js,
+      // #1379): open this song again, which is the one thing that brought the
+      // sound back, and keep the place. Once per window, so an output that is
+      // truly gone is not reloaded in a loop.
+      const rebuildStalledAudio = (why) => {
+        if (token !== visualRenderToken) return;
+        const at = performance.now();
+        if (at - _lastAudioRebuild < AUDIO_REBUILD_WINDOW_MS) return;
+        _lastAudioRebuild = at;
+        console.warn("[player] audio output stalled (" + why + "); reloading the song");
+        import("./reloadPlace.js").then((m) => m.reloadKeepingPlace(jobId)).catch(() => {});
+      };
       const onEnded = () => {
         playBtn.classList.remove("playing");
         updateStopVisual();
@@ -1780,9 +1797,10 @@ export function wireUpAudio(jobId, stems, duration, thumbnail, title = "", peaks
         // Retract a previous track's playback failure. Without this the box
         // stays up over a track that plays fine, since nothing else clears it.
         clearPlaybackError();
+        const engineOpts = { onTime: driveTransportUi, onEnded, onAudioStalled: rebuildStalledAudio };
         const eng = kind === "chunked"
-          ? createChunkedAudioEngine(playbackStems, { onTime: driveTransportUi, onEnded })
-          : createAudioEngine(fullDecodeStems, { onTime: driveTransportUi, onEnded });
+          ? createChunkedAudioEngine(playbackStems, engineOpts)
+          : createAudioEngine(fullDecodeStems, engineOpts);
         setAudioEngine(eng);
         eng.ready.then((ok) => {
           // Bail if the user switched tracks while we were initialising.
