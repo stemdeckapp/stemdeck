@@ -235,6 +235,7 @@ import {
   INPUT_COUNT, ZERO_INPUT, clampPitch, effectivePitch, inputForPitch,
 } from "./pitchBus.js";
 import { createPlaybackContext } from "./audioContext.js";
+import { wakeContext, createAudioWatchdog } from "./audioHealth.js";
 import { createTickLoop } from "./tickLoop.js";
 import { loadStretchWorklet, disposeStretchNode, pipelineLatencySeconds as stretchLatency, sourceRate } from "./tempoStage.js";
 import { createEngineFx, engineFxApi } from "./fxChain.js";
@@ -242,7 +243,7 @@ import { reachedEnd } from "./playbackEnd.js";
 import { altSourceStart, laneSourceMode, sourceOn } from "./altSource.js";
 import { scheduleDip } from "./laneDip.js";
 
-export function createChunkedAudioEngine(stems, { onTime, onEnded, context } = {}) {
+export function createChunkedAudioEngine(stems, { onTime, onEnded, onAudioStalled, context } = {}) {
   const AC = window.AudioContext || window.webkitAudioContext;
   const ctx = context || createPlaybackContext(AC);
   const ownsCtx = !context;
@@ -398,9 +399,11 @@ export function createChunkedAudioEngine(stems, { onTime, onEnded, context } = {
   // one) outlives this engine and would otherwise collect one dead listener per
   // track the user opens.
   const onCtxStateChange = () => {
-    if (playing && ctx.state === "suspended") ctx.resume().catch(() => {});
+    if (playing) wakeContext(ctx);
   };
   ctx.addEventListener("statechange", onCtxStateChange);
+  // See audioEngine.js: the playhead runs on ctx.currentTime (#1379).
+  const watchdog = createAudioWatchdog(ctx, (why) => onAudioStalled?.(why));
 
   // Why ready() resolved false, as an i18n key (see audioEngine.js). Read via
   // getLoadError() by the caller that decides what to put on screen.
@@ -713,6 +716,7 @@ export function createChunkedAudioEngine(stems, { onTime, onEnded, context } = {
 
   function _tick() {
     if (!playing) return;
+    watchdog.check();
     const t = _getCurrentTime();
     if (loop.enabled && loop.end > loop.start) {
       // Warm the loop-start chunk while approaching the end so the jump back
@@ -768,7 +772,7 @@ export function createChunkedAudioEngine(stems, { onTime, onEnded, context } = {
   // The count-in waits for it, and a count-in lead is honoured on either path.
   function play(leadIn = 0) {
     if (playing || destroyed) return Promise.resolve(false);
-    if (ctx.state === "suspended") ctx.resume().catch(() => {});
+    wakeContext(ctx);
     if (!_loaded) return _playWhenLoaded(leadIn);
     // Play from the end starts again from the top, as the buffered engine's
     // play() does. The transport places a count-in on that assumption; without

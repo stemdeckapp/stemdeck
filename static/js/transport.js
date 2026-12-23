@@ -1,3 +1,4 @@
+import { wakeContext } from "./audioHealth.js";
 import { fmtTime, fmtTickLabel, fmtTimeMs, parseTimecode, storeGet, storeSet } from "./utils.js";
 import { MIN_LOOP_SEC, loopDragResult } from "./loopRegion.js";
 import { tickStepAt } from "./rulerTicks.js";
@@ -714,9 +715,7 @@ export function togglePlayPause() {
   // Safari requires play() to be called synchronously within the user-gesture
   // handler. Resume the AudioContext fire-and-forget so the context becomes
   // live, then call play() immediately on the same tick.
-  if (ctx && ctx.state === "suspended") {
-    ctx.resume().catch(() => {});
-  }
+  wakeContext(ctx);
   // Snap playhead to loopStart on play (DAW convention).
   if (loopEnabled && totalDuration > 0 && !loadingMultitrack(tx)) {
     tx.setTime(loopStart);
@@ -744,7 +743,7 @@ export function resumePlayback() {
   const tx = eng ?? multitrack;
   if (!tx || tx.isPlaying()) return;
   const ctx = tx.audioContext;
-  if (ctx && ctx.state === "suspended") ctx.resume().catch(() => {});
+  wakeContext(ctx);
   if (eng) {
     _unlightIfNotStarted(eng.play());
     playBtn.classList.add("playing");
