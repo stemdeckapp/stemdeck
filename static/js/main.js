@@ -1045,7 +1045,21 @@ function wireFileDrop() {
     return n < 1024 * 1024 ? `${(n / 1024).toFixed(0)} KB` : `${(n / 1024 / 1024).toFixed(1)} MB`;
   }
 
-  const MAX_UPLOAD_BYTES = 400 * 1024 * 1024; // must match server _MAX_UPLOAD_BYTES
+  // The Max file size setting, in bytes. DEFAULT_MAX_UPLOAD_BYTES is the
+  // server's default and only stands in until /api/settings answers (or when
+  // it cannot); the server enforces the real limit either way.
+  const DEFAULT_MAX_UPLOAD_BYTES = 400 * 1024 * 1024; // must match server config.MAX_UPLOAD_MB
+  let maxUploadBytes = DEFAULT_MAX_UPLOAD_BYTES;
+  const setUploadLimitMb = (mb) => {
+    if (Number.isFinite(mb) && mb > 0) maxUploadBytes = mb * 1024 * 1024;
+  };
+  fetch("/api/settings", { cache: "no-store" })
+    .then((r) => (r.ok ? r.json() : null))
+    .then((d) => d && setUploadLimitMb(d.max_upload_mb))
+    .catch(() => { /* keep the default */ });
+  // The Settings row announces a change, so a limit raised there applies to
+  // the next file without a reload.
+  window.addEventListener("stemdeck:upload-limit", (e) => setUploadLimitMb(e.detail?.mb));
 
   const AUDIO_EXTS = [".mp3", ".wav", ".flac", ".mp4", ".m4a", ".ogg", ".opus"];
   const isAudioFile = (file) => AUDIO_EXTS.some((ext) => file.name.toLowerCase().endsWith(ext));
@@ -1071,10 +1085,10 @@ function wireFileDrop() {
       showDropError(t("upload.unsupportedFormat"));
       return null;
     }
-    const files = audio.filter((f) => f.size <= MAX_UPLOAD_BYTES);
+    const files = audio.filter((f) => f.size <= maxUploadBytes);
     const oversized = audio.length - files.length;
     if (!files.length) {
-      showDropError(t("upload.fileTooLarge", { size: formatBytes(audio[0].size), max: formatBytes(MAX_UPLOAD_BYTES) }));
+      showDropError(t("upload.fileTooLarge", { size: formatBytes(audio[0].size), max: formatBytes(maxUploadBytes) }));
       return null;
     }
     return { files, skipped: all.length - files.length, oversized };
@@ -1259,7 +1273,7 @@ function wireFileDrop() {
     const screened = screenFiles(dropped);
     if (!screened) return;
     const files = [];
-    // One at a time, so a single transfer of up to MAX_UPLOAD_BYTES is in
+    // One at a time, so a single transfer of up to the upload limit is in
     // flight rather than one per file. Every accepted file is still held until
     // staging, as a picked one is: parallel reads would only raise the peak.
     for (const d of screened.files) {

@@ -24,6 +24,7 @@ import {
   INPUT_COUNT, ZERO_INPUT, clampPitch, effectivePitch, inputForPitch,
 } from "./pitchBus.js";
 import { createPlaybackContext } from "./audioContext.js";
+import { wakeContext, createAudioWatchdog } from "./audioHealth.js";
 import { createTickLoop } from "./tickLoop.js";
 import { loadStretchWorklet, disposeStretchNode, pipelineLatencySeconds as stretchLatency, sourceRate } from "./tempoStage.js";
 import { createEngineFx, engineFxApi } from "./fxChain.js";
@@ -32,7 +33,7 @@ import { altSourceStart, laneSourceMode, sourceOn } from "./altSource.js";
 import { scheduleDip } from "./laneDip.js";
 import { stemFetchUrl } from "./stemDecode.js";
 
-export function createAudioEngine(stems, { onTime, onEnded, context } = {}) {
+export function createAudioEngine(stems, { onTime, onEnded, onAudioStalled, context } = {}) {
   // Mobile/iOS only starts audio from a context resumed inside a user gesture.
   // Callers can pass a shared, gesture-unlocked `context` (the mobile UI does);
   // desktop passes none and we own a fresh one. We only close contexts we own.
@@ -150,9 +151,13 @@ export function createAudioEngine(stems, { onTime, onEnded, context } = {}) {
   // that context outlives this engine and would otherwise accumulate one dead
   // listener per track the user opens.
   const onCtxStateChange = () => {
-    if (playing && ctx.state === "suspended") ctx.resume().catch(() => {});
+    if (playing) wakeContext(ctx);
   };
   ctx.addEventListener("statechange", onCtxStateChange);
+  // The playhead runs on ctx.currentTime, so a context that stays down or a
+  // clock that stands still ends playback with nothing to say so. Checked on
+  // the tick; the caller rebuilds the engine (audioHealth.js, #1379).
+  const watchdog = createAudioWatchdog(ctx, (why) => onAudioStalled?.(why));
 
   // Bumped whenever the media-time -> ctx-time mapping below changes (start,
   // seek, loop jump, rate change, pause). The metronome watches this to know
@@ -356,6 +361,7 @@ export function createAudioEngine(stems, { onTime, onEnded, context } = {}) {
 
   function tick() {
     if (!playing) return;
+    watchdog.check();
     let t = now();
     if (loop.enabled && loop.end > loop.start && t >= loop.end) {
       seek(loop.start);
@@ -395,7 +401,7 @@ export function createAudioEngine(stems, { onTime, onEnded, context } = {}) {
   function play(leadIn = 0) {
     if (playing || _pending || destroyed) return Promise.resolve(false);
     // Safari: resume the context fire-and-forget within the user-gesture tick.
-    if (ctx.state === "suspended") ctx.resume().catch(() => {});
+    wakeContext(ctx);
     if (!_loaded) {
       const seq = _pending = ++_pendingSeq;
       const settle = (ok) => {

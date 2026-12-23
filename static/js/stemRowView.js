@@ -25,7 +25,7 @@
 import { t, onLanguageChange } from "./i18n.js";
 import { ACTIVE_STEMS, LOCKED_REASON, LOCKED_STEMS, syncStemNamesFromAPI } from "./constants.js";
 import {
-  STEM_ROW, badgeFor, groupState, groupsFor, listHead, modeChecked, rowStemIds,
+  STEM_ROW, badgeFor, decidesStemSet, groupState, groupsFor, listHead, modeChecked, rowStemIds,
 } from "./stemRow.js";
 import { STEM_MODELS_CHANGED_EVENT } from "./laneModelView.js";
 import { SETTINGS_APPLIED_EVENT } from "./separationSettings.js";
@@ -420,19 +420,18 @@ export async function reloadActiveStems() {
   if (seq === reloadSeq) applyActiveStems();
 }
 
-// The settings that decide the stem set: the plan per stem and the device it
-// runs on. Any other settings answer leaves the row as it is.
-let lastPlan = null;
-function onSettings(detail) {
-  if (!detail || typeof detail !== "object") {
-    reloadActiveStems();
-    return;
-  }
-  if (!("stem_models_resolved" in detail) && !("demucs_device_resolved" in detail)) return;
-  const plan = JSON.stringify([detail.stem_models_resolved ?? null, detail.demucs_device_resolved ?? null]);
-  if (plan === lastPlan) return;
-  lastPlan = plan;
-  reloadActiveStems();
+/**
+ * Follow a settings answer. Any answer that carries a field the server's stem
+ * set is worked out from (stemRow.js decidesStemSet) reads /api/config again,
+ * and the row is redrawn only when what it offers changed (applyActiveStems
+ * compares the drawn key). The page does not work the stem set out itself
+ * from the resolved plan: a DeFormer that does not fit leaves that plan as it
+ * was while the stem set gains its greyed parts and its reason, and a folder,
+ * the terms or a memory limit change the reason without moving the plan.
+ * Any other settings answer leaves the row as it is.
+ */
+export function followSettings(detail) {
+  if (!detail || typeof detail !== "object" || decidesStemSet(detail)) reloadActiveStems();
 }
 
 // ─── Wiring ──────────────────────────────────────────────────────────────────
@@ -468,6 +467,6 @@ export function initStemRow(h) {
   // A model or the device chosen in Settings: the stems the row offers may
   // follow. The overlay dispatches its settings answers on itself and they do
   // not bubble, hence the capture.
-  document.addEventListener(STEM_MODELS_CHANGED_EVENT, (e) => onSettings(e.detail));
-  document.addEventListener(SETTINGS_APPLIED_EVENT, (e) => onSettings(e.detail), true);
+  document.addEventListener(STEM_MODELS_CHANGED_EVENT, (e) => followSettings(e.detail));
+  document.addEventListener(SETTINGS_APPLIED_EVENT, (e) => followSettings(e.detail), true);
 }

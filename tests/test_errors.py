@@ -43,6 +43,11 @@ from app.pipeline.errors import SeparationError, classify_failure
         # Source-fetch failures (#434). Strings taken verbatim from the yt-dlp
         # output in the issue rather than paraphrased.
         ("ERROR: [youtube] abc: Sign in to confirm you're not a bot.", "source-bot-check"),
+        (
+            "ERROR: [youtube] abc: Sign in to confirm your age. This video may be "
+            "inappropriate for some users.",
+            "source-unavailable",
+        ),
         ("HTTP Error 429: Too Many Requests", "source-blocked"),
         ("HTTP Error 403: Forbidden", "source-blocked"),
         (
@@ -77,6 +82,15 @@ def test_bot_check_matches_regardless_of_apostrophe():
     pattern deliberately stops before the apostrophe."""
     for variant in ("you're not a bot", "you’re not a bot", "you are not a bot"):
         assert classify_failure(f"Sign in to confirm {variant}.") == "source-bot-check"
+
+
+@pytest.mark.parametrize("cookies", [False, True])
+def test_an_age_restricted_video_is_not_a_bot_check(cookies: bool):
+    text = "ERROR: [youtube] abc: Sign in to confirm your age. This video may be inappropriate."
+    got = classify_failure(
+        text, source_url="https://www.youtube.com/watch?v=abc", cookies_set=cookies
+    )
+    assert got == "source-unavailable"
 
 
 def test_classify_is_case_insensitive():

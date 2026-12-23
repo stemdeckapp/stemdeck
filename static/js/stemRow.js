@@ -158,6 +158,20 @@ export function groupsFor(row, activeIds, nativeSaved = NATIVE_STEMS_SAVED, lock
   return out;
 }
 
+/**
+ * Whether a settings answer carries a field that decides the stem set the
+ * server offers (GET /api/config: _stem_set): the model chosen per stem and
+ * what it resolves to, the device, and everything DeFormer needs (its terms,
+ * its folder, its memory limits and the catalog's "fits"). Answers about
+ * anything else (transcription, the theme) leave the row alone.
+ */
+export function decidesStemSet(detail) {
+  if (!detail || typeof detail !== "object") return false;
+  return Object.keys(detail).some(
+    (key) => key.startsWith("stem_model") || key.startsWith("deformer_") || key.startsWith("demucs_device"),
+  );
+}
+
 // ─── The selection rules ─────────────────────────────────────────────────────
 // Each takes the selection as a Set and returns a new one; none mutates it.
 

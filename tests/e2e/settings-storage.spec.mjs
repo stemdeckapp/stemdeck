@@ -31,6 +31,7 @@ test.afterEach(async ({ request }) => {
   await request.post("/api/settings", {
     data: {
       max_duration_sec: original.max_duration_sec,
+      max_upload_mb: original.max_upload_mb,
       playlist_max_items: original.playlist_max_items,
       cookies_file: original.cookies_file || "",
     },
@@ -492,6 +493,29 @@ test("max track length takes digits only and shows the server's ceiling", async 
   // The server clamps and the field shows what it kept.
   await expect(input).toHaveValue(String(max));
   expect((await (await request.get("/api/settings")).json()).max_duration_sec).toBe(max * 60);
+});
+
+test("max file size takes digits only, shows the server's ceiling and is clamped by the server", async ({ page, request }) => {
+  await openSettings(page, "general");
+  const input = page.locator(".set-max-upload");
+  const max = original.max_upload_max_mb;
+  await expect(page.locator(".set-max-upload-desc")).toHaveText(
+    `Largest file accepted for import, in MB (max ${max}).`,
+  );
+
+  await input.fill("");
+  await input.pressSequentially("9a9");
+  await expect(input).toHaveValue("99");
+  await input.press("Tab");
+  await expect(input).toHaveValue("99");
+  expect((await (await request.get("/api/settings")).json()).max_upload_mb).toBe(99);
+
+  // Past the ceiling the server keeps its own bound and the field shows it.
+  await input.fill("");
+  await input.pressSequentially("9999");
+  await input.press("Tab");
+  await expect(input).toHaveValue(String(max));
+  expect((await (await request.get("/api/settings")).json()).max_upload_mb).toBe(max);
 });
 
 test("the playlist limit is capped at 200 before it is sent", async ({ page, request }) => {

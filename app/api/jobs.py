@@ -79,6 +79,7 @@ from app.core.settings import (
     get_demucs_device,
     get_discogs_token,
     get_max_duration_sec,
+    get_max_upload_mb,
     get_online_sources,
     transcribe_lyrics_enabled,
 )
@@ -153,7 +154,8 @@ from app.pipeline.work_lookup import find_work, might_have_work
 router = APIRouter(tags=["jobs"])
 logger = logging.getLogger("stemdeck.api")
 
-_MAX_UPLOAD_BYTES = 400 * 1024 * 1024  # 400 MB
+_MB = 1024 * 1024
+_SETTINGS_HINT = "You can change the limit in Settings."
 _WS_RE = re.compile(r"\s+")
 
 # Now that imports queue instead of running immediately, a full queue is a
@@ -468,6 +470,11 @@ async def _create_youtube_job(request: Request) -> dict[str, str]:
     return {"job_id": job.id}
 
 
+def _size_mb(n: int) -> int:
+    """Whole MB, rounded up, so a file just over the limit never reads as "400 MB, limit is 400 MB"."""
+    return -(-n // _MB)
+
+
 async def _create_local_job(request: Request) -> dict[str, str]:
     # Fast pre-check: if already at capacity, reject before touching disk.
     # The real atomic check happens in register_if_capacity after the upload.
@@ -478,11 +485,17 @@ async def _create_local_job(request: Request) -> dict[str, str]:
 
     # Quick pre-check on Content-Length to fail fast for obviously oversized
     # uploads without buffering the whole body first.
+    max_mb = get_max_upload_mb()
     cl_header = request.headers.get("content-length")
     if cl_header:
         try:
-            if int(cl_header) > _MAX_UPLOAD_BYTES + 4096:
-                raise HTTPException(status_code=422, detail="File exceeds 400 MB limit")
+            if int(cl_header) > max_mb * _MB + 4096:
+                # The header counts the whole body, so the size is "about": the
+                # file is a little smaller than the body that carries it.
+                raise HTTPException(
+                    status_code=422,
+                    detail=f"File is about {_size_mb(int(cl_header))} MB, limit is {max_mb} MB. {_SETTINGS_HINT}",
+                )
         except ValueError:
             # A malformed Content-Length is ignored; the streamed size check below still enforces the limit.
             pass
@@ -517,8 +530,11 @@ async def _create_local_job(request: Request) -> dict[str, str]:
     file_size = await asyncio.to_thread(_check_file_size, file_obj)
     if file_size == 0:
         raise HTTPException(status_code=422, detail="Uploaded file is empty")
-    if file_size > _MAX_UPLOAD_BYTES:
-        raise HTTPException(status_code=422, detail="File exceeds 400 MB limit")
+    if file_size > max_mb * _MB:
+        raise HTTPException(
+            status_code=422,
+            detail=f"File is {_size_mb(file_size)} MB, limit is {max_mb} MB. {_SETTINGS_HINT}",
+        )
 
     job_id = uuid.uuid4().hex[:12]
     job_dir = JOBS_DIR / job_id
@@ -541,7 +557,10 @@ async def _create_local_job(request: Request) -> dict[str, str]:
         if duration > max_duration:
             raise HTTPException(
                 status_code=422,
-                detail=(f"File is {int(duration // 60)} min — limit is {max_duration // 60} min"),
+                detail=(
+                    f"File is {int(duration // 60)} min, limit is {max_duration // 60} min. "
+                    f"{_SETTINGS_HINT}"
+                ),
             )
     except HTTPException:
         shutil.rmtree(job_dir, ignore_errors=True)

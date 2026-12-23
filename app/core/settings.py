@@ -5,6 +5,7 @@ at startup), so the Settings UI can change them without a restart:
 
 - `allow_network`     — whether StemDeck answers requests from other devices.
 - `max_duration_sec`  — longest track accepted for processing.
+- `max_upload_mb`     : largest file one upload may carry, in MB.
 - `jobs_dir`          — where extracted stems are written (needs a restart).
 - `models_dir`        - where model weights are kept (needs a restart, #1252).
 - `playlist_max_items` — how many tracks one playlist import may queue.
@@ -62,6 +63,7 @@ from app.core.config import (
     IDLE_UNLOAD_MINUTES,
     IDLE_UNLOAD_MINUTES_MAX,
     MAX_DURATION_SEC,
+    MAX_UPLOAD_MB,
     MIDI_DEFAULT_DETAIL,
     MIDI_DETAILS,
     MIDI_STEMS,
@@ -85,6 +87,13 @@ _DURATION_MIN, _DURATION_MAX = 60, 3600  # 1 min .. 60 min
 # Published through /api/settings so the UI reads the ceiling rather than
 # keeping its own copy of it.
 DURATION_MIN_SEC, DURATION_MAX_SEC = _DURATION_MIN, _DURATION_MAX
+# Max file size, in MB. The floor keeps a typo from refusing every song. The
+# ceiling is 2 GB: request.form() spools an upload to a temp file past 1 MB
+# (memory stays flat), and the file is then copied into the job folder, so a
+# full-size upload needs about twice its size free on disk for a moment. The
+# desktop shell's drop backstop is set to this ceiling (dropin.rs).
+_UPLOAD_MIN_MB, _UPLOAD_MAX_MB = 50, 2048
+UPLOAD_MIN_MB, UPLOAD_MAX_MB = _UPLOAD_MIN_MB, _UPLOAD_MAX_MB
 _HEIGHT_MIN, _HEIGHT_MAX = 144, 2160
 _PLAYLIST_MIN, _PLAYLIST_MAX = 1, 200
 _PORT_MIN, _PORT_MAX = 1024, 65535
@@ -390,6 +399,23 @@ def set_max_duration_sec(value: int) -> int:
     with _LOCK:
         clamped = max(_DURATION_MIN, min(_DURATION_MAX, int(value)))
         _ensure()["max_duration_sec"] = clamped
+        _save()
+        return clamped
+
+
+# ── max_upload_mb ──
+def get_max_upload_mb() -> int:
+    with _LOCK:
+        v = _num(_ensure().get("max_upload_mb"))
+        if v is None:
+            v = MAX_UPLOAD_MB
+        return max(_UPLOAD_MIN_MB, min(_UPLOAD_MAX_MB, v))
+
+
+def set_max_upload_mb(value: int) -> int:
+    with _LOCK:
+        clamped = max(_UPLOAD_MIN_MB, min(_UPLOAD_MAX_MB, int(value)))
+        _ensure()["max_upload_mb"] = clamped
         _save()
         return clamped
 

@@ -366,6 +366,9 @@ def js_solver_available() -> bool:
 
 DEMUCS_MODEL = os.environ.get("STEMDECK_DEMUCS_MODEL", "htdemucs_6s").strip() or "htdemucs_6s"
 MAX_DURATION_SEC = max(60, _env_int("STEMDECK_MAX_DURATION_SEC", 1200))  # 20 min default
+# Largest file one upload may carry, in MB. The default of the Max file size
+# setting; the setting is clamped to 50 MB .. 2 GB (app/core/settings.py).
+MAX_UPLOAD_MB = max(50, _env_int("STEMDECK_MAX_UPLOAD_MB", 400))
 JOB_TTL_SECONDS = max(300, _env_int("STEMDECK_JOB_TTL_SECONDS", 24 * 3600))  # 24 h default
 # The library list keeps each song's files-present answer until its stems
 # folder changes (#976), keyed on the folder's modification time. A folder
