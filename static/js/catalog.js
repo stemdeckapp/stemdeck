@@ -6851,7 +6851,7 @@ function openLibraryEditor() {
                 <button class="settings-btn set-stem-models-deformer" type="button" hidden aria-describedby="stemModelsDeformerNote" data-i18n="settings.stemModels.deformerAll">Use DeFormer for all stems</button>
                 <span class="settings-row-desc stem-models-msg" role="status" aria-live="polite"></span>
               </div>
-              <p class="settings-row-desc set-stem-models-deformer-hw" data-i18n="settings.stemModels.hw.deformer" hidden>DeFormer runs on a GPU with 16 GB of memory or more. It runs on the processor only when you turn that on below, on a computer with 48 GB of system memory or more. Otherwise the next track uses the recommended model.</p>
+              <p class="settings-row-desc set-stem-models-deformer-hw" data-i18n="settings.stemModels.hw.deformer" hidden>DeFormer-S runs on a GPU with 16 GB of memory or more, DeFormer-M on one with 24 GB or more. They run on the processor only when you turn that on below, on a computer with 48 GB of system memory or more. Otherwise the next track uses the recommended model.</p>
               <p class="settings-row-desc set-stem-models-deformer-note" id="stemModelsDeformerNote" hidden></p>
             </div>
             <div class="stem-models-rows"></div>

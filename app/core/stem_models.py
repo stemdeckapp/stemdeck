@@ -287,22 +287,31 @@ NATIVE_TO_PART: dict[str, str] = {
 _DEFORMER_STEMS = frozenset({"vocals", "drums", "bass", "guitar", "piano"})
 _DEFORMER_SOURCE = "https://huggingface.co/facebook/DeFormer"
 
-# What DeFormer (either size) needs, in MiB. ESTIMATES, not measured limits.
-# The one measurement: a single 4 s window of DeFormer-S needs more than 8.7 GB
-# of GPU memory (a 10 GB card stalls and Windows spills into system memory),
-# and DeFormer-M on the CPU used about 12 GB of RAM without progressing.
-# Totals: 15000 lets a 16 GB card through, 23000 a 24 GB computer. Free: what
-# must be there when the pass starts, checked by the worker. An unknown total
-# is never enough.
-DEFORMER_MIN_VRAM_MB = 15000
+# What DeFormer needs, in MiB, per size. The GPU figures come from one report
+# (RTX 4090, 24 GB, a 334 s song, the decoder taking SLOT_GROUP slots at a time,
+# see deformer.py): the peak was 13,732 MiB for S and 20,274 MiB for M. Free: the
+# worker caps its allocation at the free memory less 1 GiB (deformer.memory_limit),
+# so a pass needs free >= peak + 1 GiB, plus a margin of about 4% (S) and 6% (M)
+# for what the driver and other programs take. S: 13,732 + 1,024 = 14,756, so
+# 15,360 (15 GB). M: 20,274 + 1,024 = 21,298, so 22,528 (22 GB). Total: a little
+# above the free figure, so a card the pass cannot fit is refused before the
+# job starts; 16,000 lets a 16 GB card through for S and 23,000 a 24 GB card
+# for M. One card, not verified on others. The RAM figures are estimates:
+# DeFormer-M on the CPU used about 12 GB of RAM without progressing. An unknown
+# total is never enough.
+DEFORMER_S_MIN_VRAM_MB = 16000
+DEFORMER_M_MIN_VRAM_MB = 23000
+DEFORMER_S_MIN_FREE_VRAM_MB = 15360
+DEFORMER_M_MIN_FREE_VRAM_MB = 22528
+# The smallest total GPU memory either size can run on.
+DEFORMER_MIN_VRAM_MB = DEFORMER_S_MIN_VRAM_MB
 DEFORMER_MIN_RAM_MB = 46000
-DEFORMER_MIN_FREE_VRAM_MB = 10000
 DEFORMER_MIN_FREE_RAM_MB = 35000
 # System memory a DeFormer pass leaves to the rest of the computer: the worker
 # stops itself when less is free (deformer.memory_limit).
 DEFORMER_RAM_RESERVE_MB = 4096
 # The lowest memory limits a person may set, in GB (DeformerPolicy).
-DEFORMER_MIN_VRAM_LIMIT_GB = 10
+DEFORMER_MIN_VRAM_LIMIT_GB = DEFORMER_S_MIN_FREE_VRAM_MB // 1024
 DEFORMER_MIN_RAM_LIMIT_GB = 12
 
 
@@ -378,9 +387,10 @@ MODELS: dict[str, StemModel] = {
             vram_mb=2017,
             note_key="settings.stemModels.note.kim_mel_roformer",
         ),
-        # The two DeFormers. Their speed is not measured yet: cpu_rtf and
-        # gpu_rtf are guesses until the maintainer measures them, their memory
-        # limits are the estimates above, and vram_mb is unknown.
+        # The two DeFormers. gpu_rtf was measured on one RTX 4090 in a VM, with
+        # the slots decoded in groups of SLOT_GROUP (0.82 for S, 2.0 for M); it
+        # is that card's figure, not a claim for other GPUs. cpu_rtf is still a
+        # guess, the memory limits are above, and vram_mb is unknown.
         StemModel(
             id="deformer_m",
             name="DeFormer-M",
@@ -393,12 +403,12 @@ MODELS: dict[str, StemModel] = {
             download_bytes=0,
             requires="deformer",
             recommend_on=frozenset(),
-            min_vram_mb=DEFORMER_MIN_VRAM_MB,
+            min_vram_mb=DEFORMER_M_MIN_VRAM_MB,
             min_ram_mb=DEFORMER_MIN_RAM_MB,
-            min_free_vram_mb=DEFORMER_MIN_FREE_VRAM_MB,
+            min_free_vram_mb=DEFORMER_M_MIN_FREE_VRAM_MB,
             min_free_ram_mb=DEFORMER_MIN_FREE_RAM_MB,
             cpu_rtf=8.0,
-            gpu_rtf=0.3,
+            gpu_rtf=2.0,
             vram_mb=None,
             note_key="settings.stemModels.note.deformer_m",
             brought=DEFORMER_M_FILE,
@@ -416,12 +426,12 @@ MODELS: dict[str, StemModel] = {
             download_bytes=0,
             requires="deformer",
             recommend_on=frozenset(),
-            min_vram_mb=DEFORMER_MIN_VRAM_MB,
+            min_vram_mb=DEFORMER_S_MIN_VRAM_MB,
             min_ram_mb=DEFORMER_MIN_RAM_MB,
-            min_free_vram_mb=DEFORMER_MIN_FREE_VRAM_MB,
+            min_free_vram_mb=DEFORMER_S_MIN_FREE_VRAM_MB,
             min_free_ram_mb=DEFORMER_MIN_FREE_RAM_MB,
             cpu_rtf=3.0,
-            gpu_rtf=0.12,
+            gpu_rtf=0.82,
             vram_mb=None,
             note_key="settings.stemModels.note.deformer_s",
             brought=DEFORMER_S_FILE,

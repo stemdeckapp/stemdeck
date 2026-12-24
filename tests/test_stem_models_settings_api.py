@@ -378,7 +378,7 @@ def test_deformer_starts_off_the_processor_with_automatic_limits(monkeypatch):
     assert body["deformer_cpu"] is False
     assert body["deformer_vram_limit_gb"] is None and body["deformer_ram_limit_gb"] is None
     # Never more than this computer has (64 GB, the 24 GB card).
-    assert body["deformer_vram_limit_range"] == [10, 24]
+    assert body["deformer_vram_limit_range"] == [15, 24]
     assert body["deformer_ram_limit_range"] == [12, 64]
 
 
