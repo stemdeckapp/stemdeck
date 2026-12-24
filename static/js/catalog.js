@@ -118,6 +118,14 @@ const FRIEND_GROUPS = [
         avatar: true,
       },
       {
+        name: "Mines",
+        isNew: true,
+        roleKey: "friends.role.mines",
+        url: "https://www.instagram.com/minesbanduk",
+        logo: "/img/friends/mines.jpg",
+        avatar: true,
+      },
+      {
         name: "The Designer of Things",
         roleKey: "friends.role.designerOfThings",
         links: [
