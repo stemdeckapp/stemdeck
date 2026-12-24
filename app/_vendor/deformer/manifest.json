@@ -1,5 +1,5 @@
 {
-  "id": "75d468d7d0543e70",
+  "id": "b56b77cb9e09a612",
   "name": "DeFormer",
   "source": {
     "repo": "https://github.com/facebookresearch/DeFormer",
@@ -15,7 +15,7 @@
   },
   "paper": "https://arxiv.org/abs/2612.27220",
   "patch": "patches/deformer-5adac7a.patch",
-  "patch_sha256": "e4c418fa4b1f5ace093532c4f87853e855be482cbb674981b81317a487c60888",
+  "patch_sha256": "2f169ed0ec467e4c0af1081e750d622958af8a65253322147ac175ce099efec9",
   "patched": [
     "src/deformer/model/deformer.py"
   ],
@@ -39,7 +39,7 @@
       "upstream": "deformer/model/deformer.py",
       "git_blob": "b1a4d71cce9acae312f484e137c7f7a0b0f90ec6",
       "upstream_sha256": "e4e575d8d096bbd3f0b94f3a649c2fb51c6a4da7a58e7f9dac36cec4bde25bf6",
-      "sha256": "83d2683ccf80f12218b84860b25ea6177df21357497134ea866a989fa812557f"
+      "sha256": "851bcbb310c4a822f2347784f29a0e74753592103a43958b0b2a874ace8766f5"
     },
     "src/deformer/model/layers.py": {
       "upstream": "deformer/model/layers.py",
@@ -57,7 +57,7 @@
       "upstream": "deformer/inference.py",
       "git_blob": "3c8c0e3d48227570d727c9b021dc716fc4390e46",
       "upstream_sha256": "1839de9bf862427d175b2c88853d9eaaec8729d169bf59d17fafb17dbee784d1",
-      "sha256": "0792bf1c45088d836d2c2bf1ca106b4aa22c927dc02976bc0299a7d40087f917"
+      "sha256": "eb74a96f6b242a2564b681c8e68afa3fdba293a0fe64709485313587f24774e1"
     }
   },
   "own": {
@@ -65,7 +65,7 @@
       "sha256": "a4e2c18cbe4fb63a700e7bcff17aa46403830d4a5651d8047176bfb6a3cbfe1e"
     },
     "NOTICE": {
-      "sha256": "f9fe0fd213ba061ce53419df01256fae69c8f1ad78a3ada73c3337c1422068b8"
+      "sha256": "7fdf5556eacc41c1760ca7a2887dfc8fcf12c6a91658ae67c6b19f847ad16e3a"
     }
   },
   "licences": {

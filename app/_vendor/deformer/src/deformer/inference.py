@@ -10,7 +10,8 @@
 # config is checked field by field before a model is built from it; no http(s) or torch.hub
 # path; no resampling, no mono-to-stereo, no audio file reading or writing; the separator takes
 # an explicit bf16 flag, a subset of stems (only those are accumulated), a progress callback per
-# batch, a cancel callback and an accumulator the caller may supply. NOTICE lists every change.
+# batch, a cancel callback, an accumulator the caller may supply and a limit on the slots decoded
+# at once. NOTICE lists every change.
 """Whole-song inference for StemDeck's separation worker: the checkpoint and the overlap-add.
 
 The network only accepts its native window (`segment_samples`, 4 s), so a song is cut into
@@ -195,6 +196,7 @@ def separate(
     on_progress: tp.Optional[tp.Callable[[int, int], None]] = None,
     should_cancel: tp.Optional[tp.Callable[[], bool]] = None,
     accumulator: tp.Optional[torch.Tensor] = None,
+    slot_group: tp.Optional[int] = None,
 ) -> tp.Dict[str, torch.Tensor]:
     """[C, N] at the model's rate and channel count -> {slot name: [C, N]} float32 on the CPU.
 
@@ -204,19 +206,23 @@ def separate(
     after every batch of windows. ``should_cancel()`` before every batch: True raises Cancelled.
     ``accumulator``: the buffer to sum into instead of a new one in memory (for example one
     backed by a file), float32 on the CPU, of accumulator_shape(), all zeros; the slots returned
-    are then views of it.
+    are then views of it. ``slot_group``: how many slots the decoder holds at once (all of
+    ``stems`` when None): fewer need less GPU memory, for the same result. Slots that are not
+    in ``stems`` are never decoded.
     """
     if not 0.0 <= overlap < 1.0:
         raise ValueError("overlap must be in [0, 1)")
     if batch_size < 1:
         raise ValueError("batch_size must be at least 1")
+    if slot_group is not None and slot_group < 1:
+        raise ValueError("slot_group must be at least 1")
     cfg = model.cfg
     if wav.dim() != 2 or wav.shape[0] != cfg.audio_channels:
         raise ValueError("wav must be [channels, samples] with the model's channel count")
     names = list(cfg.sources) if stems is None else list(stems)
     if not names or len(set(names)) != len(names) or any(n not in cfg.sources for n in names):
         raise ValueError("stems must be distinct slot names of the model")
-    index = torch.tensor([list(cfg.sources).index(n) for n in names])
+    slots = [list(cfg.sources).index(n) for n in names]
 
     seg = cfg.segment_samples
     n = wav.shape[-1]
@@ -248,8 +254,7 @@ def separate(
                 raise Cancelled()
             batch = starts[i:i + batch_size]
             chunks = torch.stack([wav[:, s:s + seg] for s in batch]).to(device)  # [b, C, seg]
-            out = model(chunks)                                                  # [b, K, C, seg]
-            out = out.index_select(1, index.to(out.device)).float().cpu()       # [b, k, C, seg]
+            out = model(chunks, slots=slots, slot_group=slot_group).float().cpu()  # [b, k, C, seg]
             for s, kept in zip(batch, out):
                 acc[..., s:s + seg] += kept * weight
                 norm[s:s + seg] += weight

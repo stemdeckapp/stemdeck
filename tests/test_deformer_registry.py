@@ -52,7 +52,7 @@ def test_two_deformers_offered_for_every_stem_after_the_others():
         assert model.recommend_on == frozenset()
         assert model.native == stem_models.DEFORMER_NATIVE
         assert model.note_key == f"settings.stemModels.note.{model.id}"
-    assert (m.min_vram_mb, s.min_vram_mb) == (15000, 15000)
+    assert (m.min_vram_mb, s.min_vram_mb) == (23000, 16000)
     assert (m.min_ram_mb, s.min_ram_mb) == (46000, 46000)
     for stem in SELECTABLE_STEMS:
         assert CHOICES[stem][-2:] == (DM, DS), stem
@@ -148,9 +148,8 @@ def test_a_deformer_choice_that_is_not_ready_resolves_to_the_recommendation(tmp_
 @pytest.mark.parametrize(
     ("device", "vram_mb", "ram_mb", "runs"),
     [
-        ("cuda", 15000, None, True),
-        ("cuda", 16376, 8192, True),  # a 16 GB card
-        ("cuda", 14999, 65536, False),
+        ("cuda", 24576, None, True),  # a 24 GB card
+        ("cuda", 65536, 8192, True),
         ("cuda", 10240, 65536, False),
         ("cuda", None, 65536, False),  # unknown GPU memory is not enough
         ("cpu", None, 46000, True),
@@ -173,6 +172,45 @@ def test_deformer_runs_only_where_the_memory_is(model, device, vram_mb, ram_mb, 
     assert stem_models.fits(model, device, vram_mb, ram_mb, policy) is runs
 
 
+@pytest.mark.usefixtures("ready")
+@pytest.mark.parametrize(
+    ("model", "vram_mb", "runs"),
+    [
+        # Each size has its own minimum: a 16 GB card runs S and not M.
+        (DS, 16000, True),
+        (DS, 16376, True),  # a 16 GB card
+        (DS, 15999, False),
+        (DM, 16376, False),
+        (DM, 22999, False),
+        (DM, 23000, True),
+        (DM, 24564, True),  # a 24 GB card
+    ],
+)
+def test_each_deformer_size_has_its_own_gpu_minimum(model, vram_mb, runs):
+    assert stem_models.fits(model, "cuda", vram_mb, None, stem_models.DeformerPolicy()) is runs
+
+
+def test_the_gpu_minimums_clear_the_reported_peaks_with_the_worker_headroom():
+    """S peaked at 13,732 MiB and M at 20,274 MiB on one RTX 4090. The worker
+    caps at the free memory less 1 GiB, so the free minimum has to be above
+    peak + 1024, and the total above the free minimum."""
+    for model, peak in ((MODELS[DS], 13732), (MODELS[DM], 20274)):
+        assert model.min_free_vram_mb > peak + 1024
+        assert model.min_vram_mb > model.min_free_vram_mb
+    assert MODELS[DS].min_vram_mb < MODELS[DM].min_vram_mb
+    assert MODELS[DS].min_free_vram_mb < MODELS[DM].min_free_vram_mb
+    # The lowest limit a person may set is one the smallest size accepts.
+    assert MODELS[DS].min_free_vram_mb <= stem_models.DEFORMER_MIN_VRAM_LIMIT_GB * 1024
+
+
+def test_the_deformer_speeds_are_the_measured_ones_and_feed_the_estimate():
+    assert (MODELS[DS].gpu_rtf, MODELS[DM].gpu_rtf) == (0.82, 2.0)
+    from app.pipeline import stem_plan
+
+    for model_id, rtf in ((DS, 0.82), (DM, 2.0)):
+        assert stem_plan._weight(model_id, "cuda", False) == pytest.approx(rtf)
+
+
 @pytest.mark.parametrize("model", [DM, DS])
 @pytest.mark.parametrize(
     ("device", "policy", "runs"),
@@ -183,7 +221,7 @@ def test_deformer_runs_only_where_the_memory_is(model, device, vram_mb, ram_mb, 
         ("cpu", {"cpu": True, "ram_limit_mb": 35000}, True),
         ("cpu", {"cpu": True, "ram_limit_mb": 34999}, False),
         ("cuda", {}, True),
-        ("cuda", {"vram_limit_mb": 10240}, True),
+        ("cuda", {"vram_limit_mb": 23552}, True),
         ("cuda", {"vram_limit_mb": 9999}, False),
         # The switch is about the processor only, and widens nothing on MPS.
         ("mps", {"cpu": True}, False),

@@ -55,10 +55,11 @@ class Copy(torch.nn.Module):
         self.p = torch.nn.Parameter(torch.zeros(1))
         self.calls = 0
 
-    def forward(self, x):
+    def forward(self, x, slots=None, slot_group=None):
         self.calls += 1
-        scale = torch.arange(1, 13, dtype=x.dtype)[None, :, None, None]
-        return x[:, None].repeat(1, 12, 1, 1) * scale
+        slots = list(range(12)) if slots is None else slots
+        scale = (torch.tensor(slots, dtype=x.dtype) + 1)[None, :, None, None]
+        return x[:, None].repeat(1, len(slots), 1, 1) * scale
 
 
 # ── the overlap-add ──
@@ -162,6 +163,59 @@ def test_the_body_autocast_follows_the_flag():
     model.body_bf16 = False
     with model._body_autocast(x):
         assert not torch.is_autocast_enabled("cpu")
+
+
+# ── the slots decoded in groups ──
+
+
+def _tiny_with_its_blocks_live() -> DeFormer:
+    """A tiny DeFormer whose attention and MLP branches do something: they
+    start at zero, and a decoder that ignores its input would hide a mix-up."""
+    torch.manual_seed(0)
+    model = DeFormer(DeFormerConfig(**TINY)).eval()
+    with torch.no_grad():
+        for p in model.parameters():
+            if not p.any():
+                p.normal_(std=0.02)
+    return model
+
+
+@pytest.mark.parametrize("group", [1, 5, 6, 12, 50])
+@pytest.mark.parametrize("slots", [None, [2, 0, 1, 4, 5, 3], [11]])
+@torch.no_grad()
+def test_slots_decoded_in_groups_are_the_ones_decoded_at_once(slots, group):
+    model = _tiny_with_its_blocks_live()
+    mix = torch.randn(2, 2, model.cfg.segment_samples)
+    whole = model(mix)
+    out = model(mix, slots=slots, slot_group=group)
+    expected = whole if slots is None else whole[:, slots]
+    assert out.shape == expected.shape
+    # Far apart from each other, so a swapped slot cannot pass.
+    assert (whole[:, 0] - whole[:, 1]).abs().max() > 1e-3
+    assert torch.allclose(out, expected, atol=1e-5)
+
+
+@torch.no_grad()
+def test_no_more_slots_are_decoded_together_than_the_group(monkeypatch):
+    """What bounds the memory: the decoder's batch, and nothing decoded for a
+    slot that was not asked for."""
+    model = _tiny_with_its_blocks_live()
+    rows = []
+    real = model._decode
+
+    def decode(x, *args, **kwargs):
+        rows.append(x.shape[0])
+        return real(x, *args, **kwargs)
+
+    monkeypatch.setattr(model, "_decode", decode)
+    wav = torch.randn(2, model.cfg.segment_samples)
+    inference.separate(model, wav, stems=["vocals", "drums", "bass"], slot_group=2)
+    assert rows == [2, 1]
+
+
+def test_a_group_must_hold_a_slot():
+    with pytest.raises(ValueError):
+        inference.separate(Copy(), torch.zeros(2, 100), slot_group=0)
 
 
 # ── the checkpoint ──
