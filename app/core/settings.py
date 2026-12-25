@@ -40,6 +40,8 @@ at startup), so the Settings UI can change them without a restart:
 - `video_encoder`     - H.264 encoder of the take render: auto | cpu | an encoder.
 - `stem_format`       - how new songs' stems are stored: wav | mp3 | opus (#783, #1178).
 - `stem_mp3_kbps`     - the MP3 bitrate when stem_format is mp3: 128 | 192 | 256.
+- `master_volume`     - the playback level of Practice, Advanced and Performance, 0 to
+                        100 percent (50, today's level, when never set).
 
 Defaults fall back to the config.py constants (which honor their env vars), so
 nothing changes until the user overrides a value.
@@ -1228,6 +1230,32 @@ def set_idle_unload_minutes(value: int) -> int:
     clamped = max(0, min(IDLE_UNLOAD_MINUTES_MAX, int(value)))
     with _LOCK:
         _ensure()["idle_unload_minutes"] = clamped
+        _save()
+        return clamped
+
+
+# ── master_volume ──
+# The playback level of Practice, Advanced and Performance (#1392): a whole
+# number of percent, 0 to 100. 50 is the level every install played at before
+# the control existed, so a missing or unusable saved value falls back to it
+# and nothing changes after an update. The page turns the percent into a gain
+# (static/js/masterVolumeModel.js); playback only, an export never reads it.
+MASTER_VOLUME_MIN, MASTER_VOLUME_MAX = 0, 100
+DEFAULT_MASTER_VOLUME = 50
+
+
+def get_master_volume() -> int:
+    with _LOCK:
+        v = _num(_ensure().get("master_volume"))
+        if v is None:
+            return DEFAULT_MASTER_VOLUME
+        return max(MASTER_VOLUME_MIN, min(MASTER_VOLUME_MAX, v))
+
+
+def set_master_volume(value: int) -> int:
+    clamped = max(MASTER_VOLUME_MIN, min(MASTER_VOLUME_MAX, int(value)))
+    with _LOCK:
+        _ensure()["master_volume"] = clamped
         _save()
         return clamped
 

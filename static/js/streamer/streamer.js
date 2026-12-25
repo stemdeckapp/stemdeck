@@ -62,6 +62,7 @@ import { storeGet, storeSet } from "../utils.js";
 import { showError } from "../job.js";
 import { toggleStemMute, getMixMode, holdLaneSilent, setLanesVolume } from "../mixer.js";
 import { makeLevelSlider } from "./levelSlider.js";
+import { bindMasterVolumeSlider } from "../masterVolume.js";
 import { groupLevel, LANE_VOLUME_MAX } from "../laneLevel.js";
 import { isMixSwitching } from "../mixMode.js";
 import { setPerformanceTrackRule } from "../modeStems.js";
@@ -342,10 +343,35 @@ function buildHead() {
   });
   const play = button("sm-tp-btn sm-play");
   play.addEventListener("click", () => togglePlayPause());
-  tport.append(stop, play);
+  tport.append(buildMasterVolume(), stop, play);
   row.append(mark, title, sep, sub, spacer, aspect.wrap, safe.b, output, tport);
   card.append(row);
   return { card, aspect: aspect.sel, safe, output, stop, play };
+}
+
+/**
+ * The master volume, left of Stop and Play / Pause: the footer's slider (hidden
+ * while Performance is open), the same one level (masterVolume.js), saved in
+ * settings.
+ */
+function buildMasterVolume() {
+  const wrap = el("div", "sm-master-vol");
+  wrap.id = "streamerMasterVolume";
+  wrap.setAttribute("role", "group");
+  tx(wrap, "masterVolume.aria", "aria-label");
+  const input = el("input", "sm-master-vol-input");
+  input.id = "streamerMasterVolumeInput";
+  input.type = "range";
+  input.min = "0";
+  input.max = "100";
+  input.step = "1";
+  input.value = "50";
+  tx(input, "masterVolume.aria", "aria-label");
+  const value = el("output", "sm-master-vol-value", "50%");
+  value.htmlFor = input.id;
+  wrap.append(icon(ICONS.speaker, { size: 15, width: 2 }), input, value);
+  bindMasterVolumeSlider(input, value);
+  return wrap;
 }
 
 function buildBuilder() {

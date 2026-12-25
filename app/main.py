@@ -98,6 +98,7 @@ from app.core.settings import (
     get_export_sample_rate,
     get_idle_unload_minutes,
     get_jobs_dir,
+    get_master_volume,
     get_max_duration_sec,
     get_max_upload_mb,
     get_models_dir,
@@ -129,6 +130,7 @@ from app.core.settings import (
     set_export_sample_rate,
     set_idle_unload_minutes,
     set_jobs_dir,
+    set_master_volume,
     set_max_duration_sec,
     set_max_upload_mb,
     set_midi_setting,
@@ -650,6 +652,9 @@ def _settings_payload() -> dict[str, object]:
         # (#975), 0 for never; the ceiling so the field can say it.
         "idle_unload_minutes": get_idle_unload_minutes(),
         "idle_unload_minutes_max": IDLE_UNLOAD_MINUTES_MAX,
+        # The playback level of Practice, Advanced and Performance, in percent
+        # (#1392). 50 is the level played before there was a control.
+        "master_volume": get_master_volume(),
         # How new songs' stems are stored (#783, #1178). Read when a job
         # finishes; songs already in the library keep their own format.
         "stem_format": get_stem_format(),
@@ -780,6 +785,11 @@ def _whole_minutes(value: object) -> bool:
     return value >= 0
 
 
+def _whole_percent(value: object) -> bool:
+    """A JSON number with no fraction from 0 to 100. Not a bool, not a string."""
+    return _whole_minutes(value) and value <= 100  # type: ignore[operator]
+
+
 @app.post("/api/settings", tags=["settings"])
 async def update_settings(request: Request) -> dict[str, object]:
     """Update runtime settings. Reachable from the host machine always; from a
@@ -812,6 +822,13 @@ async def update_settings(request: Request) -> dict[str, object]:
         raise HTTPException(
             status_code=422,
             detail="idle_unload_minutes must be a whole number of minutes, 0 or more",
+        )
+    if "master_volume" in body and not _whole_percent(body["master_volume"]):
+        # Refused rather than clamped, like the minutes above: a typo must not
+        # turn the sound off or to full.
+        raise HTTPException(
+            status_code=422,
+            detail="master_volume must be a whole number from 0 to 100",
         )
     if "deformer_cpu" in body and not isinstance(body["deformer_cpu"], bool):
         raise HTTPException(status_code=422, detail="deformer_cpu must be true or false")
@@ -848,6 +865,7 @@ async def update_settings(request: Request) -> dict[str, object]:
         ("video_max_height", set_video_max_height),
         ("port", set_port),
         ("idle_unload_minutes", set_idle_unload_minutes),
+        ("master_volume", set_master_volume),
     ):
         if key in body:
             try:

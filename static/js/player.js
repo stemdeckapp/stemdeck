@@ -30,7 +30,7 @@ import {
   mixerState,
   audioEngine, setAudioEngine,
   setMultitrack, setCurrentJobId, setTrackIndex, setTotalDuration,
-  setLoopEnabled, setLoopStart, setLoopEnd, setMasterVolume,
+  setLoopEnabled, setLoopStart, setLoopEnd,
   waveScroll, selectedStems,
   setOverviewRerenderFn, autoSectionsResetFn,
   metronome, setMetronome, metronomeEnabled, metronomeVolume, metronomeBeatsPerBar,
@@ -1076,7 +1076,6 @@ export function destroyPlayer() {
   setLoopEnabled(false);
   setLoopStart(0);
   setLoopEnd(0);
-  setMasterVolume(0.5);
   setTrackIndex({});
   applyWaveZoom();
   buildPresenceRuler(0);
