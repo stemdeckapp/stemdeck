@@ -797,6 +797,7 @@ const SETTINGS = [
     ["settings.export.encoder.title", "help.set.encoder"],
   ]],
   ["settings.tab.recording", [
+    ["settings.rec.allow.title", "help.set.recAllow"],
     ["settings.rec.mic.title", "help.set.recMic"],
     ["settings.rec.iface.title", "help.set.recIface"],
     ["settings.rec.latency.title", "help.set.recLatency"],

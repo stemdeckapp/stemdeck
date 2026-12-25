@@ -21,7 +21,7 @@ import { t, applyTranslations } from "../i18n.js";
 import { audioEngine } from "../state.js";
 import { createPlaybackContext } from "../audioContext.js";
 import { checkCaptureSupport, renderPermissionState, requestMedia } from "./capturePermission.js";
-import { buildDevicePicker, getRememberedDevice } from "./captureDevices.js";
+import { buildDevicePicker, getRememberedDevice, allowDeviceNames } from "./captureDevices.js";
 import { openCapture, meterFraction } from "./captureGraph.js";
 import { buildRolePicker } from "./trackInputs.js";
 import { runCalibration, setManualLatency, clearManualLatency } from "./latencyCalibration.js";
@@ -100,6 +100,18 @@ export function buildRecordingPane(pane) {
     permission.hidden = true;
     inputs[role] = { role, sel, meter, fill, permission, capture: null, opening: null, picker: null };
   }
+  // Browsers list no input names before the microphone is allowed, and only a
+  // click may ask: this row (hidden until a picker says "not-granted") is
+  // that click. One for both pickers, as one grant covers both.
+  const allowBtn = el("button", "rec-small-btn primary");
+  allowBtn.type = "button";
+  allowBtn.id = "setRecAllowMic";
+  allowBtn.dataset.i18n = "settings.rec.allow.button";
+  const allowRow = row("settings.rec.allow.title", "settings.rec.allow.desc", allowBtn);
+  allowRow.id = "setRecAllowRow";
+  allowRow.hidden = true;
+  const allowStatus = el("div", "rec-permission");
+  allowStatus.hidden = true;
   // Which input the latency test measures.
   const testSeg = el("div", "rec-settings-test");
   testSeg.setAttribute("role", "radiogroup");
@@ -183,6 +195,7 @@ export function buildRecordingPane(pane) {
 
   pane.append(
     section(
+      allowRow, allowStatus,
       row("settings.rec.mic.title", "settings.rec.mic.desc", inputs.voice.sel), inputs.voice.meter, inputs.voice.permission,
       row("settings.rec.iface.title", "settings.rec.iface.desc", inputs.instrument.sel), inputs.instrument.meter, inputs.instrument.permission,
     ),
@@ -309,13 +322,31 @@ export function buildRecordingPane(pane) {
     raf = requestAnimationFrame(meterLoop);
   }
 
+  // The Allow row shows while a picker's names are hidden for want of
+  // permission, and goes once they show (or the browser says denied).
+  function syncAllow() {
+    const need = Object.values(inputs).some((inp) => inp.picker?.lockReason() === "not-granted");
+    allowRow.hidden = !need;
+  }
   for (const inp of Object.values(inputs)) {
     inp.picker = buildRolePicker(inp.sel, inp.role, () => {
       announce("audioinput");
       closeInput(inp);
       if (active) openInput(inp);
-    });
+    }, syncAllow);
   }
+  allowBtn.addEventListener("click", async () => {
+    allowBtn.disabled = true;
+    try {
+      const res = await allowDeviceNames("audioinput");
+      renderPermissionState(allowStatus, res.ok ? null : res.reason, "audio");
+      await Promise.all(Object.values(inputs).map((inp) => inp.picker.refresh()));
+      renderLatency();
+      if (res.ok && active) for (const inp of Object.values(inputs)) openInput(inp);
+    } finally {
+      allowBtn.disabled = false;
+    }
+  });
   // The test measures the interface by default (a loop from its output to
   // its input is the usual way), the microphone when no interface is set.
   for (const b of testBtns) {
@@ -438,6 +469,7 @@ export function buildRecordingPane(pane) {
       calStatus.textContent = "";
       calBar.style.transform = "scaleX(0)";
       testChoice = null;
+      renderPermissionState(allowStatus, null);
       renderLatency();
       const support = checkCaptureSupport();
       if (!support.ok) {
