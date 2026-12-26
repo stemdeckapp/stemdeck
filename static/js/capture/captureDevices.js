@@ -111,6 +111,21 @@ async function unlockNames(kind, raw) {
   }
 }
 
+/**
+ * The Allow button's work: open one kind of device once, on the user's click,
+ * so the browser asks for permission (Firefox only asks inside a click), then
+ * release it at once. The names are readable afterwards; the caller lists the
+ * devices again. Resolves {ok, reason}: `reason` is a capturePermission
+ * reason when the request failed (a refusal is "denied"). `request` is
+ * requestMedia, replaceable in a test.
+ */
+export async function allowDeviceNames(kind = "audioinput", { request = requestMedia } = {}) {
+  const { stream, reason } = await request(kind === "videoinput" ? "video" : "audio");
+  if (!stream) return { ok: false, reason: reason || "unknown" };
+  stream.getTracks().forEach((tr) => tr.stop());
+  return { ok: true, reason: null };
+}
+
 /** Why the names of `kind` are hidden: the desktop app's refusal, a browser refusal, or no permission yet. */
 async function hiddenReason(kind) {
   const failed = unlockState[kind]?.reason;

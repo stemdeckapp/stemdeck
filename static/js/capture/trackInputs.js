@@ -389,8 +389,10 @@ export const MISSING = "__missing__";
  * names stay hidden: the picker then reads "Microphone not allowed yet"
  * rather than a bare None, and `lockReason()` says why (a capturePermission
  * reason) for the message under it; null once the names show.
+ * `onRefreshed(lockReason)` runs after each refresh, so a caller can show an
+ * Allow button while the reason is "not-granted".
  */
-export function buildRolePicker(selectEl, role, onChange) {
+export function buildRolePicker(selectEl, role, onChange, onRefreshed) {
   let disposed = false;
   let names = new Map();
   let lock = null;
@@ -406,6 +408,7 @@ export function buildRolePicker(selectEl, role, onChange) {
     selectEl.prepend(none);
     selectEl.value = roleDevice(role, devices)?.deviceId || "";
     selectEl.disabled = devices.length === 0;
+    onRefreshed?.(lock);
     return devices;
   }
   const onPick = () => {
