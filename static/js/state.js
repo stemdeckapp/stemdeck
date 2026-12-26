@@ -12,6 +12,7 @@ export const submitBtn = $("submit");
 export const playBtn = $("t-play");
 export const stopBtn = $("t-stop");
 export const loopBtn = $("t-loop");
+export const loopSnapBtn = $("t-loop-snap");
 export const titleEl = $("title");
 export const bpmChip = $("t-bpm");
 export const keyChip = $("t-key");

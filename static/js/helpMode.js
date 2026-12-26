@@ -464,6 +464,7 @@ const HELP = [
   ["#t-stop", "help.stop"],
   ["#t-play", "help.play"],
   ["#t-loop", "help.loop"],
+  ["#t-loop-snap", "help.loopSnap"],
   ["#t-loop-start", "help.loopStart"],
   ["#t-loop-end", "help.loopEnd"],
   ["#t-speed-wrap", "help.speed", null, "speed.group"],

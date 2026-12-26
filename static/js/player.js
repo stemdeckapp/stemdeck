@@ -66,7 +66,7 @@ import {
   applyWaveZoom, resetWaveZoom, WAVE_ZOOM_MAX,
   buildPresenceRuler, updateFooterTimes,
   updatePresencePlayhead, resetSpeed, resetPitch, updatePitchAvailability, restoreGlobals,
-  updateMetronomeAvailability, applyMetronomeAccent, toggleMetronome,
+  updateMetronomeAvailability, updateLoopSnapAvailability, applyMetronomeAccent, toggleMetronome,
 } from "./transport.js";
 import { destroySections } from "./sections.js";
 import { destroyTimelineTags } from "./timelineTags.js";
@@ -1932,6 +1932,7 @@ export function wireUpAudio(jobId, stems, duration, thumbnail, title = "", peaks
               duration: totalDuration,
               onChange: (nextBeats, nextBars) => {
                 followGrid(nextBeats, nextBars);
+                updateLoopSnapAvailability();
                 syncBeatGridUi();
               },
             });

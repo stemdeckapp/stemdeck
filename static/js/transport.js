@@ -2,8 +2,9 @@ import { wakeContext } from "./audioHealth.js";
 import { fmtTime, fmtTickLabel, fmtTimeMs, parseTimecode, storeGet, storeSet } from "./utils.js";
 import { MIN_LOOP_SEC, loopDragResult } from "./loopRegion.js";
 import { tickStepAt } from "./rulerTicks.js";
+import { snapActive, snapTime } from "./loopSnap.js";
 import {
-  playBtn, stopBtn, loopBtn,
+  playBtn, stopBtn, loopBtn, loopSnapBtn,
   speedSlider,
   speedInput,
   pitchDownBtn,
@@ -30,7 +31,7 @@ import {
   waveZoom, setWaveZoom, overviewRerenderFn,
 } from "./state.js";
 import { nudgeAllLanePitches, resetAllLanePitches, mixGlobals, setMixGlobals } from "./mixer.js";
-import { isDownbeatIndex, barPositionIndex, getBeats as getGridBeats, getBars as getGridBars } from "./beatgrid.js";
+import { isDownbeatIndex, barPositionIndex, getBeats as getGridBeats, getBars as getGridBars, hasBeatGrid } from "./beatgrid.js";
 import { computeCountIn, defaultGrouping, normaliseGrouping } from "./metronome.js";
 import { CLICK_SOUNDS } from "./clickSounds.js";
 import { t, onLanguageChange } from "./i18n.js";
@@ -777,6 +778,56 @@ export function toggleLoop() {
   updateLoopRegionVisual();
 }
 
+// ─── Loop snap (#1384) ───
+//
+// The Snap button is a saved preference; holding Shift while dragging flips it
+// for that drag. The grid is read live on every call, so a grid the person has
+// just edited is what the next pointer move snaps to.
+const _LOOP_SNAP_KEY = "stemdeck:loop-snap";
+let _loopSnap = false;
+
+function renderLoopSnapButton() {
+  if (!loopSnapBtn) return;
+  const grid = hasBeatGrid();
+  loopSnapBtn.disabled = !grid;
+  loopSnapBtn.classList.toggle("active", grid && _loopSnap);
+  loopSnapBtn.setAttribute("aria-pressed", grid && _loopSnap ? "true" : "false");
+  loopSnapBtn.title = grid ? t("position.loopSnapTitle") : t("position.loopSnapNoGrid");
+}
+
+// Called when a track's grid arrives or goes. The saved choice is kept across a
+// track with no grid; only the button is unavailable then.
+export function updateLoopSnapAvailability() {
+  renderLoopSnapButton();
+}
+
+function wireLoopSnap() {
+  if (!loopSnapBtn) return;
+  onLanguageChange(renderLoopSnapButton);
+  storeGet(_LOOP_SNAP_KEY, null).then((v) => {
+    if (typeof v === "boolean") _loopSnap = v;
+    renderLoopSnapButton();
+  }).catch((e) => console.warn("[transport] failed to load loop snap pref:", e));
+  loopSnapBtn.addEventListener("click", () => {
+    _loopSnap = !_loopSnap;
+    renderLoopSnapButton();
+    storeSet(_LOOP_SNAP_KEY, _loopSnap)
+      .catch((e) => console.warn("[transport] failed to save loop snap pref:", e));
+  });
+  renderLoopSnapButton();
+}
+
+// `time` moved onto the grid when this event's drag snaps, otherwise as it is.
+function snapLoopTime(time, e) {
+  if (!snapActive({ enabled: _loopSnap, shiftKey: e.shiftKey, hasGrid: hasBeatGrid() })) return time;
+  const width = rulerRect().width;
+  return snapTime(time, {
+    beats: getGridBeats(),
+    bars: getGridBars(),
+    pxPerSec: totalDuration > 0 ? width / totalDuration : 0,
+  });
+}
+
 // Click-drag on the timeline ruler or waveform body to define the loop
 // region. Drag direction doesn't matter -- start and end get sorted.
 // Adjust an existing loop region rather than redrawing it (#538, discussion
@@ -803,10 +854,19 @@ function wireLoopRegionAdjust() {
   let fromEnd = 0;
   let moved = false;
 
-  const apply = (t) => {
+  const apply = (t, e) => {
+    let pointerTime = t;
+    if (mode === "move") {
+      // Sliding the region: it is the start edge that lands on the grid, and
+      // the pointer is moved by whatever that takes, so the length is kept.
+      const snappedStart = snapLoopTime(fromStart + (t - grabTime), e);
+      pointerTime = grabTime + (snappedStart - fromStart);
+    } else {
+      pointerTime = snapLoopTime(t, e);
+    }
     const next = loopDragResult({
       mode,
-      pointerTime: t,
+      pointerTime,
       grabTime,
       fromStart,
       fromEnd,
@@ -844,7 +904,7 @@ function wireLoopRegionAdjust() {
     if (t === null) return;
     // Same threshold the create-drag uses to tell a click from a drag.
     if (Math.abs(t - grabTime) >= MIN_LOOP_SEC) moved = true;
-    apply(t);
+    apply(t, e);
     e.preventDefault();
   });
 
@@ -870,6 +930,7 @@ function wireLoopRegionAdjust() {
 function wireLoopDrag() {
   let dragging = false;
   let dragStartTime = 0;
+  let dragAnchor = 0; // dragStartTime after snapping
   let activePointerId = null;
   let moved = false;
 
@@ -886,8 +947,11 @@ function wireLoopDrag() {
     activePointerId = e.pointerId;
     moved = false;
     dragStartTime = t;
-    setLoopStart(t);
-    setLoopEnd(t);
+    // The loop itself starts on the grid; dragStartTime stays where the press
+    // was, because a press that does not move seeks there.
+    dragAnchor = snapLoopTime(t, e);
+    setLoopStart(dragAnchor);
+    setLoopEnd(dragAnchor);
     setLoopEnabled(true);
     loopBtn.classList.add("active");
     updateLoopRegionVisual();
@@ -900,12 +964,13 @@ function wireLoopDrag() {
     const t = timeFromClientX(e.clientX);
     if (t === null) return;
     if (Math.abs(t - dragStartTime) >= MIN_LOOP_SEC) moved = true;
-    if (t < dragStartTime) {
-      setLoopStart(t);
-      setLoopEnd(dragStartTime);
+    const here = snapLoopTime(t, e);
+    if (here < dragAnchor) {
+      setLoopStart(here);
+      setLoopEnd(dragAnchor);
     } else {
-      setLoopStart(dragStartTime);
-      setLoopEnd(t);
+      setLoopStart(dragAnchor);
+      setLoopEnd(here);
     }
     updateLoopRegionVisual();
   };
@@ -1246,6 +1311,7 @@ export function wireTransportButtons() {
   playBtn.addEventListener("click", togglePlayPause);
   stopBtn.addEventListener("click", stopTransport);
   loopBtn.addEventListener("click", toggleLoop);
+  wireLoopSnap();
   wireLoopDrag();
   wireLoopRegionAdjust();
   wireLoopInputs();
@@ -1868,6 +1934,7 @@ function setMetroOptionsAvailable(available) {
 export function updateMetronomeAvailability(grid, reason = "") {
   if (!metroBtn) return;
   _lastGrid = grid || null;
+  renderLoopSnapButton();
   const available = !!(grid && Array.isArray(grid.beats) && grid.beats.length);
   metroBtn.disabled = !available;
   metroBtn.title = available ? t("click.toggleTitle") : (reason || t("click.unavailableAria"));
