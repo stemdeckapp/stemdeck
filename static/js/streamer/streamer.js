@@ -47,9 +47,10 @@ import {
   litSegments, holdPeak, newPeakState,
 } from "./outputSettings.js";
 import {
-  startDevices, stopDevices, allowDevices, retryDevice, reconcile, cameraSource, cameraState,
+  startDevices, stopDevices, allowDevices, retryDevice, reconcile, cameraSource, cameraState, cameraFrameInfo,
   inputState, inputLevel, deviceLists, onDevicesChange, getStreamerMedia,
 } from "./streamerDevices.js";
+import { createFrameWatch, savedTakeNoticeKey } from "./cameraWatch.js";
 import { reasonMessage } from "../capture/capturePermission.js";
 import { friendlyName, normaliseDevices, defaultInputDevice, fillInputSelect, channelText } from "../capture/trackInputs.js";
 import {
@@ -1910,12 +1911,18 @@ function paintDeviceLine(line, kind, st, selectedNone, note = "") {
   if (key) line.act.textContent = t(key);
 }
 
+// Tells a camera that is open but sends no picture (cameraWatch.js).
+const frameWatch = createFrameWatch();
+
 function paintDevices() {
   reconcile(wantedDevices());
   const c = cameraState();
+  const info = cameraFrameInfo();
+  const noFrame = frameWatch.update({ live: c.live && settings.videoDeviceId !== NONE, stream: info.stream, video: info.video });
+  const pictureMissing = takeOpen() && recordState().pictureMissing;
   const a = inputState();
   const lists = deviceLists();
-  const sig = JSON.stringify([c, a, settings, lists.video.length, lists.audio.length, lists.video.map((d) => d.label), lists.audio.map((d) => d.label), t("streamer.retry")]);
+  const sig = JSON.stringify([c, a, noFrame, pictureMissing, settings, lists.video.length, lists.audio.length, lists.video.map((d) => d.label), lists.audio.map((d) => d.label), t("streamer.retry")]);
   if (painted.devices === sig) return;
   painted.devices = sig;
   const side = ui.side;
@@ -1934,7 +1941,11 @@ function paintDevices() {
   paintDeviceLine(side.astate, "audio", a, settings.audioDeviceId === NONE || askBoth, noInput);
   // Over the live window, while a camera is chosen and is not showing.
   const b = ui.builder;
-  const msg = settings.videoDeviceId !== NONE && !c.live ? deviceMessage("video", c, false) : "";
+  let msg = settings.videoDeviceId !== NONE && !c.live ? deviceMessage("video", c, false) : "";
+  // A take with no picture is said first: the take is open, so the camera line
+  // would only say it is in use.
+  if (pictureMissing) msg = t("streamer.rec.pictureFailed");
+  else if (!msg && noFrame) msg = t("streamer.cam.noFrame");
   b.camState.hidden = !msg;
   b.camText.textContent = msg;
   const key = actionKey(c);
@@ -3647,6 +3658,8 @@ export function initStreamer() {
       if (st.jobId && st.takeId) reviewPending = { job: st.jobId, take: st.takeId, from: takeInfo(st.takeId)?.from ?? null, engine: audioEngine, at: performance.now() };
     }
     if (state === "failed") flashNote(t("streamer.rec.failed"), ui?.builder.rec);
+    const notice = savedTakeNoticeKey({ state, pictureMissing: recordState().pictureMissing });
+    if (notice) flashNote(t(notice), ui?.builder.rec);
   });
   onVideoRecordError((key) => flashNote(t(key), ui?.builder.rec));
   onDevicesChange(() => {

@@ -218,6 +218,11 @@ export function cameraSource() {
   return cam.stream && v && v.readyState >= 2 && v.videoWidth > 0 ? v : null;
 }
 
+/** What the frame watch needs: the open stream and the element that shows it. */
+export function cameraFrameInfo() {
+  return { stream: cam.stream, video: cam.video };
+}
+
 /** The camera's state for the panel and the live window. */
 export function cameraState() {
   return {
