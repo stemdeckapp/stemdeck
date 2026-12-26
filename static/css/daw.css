@@ -3438,6 +3438,26 @@ input, textarea { font-family: inherit; }
 .footer-group-position .btn-transport.loop:hover {
   background: var(--panel-3); color: var(--fg);
 }
+/* Snap is Loop's sibling: same pill, same look, blue when on. */
+.footer-group-position .daw-iconbtn.btn-transport.loop-snap {
+  flex-direction: column; justify-content: center;
+  width: 46px; height: auto; align-self: stretch;
+  padding: 3px 4px; gap: 1px; margin-left: 4px;
+  border-radius: 7px;
+  background: var(--panel-2); border: 1px solid var(--border-strong);
+  color: var(--fg-2);
+  transition: background var(--t-fast), border-color var(--t-fast), color var(--t-fast);
+}
+.footer-group-position .btn-transport.loop-snap:hover:not(:disabled) {
+  background: var(--panel-3); color: var(--fg);
+}
+.footer-group-position .btn-transport.loop-snap:disabled { opacity: 0.45; cursor: not-allowed; }
+.footer-group-position .btn-transport.loop-snap.active,
+.footer-group-position .btn-transport.loop-snap.active:hover {
+  background: rgba(74,140,255,0.16);
+  border-color: rgba(74,140,255,0.55);
+  color: #4a8cff;
+}
 .loop-btn-label { font-size: 9.5px; font-weight: 500; white-space: nowrap; line-height: 1; }
 .footer-group-position .btn-transport.loop.active,
 .footer-group-position .btn-transport.loop.active:hover {

@@ -983,6 +983,14 @@
                 </svg>
                 <span class="loop-btn-label" data-i18n="position.loopLabel">Loop</span>
               </button>
+              <!-- Snap sits beside Loop: it changes how the next drag on the
+                   timeline lands. Shift flips it for one drag. -->
+              <button class="daw-iconbtn btn-transport loop-snap" id="t-loop-snap" type="button" aria-pressed="false" title="Snap loop edges to the beat grid" aria-label="Snap loop to beat grid" data-i18n-title="position.loopSnapTitle" data-i18n-aria-label="position.loopSnapAria">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                  <path d="M6 3v8a6 6 0 0 0 12 0V3 M6 7h4 M14 7h4"/>
+                </svg>
+                <span class="loop-btn-label" data-i18n="position.loopSnapLabel">Snap</span>
+              </button>
               <div class="footer-loop-times-wrap">
                 <!-- The hint sits with the fields it describes: wheel
                      adjustment is invisible until you try it. It is a label,
