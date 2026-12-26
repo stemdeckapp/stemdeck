@@ -27,6 +27,13 @@ async function loopBounds(page) {
   });
 }
 
+// A press inside an existing loop region moves that region (wireLoopRegionAdjust),
+// it does not start a new selection. A test that drags the same span twice has
+// to clear the first loop, or the second drag slides it.
+async function clearLoop(page) {
+  await page.evaluate(async () => (await import("/js/transport.js")).clearLoop());
+}
+
 async function xAt(page, sec) {
   const box = await page.locator("#ruler-time").boundingBox();
   const duration = await page.evaluate(async () => (await import("/js/state.js")).totalDuration);
@@ -96,10 +103,12 @@ test("Shift flips Snap for one drag, in either direction", async ({ page }) => {
   expect(await onGrid(page, b.start)).toBe(true);
   expect(await onGrid(page, b.end)).toBe(true);
   // The next drag, without Shift, is back to unsnapped.
+  await clearLoop(page);
   await dragLanes(page, 0.83, 3.37);
   b = await loopBounds(page);
   expect(Math.abs(b.start - 0.83)).toBeLessThan(DRAG_TOL_SEC);
   // On: Shift leaves this drag unsnapped.
+  await clearLoop(page);
   await page.locator("#t-loop-snap").click();
   await dragLanes(page, 0.83, 3.37, { shift: true });
   b = await loopBounds(page);

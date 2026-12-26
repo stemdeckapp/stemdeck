@@ -413,11 +413,9 @@ html.streamer-open .daw-footer { display: none !important; }
 .sm-history-btn:disabled { color: #4a535e; cursor: default; }
 /* Stop and Play / Pause (Karaoke's buttons, in the tabs' height), at the
    right of the tabs row so every tab has them. */
-/* wrap and max-width: the master volume made this row 321 px wide, more than a
-   phone's header row (267 px at 375). It wraps onto a second line there
-   instead of pushing the column sideways (#1402). */
-.sm-transport { flex: none; display: flex; flex-wrap: wrap; justify-content: flex-end; max-width: 100%; gap: 8px; margin-left: auto; }
+.sm-transport { flex: 0 1 auto; min-width: 0; display: flex; gap: 8px; margin-left: auto; }
 .sm-tp-btn {
+  flex: none;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -1431,12 +1429,18 @@ html.streamer-open .daw-footer { display: none !important; }
 /* Under 1400 the header row is short of room for the master volume beside
    Safe Zones, Output, Stop and Play (#1402): at 1214 with the library folded
    the output panel takes 300 px of the column, and at 1010 with it open the
-   Output button is in the row. The volume gives back its speaker and 32 px of
-   slider; the level, the slider and the readout all stay. */
+   Output button is in the row. The volume gives back its speaker, and the
+   volume's slider and the aspect select may shrink (to 32 and 100 px) when
+   the row is still short: the header is a fixed height there, so it shrinks
+   rather than wrapping. The level, the slider and the readout all stay. */
 @container streamer (max-width: 1399px) {
   .sm-master-vol { gap: 6px; padding: 0 8px; }
   .sm-master-vol > svg { display: none; }
-  .sm-master-vol-input { flex-basis: 64px; }
+  .sm-master-vol-input { flex-basis: 64px; min-width: 32px; }
+}
+@container streamer (min-width: 1000px) and (max-width: 1399px) {
+  .sm-head-row { gap: 8px; }
+  .sm-aspect { width: auto; flex: 0 1 184px; min-width: 100px; }
 }
 /* Under 1000: the header wraps rather than cutting Safe Zones, Output,
    Stop and Play. */
@@ -1449,6 +1453,10 @@ html.streamer-open .daw-footer { display: none !important; }
   .sm-head-row { height: auto; min-height: var(--sm-ctl-h); flex-wrap: wrap; gap: 6px 8px; }
   .sm-head-sep, .sm-head-sub { display: none; }
   .sm-aspect { width: 150px; }
+  /* The master volume made Stop and Play 321 px wide, more than a phone's
+     header row (267 px at 375): it wraps onto a second line there instead of
+     pushing the column sideways (#1402). */
+  .sm-transport { flex: none; flex-wrap: wrap; justify-content: flex-end; max-width: 100%; }
   /* I play and the zoom share the timeline's top row: the zoom keeps its
      buttons, its slider goes. */
   .sm-part-select { width: 140px; }
