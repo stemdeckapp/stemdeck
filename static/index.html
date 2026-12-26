@@ -965,6 +965,23 @@
 
           <span class="footer-divider" aria-hidden="true"></span>
 
+          <!-- The master volume (static/js/masterVolume.js): one playback
+               level for Practice and Advanced here, and for Performance in its
+               own bar. 0 dB is the level played at before this control existed. -->
+          <div class="footer-group footer-group-volume">
+            <span class="footer-group-label" id="t-master-vol-label" data-i18n="masterVolume.group">Volume</span>
+            <div class="footer-group-body">
+              <div class="footer-seg master-vol-group" id="t-master-vol-wrap" role="group" aria-labelledby="t-master-vol-label">
+                <div class="speed-fader">
+                  <input type="range" class="speed-slider" id="t-master-vol" min="0" max="1000" step="1" value="750" aria-label="Master volume" data-i18n-aria-label="masterVolume.aria" aria-valuetext="0 dB">
+                </div>
+                <output class="master-vol-value num" id="t-master-vol-text" for="t-master-vol">0 dB</output>
+              </div>
+            </div>
+          </div>
+
+          <span class="footer-divider" aria-hidden="true"></span>
+
           <!-- Loop lives with the readout it acts on: the loop is a position,
                not a transport mode (design 1b). -->
           <div class="footer-group footer-group-position">

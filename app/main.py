@@ -98,6 +98,7 @@ from app.core.settings import (
     get_export_sample_rate,
     get_idle_unload_minutes,
     get_jobs_dir,
+    get_master_volume_db,
     get_max_duration_sec,
     get_max_upload_mb,
     get_models_dir,
@@ -129,6 +130,7 @@ from app.core.settings import (
     set_export_sample_rate,
     set_idle_unload_minutes,
     set_jobs_dir,
+    set_master_volume_db,
     set_max_duration_sec,
     set_max_upload_mb,
     set_midi_setting,
@@ -650,6 +652,9 @@ def _settings_payload() -> dict[str, object]:
         # (#975), 0 for never; the ceiling so the field can say it.
         "idle_unload_minutes": get_idle_unload_minutes(),
         "idle_unload_minutes_max": IDLE_UNLOAD_MINUTES_MAX,
+        # The playback level of Practice, Advanced and Performance, in dB
+        # (#1392). 0 is the level played before there was a control.
+        "master_volume_db": get_master_volume_db(),
         # How new songs' stems are stored (#783, #1178). Read when a job
         # finishes; songs already in the library keep their own format.
         "stem_format": get_stem_format(),
@@ -780,6 +785,16 @@ def _whole_minutes(value: object) -> bool:
     return value >= 0
 
 
+def _master_db(value: object) -> bool:
+    """A finite JSON number from -90 to +6. Not a bool, not a string."""
+    return (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and math.isfinite(value)
+        and -90 <= value <= 6
+    )
+
+
 @app.post("/api/settings", tags=["settings"])
 async def update_settings(request: Request) -> dict[str, object]:
     """Update runtime settings. Reachable from the host machine always; from a
@@ -812,6 +827,13 @@ async def update_settings(request: Request) -> dict[str, object]:
         raise HTTPException(
             status_code=422,
             detail="idle_unload_minutes must be a whole number of minutes, 0 or more",
+        )
+    if "master_volume_db" in body and not _master_db(body["master_volume_db"]):
+        # Refused rather than clamped, like the minutes above: a typo must not
+        # turn the sound off or to full.
+        raise HTTPException(
+            status_code=422,
+            detail="master_volume_db must be a number from -90 to 6",
         )
     if "deformer_cpu" in body and not isinstance(body["deformer_cpu"], bool):
         raise HTTPException(status_code=422, detail="deformer_cpu must be true or false")
@@ -856,6 +878,9 @@ async def update_settings(request: Request) -> dict[str, object]:
                 # OverflowError: JSON Infinity or 1e400 parses to a float inf,
                 # and int(inf) raises it, which used to answer 500.
                 raise HTTPException(status_code=422, detail=f"{key} must be an integer") from None
+    if "master_volume_db" in body:
+        # Validated above; a decimal, so not in the whole-number loop.
+        set_master_volume_db(body["master_volume_db"])
     if "export_sample_rate" in body:
         try:
             set_export_sample_rate(body["export_sample_rate"])

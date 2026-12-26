@@ -468,6 +468,9 @@ const HELP = [
   ["#t-loop-start", "help.loopStart"],
   ["#t-loop-end", "help.loopEnd"],
   ["#t-speed-wrap", "help.speed", null, "speed.group"],
+  // The master volume: the footer's slider (Practice, Advanced) and Performance's own.
+  ["#t-master-vol-wrap", "help.masterVolume", null, "masterVolume.aria"],
+  ["#streamerMasterVolume", "help.masterVolume", null, "masterVolume.aria"],
   ["#t-pitch-down", "help.keyDown"],
   ["#t-pitch-up", "help.keyUp"],
   ["#t-pitch-reset", "help.keyReset"],

@@ -1,5 +1,6 @@
 // The studio mode first: it sets the class the DAW controls are hidden by.
 import "./mode.js";
+import { bindMasterVolumeSlider, loadMasterLevel } from "./masterVolume.js";
 import { pickNativeAudio } from "./nativePick.js";
 import {
   loopBtn, loopEnabled, loopStart, loopEnd,
@@ -611,6 +612,8 @@ wireAllButton();
 wireStemChipsPopover();
 wireAutoSectionsToggle();
 wireAutoLyricsToggle();
+bindMasterVolumeSlider(document.getElementById("t-master-vol"), document.getElementById("t-master-vol-text"));
+loadMasterLevel();
 wireFileDrop();
 wireAppShellControls();
 initFooterFit();
