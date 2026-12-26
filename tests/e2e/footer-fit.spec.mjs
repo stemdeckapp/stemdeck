@@ -28,7 +28,10 @@ const collapseLevels = (page) =>
 
 test.describe("footer fit", () => {
   test("a wide window leaves the strip exactly as it was", async ({ page }) => {
-    await page.setViewportSize({ width: 2200, height: 900 });
+    // 2600 rather than 2200 since the Snap button (50px) and the master volume
+    // group (about 230px with its divider) joined the strip: at 2200 the
+    // options now need the first, wrapping level. CI measured collapse-wrap there.
+    await page.setViewportSize({ width: 2600, height: 900 });
     await openStudio(page, { tauri: true });
     await waitForClickTrack(page, { revealOptions: false });
 
@@ -66,14 +69,25 @@ test.describe("footer fit", () => {
     // needs to wrap at all depends on the content, and the seeded fixture's
     // strip is narrower than a real six-stem track's.
     //
-    // 1792 rather than 1728 since Record and its options arrow joined the
-    // transport cluster (62px), and 1840 since the Master pill joined Export
-    // Mix (36px and its 8px gap): the same "a little short" row, one control
-    // wider each time.
-    await page.setViewportSize({ width: 1840, height: 900 });
+    // The width is found rather than written down: it moved to 1792, then
+    // 1840, each time a control joined the strip, and moved again with Snap and
+    // the master volume. Start wide and narrow in 24px steps until the strip
+    // first needs the wrapping level; that is the "a little short" row, at
+    // whatever width the strip's content makes it.
+    await page.setViewportSize({ width: 2800, height: 900 });
     await openStudio(page, { tauri: true });
     await waitForClickTrack(page, { revealOptions: false });
 
+    let wrapped = false;
+    for (let width = 2800; width >= 1400 && !wrapped; width -= 24) {
+      await page.setViewportSize({ width, height: 900 });
+      // footerFit lands on the next frame after any width change.
+      await page.waitForTimeout(150);
+      wrapped = (await collapseLevels(page)).includes("collapse-wrap");
+    }
+    expect(wrapped).toBe(true);
+
+    expect(await collapseLevels(page)).toEqual(["collapse-wrap"]);
     await expect(page.locator("#t-metro-bar")).toBeVisible();
     await expect(page.locator("#t-metro-more")).toBeHidden();
     expect(await stripFits(page)).toBe(true);
@@ -154,7 +168,7 @@ test.describe("footer fit", () => {
     await waitForClickTrack(page, { revealOptions: false });
     expect(await collapseLevels(page)).toContain("collapse-click");
 
-    await page.setViewportSize({ width: 2200, height: 900 });
+    await page.setViewportSize({ width: 2600, height: 900 });
     await expect.poll(() => collapseLevels(page), { timeout: 5000 }).toEqual([]);
     expect(await stripFits(page)).toBe(true);
   });

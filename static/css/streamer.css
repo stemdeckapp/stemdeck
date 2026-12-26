@@ -413,7 +413,10 @@ html.streamer-open .daw-footer { display: none !important; }
 .sm-history-btn:disabled { color: #4a535e; cursor: default; }
 /* Stop and Play / Pause (Karaoke's buttons, in the tabs' height), at the
    right of the tabs row so every tab has them. */
-.sm-transport { flex: none; display: flex; gap: 8px; margin-left: auto; }
+/* wrap and max-width: the master volume made this row 321 px wide, more than a
+   phone's header row (267 px at 375). It wraps onto a second line there
+   instead of pushing the column sideways (#1402). */
+.sm-transport { flex: none; display: flex; flex-wrap: wrap; justify-content: flex-end; max-width: 100%; gap: 8px; margin-left: auto; }
 .sm-tp-btn {
   display: inline-flex;
   align-items: center;
@@ -436,6 +439,7 @@ html.streamer-open .daw-footer { display: none !important; }
    slider and its level in dB, in the buttons' height and card colours. */
 .sm-master-vol {
   --sm-thumb: 12px;
+  flex: 1 1 auto; min-width: 0;
   display: inline-flex; align-items: center; gap: 8px;
   height: var(--sm-ctl-h); padding: 0 10px; box-sizing: border-box;
   border: 1px solid var(--sm-edge); border-radius: 8px;
@@ -443,7 +447,7 @@ html.streamer-open .daw-footer { display: none !important; }
 }
 .sm-master-vol > svg { flex: none; }
 .sm-master-vol-input {
-  width: 96px; height: 18px; margin: 0; cursor: pointer;
+  flex: 1 1 96px; min-width: 40px; height: 18px; margin: 0; cursor: pointer;
   appearance: none; -webkit-appearance: none; background: transparent;
 }
 .sm-master-vol-input:focus-visible { outline: none; }
@@ -1423,6 +1427,16 @@ html.streamer-open .daw-footer { display: none !important; }
   .sm-side .sm-out-body > .sm-flabel + .sm-select { margin-top: 0; }
   .sm-side .sm-out-body > .sm-export { align-self: end; }
   .sm-drawer-open .sm-scrim { display: block; position: absolute; inset: var(--sm-drawer-top, 74px) 0 0; z-index: 5; background: rgba(0, 0, 0, .35); }
+}
+/* Under 1400 the header row is short of room for the master volume beside
+   Safe Zones, Output, Stop and Play (#1402): at 1214 with the library folded
+   the output panel takes 300 px of the column, and at 1010 with it open the
+   Output button is in the row. The volume gives back its speaker and 32 px of
+   slider; the level, the slider and the readout all stay. */
+@container streamer (max-width: 1399px) {
+  .sm-master-vol { gap: 6px; padding: 0 8px; }
+  .sm-master-vol > svg { display: none; }
+  .sm-master-vol-input { flex-basis: 64px; }
 }
 /* Under 1000: the header wraps rather than cutting Safe Zones, Output,
    Stop and Play. */

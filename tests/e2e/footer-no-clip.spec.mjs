@@ -135,7 +135,9 @@ test.describe("footer never clips a control", () => {
         row: document.querySelector(".footer-row-controls").classList.contains("collapse-stack"),
       }));
 
-    await page.setViewportSize({ width: 2200, height: 900 });
+    // 2600 rather than 2200: the Snap button and the master volume widened the
+    // strip, and 2200 now needs the wrapping level.
+    await page.setViewportSize({ width: 2600, height: 900 });
     await expect.poll(levels, { timeout: 5000 }).toEqual({ strip: [], row: false });
   });
 });
