@@ -433,7 +433,7 @@ html.streamer-open .daw-footer { display: none !important; }
 .sm-tp-btn.sm-play:hover:not(:disabled) { filter: brightness(1.08); color: var(--bg); }
 .sm-tp-btn:disabled { opacity: .4; cursor: default; }
 /* The master volume, left of Stop (static/js/masterVolume.js): the speaker, a
-   slider and its percentage, in the buttons' height and card colours. */
+   slider and its level in dB, in the buttons' height and card colours. */
 .sm-master-vol {
   --sm-thumb: 12px;
   display: inline-flex; align-items: center; gap: 8px;
@@ -450,14 +450,14 @@ html.streamer-open .daw-footer { display: none !important; }
 .sm-master-vol-input::-webkit-slider-runnable-track {
   height: 3px; border-radius: 999px; border: 0;
   background: linear-gradient(90deg,
-    var(--sm-yellow) calc(var(--sm-thumb) / 2 + var(--speed-frac, 0.5) * (100% - var(--sm-thumb))),
-    rgba(148,163,184,0.22) calc(var(--sm-thumb) / 2 + var(--speed-frac, 0.5) * (100% - var(--sm-thumb))));
+    var(--sm-yellow) calc(var(--sm-thumb) / 2 + var(--speed-frac, 0.75) * (100% - var(--sm-thumb))),
+    rgba(148,163,184,0.22) calc(var(--sm-thumb) / 2 + var(--speed-frac, 0.75) * (100% - var(--sm-thumb))));
 }
 .sm-master-vol-input::-moz-range-track {
   height: 3px; border-radius: 999px; border: 0;
   background: linear-gradient(90deg,
-    var(--sm-yellow) calc(var(--sm-thumb) / 2 + var(--speed-frac, 0.5) * (100% - var(--sm-thumb))),
-    rgba(148,163,184,0.22) calc(var(--sm-thumb) / 2 + var(--speed-frac, 0.5) * (100% - var(--sm-thumb))));
+    var(--sm-yellow) calc(var(--sm-thumb) / 2 + var(--speed-frac, 0.75) * (100% - var(--sm-thumb))),
+    rgba(148,163,184,0.22) calc(var(--sm-thumb) / 2 + var(--speed-frac, 0.75) * (100% - var(--sm-thumb))));
 }
 .sm-master-vol-input::-webkit-slider-thumb {
   -webkit-appearance: none; appearance: none;
@@ -473,7 +473,7 @@ html.streamer-open .daw-footer { display: none !important; }
 .sm-master-vol-input:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 2px var(--sm-field), 0 0 0 4px var(--sm-yellow); }
 .sm-master-vol-input:focus-visible::-moz-range-thumb { box-shadow: 0 0 0 2px var(--sm-field), 0 0 0 4px var(--sm-yellow); }
 .sm-master-vol-value {
-  min-width: 34px; text-align: right;
+  min-width: 54px; text-align: right; white-space: nowrap;
   font-family: var(--font-mono); font-size: 12px; color: var(--sm-text);
 }
 /* The clock, centred in its card. */

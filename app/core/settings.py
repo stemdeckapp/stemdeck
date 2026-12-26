@@ -40,8 +40,8 @@ at startup), so the Settings UI can change them without a restart:
 - `video_encoder`     - H.264 encoder of the take render: auto | cpu | an encoder.
 - `stem_format`       - how new songs' stems are stored: wav | mp3 | opus (#783, #1178).
 - `stem_mp3_kbps`     - the MP3 bitrate when stem_format is mp3: 128 | 192 | 256.
-- `master_volume`     - the playback level of Practice, Advanced and Performance, 0 to
-                        100 percent (50, today's level, when never set).
+- `master_volume_db`  - the playback level of Practice, Advanced and Performance, in dB
+                        from -90 (silence) to +6 (0, today's level, when never set).
 
 Defaults fall back to the config.py constants (which honor their env vars), so
 nothing changes until the user overrides a value.
@@ -51,6 +51,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 import re
 import threading
@@ -1234,28 +1235,30 @@ def set_idle_unload_minutes(value: int) -> int:
         return clamped
 
 
-# ── master_volume ──
-# The playback level of Practice, Advanced and Performance (#1392): a whole
-# number of percent, 0 to 100. 50 is the level every install played at before
-# the control existed, so a missing or unusable saved value falls back to it
-# and nothing changes after an update. The page turns the percent into a gain
-# (static/js/masterVolumeModel.js); playback only, an export never reads it.
-MASTER_VOLUME_MIN, MASTER_VOLUME_MAX = 0, 100
-DEFAULT_MASTER_VOLUME = 50
+# ── master_volume_db ──
+# The playback level of Practice, Advanced and Performance (#1392): a DAW fader
+# in dB. 0 dB is the level every install played at before the control existed
+# (a gain of 0.5 on every stem), so a missing or unusable saved value falls back
+# to it and nothing changes after an update. -90 is the floor and means
+# silence (JSON has no -inf); +6 is the top of the fader. The page turns the dB
+# into a gain, 0.5 * 10^(dB/20) (static/js/masterVolumeModel.js); playback
+# only, an export never reads it. Stored to two decimals.
+MASTER_VOLUME_DB_MIN, MASTER_VOLUME_DB_MAX = -90.0, 6.0
+DEFAULT_MASTER_VOLUME_DB = 0.0
 
 
-def get_master_volume() -> int:
+def get_master_volume_db() -> float:
     with _LOCK:
-        v = _num(_ensure().get("master_volume"))
-        if v is None:
-            return DEFAULT_MASTER_VOLUME
-        return max(MASTER_VOLUME_MIN, min(MASTER_VOLUME_MAX, v))
+        v = _ensure().get("master_volume_db")
+        if not isinstance(v, (int, float)) or isinstance(v, bool) or not math.isfinite(v):
+            return DEFAULT_MASTER_VOLUME_DB
+        return max(MASTER_VOLUME_DB_MIN, min(MASTER_VOLUME_DB_MAX, round(float(v), 2)))
 
 
-def set_master_volume(value: int) -> int:
-    clamped = max(MASTER_VOLUME_MIN, min(MASTER_VOLUME_MAX, int(value)))
+def set_master_volume_db(value: float) -> float:
+    clamped = max(MASTER_VOLUME_DB_MIN, min(MASTER_VOLUME_DB_MAX, round(float(value), 2)))
     with _LOCK:
-        _ensure()["master_volume"] = clamped
+        _ensure()["master_volume_db"] = clamped
         _save()
         return clamped
 

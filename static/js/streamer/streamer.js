@@ -363,11 +363,11 @@ function buildMasterVolume() {
   input.id = "streamerMasterVolumeInput";
   input.type = "range";
   input.min = "0";
-  input.max = "100";
+  input.max = "1000";
   input.step = "1";
-  input.value = "50";
+  input.value = "750";
   tx(input, "masterVolume.aria", "aria-label");
-  const value = el("output", "sm-master-vol-value", "50%");
+  const value = el("output", "sm-master-vol-value", "0 dB");
   value.htmlFor = input.id;
   wrap.append(icon(ICONS.speaker, { size: 15, width: 2 }), input, value);
   bindMasterVolumeSlider(input, value);

@@ -472,7 +472,7 @@
       "specs": ["controller-studio", "controller-hotplug", "controller-tabs", "controller-desktop", "controller-settings", "controller-learn", "settings-nav", "help-mode"]
     },
     {
-      "why": "The master volume (#1392): its scale and controller, the footer slider and Performance's own, the saved master_volume setting, and the mixer gain it drives",
+      "why": "The master volume (#1392): its scale and controller, the footer slider and Performance's own, the saved master_volume_db setting, and the mixer gain it drives",
       "paths": ["static/js/masterVolume.js", "static/js/masterVolumeModel.js", "static/js/mixer.js", "static/js/streamer/streamer.js", "static/css/streamer.css"],
       "specs": ["master-volume", "help-mode", "performance-speed"]
     }

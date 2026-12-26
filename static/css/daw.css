@@ -3526,15 +3526,23 @@ input, textarea { font-family: inherit; }
 .speed-slider:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 2px var(--panel), 0 0 0 4px var(--accent); }
 .speed-slider:focus-visible::-moz-range-thumb { box-shadow: 0 0 0 2px var(--panel), 0 0 0 4px var(--accent); }
 
-/* Master volume (#1392): the speed fader's own look (same track, thumb and
-   marks, here at 0, 50% and 100%) with the percentage beside it. 50% is the
-   level played at before there was a control. */
-.master-vol-group { flex: none; width: 150px; }
-.master-vol-group .speed-slider { --speed-frac: 0.5; }
+/* Master volume (#1392): the speed fader's own look (same track and thumb)
+   with its level in dB beside it. The marks are at the bottom, at 0 dB (three
+   quarters of the travel, the level played at before there was a control) and
+   at +6 dB at the top. */
+.master-vol-group { flex: none; width: 160px; }
+.master-vol-group .speed-slider { --speed-frac: 0.75; }
+.master-vol-group .speed-fader::before {
+  background:
+    linear-gradient(rgba(148,163,184,0.45), rgba(148,163,184,0.45)) calc(var(--thumb) / 2) 0 / 1px 100% no-repeat,
+    linear-gradient(rgba(148,163,184,0.45), rgba(148,163,184,0.45)) calc(var(--thumb) / 2 + (100% - var(--thumb)) * 0.75) 0 / 1px 100% no-repeat,
+    linear-gradient(rgba(148,163,184,0.45), rgba(148,163,184,0.45)) calc(100% - var(--thumb) / 2) 0 / 1px 100% no-repeat;
+}
 .master-vol-value {
-  flex: none; width: 40px; display: flex; align-items: center; justify-content: center;
+  flex: none; width: 54px; display: flex; align-items: center; justify-content: center;
   border-left: 1px solid var(--border);
   font-family: var(--font-mono); font-size: 11px; font-weight: 500; color: var(--fg);
+  white-space: nowrap;
 }
 
 .speed-value {
