@@ -1936,6 +1936,9 @@ export function wireUpAudio(jobId, stems, duration, thumbnail, title = "", peaks
               },
             });
             setBeatGridAvailable(!!editable && canScheduleClicks(eng));
+            // followGrid ran before initBeatGrid loaded the grid the Snap
+            // button reads, so it drew Snap as unavailable. Draw it again now.
+            updateLoopSnapAvailability();
           });
           if (kind === "chunked") {
             // Streaming path: the engine holds no full buffers. Overview waveforms
