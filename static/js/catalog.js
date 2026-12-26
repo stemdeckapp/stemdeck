@@ -118,7 +118,7 @@ const FRIEND_GROUPS = [
         avatar: true,
       },
       {
-        name: "Mines Band UK",
+        name: "Mines",
         isNew: true,
         roleKey: "friends.role.mines",
         url: "https://www.instagram.com/minesbanduk",
