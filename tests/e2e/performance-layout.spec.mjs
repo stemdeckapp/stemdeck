@@ -81,6 +81,17 @@ const layout = (page) => page.evaluate(() => {
     card: r(".sm-tl"),
     scrolls: center.scrollHeight > center.clientHeight + 1,
     centerScrollsX: center.scrollWidth > center.clientWidth + 1,
+    // What overflowed, for the failure message: the column's widths and the
+    // elements whose right edge is past it.
+    centerX: (() => {
+      const cr = center.getBoundingClientRect();
+      const past = [...center.querySelectorAll("*")]
+        .map((e) => ({ e, over: e.getBoundingClientRect().right - cr.right }))
+        .filter((o) => o.over > 1 && o.e.getClientRects().length)
+        .slice(0, 6)
+        .map((o) => `${o.e.tagName.toLowerCase()}.${String(o.e.className).split(" ")[0]} +${o.over.toFixed(1)}px`);
+      return `scrollWidth ${center.scrollWidth}, clientWidth ${center.clientWidth}, past the edge: ${past.join("; ") || "none"}`;
+    })(),
     pageScrollsX: doc.scrollWidth > doc.clientWidth,
     pageScrollsY: doc.scrollHeight > doc.clientHeight,
   };
@@ -184,7 +195,7 @@ test.describe("Performance window layout", () => {
 
       // 6. Nothing scrolls sideways.
       expect(L.pageScrollsX).toBe(false);
-      expect(L.centerScrollsX).toBe(false);
+      expect(L.centerScrollsX, L.centerX).toBe(false);
 
       // 7. Leaving gives the library back as it was.
       await leaveModeView(page);
