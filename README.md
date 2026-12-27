@@ -70,17 +70,17 @@ Each link downloads the latest release. [Release notes](https://github.com/stemd
 <img src="imgs/readme/os-docker.svg" width="16" align="top" alt=""> &nbsp;**Docker / Unraid:** [`ghcr.io/stemdeckapp/stemdeck:latest`](https://github.com/stemdeckapp/stemdeck/pkgs/container/stemdeck). It runs on the CPU as it is; add `--runtime=nvidia` to use an NVIDIA GPU. For an AMD GPU (community-tested), use the `:rocm` tag with `--device /dev/kfd --device /dev/dri`. On Unraid, search "StemDeck" in Apps.
 
 <details>
-<summary><b>What's new in 0.22</b></summary>
+<summary><b>What's new in 0.23</b></summary>
 
 <br>
 
-- **DJ Mode (Experimental).** Mix two songs live, every song already split into stems, with a set, transitions and Auto-mix.
-- **MIDI from any stem,** with a piano roll on the lane, and **MIDI controllers** that drive the mixer and transport, with MIDI Learn.
-- **A model for each stem,** your own Mel-Band RoFormer or BS-RoFormer models, and a Benchmark that tells you how long a song will take.
-- **Rename songs in the library.** Only the name shown changes, and the original name can be put back at any time.
-- **Choose where the models are kept,** useful when the system drive is short of space.
-- **A signed Windows download,** so SmartScreen shows the publisher.
-- **Online search and link import are off until you turn them on,** in Settings, Experimental.
+- **DeFormer (Experimental),** a model that splits a song into twelve instruments. I do not ship it: you download the weights yourself and accept its licence first. Demucs stays the default.
+- **Lyrics on imported songs.** Detect the lyrics of a song you imported, and fix a wrong line by double-clicking it.
+- **A master volume fader** in the transport bar, from -60 dB to +6 dB. It is saved, and exported files are not changed by it.
+- **Loop selection can snap to the beat grid.** Turn on Snap in the transport bar, and hold Shift during a drag to do the opposite for that drag.
+- **An Allow microphone button** in Settings, Recording, so your audio inputs show their names.
+- **A Supported models page** in Settings, which says what suits this computer and that each model has its own licence.
+- **Five more people on We Recommend,** below.
 
 All of it, with credits to the people who reported each problem, is in the [release notes](https://github.com/stemdeckapp/stemdeck/releases/latest).
 
@@ -211,10 +211,15 @@ StemDeck is free and **does not accept any money, sponsorship, or funding**  fro
 | Artists & Creators | Adrianna Claro | Soul and Contemporary R&B Singer, Songwriter and Composer | [Spotify](https://open.spotify.com/album/10fZ48iJhIe3lWcXSMUlFG) · [Apple Music](https://music.apple.com/us/album/happy/1592026727?i=1592026728) |
 | Artists & Creators | Analog4Lyfe | Analog gear specialist | [@analog4lyfe](https://www.instagram.com/analog4lyfe) |
 | Artists & Creators | Dead röses | Cork-based punk rock band | [@dead_rosesband](https://www.instagram.com/dead_rosesband) |
+| Artists & Creators | GOATWOLF | Music producer, DJ & content creator | [@prodbygoatwolf](https://www.instagram.com/prodbygoatwolf/) |
+| Artists & Creators | Hold Me Tight | Metal and hardcore band from Sardinia, Italy | [@holdmetightband](https://www.instagram.com/holdmetightband) · [Spotify](https://open.spotify.com/artist/393hXDE11Rqi6q49x8KwXO) |
 | Artists & Creators | Joao Gaspar | Producer, film scorer, touring/session musician | [@jay_glaspar](https://www.instagram.com/jay_glaspar) |
 | Artists & Creators | Killah Trakz | Industry Secret Villain and Media Influencer | [@killahtrakz](https://www.instagram.com/killahtrakz/) · [Spotify](https://open.spotify.com/artist/6nePYOqT4E7D4C48twPtKk) · [Apple Music](https://music.apple.com/us/artist/killah-trakz/371296633) |
+| Artists & Creators | Mines | Progressive metal band from Manchester, UK | [@minesbanduk](https://www.instagram.com/minesbanduk) · [Spotify](https://open.spotify.com/artist/1qwuQbIn7mbhX332OgHpF7) · [YouTube](https://www.youtube.com/@minesbanduk) |
 | Artists & Creators | More Notes Less Talk | Gear-focused creative project with a raw, tape-recorded identity | [@morenoteslesstalk](https://www.youtube.com/@morenoteslesstalk) |
 | Artists & Creators | NIHIL | Modern alternative metal from Argentina. Fueled by emotionally charged vocals, anger and emptiness | [@somosnihil](https://www.instagram.com/somosnihil/) · [Spotify](https://open.spotify.com/artist/1OeKplJxFNM6JHrWeo2SaV) |
+| Artists & Creators | Sassy | Vocalist, songwriter, producer & content creator | [@sassysingz](https://www.instagram.com/sassysingz/) |
+| Artists & Creators | The Designer of Things | Illustrator inspired by nautical, architectural and design heritage | [thedesignerofthings.com](https://thedesignerofthings.com) · [@thedesignerofthings](https://www.instagram.com/thedesignerofthings/) |
 | Artists & Creators | Tiziano Alimonti | Guitarist, songwriter & audio content creator | [@lion_brutus](https://www.instagram.com/lion_brutus/) · [tizianoalimonti.com](https://www.tizianoalimonti.com/en/) |
 | Instrument Builders & Repair | Dlima Guitars | Custom guitars and basses | [@dlimaguitars](https://www.instagram.com/dlimaguitars) |
 | Instrument Builders & Repair | Kris Luthier | Instrument repair and restoration | [@krisluthier](https://www.instagram.com/krisluthier) |
