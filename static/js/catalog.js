@@ -121,7 +121,11 @@ const FRIEND_GROUPS = [
         name: "Mines",
         isNew: true,
         roleKey: "friends.role.mines",
-        url: "https://www.instagram.com/minesbanduk",
+        links: [
+          { label: "Instagram", url: "https://www.instagram.com/minesbanduk" },
+          { label: "Spotify", url: "https://open.spotify.com/artist/1qwuQbIn7mbhX332OgHpF7" },
+          { label: "YouTube", url: "https://www.youtube.com/@minesbanduk" },
+        ],
         logo: "/img/friends/mines.jpg",
         avatar: true,
       },
