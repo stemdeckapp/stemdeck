@@ -855,7 +855,7 @@ function wireLoopRegionAdjust() {
   let moved = false;
 
   const apply = (t, e) => {
-    let pointerTime = t;
+    let pointerTime;
     if (mode === "move") {
       // Sliding the region: it is the start edge that lands on the grid, and
       // the pointer is moved by whatever that takes, so the length is kept.
