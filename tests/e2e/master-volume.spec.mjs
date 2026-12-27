@@ -2,7 +2,7 @@
 // Performance, a DAW fader in dB. The footer carries the slider in the first two,
 // Performance has its own in its transport; they show one level, 0 dB is today's
 // loudness (a gain of 0.5 on every stem), +6 dB is the top (a gain of 1), the
-// bottom is silence, the level is saved in settings (master_volume_db) and
+// bottom is -60 dB, the level is saved in settings (master_volume_db) and
 // restored at start, and it is not reset when a song changes.
 //
 // The slider holds a position from 0 to 1000 (0 dB is 750). Page Up and Page
@@ -50,7 +50,7 @@ test("moving it sets the gain, shows the level in dB and is saved in settings", 
   await expect.poll(() => saved(page)).toBe(-12);
 });
 
-test("it tops out at +6 dB, bottoms out at silence, and a double-click or Home goes back to 0 dB", async ({ page }) => {
+test("it tops out at +6 dB, bottoms out at -60 dB, and a double-click or Home goes back to 0 dB", async ({ page }) => {
   await openStudio(page);
   await footer(page).focus();
   await page.keyboard.press("End");
@@ -61,10 +61,10 @@ test("it tops out at +6 dB, bottoms out at silence, and a double-click or Home g
   await expect(page.locator("#t-master-vol-text")).toHaveText("0 dB");
   expect(await gain(page)).toBe(0.5);
   for (let i = 0; i < 20; i++) await page.keyboard.press("PageDown");
-  await expect(page.locator("#t-master-vol-text")).toHaveText("-inf");
+  await expect(page.locator("#t-master-vol-text")).toHaveText("-60 dB");
   await expect(footer(page)).toHaveValue("0");
-  expect(await gain(page)).toBe(0);
-  await expect.poll(() => saved(page)).toBe(-90);
+  expect(await gain(page)).toBeCloseTo(0.0005, 6);
+  await expect.poll(() => saved(page)).toBe(-60);
   await footer(page).dblclick();
   await expect(footer(page)).toHaveValue("750");
   await expect(page.locator("#t-master-vol-text")).toHaveText("0 dB");
@@ -86,7 +86,7 @@ test("the level is restored after a reload", async ({ page }) => {
   await page.keyboard.press("PageDown");
   await expect.poll(() => saved(page)).toBe(-6);
   await page.reload();
-  await expect(footer(page)).toHaveValue("625");
+  await expect(footer(page)).toHaveValue("575");
   await expect(page.locator("#t-master-vol-text")).toHaveText("-6 dB");
   await expect.poll(() => gain(page)).toBeCloseTo(0.5 * 10 ** (-6 / 20), 6);
 });
@@ -95,27 +95,27 @@ test("Advanced keeps the level, and Performance shows and changes the same one",
   await openStudio(page);
   await footer(page).focus();
   await page.keyboard.press("PageDown");
-  await expect(footer(page)).toHaveValue("625");
+  await expect(footer(page)).toHaveValue("575");
 
   await chooseMode(page, "daw");
   await expect(footer(page)).toBeVisible();
-  await expect(footer(page)).toHaveValue("625");
+  await expect(footer(page)).toHaveValue("575");
 
   await chooseMode(page, "streamer");
   await expect(page.locator("#streamer")).toBeVisible();
   await expect(perf(page)).toBeVisible();
-  await expect(perf(page)).toHaveValue("625");
+  await expect(perf(page)).toHaveValue("575");
   await expect(perf(page)).toHaveAttribute("aria-label", "Master volume");
   await expect(page.locator(".sm-master-vol-value")).toHaveText("-6 dB");
 
   await perf(page).focus();
   await page.keyboard.press("PageDown");
-  await expect(perf(page)).toHaveValue("500");
+  await expect(perf(page)).toHaveValue("400");
   expect(await gain(page)).toBeCloseTo(0.5 * 10 ** (-12 / 20), 6);
   await expect.poll(() => saved(page)).toBe(-12);
 
   await chooseMode(page, "practice");
-  await expect(footer(page)).toHaveValue("500");
+  await expect(footer(page)).toHaveValue("400");
 });
 
 test("the Guide explains it in the footer and in Performance", async ({ page }) => {

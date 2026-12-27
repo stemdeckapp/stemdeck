@@ -786,12 +786,12 @@ def _whole_minutes(value: object) -> bool:
 
 
 def _master_db(value: object) -> bool:
-    """A finite JSON number from -90 to +6. Not a bool, not a string."""
+    """A finite JSON number from -60 to +6. Not a bool, not a string."""
     return (
         isinstance(value, (int, float))
         and not isinstance(value, bool)
         and math.isfinite(value)
-        and -90 <= value <= 6
+        and -60 <= value <= 6
     )
 
 
@@ -830,10 +830,10 @@ async def update_settings(request: Request) -> dict[str, object]:
         )
     if "master_volume_db" in body and not _master_db(body["master_volume_db"]):
         # Refused rather than clamped, like the minutes above: a typo must not
-        # turn the sound off or to full.
+        # turn the sound to the floor or to full.
         raise HTTPException(
             status_code=422,
-            detail="master_volume_db must be a number from -90 to 6",
+            detail="master_volume_db must be a number from -60 to 6",
         )
     if "deformer_cpu" in body and not isinstance(body["deformer_cpu"], bool):
         raise HTTPException(status_code=422, detail="deformer_cpu must be true or false")

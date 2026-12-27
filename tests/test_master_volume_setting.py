@@ -2,7 +2,7 @@
 
 The level is a DAW fader in dB. 0 dB is today's loudness, so a missing or
 unusable saved value has to read as 0, and a request that carries a bad value
-changes nothing. -90 is the floor and means silence; +6 is the top.
+changes nothing. -60 is the floor, a real level; +6 is the top.
 """
 
 from __future__ import annotations
@@ -44,7 +44,7 @@ def test_a_level_is_stored_to_two_decimals(client):
     assert r.json()["master_volume_db"] == 3.14
 
 
-@pytest.mark.parametrize("level", [-90, 0, 6, -90.0, 6.0, 3])
+@pytest.mark.parametrize("level", [-60, 0, 6, -60.0, 6.0, 3])
 def test_both_ends_and_whole_numbers_are_allowed(client, level):
     assert client.post("/api/settings", json={"master_volume_db": level}).status_code == 200
     assert client.get("/api/settings").json()["master_volume_db"] == level
@@ -52,7 +52,7 @@ def test_both_ends_and_whole_numbers_are_allowed(client, level):
 
 @pytest.mark.parametrize(
     "bad",
-    [-90.5, -91, 6.01, 7, 50, "3", True, None, [1], float("inf"), float("-inf"), float("nan")],
+    [-60.5, -61, -90, 6.01, 7, 50, "3", True, None, [1], float("inf"), float("-inf"), float("nan")],
 )
 def test_a_bad_value_is_refused_and_changes_nothing(client, bad):
     client.post("/api/settings", json={"master_volume_db": -30})
@@ -74,7 +74,7 @@ def test_an_out_of_range_saved_value_is_clamped(client):
     _settings._ensure()["master_volume_db"] = 900
     assert _settings.get_master_volume_db() == 6.0
     _settings._ensure()["master_volume_db"] = -400
-    assert _settings.get_master_volume_db() == -90.0
+    assert _settings.get_master_volume_db() == -60.0
 
 
 def test_an_install_without_the_key_reads_as_today(client):
