@@ -41,7 +41,7 @@ at startup), so the Settings UI can change them without a restart:
 - `stem_format`       - how new songs' stems are stored: wav | mp3 | opus (#783, #1178).
 - `stem_mp3_kbps`     - the MP3 bitrate when stem_format is mp3: 128 | 192 | 256.
 - `master_volume_db`  - the playback level of Practice, Advanced and Performance, in dB
-                        from -90 (silence) to +6 (0, today's level, when never set).
+                        from -60 to +6 (0, today's level, when never set).
 
 Defaults fall back to the config.py constants (which honor their env vars), so
 nothing changes until the user overrides a value.
@@ -1239,11 +1239,12 @@ def set_idle_unload_minutes(value: int) -> int:
 # The playback level of Practice, Advanced and Performance (#1392): a DAW fader
 # in dB. 0 dB is the level every install played at before the control existed
 # (a gain of 0.5 on every stem), so a missing or unusable saved value falls back
-# to it and nothing changes after an update. -90 is the floor and means
-# silence (JSON has no -inf); +6 is the top of the fader. The page turns the dB
+# to it and nothing changes after an update. -60 is the floor (a real,
+# very quiet level, never silence); +6 is the top of the fader. A value read
+# from disk below -60 is clamped to it. The page turns the dB
 # into a gain, 0.5 * 10^(dB/20) (static/js/masterVolumeModel.js); playback
 # only, an export never reads it. Stored to two decimals.
-MASTER_VOLUME_DB_MIN, MASTER_VOLUME_DB_MAX = -90.0, 6.0
+MASTER_VOLUME_DB_MIN, MASTER_VOLUME_DB_MAX = -60.0, 6.0
 DEFAULT_MASTER_VOLUME_DB = 0.0
 
 

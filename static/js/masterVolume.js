@@ -14,7 +14,7 @@
 // default, is exactly the fixed level before there was a control.
 //
 // One level for all the sliders (the footer's and Performance's), saved to
-// /api/settings as master_volume_db (a number of dB, -90 for silence) and read
+// /api/settings as master_volume_db (a number of dB, -60 to +6) and read
 // back at start.
 
 import { masterVolume, setMasterVolume } from "./state.js";
@@ -55,10 +55,9 @@ function paint() {
   }
 }
 
-// The saved level: dB to two decimals, -90 for silence (JSON has no -inf).
+// The saved level: dB to two decimals.
 function savedDb(position) {
-  const db = positionToDb(position);
-  return Number.isFinite(db) ? Math.round(db * 100) / 100 : -90;
+  return Math.round(positionToDb(position) * 100) / 100;
 }
 
 async function save(position) {

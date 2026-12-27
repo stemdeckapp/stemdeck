@@ -2,8 +2,8 @@
 // travel together, and this file is the only place that converts between them:
 //
 //   position  what the slider holds, a whole number 0 to 1000
-//   dB        what a person reads: silence ("-inf") at the bottom, 0 dB the
-//             default, +6 dB at the top
+//   dB        what a person reads: -60 dB at the bottom, 0 dB the default,
+//             +6 dB at the top
 //   factor    what the mixer multiplies every stem by (state.js masterVolume)
 //
 // 0 dB is the level every stem was played at before the control existed, a
@@ -12,20 +12,21 @@
 //   factor = 0.5 * 10^(dB / 20)
 //
 // That makes +6 dB a factor of 0.9976, and the top of the fader (+6 dB) is
-// pinned to exactly 1.0, the highest the mixer asks for. Silence is a factor
-// of 0. Very loud songs can clip near the top: the master fader is a plain
+// pinned to exactly 1.0, the highest the mixer asks for. The bottom, -60 dB, is
+// a real level, a factor of 0.0005: very quiet, never off. There is no silence
+// and no -inf. Very loud songs can clip near the top: the master fader is a plain
 // gain stage, with no limiter after it.
 //
 // The taper is a piecewise-linear dB curve, the shape of a mixing console's
 // fader: the dB per step grows toward the bottom, so the travel around 0 dB is
-// fine (0.024 dB per step) and the quiet end is coarse (0.3 dB per step).
-// 0 dB sits at three quarters of the travel (position 750). The knots:
+// fine and the quiet end is coarse. 0 dB sits at three quarters of the travel
+// (position 750). The knots, and the dB per step on each stretch:
 //
-//   position   0     100   300   500   750   1000
-//   dB       -inf*  -60   -30   -12     0     +6        (*-90 dB, shown as -inf)
+//   position    0     150    400    750    1000
+//   dB        -60    -30    -12      0     +6
+//   dB/step      0.2    0.072  0.034  0.024
 //
-// Position 0 is silence; the curve itself continues to -90 dB there, which is
-// the floor a saved level uses for silence (JSON cannot hold -inf).
+// Position 0 is exactly -60 dB, the floor of the scale and of a saved level.
 //
 // No DOM and no imports, so tests/js/master-volume.test.mjs runs it in node.
 
@@ -34,8 +35,8 @@ export const MASTER_POS_MAX = 1000;
 /** 0 dB: the default and the reset position, three quarters of the way up. */
 export const MASTER_POS_DEFAULT = 750;
 
-/** The floor of the scale: position 0, silence. Also how a saved level says silence. */
-export const MASTER_DB_MIN = -90;
+/** The floor of the scale: position 0, a real level of -60 dB (never silence). */
+export const MASTER_DB_MIN = -60;
 export const MASTER_DB_DEFAULT = 0;
 /** The top of the fader. Its factor is pinned to exactly 1. */
 export const MASTER_DB_MAX = 6;
@@ -45,10 +46,9 @@ export const MASTER_UNITY_FACTOR = 0.5;
 
 // [position, dB], rising in both.
 const KNOTS = [
-  [0, -90],
-  [100, -60],
-  [300, -30],
-  [500, -12],
+  [0, -60],
+  [150, -30],
+  [400, -12],
   [750, 0],
   [1000, 6],
 ];
@@ -68,10 +68,10 @@ export function clampDb(value) {
   return Math.max(MASTER_DB_MIN, Math.min(MASTER_DB_MAX, value));
 }
 
-/** A fader position in dB: -Infinity at position 0, +6 at the top. */
+/** A fader position in dB: -60 at position 0, +6 at the top. */
 export function positionToDb(position) {
   const p = clampPosition(position);
-  if (p === MASTER_POS_MIN) return -Infinity;
+  if (p === MASTER_POS_MIN) return MASTER_DB_MIN;
   for (let i = 1; i < KNOTS.length; i++) {
     const [p1, d1] = KNOTS[i];
     if (p <= p1) {
@@ -84,7 +84,6 @@ export function positionToDb(position) {
 
 /** The fader position of a level in dB (the inverse of positionToDb), rounded to a whole step. */
 export function dbToPosition(db) {
-  if (db === -Infinity) return MASTER_POS_MIN;
   const d = clampDb(db);
   if (d <= MASTER_DB_MIN) return MASTER_POS_MIN;
   for (let i = 1; i < KNOTS.length; i++) {
@@ -97,11 +96,9 @@ export function dbToPosition(db) {
   return MASTER_POS_MAX;
 }
 
-/** The factor a level in dB plays at: 0.5 * 10^(dB/20), 0 for silence, 1 at the top. */
+/** The factor a level in dB plays at: 0.5 * 10^(dB/20), 1 at the top. */
 export function dbToFactor(db) {
-  if (db === -Infinity) return 0;
   const d = clampDb(db);
-  if (d <= MASTER_DB_MIN) return 0;
   if (d >= MASTER_DB_MAX) return 1;
   return MASTER_UNITY_FACTOR * 10 ** (d / 20);
 }
@@ -109,7 +106,7 @@ export function dbToFactor(db) {
 /** The level in dB a factor plays at (the inverse of dbToFactor). */
 export function factorToDb(factor) {
   if (typeof factor !== "number" || !Number.isFinite(factor)) return MASTER_DB_DEFAULT;
-  if (factor <= 0) return -Infinity;
+  if (factor <= 0) return MASTER_DB_MIN;
   if (factor >= 1) return MASTER_DB_MAX;
   return clampDb(20 * Math.log10(factor / MASTER_UNITY_FACTOR));
 }
@@ -125,11 +122,10 @@ export function factorToPosition(factor) {
 }
 
 /**
- * The level as the text the slider shows: "0 dB", "+3.5 dB", "-12 dB", and
- * "-inf" for silence. One decimal at most; a trailing ".0" is dropped.
+ * The level as the text the slider shows: "0 dB", "+3.5 dB", "-12 dB", down
+ * to "-60 dB". One decimal at most; a trailing ".0" is dropped.
  */
 export function dbText(db) {
-  if (db === -Infinity || (typeof db === "number" && db <= MASTER_DB_MIN)) return "-inf";
   const d = clampDb(db);
   let s = (Math.round(d * 10) / 10).toFixed(1);
   if (s.endsWith(".0")) s = s.slice(0, -2);
@@ -144,13 +140,12 @@ export function positionText(position) {
 
 /**
  * A key press's move: `deltaDb` up or down from `position`, as a new position.
- * Silence counts as -90 dB. It always moves at least one step, so a press is
+ * It always moves at least one step, so a press is
  * never lost to the rounding, and stops at either end.
  */
 export function stepPosition(position, deltaDb) {
   const p = clampPosition(position);
-  const db = p === MASTER_POS_MIN ? MASTER_DB_MIN : positionToDb(p);
-  let next = dbToPosition(db + deltaDb);
+  let next = dbToPosition(positionToDb(p) + deltaDb);
   if (deltaDb > 0 && next <= p) next = p + 1;
   if (deltaDb < 0 && next >= p) next = p - 1;
   return clampPosition(next);
