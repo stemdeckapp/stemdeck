@@ -92,9 +92,9 @@ def _fresh(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def gpu(monkeypatch) -> dict:
-    """A 16 GB card with 15 GB free, whatever this machine has. ``caps`` holds
-    every memory fraction set, in order."""
-    state: dict = {"free": 15 * 2**30, "total": 16 * 2**30, "caps": []}
+    """A 24 GB card with 23 GB free (what DeFormer-M needs), whatever this
+    machine has. ``caps`` holds every memory fraction set, in order."""
+    state: dict = {"free": 23 * 2**30, "total": 24 * 2**30, "caps": []}
     monkeypatch.setattr(torch.cuda, "mem_get_info", lambda: (state["free"], state["total"]))
     monkeypatch.setattr(torch.cuda, "memory_reserved", lambda: 0)
     monkeypatch.setattr(torch.cuda, "get_per_process_memory_fraction", lambda: 1.0, raising=False)
@@ -804,15 +804,15 @@ def test_a_cuda_pass_is_capped_below_the_free_memory_and_restored(
         assert err.value.code == "oom"
     else:
         demucs_worker._deformer_pass(models, DM, files, wav, "cuda", 44100, SELECTABLE_STEMS)
-    # 15 GB free less 1 GB left to the desktop, of 16.
-    assert seen == [[14 / 16]]
-    assert gpu["caps"] == [14 / 16, 1.0]
+    # 23 GB free less 1 GB left to the desktop, of 24.
+    assert seen == [[22 / 24]]
+    assert gpu["caps"] == [22 / 24, 1.0]
 
 
 @pytest.mark.parametrize(
     ("device", "vram", "ram", "why"),
     [
-        ("cuda", (9, 16), None, "too little free GPU memory"),
+        ("cuda", (9, 24), None, "too little free GPU memory"),
         ("cuda", (9, 10), None, "a card too small"),
         ("cpu", None, (32768, 30000), "too little system memory"),
         ("cpu", None, (None, 49152), "system memory unknown"),
@@ -877,11 +877,12 @@ def test_a_limit_under_what_a_pass_needs_refuses_it(engine, said, device, limit,
 def test_the_persons_gpu_limit_caps_below_the_free_memory(engine, said, gpu):
     _, _, files = engine
     models = demucs_worker.Models(SIX, _Base())
-    models.deformer_policy = stem_models.DeformerPolicy(vram_limit_mb=12 * 1024)
+    models.deformer_policy = stem_models.DeformerPolicy(vram_limit_mb=22 * 1024)
+    gpu["free"] = 24 * 2**30  # 23 GB allowed by the card, 22 GB by the person
     demucs_worker._deformer_pass(
         models, DM, files, torch.zeros(2, 4000), "cuda", 44100, SELECTABLE_STEMS
     )
-    assert gpu["caps"] == [12 / 16, 1.0]
+    assert gpu["caps"] == [22 / 24, 1.0]
 
 
 @pytest.mark.parametrize(

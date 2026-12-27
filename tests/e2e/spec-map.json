@@ -307,7 +307,7 @@
     {
       "why": "Footer and transport layout",
       "paths": ["static/js/footerFit.js"],
-      "specs": ["footer-fit", "footer-no-clip", "footer-time", "click-track", "export-menu", "speed-control"]
+      "specs": ["footer-fit", "footer-no-clip", "footer-time", "click-track", "export-menu", "speed-control", "master-volume"]
     },
     {
       "why": "Recording: capture, takes, take folders, track inputs, meters",
@@ -470,6 +470,11 @@
       "why": "MIDI controllers (#1147): the pipeline under static/js/controller/, the Studio provider and the attributes Learn finds (mixer.js rows, the transport buttons), the footer indicator and its stylesheet, the /api/controllers store, and the keyboard rule they share (appFocus.js)",
       "paths": ["static/js/controller/**", "static/css/controllers.css", "app/api/controllers.py", "app/core/controllers.py", "tests/e2e/controller-helpers.mjs"],
       "specs": ["controller-studio", "controller-hotplug", "controller-tabs", "controller-desktop", "controller-settings", "controller-learn", "settings-nav", "help-mode"]
+    },
+    {
+      "why": "The master volume (#1392): its scale and controller, the footer slider and Performance's own, the saved master_volume_db setting, and the mixer gain it drives",
+      "paths": ["static/js/masterVolume.js", "static/js/masterVolumeModel.js", "static/js/mixer.js", "static/js/streamer/streamer.js", "static/css/streamer.css"],
+      "specs": ["master-volume", "help-mode", "performance-speed"]
     }
   ]
 }

@@ -47,9 +47,10 @@ import {
   litSegments, holdPeak, newPeakState,
 } from "./outputSettings.js";
 import {
-  startDevices, stopDevices, allowDevices, retryDevice, reconcile, cameraSource, cameraState,
+  startDevices, stopDevices, allowDevices, retryDevice, reconcile, cameraSource, cameraState, cameraFrameInfo,
   inputState, inputLevel, deviceLists, onDevicesChange, getStreamerMedia,
 } from "./streamerDevices.js";
+import { createFrameWatch, savedTakeNoticeKey } from "./cameraWatch.js";
 import { reasonMessage } from "../capture/capturePermission.js";
 import { friendlyName, normaliseDevices, defaultInputDevice, fillInputSelect, channelText } from "../capture/trackInputs.js";
 import {
@@ -62,6 +63,7 @@ import { storeGet, storeSet } from "../utils.js";
 import { showError } from "../job.js";
 import { toggleStemMute, getMixMode, holdLaneSilent, setLanesVolume } from "../mixer.js";
 import { makeLevelSlider } from "./levelSlider.js";
+import { bindMasterVolumeSlider } from "../masterVolume.js";
 import { groupLevel, LANE_VOLUME_MAX } from "../laneLevel.js";
 import { isMixSwitching } from "../mixMode.js";
 import { setPerformanceTrackRule } from "../modeStems.js";
@@ -342,10 +344,35 @@ function buildHead() {
   });
   const play = button("sm-tp-btn sm-play");
   play.addEventListener("click", () => togglePlayPause());
-  tport.append(stop, play);
+  tport.append(buildMasterVolume(), stop, play);
   row.append(mark, title, sep, sub, spacer, aspect.wrap, safe.b, output, tport);
   card.append(row);
   return { card, aspect: aspect.sel, safe, output, stop, play };
+}
+
+/**
+ * The master volume, left of Stop and Play / Pause: the footer's slider (hidden
+ * while Performance is open), the same one level (masterVolume.js), saved in
+ * settings.
+ */
+function buildMasterVolume() {
+  const wrap = el("div", "sm-master-vol");
+  wrap.id = "streamerMasterVolume";
+  wrap.setAttribute("role", "group");
+  tx(wrap, "masterVolume.aria", "aria-label");
+  const input = el("input", "sm-master-vol-input");
+  input.id = "streamerMasterVolumeInput";
+  input.type = "range";
+  input.min = "0";
+  input.max = "1000";
+  input.step = "1";
+  input.value = "750";
+  tx(input, "masterVolume.aria", "aria-label");
+  const value = el("output", "sm-master-vol-value", "0 dB");
+  value.htmlFor = input.id;
+  wrap.append(icon(ICONS.speaker, { size: 15, width: 2 }), input, value);
+  bindMasterVolumeSlider(input, value);
+  return wrap;
 }
 
 function buildBuilder() {
@@ -1910,12 +1937,18 @@ function paintDeviceLine(line, kind, st, selectedNone, note = "") {
   if (key) line.act.textContent = t(key);
 }
 
+// Tells a camera that is open but sends no picture (cameraWatch.js).
+const frameWatch = createFrameWatch();
+
 function paintDevices() {
   reconcile(wantedDevices());
   const c = cameraState();
+  const info = cameraFrameInfo();
+  const noFrame = frameWatch.update({ live: c.live && settings.videoDeviceId !== NONE, stream: info.stream, video: info.video });
+  const pictureMissing = takeOpen() && recordState().pictureMissing;
   const a = inputState();
   const lists = deviceLists();
-  const sig = JSON.stringify([c, a, settings, lists.video.length, lists.audio.length, lists.video.map((d) => d.label), lists.audio.map((d) => d.label), t("streamer.retry")]);
+  const sig = JSON.stringify([c, a, noFrame, pictureMissing, settings, lists.video.length, lists.audio.length, lists.video.map((d) => d.label), lists.audio.map((d) => d.label), t("streamer.retry")]);
   if (painted.devices === sig) return;
   painted.devices = sig;
   const side = ui.side;
@@ -1934,7 +1967,11 @@ function paintDevices() {
   paintDeviceLine(side.astate, "audio", a, settings.audioDeviceId === NONE || askBoth, noInput);
   // Over the live window, while a camera is chosen and is not showing.
   const b = ui.builder;
-  const msg = settings.videoDeviceId !== NONE && !c.live ? deviceMessage("video", c, false) : "";
+  let msg = settings.videoDeviceId !== NONE && !c.live ? deviceMessage("video", c, false) : "";
+  // A take with no picture is said first: the take is open, so the camera line
+  // would only say it is in use.
+  if (pictureMissing) msg = t("streamer.rec.pictureFailed");
+  else if (!msg && noFrame) msg = t("streamer.cam.noFrame");
   b.camState.hidden = !msg;
   b.camText.textContent = msg;
   const key = actionKey(c);
@@ -3647,6 +3684,8 @@ export function initStreamer() {
       if (st.jobId && st.takeId) reviewPending = { job: st.jobId, take: st.takeId, from: takeInfo(st.takeId)?.from ?? null, engine: audioEngine, at: performance.now() };
     }
     if (state === "failed") flashNote(t("streamer.rec.failed"), ui?.builder.rec);
+    const notice = savedTakeNoticeKey({ state, pictureMissing: recordState().pictureMissing });
+    if (notice) flashNote(t(notice), ui?.builder.rec);
   });
   onVideoRecordError((key) => flashNote(t(key), ui?.builder.rec));
   onDevicesChange(() => {

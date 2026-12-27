@@ -134,6 +134,10 @@ CHANNELS = 2
 # one window's twelve slots, and gives one progress line per 4 s of audio.
 OVERLAP = 0.5
 BATCH_SIZE = 1
+# How many slots the decoder holds at once. All of them together need more than
+# a 24 GB card has; three need less than the De-Mix before them, so fewer would
+# save nothing, and the result is the same either way.
+SLOT_GROUP = 3
 
 
 class DeFormerError(Exception):
@@ -422,6 +426,7 @@ def separate(
         bf16=device == "cuda",
         on_progress=on_progress,
         accumulator=accumulator,
+        slot_group=SLOT_GROUP,
     )
 
 

@@ -80,6 +80,21 @@ test("browser without permission: the pickers say the microphone is not allowed 
   expect((await opens(page)).audioinput).toBe(0);
 });
 
+test("browser: Allow microphone in Settings > Recording names the inputs, and the button goes", async ({ page }) => {
+  await openStudio(page);
+  await openRecordingSettings(page);
+  await expect(page.locator("#setRecAllowMic")).toBeVisible();
+  expect((await opens(page)).audioinput).toBe(0);
+  await page.locator("#setRecAllowMic").click();
+  for (const id of ["#setRecMic", "#setRecInterface"]) {
+    await expect.poll(() => page.locator(`${id} option`).allTextContents(), { timeout: 10000 })
+      .toEqual(["None", "Fake Audio Input 1", "Fake Audio Input 2"]);
+    await expect(page.locator(id)).toBeEnabled();
+  }
+  await expect(page.locator("#setRecAllowRow")).toBeHidden();
+  expect((await opens(page)).audioinput).toBeGreaterThan(0);
+});
+
 test("desktop app: Performance lists the devices by name without Allow", async ({ page }) => {
   await page.setViewportSize({ width: 1800, height: 1020 });
   await openStudio(page, { tauri: true });

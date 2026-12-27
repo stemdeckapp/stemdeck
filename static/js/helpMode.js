@@ -464,9 +464,13 @@ const HELP = [
   ["#t-stop", "help.stop"],
   ["#t-play", "help.play"],
   ["#t-loop", "help.loop"],
+  ["#t-loop-snap", "help.loopSnap"],
   ["#t-loop-start", "help.loopStart"],
   ["#t-loop-end", "help.loopEnd"],
   ["#t-speed-wrap", "help.speed", null, "speed.group"],
+  // The master volume: the footer's slider (Practice, Advanced) and Performance's own.
+  ["#t-master-vol-wrap", "help.masterVolume", null, "masterVolume.aria"],
+  ["#streamerMasterVolume", "help.masterVolume", null, "masterVolume.aria"],
   ["#t-pitch-down", "help.keyDown"],
   ["#t-pitch-up", "help.keyUp"],
   ["#t-pitch-reset", "help.keyReset"],
@@ -797,6 +801,7 @@ const SETTINGS = [
     ["settings.export.encoder.title", "help.set.encoder"],
   ]],
   ["settings.tab.recording", [
+    ["settings.rec.allow.title", "help.set.recAllow"],
     ["settings.rec.mic.title", "help.set.recMic"],
     ["settings.rec.iface.title", "help.set.recIface"],
     ["settings.rec.latency.title", "help.set.recLatency"],

@@ -149,7 +149,8 @@ experimental: no complete separation has been run with it yet. They run only whe
 
 | Separating on | Needed (total) | Free when the pass starts |
 |---|---|---|
-| NVIDIA or ROCm GPU | 15000 MiB of GPU memory (16 GB cards pass) | 10000 MiB of GPU memory, 4096 MiB of system memory |
+| NVIDIA or ROCm GPU, DeFormer-S | 16000 MiB of GPU memory (16 GB cards pass) | 15360 MiB of GPU memory, 4096 MiB of system memory |
+| NVIDIA or ROCm GPU, DeFormer-M | 23000 MiB of GPU memory (24 GB cards pass) | 22528 MiB of GPU memory, 4096 MiB of system memory |
 | CPU, only when turned on | 46000 MiB of system memory (48 GB computers pass) | 35000 MiB of system memory |
 | Apple MPS | never | |
 
@@ -170,12 +171,22 @@ about 7 minutes, when it was stopped. macOS does not say how much memory is
 free, so DeFormer does not run on the CPU there.
 
 Settings also takes a limit in whole GB for each kind of memory
-(`deformer_vram_limit_gb`, from 10; `deformer_ram_limit_gb`, from 12), up to
+(`deformer_vram_limit_gb`, from 15; `deformer_ram_limit_gb`, from 12), up to
 what the computer has. Empty is automatic. A limit only narrows the table
 above: one under what a pass needs free means DeFormer does not run there.
 
-The GPU figures are estimates, not measured limits: one 4 s window of
-DeFormer-S needs more than 8.7 GB of GPU memory. Unknown total memory counts as
+The GPU figures come from one report, not from a survey of cards. On an
+RTX 4090 (24 GB) the decoder first took all twelve slots as one batch, held
+about 22 GB on a 334 s song and ran out of memory. It now decodes the slots
+three at a time (`SLOT_GROUP`), and never decodes a slot that was not asked
+for. The audio was reported identical for groups of 1, 2, 3 and 6, and the
+peak was 13,732 MiB for DeFormer-S and 20,274 MiB for DeFormer-M. The worker
+caps its allocation at the free memory less 1 GiB, so the "free" figure is the
+peak plus that 1 GiB plus a margin of about 4% (S) and 6% (M). The totals sit
+a little above it. Speed on that card, in a VM: 0.82 seconds of work per second
+of audio for S, 2.0 for M (`gpu_rtf`); other cards will differ, and the speed
+test is not run for DeFormer. Neither the peaks nor the speeds are verified on
+other cards. Unknown total memory counts as
 not enough. The planner reads GPU memory from nvidia-smi (so a ROCm card, which
 it cannot read, is not planned) and system memory from the OS, or a Linux
 cgroup limit when that is lower. The worker checks again before it loads the

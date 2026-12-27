@@ -12,6 +12,7 @@ export const submitBtn = $("submit");
 export const playBtn = $("t-play");
 export const stopBtn = $("t-stop");
 export const loopBtn = $("t-loop");
+export const loopSnapBtn = $("t-loop-snap");
 export const titleEl = $("title");
 export const bpmChip = $("t-bpm");
 export const keyChip = $("t-key");
@@ -170,7 +171,10 @@ export function setVocalSplitMode(mode) {
   );
 }
 
-export let masterVolume = 0.5; // no control sets it any more; stays 0.5
+// The master volume as a gain (masterVolume.js sets it from the sliders in the
+// transport bars; the level is saved in settings). 0.5 is the level played at
+// before there was a control, and what a fresh start begins at.
+export let masterVolume = 0.5;
 
 // Whether the backend's FFmpeg can export a key change (/api/health
 // transpose_export, #858): true, false, or null while unknown. Read through

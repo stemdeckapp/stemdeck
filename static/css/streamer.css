@@ -413,8 +413,9 @@ html.streamer-open .daw-footer { display: none !important; }
 .sm-history-btn:disabled { color: #4a535e; cursor: default; }
 /* Stop and Play / Pause (Karaoke's buttons, in the tabs' height), at the
    right of the tabs row so every tab has them. */
-.sm-transport { flex: none; display: flex; gap: 8px; margin-left: auto; }
+.sm-transport { flex: 0 1 auto; min-width: 0; display: flex; gap: 8px; margin-left: auto; }
 .sm-tp-btn {
+  flex: none;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -432,6 +433,51 @@ html.streamer-open .daw-footer { display: none !important; }
 .sm-tp-btn.sm-play { width: 56px; border-color: var(--sm-yellow); background: var(--sm-yellow); color: var(--bg); }
 .sm-tp-btn.sm-play:hover:not(:disabled) { filter: brightness(1.08); color: var(--bg); }
 .sm-tp-btn:disabled { opacity: .4; cursor: default; }
+/* The master volume, left of Stop (static/js/masterVolume.js): the speaker, a
+   slider and its level in dB, in the buttons' height and card colours. */
+.sm-master-vol {
+  --sm-thumb: 12px;
+  flex: 1 1 auto; min-width: 0;
+  display: inline-flex; align-items: center; gap: 8px;
+  height: var(--sm-ctl-h); padding: 0 10px; box-sizing: border-box;
+  border: 1px solid var(--sm-edge); border-radius: 8px;
+  background: var(--sm-field); color: var(--sm-icon);
+}
+.sm-master-vol > svg { flex: none; }
+.sm-master-vol-input {
+  flex: 1 1 96px; min-width: 40px; height: 18px; margin: 0; cursor: pointer;
+  appearance: none; -webkit-appearance: none; background: transparent;
+}
+.sm-master-vol-input:focus-visible { outline: none; }
+.sm-master-vol-input::-webkit-slider-runnable-track {
+  height: 3px; border-radius: 999px; border: 0;
+  background: linear-gradient(90deg,
+    var(--sm-yellow) calc(var(--sm-thumb) / 2 + var(--speed-frac, 0.75) * (100% - var(--sm-thumb))),
+    rgba(148,163,184,0.22) calc(var(--sm-thumb) / 2 + var(--speed-frac, 0.75) * (100% - var(--sm-thumb))));
+}
+.sm-master-vol-input::-moz-range-track {
+  height: 3px; border-radius: 999px; border: 0;
+  background: linear-gradient(90deg,
+    var(--sm-yellow) calc(var(--sm-thumb) / 2 + var(--speed-frac, 0.75) * (100% - var(--sm-thumb))),
+    rgba(148,163,184,0.22) calc(var(--sm-thumb) / 2 + var(--speed-frac, 0.75) * (100% - var(--sm-thumb))));
+}
+.sm-master-vol-input::-webkit-slider-thumb {
+  -webkit-appearance: none; appearance: none;
+  width: var(--sm-thumb); height: var(--sm-thumb); margin-top: -4.5px;
+  border-radius: 50%; border: 0; box-sizing: border-box; background: var(--sm-yellow);
+  box-shadow: 0 0 0 3px rgba(232,200,64,0.16), 0 1px 3px rgba(0,0,0,0.5);
+}
+.sm-master-vol-input::-moz-range-thumb {
+  width: var(--sm-thumb); height: var(--sm-thumb);
+  border-radius: 50%; border: 0; box-sizing: border-box; background: var(--sm-yellow);
+  box-shadow: 0 0 0 3px rgba(232,200,64,0.16), 0 1px 3px rgba(0,0,0,0.5);
+}
+.sm-master-vol-input:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 2px var(--sm-field), 0 0 0 4px var(--sm-yellow); }
+.sm-master-vol-input:focus-visible::-moz-range-thumb { box-shadow: 0 0 0 2px var(--sm-field), 0 0 0 4px var(--sm-yellow); }
+.sm-master-vol-value {
+  min-width: 54px; text-align: right; white-space: nowrap;
+  font-family: var(--font-mono); font-size: 12px; color: var(--sm-text);
+}
 /* The clock, centred in its card. */
 .sm-clock {
   flex: 1;
@@ -1380,6 +1426,22 @@ html.streamer-open .daw-footer { display: none !important; }
   .sm-side .sm-out-body > .sm-export { align-self: end; }
   .sm-drawer-open .sm-scrim { display: block; position: absolute; inset: var(--sm-drawer-top, 74px) 0 0; z-index: 5; background: rgba(0, 0, 0, .35); }
 }
+/* Under 1400 the header row is short of room for the master volume beside
+   Safe Zones, Output, Stop and Play (#1402): at 1214 with the library folded
+   the output panel takes 300 px of the column, and at 1010 with it open the
+   Output button is in the row. The volume gives back its speaker, and the
+   volume's slider and the aspect select may shrink (to 32 and 100 px) when
+   the row is still short: the header is a fixed height there, so it shrinks
+   rather than wrapping. The level, the slider and the readout all stay. */
+@container streamer (max-width: 1399px) {
+  .sm-master-vol { gap: 6px; padding: 0 8px; }
+  .sm-master-vol > svg { display: none; }
+  .sm-master-vol-input { flex-basis: 64px; min-width: 32px; }
+}
+@container streamer (min-width: 1000px) and (max-width: 1399px) {
+  .sm-head-row { gap: 8px; }
+  .sm-aspect { width: auto; flex: 0 1 184px; min-width: 100px; }
+}
 /* Under 1000: the header wraps rather than cutting Safe Zones, Output,
    Stop and Play. */
 @container streamer (max-width: 999px) {
@@ -1391,6 +1453,10 @@ html.streamer-open .daw-footer { display: none !important; }
   .sm-head-row { height: auto; min-height: var(--sm-ctl-h); flex-wrap: wrap; gap: 6px 8px; }
   .sm-head-sep, .sm-head-sub { display: none; }
   .sm-aspect { width: 150px; }
+  /* The master volume made Stop and Play 321 px wide, more than a phone's
+     header row (267 px at 375): it wraps onto a second line there instead of
+     pushing the column sideways (#1402). */
+  .sm-transport { flex: none; flex-wrap: wrap; justify-content: flex-end; max-width: 100%; }
   /* I play and the zoom share the timeline's top row: the zoom keeps its
      buttons, its slider goes. */
   .sm-part-select { width: 140px; }

@@ -33,6 +33,7 @@ import { requestTakesReload } from "../capture/takeLanes.js";
 import { startCameraRecording } from "../video/cameraRecorder.js";
 import { openCameraAudio } from "../video/cameraAudio.js";
 import { watchFrameAge } from "../video/frameAge.js";
+import { pictureFailureKey } from "./cameraWatch.js";
 import { getStreamerMedia, cameraSource } from "./streamerDevices.js";
 import { videoRecordBlockKey, supportedRecorderMimes, platformFromUserAgent } from "../video/recordSupport.js";
 import { audioEngine, playbackSpeed } from "../state.js";
@@ -65,6 +66,7 @@ const rec = {
   startedAtMs: 0,
   hiddenWhileRecording: false,
   aborted: false, // closed while "starting": the take must not begin
+  pictureMissing: false, // the picture's recorder failed to start: this take has sound only
   recordedAt: null, // { aspect, resolution, fps } of the open take
 };
 const listeners = new Set();
@@ -109,6 +111,7 @@ export function recordState() {
     elapsedSec: rec.state === "recording" ? (performance.now() - rec.startedAtMs) / 1000 : 0,
     hidden: rec.hiddenWhileRecording,
     stopReason: rec.stopReason,
+    pictureMissing: rec.pictureMissing,
   };
 }
 
@@ -467,6 +470,7 @@ onTakeEvent((ev) => {
     rec.takeId = ev.takeId;
     const jobId = ev.jobId;
     const takeId = ev.takeId;
+    rec.pictureMissing = false;
     try {
       rec.frameAge?.stop();
       rec.frameAge = watchFrameAge(cameraSource());
@@ -486,7 +490,13 @@ onTakeEvent((ev) => {
       });
     } catch (err) {
       console.warn("[streamer] the scene recorder did not start:", err);
-      const key = videoBlock() || "streamer.rec.noEncoder";
+      // The take goes on with its sound only: the view says so, and the
+      // saved take is not reported as a success with a picture.
+      rec.pictureMissing = true;
+      rec.camera = null;
+      rec.frameAge?.stop();
+      rec.frameAge = null;
+      const key = pictureFailureKey(videoBlock());
       for (const cb of videoErrorListeners) {
         try { cb(key); } catch (e) { console.warn("[streamer] video error listener failed:", e); }
       }

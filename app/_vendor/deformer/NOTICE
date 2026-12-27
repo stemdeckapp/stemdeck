@@ -37,8 +37,11 @@ What is here, and what changed
       a class attribute body_bf16 (default True) and the body's autocast
       enabled only when the input is on CUDA AND body_bf16 is true. With the
       default this is the upstream behaviour; the separator turns it off for
-      a GPU without fast bf16. patches/deformer-5adac7a.patch is the whole
-      change.
+      a GPU without fast bf16. And forward() takes the slots to decode and how
+      many to decode at once (slots, slot_group): the decoder never mixes
+      slots, so the result is the same and the GPU holds fewer of them. With
+      neither given every slot is decoded together, as upstream.
+      patches/deformer-5adac7a.patch is the whole change.
   src/deformer/inference.py        rewritten from upstream deformer/inference.py.
       Kept: the release checkpoint format and its weights_only read, the
       overlap-add (window starts, last window flush with the end, periodic
@@ -52,8 +55,9 @@ What is here, and what changed
       progress callback per batch, a cancel callback and an accumulator the
       caller may supply (the worker passes one backed by a file in the job
       folder, so twelve slots of a long song are not held in memory), with
-      accumulator_shape() to size it; no resampling, no
-      mono-to-stereo, no read_audio, write_audio or export_checkpoint.
+      accumulator_shape() to size it, and slot_group, handed to the model; no
+      resampling, no mono-to-stereo, no read_audio, write_audio or
+      export_checkpoint.
   src/deformer/__init__.py         written for StemDeck: imports nothing. The
       upstream one imported torch and the audio helpers and could turn cuDNN
       off from an environment variable.

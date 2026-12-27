@@ -30,7 +30,7 @@ import {
   mixerState,
   audioEngine, setAudioEngine,
   setMultitrack, setCurrentJobId, setTrackIndex, setTotalDuration,
-  setLoopEnabled, setLoopStart, setLoopEnd, setMasterVolume,
+  setLoopEnabled, setLoopStart, setLoopEnd,
   waveScroll, selectedStems,
   setOverviewRerenderFn, autoSectionsResetFn,
   metronome, setMetronome, metronomeEnabled, metronomeVolume, metronomeBeatsPerBar,
@@ -66,7 +66,7 @@ import {
   applyWaveZoom, resetWaveZoom, WAVE_ZOOM_MAX,
   buildPresenceRuler, updateFooterTimes,
   updatePresencePlayhead, resetSpeed, resetPitch, updatePitchAvailability, restoreGlobals,
-  updateMetronomeAvailability, applyMetronomeAccent, toggleMetronome,
+  updateMetronomeAvailability, updateLoopSnapAvailability, applyMetronomeAccent, toggleMetronome,
 } from "./transport.js";
 import { destroySections } from "./sections.js";
 import { destroyTimelineTags } from "./timelineTags.js";
@@ -1076,7 +1076,6 @@ export function destroyPlayer() {
   setLoopEnabled(false);
   setLoopStart(0);
   setLoopEnd(0);
-  setMasterVolume(0.5);
   setTrackIndex({});
   applyWaveZoom();
   buildPresenceRuler(0);
@@ -1932,10 +1931,14 @@ export function wireUpAudio(jobId, stems, duration, thumbnail, title = "", peaks
               duration: totalDuration,
               onChange: (nextBeats, nextBars) => {
                 followGrid(nextBeats, nextBars);
+                updateLoopSnapAvailability();
                 syncBeatGridUi();
               },
             });
             setBeatGridAvailable(!!editable && canScheduleClicks(eng));
+            // followGrid ran before initBeatGrid loaded the grid the Snap
+            // button reads, so it drew Snap as unavailable. Draw it again now.
+            updateLoopSnapAvailability();
           });
           if (kind === "chunked") {
             // Streaming path: the engine holds no full buffers. Overview waveforms
