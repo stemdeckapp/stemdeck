@@ -315,6 +315,8 @@ Every download ships StemDeck's own `LICENSE.txt`, a `THIRD_PARTY_NOTICES.txt` a
 
 FFmpeg is a GPL build. StemDeck downloads it and runs it as a separate executable, so it does not change StemDeck's own license, and `THIRD_PARTY_NOTICES.txt` carries the written offer of source for the exact build your platform receives.
 
+[NOTICE.md](NOTICE.md) lists the outside data, services and models StemDeck uses, and the license or terms of each.
+
 
 ## <img src="imgs/readme/globe.svg" width="26" align="top" alt=""> Community
 

@@ -841,10 +841,20 @@ function allLabels(...entities) {
   return [...names];
 }
 
+const COMMONS_FILE_PATH = "https://commons.wikimedia.org/wiki/Special:FilePath/";
+
+/** The page of a picture commonsImage() gave, which names its author and
+ * license: every Commons file has its own. "" for any other address. */
+export function commonsFilePage(image) {
+  if (typeof image !== "string" || !image.startsWith(COMMONS_FILE_PATH)) return "";
+  const file = image.slice(COMMONS_FILE_PATH.length).split("?")[0];
+  return file ? `https://commons.wikimedia.org/wiki/File:${file}` : "";
+}
+
 function commonsImage(claims) {
   const file = claims?.[IMAGE]?.[0]?.mainsnak?.datavalue?.value;
   return typeof file === "string"
-    ? `https://commons.wikimedia.org/wiki/Special:FilePath/${encodeURIComponent(file)}?width=240`
+    ? `${COMMONS_FILE_PATH}${encodeURIComponent(file)}?width=240`
     : "";
 }
 

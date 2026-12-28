@@ -35,6 +35,7 @@
 import { t, getLanguage, onLanguageChange } from "./i18n.js";
 import {
   artistMatchesName,
+  commonsFilePage,
   languageTag,
   lookupArtist,
   lookupWork,
@@ -338,6 +339,33 @@ function nameListText(names) {
   }
 }
 
+// A picture from Wikimedia Commons, and the link to its page there, which
+// names the author and the license: each file has its own, so one credit at
+// the foot of the box cannot stand for them. A picture that fails to load
+// takes its credit with it, and leaves no broken-image box behind.
+function commonsPicture(src, className) {
+  const img = el("img", className);
+  img.alt = "";
+  img.loading = "lazy";
+  img.referrerPolicy = "no-referrer";
+  let credit = null;
+  const page = commonsFilePage(src);
+  if (page) {
+    credit = el("p", "artist-image-credit");
+    const link = el("a", "", t("artist.imageCredit"));
+    link.href = page;
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+    credit.append(link);
+  }
+  img.addEventListener("error", () => {
+    img.remove();
+    credit?.remove();
+  }, { once: true });
+  img.src = src;
+  return { img, credit };
+}
+
 // The work a song is from: its name and year, picture, a short synopsis, who
 // wrote the music, the lyrics and the book, and the way to its article.
 function workSection(work, { lead = false } = {}) {
@@ -345,21 +373,15 @@ function workSection(work, { lead = false } = {}) {
   box.append(el("h3", "artist-section-title", t(WORK_TITLE_KEYS[work.kind] || WORK_TITLE_KEYS.other)));
 
   const head = el("div", "artist-head artist-work-head");
-  if (work.image) {
-    const img = el("img", "artist-photo artist-work-photo");
-    img.alt = "";
-    img.loading = "lazy";
-    img.referrerPolicy = "no-referrer";
-    img.addEventListener("error", () => img.remove(), { once: true });
-    img.src = work.image;
-    head.append(img);
-  }
+  const picture = work.image ? commonsPicture(work.image, "artist-photo artist-work-photo") : null;
+  if (picture) head.append(picture.img);
   const titles = el("div", "artist-titles");
   const name = el(lead ? "h2" : "h4", "artist-work-name", work.name);
   appendNative(name, work.name, work.nativeName, work.nativeLang);
   if (work.year) name.append(" ", el("span", "artist-work-year num", work.year));
   titles.append(name);
   if (work.description) titles.append(el("p", "artist-desc", work.description));
+  if (picture?.credit) titles.append(picture.credit);
   head.append(titles);
   box.append(head);
   const links = officialLinksRow(work.links, work.name);
@@ -404,20 +426,13 @@ function searchLink(key) {
 // show above it are what the box is about.
 function bandHead(artist, { compact = false } = {}) {
   const head = el("header", `artist-head${compact ? " artist-performer-head" : ""}`);
-  if (artist.image) {
-    const img = el("img", "artist-photo");
-    img.alt = "";
-    img.loading = "lazy";
-    img.referrerPolicy = "no-referrer";
-    // A photo that fails to load leaves no broken-image box behind.
-    img.addEventListener("error", () => img.remove(), { once: true });
-    img.src = artist.image;
-    head.append(img);
-  }
+  const picture = artist.image ? commonsPicture(artist.image, "artist-photo") : null;
+  if (picture) head.append(picture.img);
   const titles = el("div", "artist-titles");
   titles.append(appendNative(el(compact ? "h4" : "h2", "artist-name", artist.name), artist.name, artist.nativeName, artist.nativeLang));
   if (artist.description) titles.append(el("p", "artist-desc", artist.description));
   else if (artist.realName) titles.append(el("p", "artist-desc", t("artist.realName", { name: artist.realName })));
+  if (picture?.credit) titles.append(picture.credit);
   head.append(titles);
   // A band known only to Discogs has no Wikidata id to be saved by.
   if (artist.id) head.append(saveButton(artist));

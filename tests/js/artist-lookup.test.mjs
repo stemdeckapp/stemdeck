@@ -18,6 +18,7 @@ import {
   wikiLanguage,
   lookupArtist,
   artistMatchesName,
+  commonsFilePage,
   taggedArtistName,
   albumList,
   chineseVariant,
@@ -197,6 +198,11 @@ check(
 check("albums", same(artist?.albums, [{ title: "Awake", year: "1994" }]));
 check("article link", artist?.articleUrl === "https://en.wikipedia.org/wiki/Dream_Theater");
 check("photo from Commons, name encoded", artist?.image.includes("Special:FilePath/Dream%20theater%20live.jpg"));
+check(
+  "the photo's own page, for its author and license",
+  commonsFilePage(artist?.image) === "https://commons.wikimedia.org/wiki/File:Dream%20theater%20live.jpg",
+);
+check("no Commons page for any other picture", commonsFilePage("https://example.com/a.jpg") === "" && commonsFilePage("") === "" && commonsFilePage(undefined) === "");
 check(
   "only Wikimedia hosts are asked",
   calls.every((url) => /^https:\/\/(www\.wikidata\.org|query\.wikidata\.org|[a-z]+\.wikipedia\.org)\//.test(url)),
