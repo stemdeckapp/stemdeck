@@ -47,6 +47,9 @@ const SAVE_DEBOUNCE_MS = 700;
 // held key or a quick run of presses, a new one after a pause.
 const NUDGE_COALESCE_MS = 400;
 
+// Set on the host while the canvas is visible; waves.css hides the time grid.
+const GRID_SHOWN_CLASS = "beatgrid-visible";
+
 const COLORS = {
   beat: "rgba(148,163,184,0.30)",
   bar: "rgba(74,140,255,0.85)",
@@ -742,6 +745,7 @@ export function destroyBeatGrid() {
     _canvas.removeEventListener("pointercancel", _onPointerUp);
     _canvas.removeEventListener("contextmenu", _onContextMenu);
     _canvas.classList.add("hidden");
+    _host?.classList.remove(GRID_SHOWN_CLASS);
     const c = _canvas.getContext("2d");
     c?.clearRect(0, 0, _canvas.width, _canvas.height);
   }
@@ -770,6 +774,9 @@ export function setBeatGridEditing(on) {
   if (!_canvas) return;
   _canvas.classList.toggle("hidden", !_editing);
   _canvas.style.pointerEvents = _editing ? "auto" : "none";
+  // One grid at a time: the clock-based time lines share no spacing with the
+  // beat lines, so drawing both is the overlap of #1427.
+  _host?.classList.toggle(GRID_SHOWN_CLASS, _editing);
   if (!_editing) {
     _hoverIdx = -1;
     _dragIdx = -1;
