@@ -1,8 +1,10 @@
 import Multitrack from "/vendor/multitrack.js";
 import { fmtTime } from "./utils.js";
 import {
-  STANDARD_SLOT_PX, STANDARD_BAR_FRAC, barRects, barWindow, windowCovers, peakTreeFromPairs,
+  DETAIL_LEVELS, barRects, barWindow, windowCovers, detailPointCount,
+  peakTreeFromPairs, peakTreeFromSamples,
 } from "./waveBars.js";
+import { getWaveDetail, onWaveDetailChange } from "./waveDetail.js";
 // job.js imports this module in turn. The cycle is pre-existing (catalog.js does
 // the same) and safe: these are only ever called from a callback, long after both
 // module bodies have run, and they close over DOM handles from dom.js rather than
@@ -447,17 +449,23 @@ function bufferMinMaxPeaks(audioBuffer, count) {
 // each slot 5px, and a 0.6-unit bar renders as ~3px with a ~2px gap.
 // How many bars fit across the current lane width. Falls back to a sane count
 // before layout settles. Returned bars are clamped so very narrow panels still
-// show a readable waveform. A bar's slot is 5px, 3px of bar and 2px of gap.
+// show a readable waveform. The slot is the detail setting's: Standard is the
+// 5px slot the waveform always had, finer detail packs more bars in.
 function overviewBarCount() {
   const w = document.querySelector(".waves-column")?.clientWidth || 0;
-  const t = w > 0 ? Math.round(w / STANDARD_SLOT_PX) : 220;
+  const slot = DETAIL_LEVELS[getWaveDetail()].slotPx;
+  const t = w > 0 ? Math.round(w / slot) : Math.round(1100 / slot);
   return Math.max(40, t);
 }
 
 // The peak tree behind a lane. peaks.json arrives as [min, max] pairs and is
-// built into a tree once per array.
+// built into a tree once per array; a lane the browser scanned itself at a
+// higher detail (scanDetailTrees) has its own, finer one.
 const _pairTrees = new WeakMap();
+const _detailTrees = new Map();
 function laneTree(name, pairs) {
+  const fine = name ? _detailTrees.get(name) : null;
+  if (fine) return fine;
   if (!pairs?.length) return null;
   let tree = _pairTrees.get(pairs);
   if (!tree) {
@@ -487,7 +495,8 @@ function barWindowNow(bars) {
 // One lane's <svg>: a viewBox as wide as the whole lane in bars, with only the
 // window's rects in it.
 function laneSvgHtml(tree, norm, bars, win) {
-  return `<svg class="stem-waveform-svg" viewBox="0 0 ${bars} 48" preserveAspectRatio="none" aria-hidden="true">${barRects(tree, norm, bars, win.lo, win.hi, STANDARD_BAR_FRAC)}</svg>`;
+  const frac = DETAIL_LEVELS[getWaveDetail()].frac;
+  return `<svg class="stem-waveform-svg" viewBox="0 0 ${bars} 48" preserveAspectRatio="none" aria-hidden="true">${barRects(tree, norm, bars, win.lo, win.hi, frac)}</svg>`;
 }
 
 function renderOverviewWaveformPath(stemName, tree, norm, color, barCount, orderIndex, win) {
@@ -691,6 +700,7 @@ function redrawBarWindow() {
   const { view, win } = barWindowNow(bars);
   if (windowCovers(_drawnWindow, view)) return;
   _drawnWindow = { bars, lo: win.lo, hi: win.hi, norm };
+  const frac = DETAIL_LEVELS[getWaveDetail()].frac;
   const layer = ensureOverviewWaveformLayer();
   const data = _overviewSource.data;
   for (const row of layer.querySelectorAll(".stem-waveform-row")) {
@@ -698,10 +708,56 @@ function redrawBarWindow() {
     if (!svg) continue;
     const name = row.dataset.stem || row.dataset.takeId;
     const tree = row.dataset.takeId ? laneTree(null, data?.[row.dataset.takeId]) : laneTree(name, data?.[name]);
-    if (tree) svg.innerHTML = barRects(tree, norm, bars, win.lo, win.hi, STANDARD_BAR_FRAC);
+    if (tree) svg.innerHTML = barRects(tree, norm, bars, win.lo, win.hi, frac);
   }
 }
 
+// The detail setting above Standard. The server's peaks.json holds 3,000 points
+// a stem, one per 100 ms on a five minute song, which is what hides a snare
+// from the kick beside it. When the song is decoded in the browser anyway the
+// lanes are scanned again from the samples at the level's own resolution
+// (waveBars.js DETAIL_LEVELS), once per level change and never per zoom step:
+// the bars are read out of the tree, which is O(log n) a bar. A song that is
+// streamed (too long to decode) has only peaks.json, so there the setting
+// draws narrower bars from the same points, and says so in its description.
+let _detailSource = null; // { stems, decoded: Map, token } of the song on screen
+let _detailGen = 0;
+
+function registerDetailSource(stems, decoded, token) {
+  _detailSource = { stems, decoded, token };
+  // Standard draws from the stored peaks, which are already on screen.
+  if (getWaveDetail() > 0) applyWaveDetail();
+}
+
+function forgetDetailSource() {
+  _detailSource = null;
+  _detailGen += 1;
+  _detailTrees.clear();
+}
+
+async function applyWaveDetail() {
+  const gen = ++_detailGen;
+  const level = getWaveDetail();
+  const src = _detailSource;
+  const fresh = new Map();
+  if (level > 0 && src) {
+    for (const stem of src.stems) {
+      const buf = src.decoded.get(stem.name);
+      if (!isAudioBufferLike(buf)) continue;
+      const points = detailPointCount(buf.duration, level);
+      if (points > 0) fresh.set(stem.name, peakTreeFromSamples(buf.getChannelData(0), points));
+      // One stem a turn, so the lanes and the transport keep answering while a
+      // long song is scanned.
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      if (gen !== _detailGen || src.token !== visualRenderToken) return;
+    }
+  }
+  if (gen !== _detailGen) return;
+  _detailTrees.clear();
+  for (const [name, tree] of fresh) _detailTrees.set(name, tree);
+  rerenderOverviewWaveforms();
+}
+onWaveDetailChange(() => { applyWaveDetail(); });
 waveScroll?.addEventListener("scroll", scheduleBarWindow, { passive: true });
 
 /**
@@ -1050,6 +1106,7 @@ function hideNowPlayingArtist() {
 
 export function destroyPlayer() {
   clearLoadingTimers();
+  forgetDetailSource();
   document.querySelector(".app")?.classList.remove("is-import");
   document.querySelector(".app")?.classList.remove("engine-waveforms");
   document.querySelector(".app")?.classList.add("no-track");
@@ -1366,6 +1423,7 @@ export function wireUpAudio(jobId, stems, duration, thumbnail, title = "", peaks
   updatePitchAvailability(false);
   visualRenderToken += 1;
   const token = visualRenderToken;
+  forgetDetailSource();
   clearLoadingTimers();
   _loadingTimers = [
     window.setTimeout(() => {
@@ -1751,6 +1809,7 @@ export function wireUpAudio(jobId, stems, duration, thumbnail, title = "", peaks
           clearOverviewWaveforms();
           renderAllOverviewWaveforms(stems, decoded);
         }
+        registerDetailSource(stems, decoded, token);
         renderStemEnergyBaseline(stems, decoded);
         startStemVuLoop(stems, decoded, token);
       });
@@ -2007,7 +2066,8 @@ export function wireUpAudio(jobId, stems, duration, thumbnail, title = "", peaks
               clearOverviewWaveforms();
               renderAllOverviewWaveforms(stems, decoded);
             }
-                renderStemEnergyBaseline(stems, decoded);
+            registerDetailSource(stems, decoded, token);
+            renderStemEnergyBaseline(stems, decoded);
             startStemVuLoop(stems, decoded, token);
             for (const stem of stems) {
               const buf = decoded.get(stem.name);
