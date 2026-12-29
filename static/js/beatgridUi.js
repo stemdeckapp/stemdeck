@@ -6,6 +6,7 @@
 import {
   bgToolbar, bgUndoBtn, bgRedoBtn, bgResetBtn, bgDoneBtn,
   bgRippleEl, bgSnapEl, bgBarLenEl, bgHintEl, bgTempoEl, bgLockEl, bgStatusEl, metroEditBtn,
+  metroShowGridBtn,
 } from "./state.js";
 import {
   setBeatGridEditing, isBeatGridEditing, setBeatGridTool, getBeatGridTool,
@@ -13,10 +14,12 @@ import {
   undoBeatGrid, redoBeatGrid, resetBeatGrid, canUndo, canRedo,
   barLengthAt, setBarLengthAt, beatGridTempo, hasBeatGrid, tempoReplacesHandWork,
   applyBeatGridTempo, nudgeBeatGrid, setBeatGridLock, getBeatGridLock, onBeatGridStatus,
+  setBeatGridShown, getBeatGridShown,
 } from "./beatgrid.js";
 import { formatBpm, parseBpm, MAX_GRID_BEATS } from "./beatgridMath.js";
 import { toggleMetronome, onMetronomeToggle } from "./transport.js";
 import { t, onLanguageChange } from "./i18n.js";
+import { storeGet, storeSet } from "./utils.js";
 import { studioMayAct } from "./controller/appFocus.js";
 
 const TOOL_BTNS = [
@@ -33,6 +36,44 @@ const NUDGE_FINE_MS = 1;
 const NUDGE_COARSE_MS = 10;
 
 let _available = false;
+
+// ─── Show grid (#1426) ──────────────────────────────────────
+//
+// A saved view preference: keep the beat grid drawn with the editor closed.
+// Like the loop Snap button, the choice is kept across a song with no grid and
+// only the button is unavailable then.
+const SHOW_GRID_KEY = "stemdeck:show-grid";
+
+function _renderShowGrid() {
+  if (!metroShowGridBtn) return;
+  const grid = hasBeatGrid();
+  const on = grid && getBeatGridShown();
+  metroShowGridBtn.disabled = !grid;
+  metroShowGridBtn.classList.toggle("active", on);
+  metroShowGridBtn.setAttribute("aria-pressed", on ? "true" : "false");
+  const label = t(grid ? "click.showGridTitle" : "click.showGridNoGrid");
+  metroShowGridBtn.title = label;
+  metroShowGridBtn.setAttribute("aria-label", label);
+}
+
+function _wireShowGrid() {
+  if (!metroShowGridBtn) return;
+  onLanguageChange(_renderShowGrid);
+  // Drawn off first; the saved choice is applied when the store answers (on
+  // desktop that promise may never resolve, so nothing waits on it).
+  storeGet(SHOW_GRID_KEY, null).then((v) => {
+    if (typeof v !== "boolean") return;
+    setBeatGridShown(v);
+    _renderShowGrid();
+  }).catch((e) => console.warn("[beatgridUi] failed to load show grid pref:", e));
+  metroShowGridBtn.addEventListener("click", () => {
+    setBeatGridShown(!getBeatGridShown());
+    _renderShowGrid();
+    storeSet(SHOW_GRID_KEY, getBeatGridShown())
+      .catch((e) => console.warn("[beatgridUi] failed to save show grid pref:", e));
+  });
+  _renderShowGrid();
+}
 
 // ─── the status line ────────────────────────────────────────
 //
@@ -184,11 +225,13 @@ export function syncBeatGridUi() {
   if (bgRedoBtn) bgRedoBtn.disabled = !canRedo();
   _syncTools();
   _syncTempo();
+  _renderShowGrid();
 }
 
 export function setBeatGridAvailable(on) {
   _available = !!on;
   if (metroEditBtn) metroEditBtn.disabled = !_available;
+  _renderShowGrid();
   if (!_available && isBeatGridEditing()) toggleBeatGridEditor(false);
 }
 
@@ -249,6 +292,7 @@ function _onNudgeKey(e) {
 }
 
 export function wireBeatGridUi() {
+  _wireShowGrid();
   if (!bgToolbar) return;
 
   for (const [id, tool] of TOOL_BTNS) {

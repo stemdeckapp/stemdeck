@@ -70,6 +70,7 @@ export const metroSoundEl = $("t-metro-sound");
 export const metroBarCustomEl = $("t-metro-bar-custom");
 export const metroGroupEl = $("t-metro-group");
 export const metroEditBtn = $("t-metro-edit");
+export const metroShowGridBtn = $("t-metro-showgrid");
 export const exportClickEl = $("t-export-click");
 export const exportClickWrap = $("t-export-click-wrap");
 export const exportCountInEl = $("t-export-count-in");
