@@ -707,6 +707,7 @@ const SETTINGS = [
     ["settings.maxDuration.title", "help.set.maxDuration"],
     ["settings.maxUpload.title", "help.set.maxUpload"],
     ["settings.playlistLimit.title", "help.set.playlistLimit"],
+    ["settings.skipSilence.title", "help.set.skipSilence"],
   ]],
   // The device, the quality and the idle unload, then the model for each
   // stem (separationSettings.js), in the pane's own row order.
