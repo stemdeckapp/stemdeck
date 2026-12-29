@@ -1,5 +1,8 @@
 import Multitrack from "/vendor/multitrack.js";
 import { fmtTime } from "./utils.js";
+import {
+  STANDARD_SLOT_PX, STANDARD_BAR_FRAC, barRects, barWindow, windowCovers, peakTreeFromPairs,
+} from "./waveBars.js";
 // job.js imports this module in turn. The cycle is pre-existing (catalog.js does
 // the same) and safe: these are only ever called from a callback, long after both
 // module bodies have run, and they close over DOM handles from dom.js rather than
@@ -442,47 +445,52 @@ function bufferMinMaxPeaks(audioBuffer, count) {
 // to the bar count and stretch it across the lane (preserveAspectRatio="none"),
 // so one viewBox unit == one bar slot. Choosing barCount = laneWidth / 5 makes
 // each slot 5px, and a 0.6-unit bar renders as ~3px with a ~2px gap.
-const OVERVIEW_BAR_SLOT_PX = 5; // 3px bar + 2px gap, matches WaveSurfer defaults
-const OVERVIEW_BAR_FRAC = 0.6; // bar width as a fraction of its slot (3/5)
-
 // How many bars fit across the current lane width. Falls back to a sane count
 // before layout settles. Returned bars are clamped so very narrow panels still
-// show a readable waveform.
+// show a readable waveform. A bar's slot is 5px, 3px of bar and 2px of gap.
 function overviewBarCount() {
   const w = document.querySelector(".waves-column")?.clientWidth || 0;
-  const t = w > 0 ? Math.round(w / OVERVIEW_BAR_SLOT_PX) : 220;
+  const t = w > 0 ? Math.round(w / STANDARD_SLOT_PX) : 220;
   return Math.max(40, t);
 }
 
-// Downsample signed [min,max] peaks to `barCount` mirrored bars and emit them as
-// <rect>s in a viewBox whose width == barCount (1 unit per slot). `norm` is the
-// shared cross-stem normalization so loudness relationships are preserved.
-function barsWaveformSvg(peaks, norm, barCount) {
-  const n = peaks.length;
-  if (!n) return "";
-  const off = (1 - OVERVIEW_BAR_FRAC) / 2;
-  const rects = new Array(barCount);
-  for (let i = 0; i < barCount; i++) {
-    const start = Math.floor((i * n) / barCount);
-    const end = Math.max(start + 1, Math.floor(((i + 1) * n) / barCount));
-    let mn = 0;
-    let mx = 0;
-    for (let j = start; j < end && j < n; j++) {
-      if (peaks[j][0] < mn) mn = peaks[j][0];
-      if (peaks[j][1] > mx) mx = peaks[j][1];
-    }
-    const amp = Math.min(1, Math.max(-mn, mx) * norm);
-    // Min height keeps silent regions as a faint baseline dotted line (as the
-    // WaveSurfer bars did) instead of vanishing entirely.
-    const h = Math.max(0.7, amp * 44);
-    rects[i] =
-      `<rect x="${(i + off).toFixed(3)}" y="${(24 - h / 2).toFixed(2)}" `
-      + `width="${OVERVIEW_BAR_FRAC}" height="${h.toFixed(2)}" rx="0.3"></rect>`;
+// The peak tree behind a lane. peaks.json arrives as [min, max] pairs and is
+// built into a tree once per array.
+const _pairTrees = new WeakMap();
+function laneTree(name, pairs) {
+  if (!pairs?.length) return null;
+  let tree = _pairTrees.get(pairs);
+  if (!tree) {
+    tree = peakTreeFromPairs(pairs);
+    _pairTrees.set(pairs, tree);
   }
-  return rects.join("");
+  return tree;
 }
 
-function renderOverviewWaveformPath(stemName, peaks, norm, color, barCount, orderIndex) {
+// The bars of a lane that are drawn now: those on screen plus a margin, not all
+// of them. A zoom step used to write one rect per bar of the whole track, 9,300
+// on a six lane song at 10x, and lay all of them out again on every wheel
+// frame. This is what makes the cost follow the window instead of the zoom.
+let _drawnWindow = null;
+function barWindowNow(bars) {
+  const scroller = document.getElementById("wave-scroll");
+  const column = document.querySelector(".waves-column");
+  const view = {
+    bars,
+    contentPx: column?.clientWidth || 0,
+    viewPx: scroller?.clientWidth || 0,
+    scrollPx: scroller?.scrollLeft || 0,
+  };
+  return { view, win: barWindow(view) };
+}
+
+// One lane's <svg>: a viewBox as wide as the whole lane in bars, with only the
+// window's rects in it.
+function laneSvgHtml(tree, norm, bars, win) {
+  return `<svg class="stem-waveform-svg" viewBox="0 0 ${bars} 48" preserveAspectRatio="none" aria-hidden="true">${barRects(tree, norm, bars, win.lo, win.hi, STANDARD_BAR_FRAC)}</svg>`;
+}
+
+function renderOverviewWaveformPath(stemName, tree, norm, color, barCount, orderIndex, win) {
   const layer = ensureOverviewWaveformLayer();
   let row = layer.querySelector(`[data-stem="${stemName}"]`);
   if (!row) {
@@ -503,17 +511,13 @@ function renderOverviewWaveformPath(stemName, peaks, norm, color, barCount, orde
   // empty lane renders nothing but keeps that alignment. Without this, fewer
   // waveform rows than lanes stretch to fill the stack and drift off their
   // tracks.
-  if (!peaks?.length) {
+  if (!tree) {
     row.innerHTML = "";
     if (slot) row.appendChild(slot);
     return;
   }
   const bars = barCount || overviewBarCount();
-  row.innerHTML = `
-    <svg class="stem-waveform-svg" viewBox="0 0 ${bars} 48" preserveAspectRatio="none" aria-hidden="true">
-      ${barsWaveformSvg(peaks, norm, bars)}
-    </svg>
-  `;
+  row.innerHTML = laneSvgHtml(tree, norm, bars, win);
   addLaneDragNugget(row, stemName);
   // A video track's frames (video/videoLane.js). It is picture only: its
   // take's audio is silence, kept for timing, so no waveform is shown.
@@ -541,7 +545,7 @@ function liveSlot(row, trackId) {
  * take that plays (takeLanes.selectTake), and the track's lane follows on the
  * reload.
  */
-function renderTakeFolderLanes(layer, laneNames, peaksData, norm, bars) {
+function renderTakeFolderLanes(layer, laneNames, peaksData, norm, bars, win) {
   const want = new Set();
   for (const folder of takeFolderLanes()) {
     const index = laneNames.indexOf(folder.trackId);
@@ -572,10 +576,8 @@ function renderTakeFolderLanes(layer, laneNames, peaksData, norm, bars) {
       row.title = playing ? t("rec.folder.playing") : t("rec.folder.laneTitle", { take: take.label || take.id });
       row.style.setProperty("--stem-color", STEM_COLORS[folder.trackId] || "#a0a0a0");
       row.style.order = String(takeLaneOrder(index, k));
-      const pts = peaksData?.[take.id];
-      row.innerHTML = pts?.length
-        ? `<svg class="stem-waveform-svg" viewBox="0 0 ${bars} 48" preserveAspectRatio="none" aria-hidden="true">${barsWaveformSvg(pts, norm, bars)}</svg>`
-        : "";
+      const takeTree = laneTree(null, peaksData?.[take.id]);
+      row.innerHTML = takeTree ? laneSvgHtml(takeTree, norm, bars, win) : "";
       const name = document.createElement("span");
       name.className = "take-folder-lane-name";
       name.textContent = take.label || take.id;
@@ -641,25 +643,23 @@ function renderAllOverviewWaveformsFromPeaks(stems, peaksData) {
   const present = new Set(stems.map((s) => s.name));
   let globalMax = 0;
   _overviewLaneMax.clear();
+  const trees = new Map();
   for (const name of laneNames) {
     if (!present.has(name)) continue;
-    const pts = peaksData[name];
-    if (!pts?.length) continue;
-    let laneMax = 0;
-    for (const [mn, mx] of pts) {
-      if (mx > laneMax) laneMax = mx;
-      if (-mn > laneMax) laneMax = -mn;
-    }
-    _overviewLaneMax.set(name, laneMax);
-    if (laneMax > globalMax) globalMax = laneMax;
+    const tree = laneTree(name, peaksData[name]);
+    if (!tree) continue;
+    trees.set(name, tree);
+    _overviewLaneMax.set(name, tree.laneMax);
+    if (tree.laneMax > globalMax) globalMax = tree.laneMax;
   }
   const norm = globalMax > 0 ? 1 / globalMax : 0;
   const bars = overviewBarCount();
+  const { win } = barWindowNow(bars);
+  _drawnWindow = { bars, lo: win.lo, hi: win.hi, norm };
   laneNames.forEach((name, i) => {
-    const pts = present.has(name) ? peaksData[name] : null;
-    renderOverviewWaveformPath(name, pts, norm, STEM_COLORS[name] || "#a0a0a0", bars, i);
+    renderOverviewWaveformPath(name, present.has(name) ? trees.get(name) || null : null, norm, STEM_COLORS[name] || "#a0a0a0", bars, i, win);
   });
-  renderTakeFolderLanes(ensureOverviewWaveformLayer(), laneNames, peaksData, norm, bars);
+  renderTakeFolderLanes(ensureOverviewWaveformLayer(), laneNames, peaksData, norm, bars, win);
   ensureAddTrackSpacer();
   // The EQ tabs live in the lane rows just rewritten, and an open EQ panel
   // goes right under its lane.
@@ -668,6 +668,41 @@ function renderAllOverviewWaveformsFromPeaks(stems, peaksData) {
   // its lane's place and hands over to these bars on this event.
   document.dispatchEvent(new CustomEvent("stemdeck:overview-drawn"));
 }
+
+// A scroll that carries the screen past the bars that were drawn draws the
+// next ones. Only the <svg>s are touched: the rows keep their drag handles, EQ
+// tabs and video frames, and the bar count (and so the picture's scale) is the
+// same, so nothing else has to know. Most scroll events find the window still
+// covers the screen and do nothing.
+let _windowRaf = 0;
+function scheduleBarWindow() {
+  if (_windowRaf || !_overviewSource || !_drawnWindow) return;
+  const { view } = barWindowNow(_drawnWindow.bars);
+  if (windowCovers(_drawnWindow, view)) return;
+  _windowRaf = requestAnimationFrame(() => {
+    _windowRaf = 0;
+    redrawBarWindow();
+  });
+}
+
+function redrawBarWindow() {
+  if (!_overviewSource || !_drawnWindow) return;
+  const { bars, norm } = _drawnWindow;
+  const { view, win } = barWindowNow(bars);
+  if (windowCovers(_drawnWindow, view)) return;
+  _drawnWindow = { bars, lo: win.lo, hi: win.hi, norm };
+  const layer = ensureOverviewWaveformLayer();
+  const data = _overviewSource.data;
+  for (const row of layer.querySelectorAll(".stem-waveform-row")) {
+    const svg = row.querySelector(":scope > .stem-waveform-svg");
+    if (!svg) continue;
+    const name = row.dataset.stem || row.dataset.takeId;
+    const tree = row.dataset.takeId ? laneTree(null, data?.[row.dataset.takeId]) : laneTree(name, data?.[name]);
+    if (tree) svg.innerHTML = barRects(tree, norm, bars, win.lo, win.hi, STANDARD_BAR_FRAC);
+  }
+}
+
+waveScroll?.addEventListener("scroll", scheduleBarWindow, { passive: true });
 
 /**
  * The loudest peak of every drawn lane except `exclude`: the shared
@@ -1972,7 +2007,7 @@ export function wireUpAudio(jobId, stems, duration, thumbnail, title = "", peaks
               clearOverviewWaveforms();
               renderAllOverviewWaveforms(stems, decoded);
             }
-            renderStemEnergyBaseline(stems, decoded);
+                renderStemEnergyBaseline(stems, decoded);
             startStemVuLoop(stems, decoded, token);
             for (const stem of stems) {
               const buf = decoded.get(stem.name);
