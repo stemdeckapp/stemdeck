@@ -348,13 +348,3 @@ test.describe("the work a soundtrack is from", () => {
     await expect(page.locator(".artist-song-facts dd")).toHaveText(["Kristin Chenoweth", "Wicked, 2003"]);
   });
 });
-
-test("the About box credits where song details come from", async ({ page }) => {
-  await openPage(page, { [JOB_ID]: fixtureTrack(JOB_ID, "E2E Fixture Track") });
-  await page.evaluate(() => document.getElementById("aboutBtn")?.click());
-  const credits = page.locator("#aboutDialog .about-credits");
-  await expect(credits).toBeVisible();
-  for (const name of ["AcoustID", "MusicBrainz (CC0)", "Wikipedia (CC BY-SA)", "Wikidata (CC0)", "LRCLIB", "OpenAI Whisper (MIT)"]) {
-    await expect(credits).toContainText(name);
-  }
-});

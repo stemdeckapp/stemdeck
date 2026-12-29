@@ -139,6 +139,8 @@ const HELP = [
   ["#friendsBtn", "help.recommend"],
   ["#settingsBtn", "settings"],
   ["#aboutBtn", "help.about"],
+  // The link under a picture in the artist box (artistInfo.js).
+  [".artist-image-credit a", "help.artistImageCredit"],
   // The Donate dialog (donate.js), opened from the rail. The button and each
   // way's tile show only once its link is set (donateLinks.js). A way whose
   // page takes no amount has a tile that is a link to it (a); one that takes
