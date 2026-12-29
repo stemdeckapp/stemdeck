@@ -267,6 +267,11 @@
       "specs": ["sections-lock", "sections-loop", "sections-rename", "sections-zoom", "song-structure-toggle", "zoom", "footer-time", "karaoke", "loop-transport"]
     },
     {
+      "why": "How bars are counted (#1427): the Bars ruler, and the loop Snap that lands on the same bar lines",
+      "paths": ["static/js/barRuler.js", "static/js/loopSnap.js"],
+      "specs": ["ruler-bars", "loop-snap", "help-mode"]
+    },
+    {
       "why": "The timeline wheel and zoom (#1164): what a wheel, a pinch or Ctrl/Cmd + wheel over the lanes asks for (wheelIntent.js), applied in transport.js, and the minus, plus and Fit control over the ruler",
       "paths": ["static/js/wheelIntent.js"],
       "specs": ["zoom", "sections-zoom", "drag-out", "eq-panels", "help-mode"]
