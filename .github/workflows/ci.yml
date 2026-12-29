@@ -202,7 +202,11 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - run: uv tool install pip-audit
-      - run: uv pip compile pyproject.toml -o /tmp/requirements.txt
+      # Audit the set that ships (uv.lock), not a fresh resolve. A fresh
+      # `uv pip compile` re-resolves every run, so a new upstream release
+      # (numpy 2.6.0 vs numba's numpy<2.6 cap) can push the resolver to an
+      # ancient numba/llvmlite that has no wheel for this Python.
+      - run: uv export --frozen --no-hashes --no-emit-project -o /tmp/requirements.txt
       # Ignored CVEs (review when upgrading torch or demucs):
       #
       # torch 2.6.0 -- pinned to <2.7 because torchaudio 2.7+ removed its
