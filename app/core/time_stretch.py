@@ -22,7 +22,7 @@ Standard library and numpy only (the engine is imported when a stretch runs).
 from __future__ import annotations
 
 import math
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from typing import Any
 
 import numpy as np
@@ -140,6 +140,7 @@ def render_sections(
     crossfade_s: float = DEFAULT_CROSSFADE_S,
     lead_s: float = DEFAULT_CROSSFADE_LEAD_S,
     shape: str = DEFAULT_CROSSFADE_SHAPE,
+    check: Callable[[], None] | None = None,
 ) -> tuple[np.ndarray, list[int]]:
     """A whole stem moved onto a tempo map: each section of `sections` (objects
     with src_start, src_end, dst_start, dst_end in seconds, contiguous, the first
@@ -150,7 +151,9 @@ def render_sections(
     begins. Each section is stretched with `margin_s` of the song on both sides
     so the engine has context, then cut to its own length. Section k and k+1 are
     crossfaded (`shape`) over `crossfade_s`, ending `lead_s` before the beat they share.
-    A section that keeps its length is copied, not stretched.
+    A section that keeps its length is copied, not stretched. `check`, when given,
+    is called before each section is stretched, so a caller can stop a long render
+    by raising from it; whatever it raises leaves `render_sections` unchanged.
 
     Raises StretchError when `x` is not usable, `sections` is empty or has a
     ratio outside MIN_RATIO..MAX_RATIO, or a section is too short to hold its
@@ -184,6 +187,8 @@ def render_sections(
 
     pieces: list[np.ndarray] = []
     for i in range(len(sections)):
+        if check is not None:
+            check()
         s0, s1 = src_b[i], src_b[i + 1]
         d0, d1 = dst_b[i], dst_b[i + 1]
         n_src, n_dst = s1 - s0, d1 - d0

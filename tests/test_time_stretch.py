@@ -169,6 +169,28 @@ def test_the_output_has_exactly_the_planned_length_and_one_join_per_seam():
     assert joins == sorted(joins)
 
 
+def test_check_is_called_before_each_section_and_can_stop_the_render():
+    x = _sine(6.0)
+    sections = _sections((1.0, 1.0), (1.5, 1.05), (1.5, 0.95), (2.0, 1.0))
+    calls = []
+    render_sections(x, SR, sections, check=lambda: calls.append(1))
+    assert len(calls) == len(sections)
+
+    class Stop(Exception):
+        pass
+
+    seen = []
+
+    def stop_at_the_third():
+        seen.append(1)
+        if len(seen) == 3:
+            raise Stop
+
+    with pytest.raises(Stop):
+        render_sections(x, SR, sections, check=stop_at_the_third)
+    assert len(seen) == 3  # the fourth section was never started
+
+
 def test_sections_of_ratio_one_reproduce_the_input_exactly():
     x = _sine(3.0)
     y, _ = render_sections(x, SR, _sections((1.0, 1.0), (1.0, 1.0), (1.0, 1.0)))
