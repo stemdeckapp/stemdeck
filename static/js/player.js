@@ -43,6 +43,7 @@ import {
   exportClickEl, exportClickWrap, exportCountInEl, exportCountInWrap,
   setMetronomeHasBars, transposeExportAvailable,
 } from "./state.js";
+import { songOpened } from "./songStart.js";
 import { transposeExportBlocked } from "./transposeExport.js";
 import { createAudioEngine, estimateDecodedBytes } from "./audioEngine.js";
 import { createChunkedAudioEngine } from "./chunkedAudioEngine.js";
@@ -1437,6 +1438,7 @@ export function wireUpAudio(jobId, stems, duration, thumbnail, title = "", peaks
     }, 60000),
   ];
   setCurrentJobId(jobId);
+  songOpened(); // where its first sound is, for "Skip silence at the start"
   resetMasterForSong();
   setTotalDuration(duration || 0);
   refreshMixerVisuals();

@@ -6,7 +6,8 @@ import { applyServerVersions, deleteVersion, openVersion, versionLabel, versionS
 import { activeVersionId, songVersions } from "./versionScope.js";
 import { initSections } from "./sections.js";
 import { initTimelineTags } from "./timelineTags.js";
-import { audioEngine, bpmChip, foregroundJobId, keyChip, multitrack, selectedStems, titleEl } from "./state.js";
+import { audioEngine, bpmChip, foregroundJobId, keyChip, multitrack, selectedStems, skipSilence, titleEl } from "./state.js";
+import { chooseSkipSilence } from "./songStart.js";
 import { trackFormat, formatIconSvg, paintNowPlayingArt } from "./formatIcon.js";
 import { formatKey } from "./keyLabel.js";
 import { paintLoudnessNote, wireLoudnessNote } from "./loudnessNote.js";
@@ -5776,6 +5777,16 @@ function wirePrivacySettings(overlay) {
   loadCrashReportsView(overlay);
 }
 
+// Playback: "Skip silence at the start" (#1422). A saved choice of this
+// browser or app, not a server setting: it changes where Play begins and
+// nothing the server stores.
+function wirePlaybackSettings(overlay) {
+  const box = overlay.querySelector(".set-skip-silence");
+  if (!box) return;
+  box.checked = skipSilence;
+  box.addEventListener("change", () => { chooseSkipSilence(box.checked); });
+}
+
 // General settings: max track length (minutes), playlist import limit, and
 // MP4 video quality. Read live
 // and POSTed on change to /api/settings (same runtime store as the toggle).
@@ -6834,6 +6845,21 @@ function openLibraryEditor() {
             </div>
           </div>
         </div>
+        <div class="settings-group">
+          <h4 class="settings-group-title" data-i18n="settings.group.playback">Playback</h4>
+          <div class="settings-section">
+            <div class="settings-row">
+              <div class="settings-row-text">
+                <div class="settings-row-title" data-i18n="settings.skipSilence.title">Skip silence at the start</div>
+                <div class="settings-row-desc" data-i18n="settings.skipSilence.desc">Play starts at the first sound instead of the silence before it, so a count-in leads straight into the song. The audio is not changed.</div>
+              </div>
+              <label class="settings-switch">
+                <input type="checkbox" class="set-skip-silence" role="switch" aria-label="Skip silence at the start" data-i18n-aria-label="settings.skipSilence.title" />
+                <span class="settings-switch-track"><span class="settings-switch-thumb"></span></span>
+              </label>
+            </div>
+          </div>
+        </div>
       </div>
       <div class="settings-pane hidden" data-pane="separation" id="settings-pane-separation" role="tabpanel" aria-labelledby="settings-tab-separation">
         <div class="settings-group">
@@ -7637,6 +7663,7 @@ ${transcriptionLaneRows()}
   wireLanguageSetting(overlay);
   wireWaveDetailSetting(overlay);
   wireGeneralSettings(overlay);
+  wirePlaybackSettings(overlay);
   wireSeparationSettings(overlay);
   wireTranscriptionSettings(overlay);
   wireModelsSettings(overlay);
