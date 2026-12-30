@@ -14,9 +14,10 @@ import { showError, importFromUrl, detachForegroundJob, reset, runVocalSplitIfWa
 import { JOB_BUSY, ONLINE_SOURCES_OFF_CAUSE, RESTART_REQUIRED, codeMessage, importFailure, responseErrorMessage, stoppedForOnlineSources } from "./errorReason.js";
 import {
   currentIds, getQueueSnapshot, isPaused, onJobSettled, onQueueChange,
-  queueCount, queueRowStates, refreshQueue, reorderQueuedJob, runningLabel, startQueue,
+  cancelQueuedJob, queueCount, queueRowStates, refreshQueue, reorderQueuedJob, runningLabel, startQueue,
   startQueueStream, stopQueuedJob,
 } from "./queue.js";
+import { copiesOf, copyTempo, isNestedCopy } from "./quantizeMath.js";
 import { fmtTime, isReimportableSource, storeGet, storeSet, storeIsUnavailable, noteStoreUnavailable, usesDesktopStore } from "./utils.js";
 import { addedAt, compareOldestFirst } from "./shared/jobs.js";
 import { showTrackNote, takeStemsFromJob } from "./capture/takeLanes.js";
@@ -835,6 +836,8 @@ export function getCurrentTrackInfo() {
     audioTags: track.audioTags || null,
     // What the track was identified as (libraryIdentity), or null.
     identity: track.identity || null,
+    // The song it is a quantized copy of, or null: a copy is not quantized again.
+    derivedFrom: track.derivedFrom || null,
   };
 }
 
@@ -1118,6 +1121,8 @@ function stateMetadataToTrack(state, fallbackTrack) {
     videoStatus: state.video_status ?? fallbackTrack.videoStatus ?? null,
     // Its versions (#804): the library shows them under the song.
     versions: Array.isArray(state.versions) ? state.versions : fallbackTrack.versions ?? null,
+    // The song this one is a quantized copy of (#1423), or null.
+    derivedFrom: "derived_from" in state ? state.derived_from : fallbackTrack.derivedFrom ?? null,
     activeVersion: state.active_version ?? fallbackTrack.activeVersion ?? null,
     // The model each stem was made with, its undo copies and the song's last
     // one-stem re-extract (laneModelRows.js, Advanced mode). Not `??`: a null
@@ -2836,6 +2841,87 @@ function renderVersionRows(trackId) {
   });
 }
 
+function trashedIdSet() {
+  return new Set(getTrashFolder()?.items ?? []);
+}
+
+/**
+ * The quantized copies of a song (#1423), as rows under it: the copy's name,
+ * the tempo it was made at (or how far along it is), and one button, Cancel
+ * while it is being made and the Trash after. A click opens the copy as its
+ * own song. DJ Mode lists a copy as the song it is, so it gets no rows here.
+ */
+function renderCopyRows(trackId) {
+  if (_deckMode) return [];
+  const trashed = trashedIdSet();
+  if (trashed.has(trackId)) return [];
+  const queued = queueRowStates(getQueueSnapshot());
+  return copiesOf(trackId, tracks).filter((c) => !trashed.has(c.id)).map((copy) => {
+    const making = copy.status === "processing" || copy.status === "queued" || queued.has(copy.id);
+    const failed = copy.status === "error";
+    const el = document.createElement("div");
+    const on = copy.id === _currentTrackId;
+    el.className = `cat-version cat-version-copy${on ? " active" : ""}${making ? " making" : ""}`;
+    el.dataset.id = copy.id;
+    el.dataset.copyOf = trackId;
+    el.setAttribute("role", "button");
+    el.setAttribute("aria-current", on ? "true" : "false");
+    el.tabIndex = 0;
+    const name = displayTitle(copy.title);
+    const sub = making
+      ? queued.get(copy.id)?.label ?? i18nT("quantize.making")
+      : failed ? i18nT("quantize.copyFailed") : i18nT("quantize.copyTempo", { bpm: copyTempo(copy.derivedFrom) });
+    const actionTitle = making ? i18nT("quantize.cancelCopy") : i18nT("quantize.trashCopy");
+    el.title = making ? name : i18nT("quantize.openCopy", { name });
+    el.setAttribute("aria-label", el.title);
+    el.innerHTML = `<span class="cat-version-name">${esc(name)}</span><span class="cat-version-stems">${esc(sub)}</span><button class="cat-version-del cat-copy-action" type="button" title="${esc(actionTitle)}" aria-label="${esc(actionTitle)}: ${esc(name)}">${TRASH_ICON_SVG}</button>`;
+    el.querySelector(".cat-copy-action").addEventListener("click", async (e) => {
+      e.stopPropagation();
+      if (making) {
+        e.currentTarget.disabled = true;
+        await cancelQueuedJob(copy.id);
+      } else {
+        moveTrackToTrash(copy.id);
+      }
+    });
+    el.querySelector(".cat-copy-action").addEventListener("keydown", (e) => e.stopPropagation());
+    const open = (e) => {
+      e.stopPropagation();
+      if (!making && !failed) loadTrackIntoStudio(copy.id);
+    };
+    el.addEventListener("click", open);
+    el.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        open(e);
+      }
+    });
+    return el;
+  });
+}
+
+/**
+ * A quantized copy was queued (#1423): the server's answer to the request,
+ * { job_id, title, derived_from }. It becomes a row under its original at
+ * once, so the person sees it work, and finishes through the same path as a
+ * background import (completeSettledJob).
+ */
+export function addQuantizedCopy(answer) {
+  const parentId = answer?.derived_from?.job_id;
+  const parent = tracks[parentId];
+  if (!answer?.job_id || !parent) return;
+  addTrackToLibrary({
+    id: answer.job_id,
+    title: answer.title,
+    thumb: parent.thumb,
+    stems: parent.stems,
+    status: "processing",
+    sourceUrl: parent.sourceUrl ? `quantized:${answer.job_id}` : "",
+    derivedFrom: answer.derived_from,
+  });
+  refreshQueue();
+}
+
 function renderFolder(folder) {
   const isTrash = folder.id === TRASH_ID;
   const isUnsorted = folder.id === UNSORTED_ID;
@@ -2869,7 +2955,7 @@ function renderFolder(folder) {
     <svg class="f-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="18 15 12 9 6 15"></polyline></svg>
     ${folderIcon}
     <span class="f-name">${esc(folder.name)}</span>
-    <span class="f-count">${folder.items.length}</span>
+    <span class="f-count">${isTrash || _deckMode ? folder.items.length : folder.items.filter((id) => !isNestedCopy(tracks[id], tracks, trashedIdSet())).length}</span>
     ${isSystem ? "" : `
       <button class="f-subfolder" type="button" aria-label="${esc(i18nT("folder.newSubfolder"))}" title="${esc(i18nT("folder.newSubfolder"))}">
         <svg viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
@@ -2886,7 +2972,12 @@ function renderFolder(folder) {
   const body = document.createElement("div");
   body.className = "folder-body";
 
-  const visibleItems = sortForDecks(oldestFirst(folder.items.filter((id) => trackMatchesSearch(tracks[id]))));
+  // A quantized copy sits under its original (#1423), not in the list: it is
+  // drawn by renderCopyRows. The original shows when the copy matches the
+  // search, so the copy is not hidden behind a row the search removed.
+  const nested = (id) => !isTrash && !_deckMode && isNestedCopy(tracks[id], tracks, trashedIdSet());
+  const visibleItems = sortForDecks(oldestFirst(folder.items.filter((id) => !nested(id)
+    && (trackMatchesSearch(tracks[id]) || copiesOf(id, tracks).some((c) => trackMatchesSearch(c))))));
   const childFolders = folders.filter((f) => f.parentId === folder.id);
 
   if (catalogSearchQuery && visibleItems.length === 0 && childFolders.length === 0) {
@@ -2899,7 +2990,7 @@ function renderFolder(folder) {
     for (const id of visibleItems) {
       const item = renderTrackItem(id);
       if (item) body.appendChild(item);
-      if (item) body.append(...renderVersionRows(id));
+      if (item) body.append(...renderVersionRows(id), ...renderCopyRows(id));
     }
     for (const child of childFolders) {
       const childEl = renderFolder(child);
@@ -3392,8 +3483,8 @@ function queueRowHtml({ job, running }, place, { paused = false } = {}) {
           <path d="M12 19V5 M5 12l7-7 7 7"></path>
         </svg>
       </button>`}
-      <button class="queue-cancel" type="button" title="${esc(i18nT("queue.stopExtracting"))}"
-              aria-label="${esc(i18nT("queue.stopExtractingOf", { title: displayTitle(job.title || job.source_url) }))}">
+      <button class="queue-cancel" type="button" title="${esc(i18nT(track?.derivedFrom ? "quantize.cancelCopy" : "queue.stopExtracting"))}"
+              aria-label="${esc(i18nT(track?.derivedFrom ? "quantize.cancelCopyOf" : "queue.stopExtractingOf", { title: displayTitle(job.title || job.source_url) }))}">
         ${TRASH_ICON_SVG}
       </button>
     </div>`;
@@ -3427,7 +3518,9 @@ function wireQueueRow(el, listEl) {
     e.stopPropagation();
     const btn = e.currentTarget;
     btn.disabled = true;
-    await stopQueuedJob(el.dataset.id);
+    // A copy has no stopped state to keep: it is cancelled (#1423).
+    if (tracks[el.dataset.id]?.derivedFrom) await cancelQueuedJob(el.dataset.id);
+    else await stopQueuedJob(el.dataset.id);
   });
 
   el.querySelector(".queue-top")?.addEventListener("click", async (e) => {
@@ -3592,6 +3685,13 @@ function onQueueFrame(snap) {
 
 function applyQueueDecorations(snap = getQueueSnapshot()) {
   const states = queueRowStates(snap);
+  // A copy being made shows how far it is on its own row under the original.
+  for (const el of document.querySelectorAll(".cat-version-copy.making[data-id]")) {
+    const state = states.get(el.dataset.id);
+    const label = state?.label;
+    const subEl = el.querySelector(".cat-version-stems");
+    if (label && subEl && subEl.textContent !== label) subEl.textContent = label;
+  }
   for (const el of document.querySelectorAll(".cat-item[data-id]")) {
     const state = states.get(el.dataset.id);
     // Only touch rows that are, or just were, in the queue.
@@ -4778,6 +4878,12 @@ async function syncWithServer() {
         }
         if (!known.work && libraryWork(state.work)) {
           known.work = libraryWork(state.work);
+          backfilled = true;
+        }
+        // The link of a quantized copy made in another window (#1423).
+        if ("derived_from" in state
+          && JSON.stringify(known.derivedFrom ?? null) !== JSON.stringify(state.derived_from ?? null)) {
+          known.derivedFrom = state.derived_from ?? null;
           backfilled = true;
         }
         // Versions made in another window or on another device (#804).

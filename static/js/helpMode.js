@@ -200,6 +200,10 @@ const HELP = [
   ["#catalogList .queue-start-btn", "help.queueStart"],
   ["#catalogList .cat-item.in-trash", "help.trashedSong"],
   ["#catalogList .cat-item", "help.song"],
+  // A quantized copy under its song (catalog.js renderCopyRows, #1423): before
+  // the version rows, which share its classes.
+  ["#catalogList .cat-version-copy .cat-copy-action", "help.quantizeCopyAction"],
+  ["#catalogList .cat-version-copy", "help.quantizeCopy"],
   // A version of a song, under its row (#804).
   ["#catalogList .cat-version .cat-version-del", "help.versionRowDelete"],
   ["#catalogList .cat-version", "help.versionRow"],
@@ -463,6 +467,13 @@ const HELP = [
   ["#bg-undo, #bg-redo", "help.bgUndo", null, "help.eqUndoTitle"],
   ["#bg-reset", "help.bgReset"],
   ["#bg-done", "help.bgDone"],
+  // Quantize to grid (quantizeDialog.js, #1423): its button in the grid
+  // editor and the dialog's controls.
+  ["#bg-quantize", "help.quantize"],
+  ["#quantizeTempo, .quantize-tempo", "help.quantizeTempo", null, "quantize.tempoAria"],
+  ["#quantizePlan", "help.quantizePlan", null, "quantize.title"],
+  ["#quantizeStart", "help.quantizeStart"],
+  ["#quantizeClose, #quantizeCancel", "help.quantizeCancel"],
   ["#t-stop", "help.stop"],
   ["#t-play", "help.play"],
   ["#t-loop", "help.loop"],
