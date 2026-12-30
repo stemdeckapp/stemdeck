@@ -704,6 +704,7 @@ const HELP = [
 const SETTINGS = [
   ["settings.tab.general", [
     ["settings.language.title", "help.set.language"],
+    ["settings.waveDetail.title", "help.set.waveDetail"],
     ["settings.maxDuration.title", "help.set.maxDuration"],
     ["settings.maxUpload.title", "help.set.maxUpload"],
     ["settings.playlistLimit.title", "help.set.playlistLimit"],
