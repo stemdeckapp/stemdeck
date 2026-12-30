@@ -53,7 +53,7 @@ from app.core.config import (
 )
 from app.core.device_reason import cpu_reason, device_diagnostics, refresh_nvidia_gpu
 from app.core.logging_setup import configure_logging
-from app.core.models import JobBusy
+from app.core.models import CopyInProgress, JobBusy
 from app.core.online_sources import (
     ONLINE_SOURCES_OFF_CODE,
     ONLINE_SOURCES_OFF_DETAIL,
@@ -2105,6 +2105,20 @@ async def refuse_while_busy(_request: Request, _exc: JobBusy) -> JSONResponse:
             "detail": "A song is still being separated (missing stems or Lead + Backing). "
             "Try again when it has finished.",
             "code": "job_busy",
+        },
+        status_code=409,
+    )
+
+
+# A fill, a split, a re-extract, a MIDI run or a delete on a song whose
+# quantized copy is being made. Its own code, which the UI translates.
+@app.exception_handler(CopyInProgress)
+async def refuse_while_copied(_request: Request, _exc: CopyInProgress) -> JSONResponse:
+    return JSONResponse(
+        {
+            "detail": "A quantized copy of this song is being made. "
+            "Try again when it has finished.",
+            "code": "quantize_busy",
         },
         status_code=409,
     )

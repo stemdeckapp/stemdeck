@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import errno
 import json
-import subprocess
 
 import pytest
 import soundfile as sf
@@ -408,48 +407,44 @@ def test_a_partial_folder_is_never_adopted_as_a_song(jobs_dir):
     assert reg.all_jobs() == {}
 
 
-# ── A song kept as MP3 ──
+# ── A song kept as MP3 or Opus ──
 
 
-async def test_a_song_kept_as_mp3_gets_a_copy_kept_as_mp3(jobs_dir):
+@pytest.mark.parametrize("fmt", ["mp3", "opus"])
+async def test_a_song_kept_lossy_gets_a_copy_kept_the_same_way(jobs_dir, fmt):
     if not ffmpeg_available():
         pytest.skip("ffmpeg not available")
     from app.pipeline.audio_encoders import ffmpeg_encoders
+    from app.pipeline.stem_storage import _OPUS, Kept, encode_and_verify
 
     names = ffmpeg_encoders()
-    if names is None or "libmp3lame" not in names:
-        pytest.skip("ffmpeg has no libmp3lame")
+    encoder = "libmp3lame" if fmt == "mp3" else "libopus"
+    if names is None or encoder not in names:
+        pytest.skip(f"ffmpeg has no {encoder}")
+    kept = Kept("mp3", 128, ".mp3") if fmt == "mp3" else _OPUS
     job = make_song(jobs_dir)
     stems = jobs_dir / PARENT / "stems"
     for name in NAMES:
-        subprocess.run(
-            [
-                config.ffmpeg_executable(),
-                "-nostdin",
-                "-loglevel",
-                "error",
-                "-i",
-                str(stems / f"{name}.wav"),
-                "-c:a",
-                "libmp3lame",
-                "-b:a",
-                "128k",
-                "-y",
-                str(stems / f"{name}.mp3"),
-            ],
-            check=True,
-            timeout=60,
-        )
+        # Encoded and verified as the pipeline does, so the Opus stems carry
+        # the tags the server reads their length from.
+        encode_and_verify(job, stems / f"{name}.wav", stems / f"{name}{kept.ext}", kept)
         (stems / f"{name}.wav").unlink()
-    job.stem_format, job.stem_mp3_kbps = "mp3", 128
+    job.stem_format = fmt
+    job.stem_mp3_kbps = 128 if fmt == "mp3" else None
 
     child, prepared = await _render(jobs_dir)
 
     assert child.status == "done", child.error
-    assert child.stem_format == "mp3" and child.stem_mp3_kbps == 128
+    assert child.stem_format == fmt
+    assert child.stem_mp3_kbps == job.stem_mp3_kbps
     out = jobs_dir / child.id / "stems"
-    assert sorted(p.name for p in out.glob("*.mp3")) == [f"{n}.mp3" for n in sorted(NAMES)]
+    assert sorted(p.name for p in out.glob(f"*{kept.ext}")) == [
+        f"{n}{kept.ext}" for n in sorted(NAMES)
+    ]
     assert list(out.glob("*.wav")) == []
     expected = round(prepared.plan.dst_duration * SR)
-    assert {sf.info(str(out / f"{n}.mp3")).frames for n in NAMES} == {expected}
-    assert prepared.stem_format == "mp3"
+    from app.core.stem_files import stem_info
+
+    assert {stem_info(out / f"{n}{kept.ext}").frames for n in NAMES} == {expected}
+    assert prepared.stem_format == fmt
+    assert all(s["url"].endswith(kept.ext) for s in child.stems)

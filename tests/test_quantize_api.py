@@ -302,3 +302,48 @@ async def test_post_rejects_a_tempo_that_is_not_a_number(client, jobs_dir, raw):
     )
     assert r.status_code == 422
     assert set(reg.all_jobs()) == {PARENT}
+
+
+# ── Nothing writes into the original while its copy is made ──
+
+
+@pytest.mark.parametrize(
+    ("method", "path", "body"),
+    [
+        ("post", "fill-stems", {"stems": ["guitar"]}),
+        ("post", "vocal-split", None),
+        ("post", "reextract", {"stem": "vocals", "model": "htdemucs_6s"}),
+        ("post", "reextract/undo", {"stem": "vocals"}),
+        ("post", "midi", {"stem": "bass"}),
+        ("delete", "", None),
+    ],
+)
+async def test_the_original_refuses_work_while_its_copy_is_made(
+    client, jobs_dir, monkeypatch, method, path, body
+):
+    from app.pipeline import midi as midi_run
+
+    monkeypatch.setattr(midi_run, "engine_availability", lambda engine: (True, None))
+    monkeypatch.setattr("app.api.midi.midi_stem_enabled", lambda stem: True)
+    make_song(jobs_dir)
+    files = folder_digest(jobs_dir / PARENT)
+    queued = await client.post(f"/api/jobs/{PARENT}/quantize", json={})
+    assert queued.status_code == 202
+
+    url = f"/api/jobs/{PARENT}/{path}".rstrip("/")
+    r = await client.request(method.upper(), url, json=body)
+
+    assert r.status_code == 409, r.text
+    assert r.json()["code"] == "quantize_busy"
+    assert folder_digest(jobs_dir / PARENT) == files
+    job = reg.get(PARENT)
+    assert job.stem_fill == "none" and job.vocal_split == "none" and not job.midi
+
+
+async def test_the_original_takes_work_again_once_the_copy_is_done(client, jobs_dir, monkeypatch):
+    make_song(jobs_dir)
+    child_id = (await client.post(f"/api/jobs/{PARENT}/quantize", json={})).json()["job_id"]
+    await jobqueue._dispatch(reg.get(child_id))
+    r = await client.post(f"/api/jobs/{PARENT}/fill-stems", json={"stems": ["guitar"]})
+    # Past the copy's refusal: whatever the fill answers, it is not "quantize_busy".
+    assert r.json().get("code") != "quantize_busy"

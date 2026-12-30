@@ -22,6 +22,12 @@ class JobBusy(Exception):
     must not be deleted, moved or reset away. Answered as 409 "job_busy"."""
 
 
+class CopyInProgress(Exception):
+    """A quantized copy of this song is queued or being made, and it reads the
+    song's stems to the end (app/pipeline/quantize.py), so nothing may write
+    into them or move them now. Answered as 409 "quantize_busy"."""
+
+
 JobStatus = Literal[
     "queued",
     "downloading",
