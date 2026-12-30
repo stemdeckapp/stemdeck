@@ -569,6 +569,7 @@ def result_summary(prepared: Prepared) -> dict[str, Any]:
         "target_bpm": plan.target_bpm,
         "default_bpm": prepared.default_bpm,
         "beats": len(plan.beats_src),
+        "tail_ignored": plan.tail_ignored,
         "sections": len(plan.sections),
         "min_ratio": round(plan.min_ratio, 4),
         "max_ratio": round(plan.max_ratio, 4),

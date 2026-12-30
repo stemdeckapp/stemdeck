@@ -8,6 +8,7 @@ import numpy as np
 import pytest
 
 from app.core.beat_grid import read_grid
+from app.core.config import QUANTIZE_TAIL_FRACTION
 from app.core.tempo_map import (
     DEFAULT_TOLERANCE_MS,
     MIN_BEATS,
@@ -286,3 +287,86 @@ def test_bar_numbers_follow_a_change_of_meter():
 )
 def test_unreadable_bar_marks_mean_four_beats_a_bar(bars):
     assert bar_number(8, bars) == 3
+
+
+# --- the tail rule -------------------------------------------------------------
+
+
+def _with_a_gap_at(index: int, extra: float, n: int = 64, duration: float | None = None):
+    """A 120 BPM grid whose beat `index` and every later one is `extra` s late,
+    so the gap before it needs a stretch of 0.5 / (0.5 + extra)."""
+    beats = _steady(n=n, bpm=120.0)
+    beats = beats[:index] + [b + extra for b in beats[index:]]
+    return _grid(beats, duration=duration or beats[-1] + 1.0)
+
+
+def test_a_stray_gap_in_the_last_five_percent_cuts_the_grid_there():
+    grid = _with_a_gap_at(63, 0.2, duration=33.0)  # the tail starts at 31.35 s
+    plan = plan_quantize(grid, target_bpm=120.0)
+    assert plan.tail_ignored == {
+        "from_beat": 63,
+        "from_seconds": pytest.approx(0.5 + 62 * 0.5),
+        "beats": 1,
+        "bar": 16,
+    }
+    assert len(plan.beats_src) == 63 and len(plan.beats_dst) == 63
+    assert plan.min_ratio >= 0.9 and plan.max_ratio <= 1.1
+
+
+def test_the_ignored_tail_is_carried_over_unstretched_and_joins_where_the_grid_ends():
+    grid = _with_a_gap_at(63, 0.2, duration=33.0)
+    plan = plan_quantize(grid, target_bpm=120.0)
+    tail = plan.sections[-1]
+    assert tail.first_beat is None and tail.ratio == pytest.approx(1.0)
+    assert tail.src_start == pytest.approx(plan.beats_src[-1])
+    assert tail.src_end == pytest.approx(plan.src_duration)
+    body = _body(plan)[-1]
+    # No gap and no overlap at the cut: the body ends where the tail begins.
+    assert body.src_end == pytest.approx(tail.src_start)
+    assert body.dst_end == pytest.approx(tail.dst_start)
+    assert plan.dst_duration == pytest.approx(tail.dst_end)
+    for t in (tail.src_start - 1e-6, tail.src_start, tail.src_start + 1e-6):
+        assert plan.unwarp(plan.warp(t)) == pytest.approx(t, abs=1e-9)
+
+
+def test_a_gap_before_the_last_five_percent_still_refuses_with_ratio():
+    grid = _with_a_gap_at(40, 0.2)
+    with pytest.raises(QuantizeRefused) as err:
+        plan_quantize(grid, target_bpm=120.0)
+    assert err.value.code == "ratio"
+
+
+def test_a_gap_in_the_middle_refuses_even_when_the_tail_has_one_too():
+    beats = _steady(n=64, bpm=120.0)
+    # A bad gap at beat 20 and another at the end: the first one decides.
+    beats = _steady(n=64, bpm=120.0)
+    beats = beats[:20] + [b + 0.2 for b in beats[20:]]
+    beats = beats[:63] + [beats[62] + 0.9]
+    with pytest.raises(QuantizeRefused) as err:
+        plan_quantize(_grid(beats, duration=beats[-1] + 1.0), target_bpm=120.0)
+    assert err.value.code == "ratio"
+    assert err.value.details["regions"][0]["first_beat"] == 20
+
+
+def test_the_tail_starts_at_the_configured_share_of_the_song():
+    duration = 32.5
+    edge = duration * (1.0 - QUANTIZE_TAIL_FRACTION)
+    assert QUANTIZE_TAIL_FRACTION == 0.05
+    inside = _with_a_gap_at(round((edge - 0.5) / 0.5) + 2, 0.2, duration=duration)
+    assert plan_quantize(inside, target_bpm=120.0).tail_ignored is not None
+    outside = _with_a_gap_at(round((edge - 0.5) / 0.5) - 3, 0.2, duration=duration)
+    with pytest.raises(QuantizeRefused):
+        plan_quantize(outside, target_bpm=120.0)
+
+
+def test_a_cut_that_leaves_fewer_than_the_minimum_beats_is_refused():
+    beats = _steady(n=MIN_BEATS + 1, bpm=120.0)
+    beats = beats[: MIN_BEATS - 2] + [b + 0.2 for b in beats[MIN_BEATS - 2 :]]
+    grid = _grid(beats, duration=beats[MIN_BEATS - 3] + 0.5)  # the bad gap is in the tail
+    with pytest.raises(QuantizeRefused) as err:
+        plan_quantize(grid, target_bpm=120.0)
+    assert err.value.code == "ratio"
+
+
+def test_a_clean_grid_reports_no_tail_cut():
+    assert plan_quantize(_grid(_steady()), target_bpm=120.0).tail_ignored is None

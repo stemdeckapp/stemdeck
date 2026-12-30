@@ -36,6 +36,13 @@ def beat_times(n: int = 22, seed: int = 7) -> list[float]:
     ]
 
 
+def beats_with_a_stray_tail_beat() -> list[float]:
+    """23 steady beats (the last at 11.5 s) and one stray beat at 11.95 s: the gap
+    before it needs a stretch of about 1.11 and starts inside the last 5 percent
+    of the 12 s song (from 11.4 s)."""
+    return [*beat_times(n=23), 11.95]
+
+
 def make_song(
     jobs_dir: Path,
     job_id: str = PARENT,

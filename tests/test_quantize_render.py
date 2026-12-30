@@ -24,6 +24,7 @@ from tests.quantize_song import (
     PARENT,
     SR,
     beat_times,
+    beats_with_a_stray_tail_beat,
     click_onsets,
     folder_digest,
     make_song,
@@ -448,3 +449,43 @@ async def test_a_song_kept_lossy_gets_a_copy_kept_the_same_way(jobs_dir, fmt):
     assert {stem_info(out / f"{n}{kept.ext}").frames for n in NAMES} == {expected}
     assert prepared.stem_format == fmt
     assert all(s["url"].endswith(kept.ext) for s in child.stems)
+
+
+async def test_a_stray_tail_beat_is_left_unstretched_and_the_rest_sits_on_the_grid(jobs_dir):
+    stray = beats_with_a_stray_tail_beat()
+    make_song(jobs_dir, beats=stray)
+    child, prepared = await _render(jobs_dir, bpm=120.0)
+    plan = prepared.plan
+    assert plan.tail_ignored is not None and plan.tail_ignored["beats"] == 1
+    assert len(plan.beats_src) == len(stray) - 1
+    onsets = click_onsets(jobs_dir / child.id / "stems" / "drums.wav")
+    # The quantized beats sit on the grid; the stray one is carried over at ratio 1.
+    assert len(onsets) == len(stray)
+    grid = plan.beats_dst
+    worst = max(abs(o - g) for o, g in zip(onsets[:-1], grid, strict=True))
+    assert worst < 0.004, f"worst beat is {worst * 1000:.2f} ms off its grid line"
+    assert onsets[-1] == pytest.approx(plan.warp(stray[-1]), abs=0.002)
+    assert onsets[-1] - onsets[-2] == pytest.approx(stray[-1] - stray[-2], abs=0.004)
+    expected = round(plan.dst_duration * SR)
+    for name in NAMES:
+        assert sf.info(str(jobs_dir / child.id / "stems" / f"{name}.wav")).frames == expected
+
+
+async def test_the_join_at_the_cut_is_as_smooth_as_any_other_join(jobs_dir):
+    make_song(jobs_dir, beats=beats_with_a_stray_tail_beat())
+    child, prepared = await _render(jobs_dir, bpm=120.0)
+    plan = prepared.plan
+    cut = round(plan.sections[-1].dst_start * SR)
+    for name in ("bass", "vocals"):
+        src, _ = sf.read(str(jobs_dir / PARENT / "stems" / f"{name}.wav"), dtype="float64")
+        out, _ = sf.read(str(jobs_dir / child.id / "stems" / f"{name}.wav"), dtype="float64")
+        # The gate's join check (scripts/bench_quantize_gate.py): the largest
+        # sample to sample step across the join, over the largest step the
+        # source file has anywhere. A pure tone reaches its own maximum step in every
+        # cycle, so the limit is 1.0 plus one 16-bit step of rounding.
+        file_max = float(abs(src[1:] - src[:-1]).max())
+        window = out[cut - 100 : cut + 100]
+        step = float(abs(window[1:] - window[:-1]).max())
+        assert step <= file_max + 2 / 32768, (
+            f"{name}: join step {step:.5f} over file max {file_max:.5f}"
+        )

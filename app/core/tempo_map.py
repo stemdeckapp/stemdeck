@@ -23,6 +23,13 @@ grid the detector itself called irregular, or a beat gap that would need a
 stretch outside MIN_RATIO..MAX_RATIO (the range the engine was measured in).
 The refusal says where, by beat and bar, so the user can fix the grid.
 
+One exception, the tail rule: when every such gap lies in the last
+QUANTIZE_TAIL_FRACTION of the song (a stray beat at the fade-out or the
+applause, not the groove), the grid is cut at the last good beat before the
+first of them. The music up to there is quantized, the rest is carried over
+unstretched like the intro, and the plan says so in `tail_ignored`. A bad gap
+anywhere earlier still refuses the whole song.
+
 Pure functions over the grid. No audio, no files.
 """
 
@@ -35,7 +42,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from app.core.beat_grid import fitted_bpm
-from app.core.config import BEATGRID_MAX_IRREGULARITY
+from app.core.config import BEATGRID_MAX_IRREGULARITY, QUANTIZE_TAIL_FRACTION
 from app.core.time_stretch import MAX_RATIO, MIN_RATIO
 
 MIN_BEATS = 8
@@ -91,6 +98,11 @@ class TempoPlan:
     # Largest distance of any beat from its grid line after the sections are
     # applied, ms. At most `tolerance_ms`; boundary beats are exact.
     max_residual_ms: float
+    # Set when the tail rule cut the grid short: {"from_beat": the 1-based
+    # number of the last beat that is quantized, "from_seconds": its time in the
+    # original (where the unstretched tail starts), "beats": how many detected
+    # beats after it were ignored, "bar": its bar}. None when nothing was cut.
+    tail_ignored: dict[str, Any] | None = None
     _src_starts: tuple[float, ...] = field(default=(), repr=False, compare=False)
     _dst_starts: tuple[float, ...] = field(default=(), repr=False, compare=False)
 
@@ -296,7 +308,23 @@ def plan_quantize(
     target_bpm = float(target_bpm)
     period = 60.0 / target_bpm
 
-    regions = _ratio_regions(beats, period, grid.get("bars"), min_ratio, max_ratio)
+    bars = grid.get("bars")
+    tail_ignored: dict[str, Any] | None = None
+    regions = _ratio_regions(beats, period, bars, min_ratio, max_ratio)
+    if regions:
+        tail_from = duration * (1.0 - QUANTIZE_TAIL_FRACTION)
+        # Region "first_beat" is the 1-based number of the gap's first beat, so
+        # the last good beat (0-based index) is first_beat - 1.
+        cut = regions[0]["first_beat"] - 1
+        if regions[0]["start_s"] >= round(tail_from, 3) and cut + 1 >= MIN_BEATS:
+            tail_ignored = {
+                "from_beat": cut + 1,
+                "from_seconds": round(beats[cut], 3),
+                "beats": len(beats) - 1 - cut,
+                "bar": bar_number(cut, bars),
+            }
+            beats = beats[: cut + 1]
+            regions = []
     if regions:
         first = regions[0]
         raise QuantizeRefused(
@@ -351,6 +379,7 @@ def plan_quantize(
         tolerance_ms=tolerance_ms,
         max_move_ms=max(abs(d - s) for s, d in zip(beats, grid_dst, strict=True)) * 1000.0,
         max_residual_ms=max_residual * 1000.0,
+        tail_ignored=tail_ignored,
         _src_starts=tuple(s.src_start for s in sections),
         _dst_starts=tuple(s.dst_start for s in sections),
     )

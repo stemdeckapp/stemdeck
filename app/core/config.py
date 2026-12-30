@@ -1998,3 +1998,11 @@ QUANTIZE_DISK_MARGIN = 1.5
 # stereo stem. Rounded up, since a slower machine takes longer: only an
 # estimate the plan shows, never a limit.
 QUANTIZE_SECONDS_PER_AUDIO_SECOND = 0.035
+# The tail rule of the tempo map: a beat gap that needs a stretch outside the
+# engine's range is ignored, not refused, when it starts in the last 5 percent
+# of the song. A fade-out, a ritard or applause often has one stray or missing
+# beat there, and one such gap should not stop a song whose groove is steady.
+# A share of the length (not a number of bars) so it means the same for a 90 BPM
+# ballad and a 170 BPM track; about 12 s of a 4 minute song. Anything earlier
+# is part of the music and still refuses.
+QUANTIZE_TAIL_FRACTION = 0.05

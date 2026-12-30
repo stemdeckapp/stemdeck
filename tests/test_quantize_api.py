@@ -9,7 +9,13 @@ import pytest
 from app.core import config
 from app.core import registry as reg
 from app.pipeline import jobqueue, quantize
-from tests.quantize_song import PARENT, beat_times, folder_digest, make_song
+from tests.quantize_song import (
+    PARENT,
+    beat_times,
+    beats_with_a_stray_tail_beat,
+    folder_digest,
+    make_song,
+)
 
 
 def _app():
@@ -347,3 +353,39 @@ async def test_the_original_takes_work_again_once_the_copy_is_done(client, jobs_
     r = await client.post(f"/api/jobs/{PARENT}/fill-stems", json={"stems": ["guitar"]})
     # Past the copy's refusal: whatever the fill answers, it is not "quantize_busy".
     assert r.json().get("code") != "quantize_busy"
+
+
+async def test_a_stray_tail_beat_is_reported_the_same_by_the_plan_and_the_request(client, jobs_dir):
+    make_song(jobs_dir, beats=beats_with_a_stray_tail_beat())
+    plan = await client.get(f"/api/jobs/{PARENT}/quantize/plan", params={"bpm": 120})
+    assert plan.status_code == 200, plan.text
+    cut = plan.json()["tail_ignored"]
+    assert cut is not None
+    assert cut["beats"] == 1 and cut["from_beat"] == 23 and cut["from_seconds"] > 11.4
+    assert plan.json()["beats"] == 23
+    post = await client.post(f"/api/jobs/{PARENT}/quantize", json={"bpm": 120})
+    assert post.status_code == 202, post.text
+    assert post.json()["plan"]["tail_ignored"] == cut
+    for key in ("beats", "sections", "target_bpm", "new_duration", "max_residual_ms"):
+        assert post.json()["plan"][key] == plan.json()[key]
+
+
+async def test_a_song_with_no_stray_tail_beat_reports_none(client, jobs_dir):
+    make_song(jobs_dir)
+    body = (await client.get(f"/api/jobs/{PARENT}/quantize/plan")).json()
+    assert body["tail_ignored"] is None
+
+
+async def test_a_stray_gap_in_the_middle_still_refuses_even_with_a_stray_tail_beat(
+    client, jobs_dir
+):
+    beats = beats_with_a_stray_tail_beat()
+    beats = [*beats[:10], *(b + 0.2 for b in beats[10:-1]), beats[-1] + 0.2]
+    make_song(jobs_dir, beats=beats)
+    for r in (
+        await client.get(f"/api/jobs/{PARENT}/quantize/plan", params={"bpm": 120}),
+        await client.post(f"/api/jobs/{PARENT}/quantize", json={"bpm": 120}),
+    ):
+        assert r.status_code == 422
+        assert r.json()["detail"]["code"] == "ratio"
+    assert set(reg.all_jobs()) == {PARENT}
