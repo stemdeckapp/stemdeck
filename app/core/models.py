@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from typing import Any, Literal
 
 from app.core import midi_engines
-from app.core.config import AUDIO_TAG_LYRICS_MAX_CHARS, AUDIO_TAG_MAX_CHARS, MIDI_STEMS
+from app.core.config import AUDIO_TAG_LYRICS_MAX_CHARS, AUDIO_TAG_MAX_CHARS, JOB_ID_RE, MIDI_STEMS
 from app.core.versions import VERSION_ID_RE, active_of, clean_versions, versions_of
 from app.core.vocal_split_outcome import INTERRUPTED, message_for
 
@@ -201,6 +201,46 @@ def clean_work(value: Any) -> dict[str, str] | None:
     }
 
 
+# What a copy of a song can be made by: the one kind so far (Quantize to grid, #1423).
+DERIVED_KINDS = ("quantize",)
+# The tempo range a copy can be made at (app/core/tempo_map.py MIN_TARGET_BPM and
+# MAX_TARGET_BPM), restated here because models.py imports nothing from the engine.
+_DERIVED_BPM_RANGE = (30.0, 300.0)
+
+
+def clean_derived_from(value: Any) -> dict[str, Any] | None:
+    """The link from a copy to the song it was made from, {"job_id", "kind",
+    "tempo_bpm", "made_at"}, or None. For everything read back from disk and
+    for what the render writes, so a damaged link never reaches the page in
+    another shape: a copy whose link is unreadable is simply an ordinary song.
+
+    `job_id` is the parent's, checked as any job id is; `kind` is one of
+    DERIVED_KINDS; `tempo_bpm` the tempo the copy was set to; `made_at` the
+    epoch second it was started. The original carries no link back."""
+    if not isinstance(value, dict):
+        return None
+    job_id, kind = value.get("job_id"), value.get("kind")
+    tempo, made_at = value.get("tempo_bpm"), value.get("made_at")
+    if not isinstance(job_id, str) or not JOB_ID_RE.match(job_id) or kind not in DERIVED_KINDS:
+        return None
+    lo, hi = _DERIVED_BPM_RANGE
+    if (
+        isinstance(tempo, bool)
+        or not isinstance(tempo, (int, float))
+        or not math.isfinite(tempo)
+        or not lo <= tempo <= hi
+    ):
+        return None
+    if (
+        isinstance(made_at, bool)
+        or not isinstance(made_at, (int, float))
+        or not math.isfinite(made_at)
+        or made_at < 0
+    ):
+        return None
+    return {"job_id": job_id, "kind": kind, "tempo_bpm": float(tempo), "made_at": float(made_at)}
+
+
 def _set(job: Job, **fields: object) -> None:
     """Mutate Job fields, then bump job.version so the SSE stream (#289) can
     detect the change with a cheap int compare instead of re-serializing on
@@ -223,7 +263,9 @@ def settle_cancelled(job: Job) -> bool:
     came from the Trash ends "stopped" with the directory kept (#748): trashing
     is reversible, and only emptying the Trash deletes files, the rule the
     finished tracks in the Trash have always followed."""
-    if job.stop_requested:
+    # A copy still being made has no files to keep (it is written beside its
+    # folder and renamed in whole), so a stop from the Trash cancels it.
+    if job.stop_requested and job.derived_from is None:
         _set(job, status="stopped", stage="Stopped")
         return False
     _set(job, status="cancelled", stage="Cancelled")
@@ -488,6 +530,12 @@ class Job:
     versions: list[dict[str, Any]] | None = None
     # The version that opens with the song, or None for the first one.
     active_version: str | None = None
+    # The song this one is a copy of, set on a copy made by Quantize to grid
+    # (#1423, app/pipeline/quantize.py): clean_derived_from's {"job_id", "kind",
+    # "tempo_bpm", "made_at"}. A copy is a song of its own, with its own folder
+    # and files; the link is only what the library groups it under. None for
+    # every other song, and the original of a copy holds nothing.
+    derived_from: dict[str, Any] | None = None
     # How the stems were separated (#804), recorded when separation runs, so
     # a later Extract fills missing stems with exactly the same settings and
     # they add up to the song. None for a song separated before this existed.
@@ -640,6 +688,7 @@ class Job:
             "vocal_split_wanted": self.vocal_split_wanted,
             "versions": versions_of(self),
             "active_version": active_of(self),
+            "derived_from": self.derived_from,
             "stem_fill": self.stem_fill,
             "stem_models": self.stem_models,
             "stem_model_fallbacks": self.stem_model_fallbacks,
@@ -724,6 +773,7 @@ class Job:
         # Never fails the song: a damaged versions list loses only the
         # entries that are not a version (app/core/versions.py).
         job.versions = clean_versions(job.versions)
+        job.derived_from = clean_derived_from(job.derived_from)
         if not isinstance(job.active_version, str) or not VERSION_ID_RE.match(job.active_version):
             job.active_version = None
         if job.stem_fill == "running":
