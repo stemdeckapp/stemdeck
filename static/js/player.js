@@ -73,6 +73,7 @@ import {
   buildPresenceRuler, updateFooterTimes,
   updatePresencePlayhead, resetSpeed, resetPitch, updatePitchAvailability, restoreGlobals,
   updateMetronomeAvailability, updateLoopSnapAvailability, applyMetronomeAccent, toggleMetronome,
+  notifyRulerGridChanged,
 } from "./transport.js";
 import { destroySections } from "./sections.js";
 import { destroyTimelineTags } from "./timelineTags.js";
@@ -1093,6 +1094,8 @@ function teardownMetronome() {
   // mid-edit never loses the last correction.
   destroyBeatGrid();
   setBeatGridAvailable(false);
+  // The grid is gone: a Bars ruler built from it must not outlive it (#1427).
+  notifyRulerGridChanged();
 }
 
 // The artist catalog.js puts beside the title (#699) goes with the title, or
@@ -2029,12 +2032,15 @@ export function wireUpAudio(jobId, stems, duration, thumbnail, title = "", peaks
                 followGrid(nextBeats, nextBars);
                 updateLoopSnapAvailability();
                 syncBeatGridUi();
+                notifyRulerGridChanged();
               },
             });
             setBeatGridAvailable(!!editable && canScheduleClicks(eng));
             // followGrid ran before initBeatGrid loaded the grid the Snap
             // button reads, so it drew Snap as unavailable. Draw it again now.
             updateLoopSnapAvailability();
+            // The Bars ruler reads the grid initBeatGrid just loaded.
+            notifyRulerGridChanged();
           });
           if (kind === "chunked") {
             // Streaming path: the engine holds no full buffers. Overview waveforms

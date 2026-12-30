@@ -93,10 +93,11 @@ check('a time already on the grid does not move', near(snapTime(12, grid(8)), 12
 
 // ─── bar lines ───
 
-check('no bar marks reads as 4 beats from beat 0', barStartIndices(10, []).join() === '0,4,8');
-check('a mark later in the song continues backwards', barStartIndices(12, [{ beat: 5, beats_per_bar: 4 }]).join() === '1,5,9');
+check('no bar marks means no bar lines, not 4/4 from beat 0', barStartIndices(10, []).length === 0);
+check('a mark later in the song starts bar 1 there, nothing is counted backwards', barStartIndices(12, [{ beat: 5, beats_per_bar: 4 }]).join() === '5,9');
 check('a meter change restarts the count at its mark', barStartIndices(14, [{ beat: 0, beats_per_bar: 4 }, { beat: 8, beats_per_bar: 3 }]).join() === '0,4,8,11');
-check('ignores malformed marks', barStartIndices(8, [{ beat: -1, beats_per_bar: 4 }, { beat: 2 }, null]).join() === '0,4');
+check('ignores malformed marks, and no valid one means no bars', barStartIndices(8, [{ beat: -1, beats_per_bar: 4 }, { beat: 2 }, null]).length === 0);
+check('a valid mark beside malformed ones still counts', barStartIndices(8, [{ beat: -1, beats_per_bar: 4 }, { beat: 0, beats_per_bar: 4 }, null]).join() === '0,4');
 {
   // 3/4 from beat 0: bar lines every 3 beats = 1.5 s.
   const g = { beats: BEATS, bars: [{ beat: 0, beats_per_bar: 3 }], pxPerSec: 12 };
@@ -104,14 +105,18 @@ check('ignores malformed marks', barStartIndices(8, [{ beat: -1, beats_per_bar: 
   check('3/4 bars: the step is the bar, not 4 beats', snapLevelAt(4.4, g).id === 'bar');
 }
 {
-  // Same as no marks at all.
+  // No marks, no bars: a coarse zoom snaps to beats, never to an invented bar.
   const g = { beats: BEATS, bars: [], pxPerSec: 8 };
-  check('empty bar list snaps like 4/4', near(snapTime(3.2, g), 4));
+  check('empty bar list snaps to beats, not to 4/4 bars', near(snapTime(3.2, g), 3));
+  check('empty bar list offers no bar step', !snapLevelAt(3.2, g).bars);
+  check('chooseSnapLevel with beatsPerBar null never returns a bar step', !chooseSnapLevel({ pxPerSec: 0.1, beatSec: 0.5, beatsPerBar: null }).bars);
 }
 {
   // A mark later than beat 0: bar lines at 1, 5, 9 beats (0.5, 2.5, 4.5 s).
   const g = { beats: BEATS, bars: [{ beat: 5, beats_per_bar: 4 }], pxPerSec: 8 };
   check('bars follow where the mark puts them', near(snapTime(2.4, g), 2.5));
+  // Before the first mark there is no bar line, so the nearest one is bar 1.
+  check('before the first mark the nearest bar line is bar 1', near(snapTime(0.3, g), 2.5));
 }
 
 // ─── the grid is read live ───

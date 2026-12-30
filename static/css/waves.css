@@ -435,6 +435,13 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* The Bars ruler (#1427). A numbered bar tick runs the full height like a time
+   tick; a bar between the numbered ones, and a beat, are shorter, so the eye
+   reads the bar numbers first. */
+.tick.bar-tick { border-left-color: rgba(148, 163, 184, 0.45); }
+.tick.bar-tick.minor { top: auto; height: 9px; }
+.tick.beat-tick { top: auto; height: 5px; }
+
 .playhead-marker {
   position: absolute;
   top: 0;
@@ -488,6 +495,7 @@
   width: 1px;
   background: rgba(148, 163, 184, 0.14);
 }
+.waves-grid .grid-line.bar-line { background: rgba(148, 163, 184, 0.24); }
 
 #multitrack-container {
   width: 100%;

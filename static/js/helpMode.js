@@ -467,6 +467,7 @@ const HELP = [
   ["#t-play", "help.play"],
   ["#t-loop", "help.loop"],
   ["#t-loop-snap", "help.loopSnap"],
+  ["#t-ruler-unit", "help.positionUnit", null, "position.unitAria"],
   ["#t-loop-start", "help.loopStart"],
   ["#t-loop-end", "help.loopEnd"],
   ["#t-speed-wrap", "help.speed", null, "speed.group"],
