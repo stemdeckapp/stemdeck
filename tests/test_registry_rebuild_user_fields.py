@@ -35,6 +35,13 @@ SAVED = {
         {"id": "ab12cd34", "name": "Karaoke", "stems": ["drums"], "created_at": 1790850000.0},
     ],
     "active_version": "ab12cd34",
+    # The song a Quantize copy was made from (#1423).
+    "derived_from": {
+        "job_id": "0123456789ab",
+        "kind": "quantize",
+        "tempo_bpm": 118.5,
+        "made_at": 1790700000.0,
+    },
     "vocal_split_wanted": True,
     "selected_stems": ["vocals", "drums"],
     # The parts the user picked of a DeFormer song (app/core/stem_parts.py).
