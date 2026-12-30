@@ -828,3 +828,13 @@
 
 /* The REAPER row's "Find automatically" shows only once a REAPER is chosen. */
 .reset-reaper-app[hidden] { display: none; }
+
+/* A setting with a few named steps (Waveform detail): the slider and the word
+   for the step it is on. Same width as the other controls so the rows line up. */
+.settings-range {
+  flex-shrink: 0; width: var(--set-control-w); max-width: 100%;
+  display: flex; align-items: center; gap: 12px;
+}
+.settings-range input[type="range"] { flex: 1 1 auto; min-width: 0; margin: 0; accent-color: var(--accent); cursor: pointer; }
+.settings-range input[type="range"]:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; border-radius: 4px; }
+.settings-range-value { flex: 0 0 76px; font-size: 13px; color: var(--fg-2); text-align: right; }

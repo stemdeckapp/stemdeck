@@ -447,6 +447,11 @@
       "specs": ["transcription-settings", "lane-midi", "settings-nav", "settings-scroll", "help-mode"]
     },
     {
+      "why": "Waveform detail (Settings, General): the slider, its stored level, and the bar maths and window the lanes are drawn from",
+      "paths": ["static/js/waveBars.js", "static/js/waveDetail.js"],
+      "specs": ["wave-detail", "zoom", "lane-alignment", "settings-nav", "help-mode"]
+    },
+    {
       "why": "Include MIDI in the Export menu (index.html, laneMidiRows.js) and the midi=1 the stems zip request adds (player.js _stemsZipRequest)",
       "paths": ["static/index.html", "static/js/player.js", "static/js/laneMidiRows.js"],
       "specs": ["lane-midi", "export-menu", "export-all-stems", "reaper-export"]

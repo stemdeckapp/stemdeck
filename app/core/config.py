@@ -1828,6 +1828,21 @@ BEATGRID_ONSET_PERCENTILE = 90
 BEATGRID_ONSET_DELTA_MULT = 1.5
 # Hard cap on onsets shipped to the client, dropped weakest-first.
 BEATGRID_MAX_ONSETS = 6000
+
+# Leading silence (the "Skip silence at the start" option, #1422). Peak level
+# below which a sample counts as silence. -66 dBFS is about 1/2000 of full
+# scale: beneath the noise floor of any recording that was played to someone,
+# and far above the dither and the separator's residue on a stem of true
+# silence (below -80). Chosen for caution, not measured: it is only ever the
+# level up to which the start is skipped, never a level that is cut out.
+LEADING_SILENCE_THRESHOLD_DB = -66.0
+# Kept before the first sound, so a soft attack is never clipped.
+LEADING_SILENCE_MARGIN_SEC = 0.05
+# A silence this short is not worth moving the start for.
+LEADING_SILENCE_MIN_SEC = 0.25
+# How far into a song to look. A song still silent here is not "a bit of
+# silence at the start" (a silent track, or a hidden one): it is left as it is.
+LEADING_SILENCE_MAX_SEC = 60.0
 # The same bound has to apply to *interpolated* beats, not just snapped ones,
 # and as a fraction of a beat rather than of the hop. Beats in a drum-free
 # section have no peak to snap to, so they are positioned by interpolation over
