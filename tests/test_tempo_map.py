@@ -9,6 +9,7 @@ import pytest
 
 from app.core.beat_grid import read_grid
 from app.core.tempo_map import (
+    DEFAULT_TOLERANCE_MS,
     MIN_BEATS,
     QuantizeRefused,
     bar_number,
@@ -37,6 +38,12 @@ def _body(plan):
 # --- the sections ------------------------------------------------------------
 
 
+def test_the_default_tolerance_is_one_and_a_half_milliseconds():
+    # The join-quality gate (#1423) failed at 3 ms: tolerance plus engine error reached 3.5 ms.
+    assert DEFAULT_TOLERANCE_MS == 1.5
+    assert plan_quantize(_grid(_steady())).tolerance_ms == 1.5
+
+
 def test_a_steady_grid_is_one_stretch_section_with_an_untouched_head_and_tail():
     plan = plan_quantize(_grid(_steady()))
     body = _body(plan)
@@ -57,11 +64,11 @@ def test_a_tempo_ramp_gives_many_sections_and_every_beat_lands_within_tolerance(
     beats = [0.5]
     for k in range(80):  # 100 BPM drifting up to about 112
         beats.append(beats[-1] + 60.0 / (100.0 + 0.15 * k))
-    plan = plan_quantize(_grid(beats), target_bpm=106.0, tolerance_ms=3.0)
+    plan = plan_quantize(_grid(beats), target_bpm=106.0, tolerance_ms=1.5)
     assert len(_body(plan)) > 5
     for b, g in zip(plan.beats_src, plan.beats_dst, strict=True):
-        assert abs(plan.warp(b) - g) <= 0.003 + 1e-9
-    assert plan.max_residual_ms <= 3.0
+        assert abs(plan.warp(b) - g) <= 0.0015 + 1e-9
+    assert plan.max_residual_ms <= 1.5
 
 
 def test_a_tighter_tolerance_makes_more_sections():

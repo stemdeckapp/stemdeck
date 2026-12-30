@@ -39,7 +39,7 @@ from app.core.config import BEATGRID_MAX_IRREGULARITY
 from app.core.time_stretch import MAX_RATIO, MIN_RATIO
 
 MIN_BEATS = 8
-DEFAULT_TOLERANCE_MS = 3.0
+DEFAULT_TOLERANCE_MS = 1.5
 # A section longer than this many beats is split even when it would fit: a
 # longer one buys no audible quality and makes the merge search quadratic.
 MAX_SECTION_BEATS = 128
