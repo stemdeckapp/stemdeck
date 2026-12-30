@@ -144,6 +144,7 @@ from app.pipeline.lyrics_retime import (
     wait_run_ended,
 )
 from app.pipeline.lyrics_retime import saved_view as saved_retime_view
+from app.pipeline.quantize import render_in_flight_from
 from app.pipeline.runner import _pipeline_lock
 from app.pipeline.stem_fill import FillRefused, cancel_fill, fill_stems, missing_stems
 from app.pipeline.stem_storage import store_split_stems
@@ -3271,6 +3272,9 @@ def delete_job(job_id: str, response: Response) -> dict[str, str]:
             return {"job_id": job_id, "status": "deleting"}
     if job.post_hoc_running():
         raise JobBusy()
+    # A quantized copy being made reads this song's stems to the end.
+    if render_in_flight_from(job_id):
+        raise HTTPException(status_code=409, detail="a quantized copy of this song is being made")
     # A timing of its lyrics in flight stops rather than write into a
     # directory being removed (it also checks the job is still registered).
     if cancel_run(job_id):

@@ -1986,3 +1986,15 @@ def ensure_runtime_dirs() -> None:
     )
     for path in paths:
         path.mkdir(parents=True, exist_ok=True)
+
+
+# Quantize to grid (#1423, app/pipeline/quantize.py).
+# Free space a render needs, as a multiple of the copy's stems in the format
+# they are kept in (the plan's own number, shown before the render starts),
+# plus the one WAV a stem passes through while it is encoded.
+QUANTIZE_DISK_MARGIN = 1.5
+# How long a render takes, as seconds per second of audio, per stem. Measured
+# once (python-stretch 0.3.1, Windows x64, 24 threads): 1.2 to 1.9 s per 60 s
+# stereo stem. Rounded up, since a slower machine takes longer: only an
+# estimate the plan shows, never a limit.
+QUANTIZE_SECONDS_PER_AUDIO_SECOND = 0.035

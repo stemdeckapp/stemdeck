@@ -335,6 +335,14 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         await asyncio.to_thread(sweep_render_temps, JOBS_DIR)
     except Exception:
         _log.exception("could not sweep stale render files")
+    # A quantized copy the last process was killed in the middle of making is a
+    # <id>.partial folder: it was never a song, and nothing is rendering yet.
+    try:
+        from app.pipeline.quantize import sweep_partials
+
+        await asyncio.to_thread(sweep_partials, JOBS_DIR)
+    except Exception:
+        _log.exception("could not sweep stale quantize folders")
     # The same for a stem fill, a vocal split decode, a stem write, an export
     # render and a stems zip.
     try:
