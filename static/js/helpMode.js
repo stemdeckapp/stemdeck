@@ -486,6 +486,7 @@ const HELP = [
   ["#t-metro-bar-custom", "help.clickBeats"],
   ["#t-metro-group", "help.clickGroup"],
   ["#t-metro-edit", "help.clickGrid", null, "click.editTitle"],
+  ["#t-metro-showgrid", "help.clickShowGrid", null, "click.showGridTitle"],
   [".metro-mult", "help.clickRate", null, "click.rateAria"],
   ["#t-metro-sound", "help.clickSound", null, "click.soundAria"],
   ["#t-master-btn", "help.masterChip", null, "master.title"],

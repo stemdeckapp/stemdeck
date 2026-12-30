@@ -476,6 +476,11 @@
   z-index: 1;
 }
 
+/* One grid at a time: the beat-grid canvas (beatgrid.js) sits over the lanes
+   while the editor is open or Show grid is on, and the clock-based time lines
+   share no spacing with it. */
+.waves-column.beatgrid-visible .waves-grid { display: none; }
+
 .waves-grid .grid-line {
   position: absolute;
   top: 0;
