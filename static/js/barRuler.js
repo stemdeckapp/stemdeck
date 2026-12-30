@@ -94,12 +94,18 @@ export function barStarts(beatCount, bars) {
 }
 
 /**
- * The grid read as bars: `{ beats, starts }`, or null when the grid has no
+ * The grid read as bars: `{ beats, starts, maxBeatsPerBar }`, or null when the grid has no
  * bars to show (see rulerAvailability).
  */
 export function buildBarModel(beats, bars) {
   if (rulerAvailability({ beats, bars }) !== "ok") return null;
-  return { beats, starts: barStarts(beats.length, bars) };
+  const marks = usableBarMarks(bars).filter((m) => m.beat < beats.length);
+  return {
+    beats,
+    starts: barStarts(beats.length, bars),
+    // The most beats a bar holds, so a readout can be sized for its widest "beat" number.
+    maxBeatsPerBar: Math.max(...marks.map((m) => m.beats_per_bar)),
+  };
 }
 
 // Index i of the beat holding t: beats[i] <= t, or -1 when t is before the first.

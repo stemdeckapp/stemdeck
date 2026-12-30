@@ -985,7 +985,16 @@
           <!-- Loop lives with the readout it acts on: the loop is a position,
                not a transport mode (design 1b). -->
           <div class="footer-group footer-group-position">
-            <span class="footer-group-label" data-i18n="position.group">Position</span>
+            <span class="footer-group-label">
+              <span data-i18n="position.group">Position</span>
+              <!-- The unit of the timeline ruler and of the readout below (#1427).
+                   Bars is disabled, with the reason as its title, while the song
+                   has no bar marks. transport.js wireRulerUnit. -->
+              <span class="footer-seg ruler-unit" id="t-ruler-unit" role="radiogroup" aria-label="Show position as" data-i18n-aria-label="position.unitAria">
+                <button class="ruler-unit-btn active" id="t-ruler-time" type="button" role="radio" aria-checked="true" title="Show minutes and seconds on the ruler and the position" data-i18n-title="position.unitTimeTitle" data-i18n="position.unitTime">mm:ss</button>
+                <button class="ruler-unit-btn" id="t-ruler-bars" type="button" role="radio" aria-checked="false" disabled title="Show bar numbers instead of minutes and seconds" data-i18n-title="timeline.barsTitle" data-i18n="timeline.bars">Bars</button>
+              </span>
+            </span>
             <div class="footer-group-body">
               <span class="num footer-elapsed" id="footer-time-elapsed" data-ctl-target="studio.transport.seek">0:00</span>
               <span class="footer-time-sep">/</span>

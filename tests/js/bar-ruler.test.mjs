@@ -94,6 +94,8 @@ for (const [name, n, bars] of [
     barStartIndices(n, bars).join() === barStarts(n, bars).map((s) => s.beat).join());
 }
 
+check('model: the widest bar is kept for sizing a readout', buildBarModel(even(40), [mark(0, 4), mark(8, 7)]).maxBeatsPerBar === 7);
+
 // ─── where a time falls ───
 
 {
