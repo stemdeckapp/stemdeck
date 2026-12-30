@@ -6,7 +6,8 @@ import { applyServerVersions, deleteVersion, openVersion, versionLabel, versionS
 import { activeVersionId, songVersions } from "./versionScope.js";
 import { initSections } from "./sections.js";
 import { initTimelineTags } from "./timelineTags.js";
-import { audioEngine, bpmChip, foregroundJobId, keyChip, multitrack, selectedStems, titleEl } from "./state.js";
+import { audioEngine, bpmChip, foregroundJobId, keyChip, multitrack, selectedStems, skipSilence, titleEl } from "./state.js";
+import { chooseSkipSilence } from "./songStart.js";
 import { trackFormat, formatIconSvg, paintNowPlayingArt } from "./formatIcon.js";
 import { formatKey } from "./keyLabel.js";
 import { paintLoudnessNote, wireLoudnessNote } from "./loudnessNote.js";
@@ -46,6 +47,8 @@ import { isOnlineSourcesRefusal, onlineSourcesFrom, setOnlineSourcesState } from
 import { crashReportsAvailable, readCrashReportExample, readCrashReports, saveCrashReports } from "./crashReports.js";
 import { FEATURED_ARTISTS, featuredTextKey, groupsWithout, imageShape, pickFeatured } from "./featuredArtist.js";
 import { keepTabInside } from "./dialogFocus.js";
+import { MAX_DETAIL } from "./waveBars.js";
+import { getWaveDetail, setWaveDetail } from "./waveDetail.js";
 import { t as i18nT, hasKey as i18nHasKey, plural as i18nPlural, LANGUAGES, getLanguage, setLanguage, onLanguageChange, applyTranslations, fillTranslation } from "./i18n.js";
 
 // Escape user-supplied strings before inserting into innerHTML.
@@ -5490,6 +5493,25 @@ function wireLanguageSetting(overlay) {
   sel.addEventListener("change", () => setLanguage(sel.value));
 }
 
+// Waveform detail: a slider over the DETAIL_LEVELS of waveBars.js. Client-side
+// only, like the language: it changes how this screen draws, and the studio
+// redraws its lanes as the slider moves (player.js listens through waveDetail.js).
+// The word for the level is the slider's spoken value (aria-valuetext) as well as
+// the text beside it, so a screen reader says "Finer", not "2".
+function wireWaveDetailSetting(overlay) {
+  const input = overlay.querySelector(".set-wave-detail");
+  const label = overlay.querySelector(".set-wave-detail-value");
+  if (!input || !label) return;
+  const show = () => {
+    const word = i18nT(`settings.waveDetail.level.${getWaveDetail()}`);
+    input.value = String(getWaveDetail());
+    input.setAttribute("aria-valuetext", word);
+    label.textContent = word;
+  };
+  show();
+  input.addEventListener("input", () => { setWaveDetail(input.value); show(); });
+}
+
 // A key the user pastes for a lookup service (Settings > Song details): the
 // AcoustID key for song identification (app/pipeline/identify.py) and the
 // Discogs token for band profiles. The server never hands one back, only
@@ -5753,6 +5775,16 @@ function wirePrivacySettings(overlay) {
   });
   overlay.querySelector(".crash-reports-refresh")?.addEventListener("click", () => loadCrashReportsView(overlay));
   loadCrashReportsView(overlay);
+}
+
+// Playback: "Skip silence at the start" (#1422). A saved choice of this
+// browser or app, not a server setting: it changes where Play begins and
+// nothing the server stores.
+function wirePlaybackSettings(overlay) {
+  const box = overlay.querySelector(".set-skip-silence");
+  if (!box) return;
+  box.checked = skipSilence;
+  box.addEventListener("change", () => { chooseSkipSilence(box.checked); });
 }
 
 // General settings: max track length (minutes), playlist import limit, and
@@ -6775,6 +6807,16 @@ function openLibraryEditor() {
               </div>
               <select class="settings-select settings-select-wide set-language" aria-label="Language" data-i18n-aria-label="settings.language.title"></select>
             </div>
+            <div class="settings-row">
+              <div class="settings-row-text">
+                <div class="settings-row-title" data-i18n="settings.waveDetail.title">Waveform detail</div>
+                <div class="settings-row-desc" data-i18n="settings.waveDetail.desc">How finely the waveforms are drawn. Higher levels show each hit more clearly, which helps when you line up the beat grid or the lyrics. A song too long to open in memory keeps its stored detail and only gets narrower bars.</div>
+              </div>
+              <div class="settings-range">
+                <input type="range" class="set-wave-detail" min="0" max="${MAX_DETAIL}" step="1" aria-label="Waveform detail" data-i18n-aria-label="settings.waveDetail.title" />
+                <span class="settings-range-value set-wave-detail-value" aria-hidden="true"></span>
+              </div>
+            </div>
           </div>
         </div>
         <div class="settings-group">
@@ -6800,6 +6842,21 @@ function openLibraryEditor() {
                 <div class="settings-row-desc" data-i18n="settings.playlistLimit.desc">Most tracks one playlist import will queue (max 200).</div>
               </div>
               ${unitField('<input type="text" class="settings-num-input set-playlist-max" inputmode="numeric" maxlength="3" aria-label="Playlist import limit" data-i18n-aria-label="settings.playlistLimit.title" />', "settings.unit.tracks", "tracks")}
+            </div>
+          </div>
+        </div>
+        <div class="settings-group">
+          <h4 class="settings-group-title" data-i18n="settings.group.playback">Playback</h4>
+          <div class="settings-section">
+            <div class="settings-row">
+              <div class="settings-row-text">
+                <div class="settings-row-title" data-i18n="settings.skipSilence.title">Skip silence at the start</div>
+                <div class="settings-row-desc" data-i18n="settings.skipSilence.desc">Play starts at the first sound instead of the silence before it, so a count-in leads straight into the song. The audio is not changed.</div>
+              </div>
+              <label class="settings-switch">
+                <input type="checkbox" class="set-skip-silence" role="switch" aria-label="Skip silence at the start" data-i18n-aria-label="settings.skipSilence.title" />
+                <span class="settings-switch-track"><span class="settings-switch-thumb"></span></span>
+              </label>
             </div>
           </div>
         </div>
@@ -7604,7 +7661,9 @@ ${transcriptionLaneRows()}
   selectSettingsTab(overlay, keepTab);
   const isDesktop = Boolean(window.__TAURI__?.core?.invoke);
   wireLanguageSetting(overlay);
+  wireWaveDetailSetting(overlay);
   wireGeneralSettings(overlay);
+  wirePlaybackSettings(overlay);
   wireSeparationSettings(overlay);
   wireTranscriptionSettings(overlay);
   wireModelsSettings(overlay);

@@ -58,6 +58,7 @@ const COLORS = {
   onset: "rgba(0,200,160,0.35)",
 };
 
+let _showGrid = false;     // preference: keep the grid drawn outside the editor
 let _jobId = null;
 let _duration = 0;
 let _canvas = null;
@@ -723,6 +724,7 @@ export function initBeatGrid({ jobId, grid, duration, onChange }) {
 
   _resizeObs = new ResizeObserver(() => _resize());
   _resizeObs.observe(_host);
+  _applyVisibility();
 
   storeGet(PREFS_KEY, null).then((p) => {
     if (p && typeof p === "object") {
@@ -745,6 +747,7 @@ export function destroyBeatGrid() {
     _canvas.removeEventListener("pointercancel", _onPointerUp);
     _canvas.removeEventListener("contextmenu", _onContextMenu);
     _canvas.classList.add("hidden");
+    _canvas.style.pointerEvents = "none";
     _host?.classList.remove(GRID_SHOWN_CLASS);
     const c = _canvas.getContext("2d");
     c?.clearRect(0, 0, _canvas.width, _canvas.height);
@@ -769,14 +772,34 @@ export function destroyBeatGrid() {
   _onChange = null;
 }
 
+/**
+ * Whether the canvas is on screen: always while the editor is open, and
+ * outside it only when the person asked for the grid to stay visible and
+ * there is a grid to draw (#1426).
+ */
+const _gridVisible = () => _editing || (_showGrid && _beats.length > 0);
+
+/**
+ * One place decides what the canvas does. Outside the editor it is a picture
+ * only: pointer-events stay off so a click reaches the ruler and the lanes
+ * (seek, loop, start point) exactly as it does with no grid. Only the editor
+ * lets the canvas take the pointer, because there a click edits a beat.
+ *
+ * It also tells the time grid to step aside (GRID_SHOWN_CLASS on the host):
+ * the two line sets share no spacing, so drawing both is the overlap of #1427.
+ */
+function _applyVisibility() {
+  if (!_canvas) return;
+  const visible = _gridVisible();
+  _canvas.classList.toggle("hidden", !visible);
+  _canvas.style.pointerEvents = _editing ? "auto" : "none";
+  _host?.classList.toggle(GRID_SHOWN_CLASS, visible);
+}
+
 export function setBeatGridEditing(on) {
   _editing = !!on;
   if (!_canvas) return;
-  _canvas.classList.toggle("hidden", !_editing);
-  _canvas.style.pointerEvents = _editing ? "auto" : "none";
-  // One grid at a time: the clock-based time lines share no spacing with the
-  // beat lines, so drawing both is the overlap of #1427.
-  _host?.classList.toggle(GRID_SHOWN_CLASS, _editing);
+  _applyVisibility();
   if (!_editing) {
     _hoverIdx = -1;
     _dragIdx = -1;
@@ -786,6 +809,14 @@ export function setBeatGridEditing(on) {
   }
   _render();
 }
+
+/** Keep the beat grid drawn while the editor is closed. A view setting only. */
+export function setBeatGridShown(on) {
+  _showGrid = !!on;
+  _applyVisibility();
+  _render();
+}
+export const getBeatGridShown = () => _showGrid;
 
 export const isBeatGridEditing = () => _editing;
 

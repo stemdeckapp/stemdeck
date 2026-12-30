@@ -487,6 +487,7 @@ const HELP = [
   ["#t-metro-bar-custom", "help.clickBeats"],
   ["#t-metro-group", "help.clickGroup"],
   ["#t-metro-edit", "help.clickGrid", null, "click.editTitle"],
+  ["#t-metro-showgrid", "help.clickShowGrid", null, "click.showGridTitle"],
   [".metro-mult", "help.clickRate", null, "click.rateAria"],
   ["#t-metro-sound", "help.clickSound", null, "click.soundAria"],
   ["#t-master-btn", "help.masterChip", null, "master.title"],
@@ -705,9 +706,11 @@ const HELP = [
 const SETTINGS = [
   ["settings.tab.general", [
     ["settings.language.title", "help.set.language"],
+    ["settings.waveDetail.title", "help.set.waveDetail"],
     ["settings.maxDuration.title", "help.set.maxDuration"],
     ["settings.maxUpload.title", "help.set.maxUpload"],
     ["settings.playlistLimit.title", "help.set.playlistLimit"],
+    ["settings.skipSilence.title", "help.set.skipSilence"],
   ]],
   // The device, the quality and the idle unload, then the model for each
   // stem (separationSettings.js), in the pane's own row order.

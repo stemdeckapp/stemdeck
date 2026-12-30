@@ -72,6 +72,7 @@ export const metroSoundEl = $("t-metro-sound");
 export const metroBarCustomEl = $("t-metro-bar-custom");
 export const metroGroupEl = $("t-metro-group");
 export const metroEditBtn = $("t-metro-edit");
+export const metroShowGridBtn = $("t-metro-showgrid");
 export const exportClickEl = $("t-export-click");
 export const exportClickWrap = $("t-export-click-wrap");
 export const exportCountInEl = $("t-export-count-in");
@@ -263,6 +264,13 @@ export function setMetronomeHasBars(v) { metronomeHasBars = !!v; }
 // clicks as countBars * beatsPerBar. A literal click count would break that
 // alignment in any meter, and in 4/4 the bar counts already give 4, 8, 12 and
 // 16 clicks, which is the span the request was actually about.
+// "Skip silence at the start" (#1422): Play at the very start of a song begins
+// at its first sound. The choice is saved (songStart.js); the start is where
+// the open song's first sound is, in seconds, 0 for none or not yet known.
+export let skipSilence = false;
+export function setSkipSilence(v) { skipSilence = v === true; }
+export let songStartSec = 0;
+export function setSongStartSec(v) { songStartSec = Number.isFinite(v) && v > 0 ? v : 0; }
 export const MAX_COUNT_IN_BARS = 4;
 export let metronomeCountInBars = 0;
 export function setMetronomeCountInBars(v) {

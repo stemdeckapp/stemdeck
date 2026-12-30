@@ -1134,6 +1134,13 @@
                   </svg>
                   <span data-i18n="click.grid">Grid</span>
                 </button>
+                <!-- Keeps the beat grid drawn with the editor closed (#1426). Square
+                     like the click toggle; disabled while the song has no grid. -->
+                <button class="click-toggle-btn click-toggle-icon" id="t-metro-showgrid" type="button" title="Show the beat grid" data-i18n-title="click.showGridTitle" aria-label="Show the beat grid" data-i18n-aria-label="click.showGridTitle" aria-pressed="false" disabled>
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+                    <path d="M8 4v16"/><path d="M16 4v16"/><path d="M4 9h16"/><path d="M4 15h16"/>
+                  </svg>
+                </button>
                 <div class="footer-seg metro-mult" role="radiogroup" aria-label="Click rate" data-i18n-aria-label="click.rateAria" title="Halve or double the click rate" data-i18n-title="click.rateTitle">
                   <button class="metro-mult-btn" id="t-metro-half" type="button" role="radio" aria-checked="false" title="Half time" data-i18n-title="click.half">/2</button>
                   <button class="metro-mult-btn active" id="t-metro-one" type="button" role="radio" aria-checked="true" title="Detected tempo" data-i18n-title="click.detected">1x</button>
