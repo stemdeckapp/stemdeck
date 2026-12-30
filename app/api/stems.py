@@ -76,6 +76,7 @@ from app.pipeline.fx_filters import (
     slot_filter,
     slot_section_count,
 )
+from app.pipeline.leading_silence import song_start_sec
 from app.pipeline.mastering import (
     MASTER_PARAM_MAX_CHARS,
     Loudness,
@@ -1850,6 +1851,40 @@ async def get_vocal_envelope(job_id: str) -> Response:
         logger.exception("could not compute the vocal envelope for %s", job_id)
         raise HTTPException(status_code=500, detail="vocal envelope unavailable") from None
     return FileResponse(dest, media_type="application/json", headers={"Cache-Control": "no-cache"})
+
+
+@router.get("/jobs/{job_id}/start-offset")
+async def get_start_offset(job_id: str) -> Response:
+    """Where the song's first sound is, for "Skip silence at the start" (#1422):
+    `{"start_sec": seconds}`, 0 when the song has no silence worth skipping.
+
+    Read from the audio each time and never stored, so it always describes the
+    stems as they are now (a re-extraction or a split cannot leave it stale),
+    and nothing is added to the song's folder. The read stops at the first
+    sound, so a song with no silence costs one block. The audio itself is not
+    touched: the player starts from this point and the stems stay whole, so
+    exports, lyrics and the beat grid keep the song's own times.
+
+    Outside _pipeline_lock for the same reason as the vocal envelope.
+    """
+    if not JOB_ID_RE.match(job_id):
+        raise HTTPException(status_code=404, detail="job not found")
+    job = registry_get(job_id)
+    if job is None or job.status != "done":
+        raise HTTPException(status_code=404, detail="job not ready")
+    stems_dir = (JOBS_DIR / job_id / "stems").resolve()
+    if not stems_dir.is_dir() or not stems_dir.is_relative_to(JOBS_DIR.resolve()):
+        raise HTTPException(status_code=404, detail="no stems")
+    try:
+        start = await asyncio.to_thread(song_start_sec, stems_dir)
+    except Exception:
+        logger.exception("could not find where the song starts for %s", job_id)
+        raise HTTPException(status_code=500, detail="start unavailable") from None
+    return Response(
+        content=json.dumps({"start_sec": start}),
+        media_type="application/json",
+        headers={"Cache-Control": "no-cache"},
+    )
 
 
 @router.get("/jobs/{job_id}/stems/beats.json")

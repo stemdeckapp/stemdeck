@@ -3,6 +3,8 @@ import { fmtTime, fmtTickLabel, fmtTimeMs, parseTimecode, storeGet, storeSet } f
 import { MIN_LOOP_SEC, loopDragResult } from "./loopRegion.js";
 import { tickStepAt } from "./rulerTicks.js";
 import { snapActive, snapTime } from "./loopSnap.js";
+import { playStartTarget } from "./songStartMath.js";
+import { initSongStart } from "./songStart.js";
 import {
   playBtn, stopBtn, loopBtn, loopSnapBtn,
   speedSlider,
@@ -26,6 +28,7 @@ import {
   metronomeCountInBars, setMetronomeCountInBars,
   metronomeGrouping, setMetronomeGrouping,
   setMetronomeHasBars,
+  skipSilence, songStartSec,
   setMetronomeEnabled, setMetronomeVolume, setMetronomeBeatsPerBar,
   setLoopEnabled, setLoopStart, setLoopEnd, setPlaybackSpeed, playbackSpeed,
   waveZoom, setWaveZoom, overviewRerenderFn,
@@ -699,7 +702,15 @@ function _unlightIfNotStarted(start) {
   }, (err) => console.warn("[transport] play failed:", err));
 }
 
-export function togglePlayPause() {
+/**
+ * Play or pause. Play at the very start of a song begins at its first sound
+ * when "Skip silence at the start" is on (#1422); `{ keepPlace: true }` is for
+ * a caller that has already fixed where the song starts from and must not have
+ * it moved (a take being recorded). The click handlers pass an event as the
+ * first argument, which has no such key.
+ */
+export function togglePlayPause(options) {
+  const keepPlace = options?.keepPlace === true;
   const eng = audioEngine;
   const tx = eng ?? multitrack;
   if (!tx) return;
@@ -720,6 +731,18 @@ export function togglePlayPause() {
   // Snap playhead to loopStart on play (DAW convention).
   if (loopEnabled && totalDuration > 0 && !loadingMultitrack(tx)) {
     tx.setTime(loopStart);
+  } else if (!keepPlace && totalDuration > 0 && !loadingMultitrack(tx)) {
+    // From the very start (Stop, or a song that ended), begin at the first
+    // sound. The count-in below then leads into that point, not into the
+    // silence before it. The audio is not cut; a seek into the silence is
+    // played from where it was put.
+    const from = playStartTarget(tx.getCurrentTime?.() ?? 0, {
+      enabled: skipSilence,
+      startSec: songStartSec,
+      loopEnabled,
+      duration: totalDuration,
+    });
+    if (from !== null) tx.setTime(from);
   }
   if (eng) {
     // Match the engine's own end-of-track reset so the count-in leads into the
@@ -1312,6 +1335,7 @@ export function wireTransportButtons() {
   stopBtn.addEventListener("click", stopTransport);
   loopBtn.addEventListener("click", toggleLoop);
   wireLoopSnap();
+  initSongStart();
   wireLoopDrag();
   wireLoopRegionAdjust();
   wireLoopInputs();

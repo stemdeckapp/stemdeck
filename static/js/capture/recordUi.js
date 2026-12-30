@@ -770,7 +770,7 @@ function beginTakes(eng, caps, tracks, inputs) {
       syncReference: first && refIndex > 0 ? () => sessions[refIndex] : null,
       // The transport starts once, from the first track's frame 0; every
       // take stamps its own frame 0, so the others are placed exactly too.
-      startPlayback: first ? () => { if (!eng.isPlaying()) togglePlayPause(); renderRecButton(); } : () => {},
+      startPlayback: first ? () => { if (!eng.isPlaying()) togglePlayPause({ keepPlace: true }); renderRecButton(); } : () => {},
       stopPlayback: first ? () => { if (audioEngine === eng && eng.isPlaying()) togglePlayPause(); } : () => {},
       onAutoStop: (why) => {
         // The engine went away under the take (the song reloaded): whatever
