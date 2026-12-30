@@ -97,6 +97,9 @@ dependencies = [
     # own cuBLAS/cuDNN requirement. Word timestamps come from word_timestamps=True.
     # Model weights are downloaded on first use, never bundled.
     "openai-whisper>=20250625",
+    # Time stretch for Quantize to grid (#1423): Signalsmith Stretch, MIT, a 0.1 MB wheel
+    # (abi3, covers Python 3.12 to 3.13). Used only through app/core/time_stretch.py.
+    "python-stretch>=0.3.1,<0.4",
 ]
 
 [project.optional-dependencies]
