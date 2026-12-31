@@ -2,9 +2,14 @@ import { wakeContext } from "./audioHealth.js";
 import { fmtTime, fmtTickLabel, fmtTimeMs, parseTimecode, storeGet, storeSet } from "./utils.js";
 import { MIN_LOOP_SEC, loopDragResult } from "./loopRegion.js";
 import { tickStepAt } from "./rulerTicks.js";
-import { snapActive, snapTime } from "./loopSnap.js";
 import {
-  playBtn, stopBtn, loopBtn, loopSnapBtn,
+  normalizeRulerUnit, rulerAvailability, rulerMode, buildBarModel, planRuler, positionAt,
+} from "./barRuler.js";
+import { snapActive, snapTime } from "./loopSnap.js";
+import { playStartTarget } from "./songStartMath.js";
+import { initSongStart } from "./songStart.js";
+import {
+  playBtn, stopBtn, loopBtn, loopSnapBtn, rulerUnitTimeBtn, rulerUnitBarsBtn,
   speedSlider,
   speedInput,
   pitchDownBtn,
@@ -26,6 +31,7 @@ import {
   metronomeCountInBars, setMetronomeCountInBars,
   metronomeGrouping, setMetronomeGrouping,
   setMetronomeHasBars,
+  skipSilence, songStartSec,
   setMetronomeEnabled, setMetronomeVolume, setMetronomeBeatsPerBar,
   setLoopEnabled, setLoopStart, setLoopEnd, setPlaybackSpeed, playbackSpeed,
   waveZoom, setWaveZoom, overviewRerenderFn,
@@ -34,7 +40,7 @@ import { nudgeAllLanePitches, resetAllLanePitches, mixGlobals, setMixGlobals } f
 import { isDownbeatIndex, barPositionIndex, getBeats as getGridBeats, getBars as getGridBars, hasBeatGrid } from "./beatgrid.js";
 import { computeCountIn, defaultGrouping, normaliseGrouping } from "./metronome.js";
 import { CLICK_SOUNDS } from "./clickSounds.js";
-import { t, onLanguageChange } from "./i18n.js";
+import { t, onLanguageChange, getLanguage } from "./i18n.js";
 import { pitchBlockedKey } from "./pitchBus.js";
 import { refitFooter } from "./footerFit.js";
 import { SPEED_MIN, SPEED_MAX, FADER_MAX, SPEED_NOTCH, clampSpeed, parseSpeed, nextNotch } from "./speedParse.js";
@@ -133,14 +139,42 @@ export function setPlayheadTime(sec) {
 // Spacing of the timeline's labelled ticks: rulerTicks.js, a module of its own
 // so node can test it. `contentWidthPx` is the width the ticks will actually
 // occupy.
-// The step the ruler was last built with. buildRuler mutates elements inside
+// What the ruler was last built from, as a string: its unit, its step, and for
+// bars the grid it was drawn from. buildRuler mutates elements inside
 // .wave-scroll, which is the element the resize observer watches, so rebuilding
 // unconditionally from that callback can re-trigger it. Comparing against this
-// makes the rebuild idempotent: once the ruler matches the width, it settles.
-let _rulerStep = 0;
+// makes the rebuild idempotent: once the ruler matches the width, the unit and
+// the grid, it settles. It was the time step alone before the Bars ruler
+// (#1427); a bare step could not tell a unit change or an edited grid from "no
+// change", and the ruler would have kept the old marks.
+let _rulerSig = "";
 
-function tickStep(durationSec, contentWidthPx) {
-  return tickStepAt(durationSec, contentWidthPx, waveZoom);
+// The unit asked for: "time" or "bars". A saved preference, so it stays "bars"
+// across a song with no bar data; only what is drawn falls back to time (see
+// rulerMode), and the button says why.
+const RULER_UNIT_KEY = "stemdeck:ruler-unit";
+let _rulerUnit = "time";
+// Set once the person presses the button, so a saved value that arrives late
+// (on desktop the store may answer after a click, or never) cannot undo it.
+let _rulerUnitTouched = false;
+// Bumped on every change to the song's grid, so a rebuild sees an edit that
+// leaves the beat count and the step as they were (a dragged beat).
+let _gridRev = 0;
+
+/**
+ * What the ruler would draw right now. Read from the live grid every call and
+ * never kept, so the grid of the previous song cannot reach the next one.
+ */
+function rulerState(durationSec, widthPx) {
+  const beats = getGridBeats();
+  const bars = getGridBars();
+  const availability = rulerAvailability({ beats, bars });
+  if (rulerMode({ unit: _rulerUnit, availability }) === "bars") {
+    const plan = planRuler({ durationSec, widthPx, model: buildBarModel(beats, bars) });
+    return { mode: "bars", availability, plan, signature: `${plan.signature}|${_gridRev}` };
+  }
+  const step = tickStepAt(durationSec, widthPx, waveZoom);
+  return { mode: "time", availability, step, signature: `time|${step}` };
 }
 
 export function buildRuler(durationSec) {
@@ -153,12 +187,21 @@ export function buildRuler(durationSec) {
     '<svg viewBox="0 0 10 10" width="10" height="10"><polygon points="0,0 10,0 5,8" fill="#e54e4e"></polygon></svg>';
   rulerTime.appendChild(marker);
 
-  if (!durationSec || durationSec <= 0) return;
+  if (!durationSec || durationSec <= 0) {
+    _rulerSig = "";
+    syncRulerUnitButton();
+    return;
+  }
   // The ruler is width: calc(100% * var(--zoom)), so its own box already is the
   // zoomed width; no need to recompute it here.
-  const step = tickStep(durationSec, rulerTime.getBoundingClientRect().width);
-  _rulerStep = step;
-  for (let t = 0; t <= durationSec; t += step) {
+  const state = rulerState(durationSec, rulerTime.getBoundingClientRect().width);
+  _rulerSig = state.signature;
+  syncRulerUnitButton();
+  if (state.mode === "bars") {
+    buildBarMarks(durationSec, state.plan);
+    return;
+  }
+  for (let t = 0; t <= durationSec; t += state.step) {
     const leftPct = (t / durationSec) * 100;
     const tick = document.createElement("div");
     tick.className = "tick";
@@ -171,6 +214,163 @@ export function buildRuler(durationSec) {
     grid.style.left = `${leftPct}%`;
     wavesGrid.appendChild(grid);
   }
+}
+
+// The Bars ruler: a numbered tick at every n-th bar start, a short unnumbered
+// one at the bars between, short beat ticks when there is room, and the same
+// bar lines behind the lanes. Built into fragments and appended once; the count
+// is bounded by planRuler. Text goes in with textContent.
+function buildBarMarks(durationSec, plan) {
+  const ruler = document.createDocumentFragment();
+  const lanes = document.createDocumentFragment();
+  for (const line of plan.barLines) {
+    const leftPct = (line.time / durationSec) * 100;
+    const tick = document.createElement("div");
+    tick.className = line.label ? "tick bar-tick" : "tick bar-tick minor";
+    tick.style.left = `${leftPct}%`;
+    if (line.label) {
+      const label = document.createElement("span");
+      label.className = "tick-label";
+      label.textContent = String(line.bar);
+      tick.appendChild(label);
+    }
+    ruler.appendChild(tick);
+
+    const grid = document.createElement("div");
+    grid.className = "grid-line bar-line";
+    grid.style.left = `${leftPct}%`;
+    lanes.appendChild(grid);
+  }
+  for (const time of plan.beatTicks) {
+    const tick = document.createElement("div");
+    tick.className = "tick beat-tick";
+    tick.style.left = `${(time / durationSec) * 100}%`;
+    ruler.appendChild(tick);
+  }
+  rulerTime.appendChild(ruler);
+  wavesGrid.appendChild(lanes);
+}
+
+// Rebuild the ruler where it stands. buildRuler re-creates the playhead marker
+// and the loop region lives in it, so both are put back; defaulting the marker
+// to 0 would yank the playhead to the start of the track, so it is only moved
+// when something can say where the transport is.
+function rebuildRulerInPlace() {
+  buildRuler(totalDuration);
+  const now = (audioEngine ?? multitrack)?.getCurrentTime?.();
+  if (typeof now === "number") updatePlayheadMarker(now);
+  updateLoopRegionVisual();
+}
+
+let _rulerRefreshRaf = 0;
+
+function refreshRulerNow() {
+  _rulerRefreshRaf = 0;
+  syncRulerUnitButton();
+  renderFooterReadoutNow();
+  if (!multitrack || !(totalDuration > 0)) return;
+  const next = rulerState(totalDuration, rulerTime?.getBoundingClientRect().width || 0);
+  if (next.signature !== _rulerSig) rebuildRulerInPlace();
+}
+
+/**
+ * Bring the ruler, the readout and the unit switch in line with the song's
+ * grid. Call it whenever the grid arrives, is edited, or goes (a new song,
+ * Reset). Coalesced into one frame so a beat dragged in Grid is one rebuild a
+ * frame at most, and a no-op when nothing they are drawn from has changed.
+ */
+export function notifyRulerGridChanged() {
+  _gridRev++;
+  _barReadoutKey = "";
+  if (_rulerRefreshRaf) return;
+  _rulerRefreshRaf = requestAnimationFrame(refreshRulerNow);
+}
+
+// The grid read as bars, for the position readout. Rebuilt only after a grid
+// change (_gridRev), never per frame; null when the song has no bars.
+let _barModel = null;
+let _barModelRev = -1;
+function getBarModel() {
+  if (_barModelRev !== _gridRev) {
+    _barModel = buildBarModel(getGridBeats(), getGridBars());
+    _barModelRev = _gridRev;
+  }
+  return _barModel;
+}
+
+// The readout as it was last written in bars, as a key: the bar, the beat and
+// the total. updateFooterTimes runs every frame, and formatting a string to
+// find out nothing changed is the work the existing readout avoids (#633).
+let _barReadoutKey = "";
+// What the bars readout's width was last sized for: total bars, widest bar and
+// language. The readout's own width is held at that of its longest text, so
+// the controls beside it do not slide while a song plays through bar 9 to 10
+// or 99 to 100 (the same reason mm:ss holds its width, daw.css .footer-elapsed).
+let _barReadoutSizedFor = "";
+
+function sizeBarReadout(model, total) {
+  const key = `${total}|${model.maxBeatsPerBar}|${getLanguage()}`;
+  if (key === _barReadoutSizedFor || !footerTimeElapsed) return;
+  _barReadoutSizedFor = key;
+  const cs = getComputedStyle(footerTimeElapsed);
+  const ctx = (_measureCanvas ??= document.createElement("canvas")).getContext("2d");
+  ctx.font = `${cs.fontStyle} ${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`;
+  const widest = ctx.measureText(t("position.barReadout", { bar: total, beat: model.maxBeatsPerBar })).width;
+  footerTimeElapsed.style.minWidth = `${Math.ceil(widest) + 2}px`;
+}
+let _measureCanvas = null;
+
+function renderFooterReadoutNow() {
+  _barReadoutKey = "";
+  const now = (audioEngine ?? multitrack)?.getCurrentTime?.();
+  updateFooterTimes(typeof now === "number" ? now : 0);
+}
+
+/** The unit switch in the Position header: which unit is chosen, and whether Bars is on offer. */
+function syncRulerUnitButton() {
+  if (!rulerUnitTimeBtn || !rulerUnitBarsBtn) return;
+  const availability = rulerAvailability({ beats: getGridBeats(), bars: getGridBars() });
+  const ok = availability === "ok";
+  rulerUnitBarsBtn.disabled = !ok;
+  // The switch shows the choice, not what is drawn: a song with no bar data
+  // shows time, and the title says why while the choice stays.
+  const bars = _rulerUnit === "bars";
+  rulerUnitBarsBtn.classList.toggle("active", bars);
+  rulerUnitBarsBtn.setAttribute("aria-checked", bars ? "true" : "false");
+  rulerUnitTimeBtn.classList.toggle("active", !bars);
+  rulerUnitTimeBtn.setAttribute("aria-checked", bars ? "false" : "true");
+  rulerUnitTimeBtn.title = t("position.unitTimeTitle");
+  rulerUnitBarsBtn.title = t(ok ? "timeline.barsTitle"
+    : availability === "noGrid" ? "timeline.barsNoGrid" : "timeline.barsNoMarks");
+}
+
+function setRulerUnit(unit) {
+  if (unit === _rulerUnit) return;
+  _rulerUnitTouched = true;
+  _rulerUnit = unit;
+  refreshRulerNow();
+  // The readout is wider in bars than in mm:ss.
+  refitFooter();
+  storeSet(RULER_UNIT_KEY, _rulerUnit)
+    .catch((e) => console.warn("[transport] failed to save ruler unit pref:", e));
+}
+
+function wireRulerUnit() {
+  if (!rulerUnitTimeBtn || !rulerUnitBarsBtn) return;
+  onLanguageChange(() => { syncRulerUnitButton(); renderFooterReadoutNow(); });
+  // Time first; the saved choice is applied when the store answers. On desktop
+  // that promise may never resolve, so nothing waits on it.
+  storeGet(RULER_UNIT_KEY, null).then((v) => {
+    if (_rulerUnitTouched || typeof v !== "string") return;
+    const unit = normalizeRulerUnit(v);
+    if (unit === _rulerUnit) return;
+    _rulerUnit = unit;
+    refreshRulerNow();
+    refitFooter();
+  }).catch((e) => console.warn("[transport] failed to load ruler unit pref:", e));
+  rulerUnitTimeBtn.addEventListener("click", () => setRulerUnit("time"));
+  rulerUnitBarsBtn.addEventListener("click", () => setRulerUnit("bars"));
+  syncRulerUnitButton();
 }
 
 let _laneLayer = null;
@@ -344,6 +544,27 @@ export function updatePlayheadMarker(currentSec) {
 // times a second to show a number that moves once a second (#633).
 export function updateFooterTimes(currentSec) {
   if (!totalDuration) return;
+  const model = _rulerUnit === "bars" ? getBarModel() : null;
+  if (model) {
+    const pos = positionAt(model, currentSec);
+    const total = model.starts[model.starts.length - 1].bar;
+    const key = pos ? `${pos.bar}|${pos.beat}|${total}` : `-|${total}`;
+    if (key === _barReadoutKey) return;
+    _barReadoutKey = key;
+    // Before bar 1 and after the last beat there is no number to give.
+    const elapsed = t("position.barReadout", { bar: pos ? pos.bar : "-", beat: pos ? pos.beat : "-" });
+    footerTimeElapsed?.classList.add("is-bars");
+    sizeBarReadout(model, total);
+    if (footerTimeElapsed && footerTimeElapsed.textContent !== elapsed) footerTimeElapsed.textContent = elapsed;
+    if (footerTimeTotal && footerTimeTotal.textContent !== String(total)) footerTimeTotal.textContent = String(total);
+    return;
+  }
+  _barReadoutKey = "";
+  if (footerTimeElapsed?.classList.contains("is-bars")) {
+    footerTimeElapsed.classList.remove("is-bars");
+    footerTimeElapsed.style.minWidth = "";
+    _barReadoutSizedFor = "";
+  }
   const elapsed = fmtTime(currentSec);
   const total = fmtTime(totalDuration);
   if (footerTimeElapsed && footerTimeElapsed.textContent !== elapsed) footerTimeElapsed.textContent = elapsed;
@@ -699,7 +920,15 @@ function _unlightIfNotStarted(start) {
   }, (err) => console.warn("[transport] play failed:", err));
 }
 
-export function togglePlayPause() {
+/**
+ * Play or pause. Play at the very start of a song begins at its first sound
+ * when "Skip silence at the start" is on (#1422); `{ keepPlace: true }` is for
+ * a caller that has already fixed where the song starts from and must not have
+ * it moved (a take being recorded). The click handlers pass an event as the
+ * first argument, which has no such key.
+ */
+export function togglePlayPause(options) {
+  const keepPlace = options?.keepPlace === true;
   const eng = audioEngine;
   const tx = eng ?? multitrack;
   if (!tx) return;
@@ -720,6 +949,18 @@ export function togglePlayPause() {
   // Snap playhead to loopStart on play (DAW convention).
   if (loopEnabled && totalDuration > 0 && !loadingMultitrack(tx)) {
     tx.setTime(loopStart);
+  } else if (!keepPlace && totalDuration > 0 && !loadingMultitrack(tx)) {
+    // From the very start (Stop, or a song that ended), begin at the first
+    // sound. The count-in below then leads into that point, not into the
+    // silence before it. The audio is not cut; a seek into the silence is
+    // played from where it was put.
+    const from = playStartTarget(tx.getCurrentTime?.() ?? 0, {
+      enabled: skipSilence,
+      startSec: songStartSec,
+      loopEnabled,
+      duration: totalDuration,
+    });
+    if (from !== null) tx.setTime(from);
   }
   if (eng) {
     // Match the engine's own end-of-track reset so the count-in leads into the
@@ -1104,13 +1345,7 @@ export function setWaveZoomLevel(next, anchorClientX = null) {
   // width: the ruler because its ticks are now the wrong distance apart for the
   // detail on screen, the playhead and the loop region because buildRuler
   // rebuilds the elements they live in.
-  buildRuler(totalDuration);
-  // buildRuler re-creates the marker element, so it comes back at 0. Put it
-  // back where the transport actually is -- but only if something can say;
-  // defaulting to 0 would yank the playhead to the start of the track.
-  const now = (audioEngine ?? multitrack)?.getCurrentTime?.();
-  if (typeof now === "number") updatePlayheadMarker(now);
-  updateLoopRegionVisual();
+  rebuildRulerInPlace();
 
   if (waveScroll) {
     // The same content pixel after the widening, minus where it sits in the
@@ -1137,14 +1372,11 @@ function wireZoomButtons() {
         applyWaveZoom();
         // Tick spacing is chosen from the content width, so a resize can leave
         // the ruler at the density the old width called for. Rebuild only when
-        // the step it would pick has actually changed: buildRuler writes inside
+        // what it would draw has actually changed: buildRuler writes inside
         // the observed element, so rebuilding every time would feed the
         // observer its own output.
-        const next = tickStep(totalDuration, rulerTime?.getBoundingClientRect().width || 0);
-        if (next !== _rulerStep) {
-          buildRuler(totalDuration);
-          updateLoopRegionVisual();
-        }
+        const next = rulerState(totalDuration, rulerTime?.getBoundingClientRect().width || 0);
+        if (next.signature !== _rulerSig) rebuildRulerInPlace();
       });
     });
     ro.observe(waveScroll);
@@ -1312,6 +1544,8 @@ export function wireTransportButtons() {
   stopBtn.addEventListener("click", stopTransport);
   loopBtn.addEventListener("click", toggleLoop);
   wireLoopSnap();
+  wireRulerUnit();
+  initSongStart();
   wireLoopDrag();
   wireLoopRegionAdjust();
   wireLoopInputs();

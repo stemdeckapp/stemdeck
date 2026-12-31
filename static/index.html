@@ -989,7 +989,16 @@
           <!-- Loop lives with the readout it acts on: the loop is a position,
                not a transport mode (design 1b). -->
           <div class="footer-group footer-group-position">
-            <span class="footer-group-label" data-i18n="position.group">Position</span>
+            <span class="footer-group-label">
+              <span data-i18n="position.group">Position</span>
+              <!-- The unit of the timeline ruler and of the readout below (#1427).
+                   Bars is disabled, with the reason as its title, while the song
+                   has no bar marks. transport.js wireRulerUnit. -->
+              <span class="footer-seg ruler-unit" id="t-ruler-unit" role="radiogroup" aria-label="Show position as" data-i18n-aria-label="position.unitAria">
+                <button class="ruler-unit-btn active" id="t-ruler-time" type="button" role="radio" aria-checked="true" title="Show minutes and seconds on the ruler and the position" data-i18n-title="position.unitTimeTitle" data-i18n="position.unitTime">mm:ss</button>
+                <button class="ruler-unit-btn" id="t-ruler-bars" type="button" role="radio" aria-checked="false" disabled title="Show bar numbers instead of minutes and seconds" data-i18n-title="timeline.barsTitle" data-i18n="timeline.bars">Bars</button>
+              </span>
+            </span>
             <div class="footer-group-body">
               <span class="num footer-elapsed" id="footer-time-elapsed" data-ctl-target="studio.transport.seek">0:00</span>
               <span class="footer-time-sep">/</span>
@@ -1128,6 +1137,13 @@
                     <path d="M4 4v16" stroke-width="2.6"/><path d="M10 6v12"/><path d="M15 6v12"/><path d="M20 6v12"/>
                   </svg>
                   <span data-i18n="click.grid">Grid</span>
+                </button>
+                <!-- Keeps the beat grid drawn with the editor closed (#1426). Square
+                     like the click toggle; disabled while the song has no grid. -->
+                <button class="click-toggle-btn click-toggle-icon" id="t-metro-showgrid" type="button" title="Show the beat grid" data-i18n-title="click.showGridTitle" aria-label="Show the beat grid" data-i18n-aria-label="click.showGridTitle" aria-pressed="false" disabled>
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+                    <path d="M8 4v16"/><path d="M16 4v16"/><path d="M4 9h16"/><path d="M4 15h16"/>
+                  </svg>
                 </button>
                 <div class="footer-seg metro-mult" role="radiogroup" aria-label="Click rate" data-i18n-aria-label="click.rateAria" title="Halve or double the click rate" data-i18n-title="click.rateTitle">
                   <button class="metro-mult-btn" id="t-metro-half" type="button" role="radio" aria-checked="false" title="Half time" data-i18n-title="click.half">/2</button>

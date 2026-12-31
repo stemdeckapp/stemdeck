@@ -260,7 +260,7 @@ export async function startRecording({ jobId, capture, settings, aspect, range, 
       // Not primary: the studio's camera (videoTake.js) does not film it.
       primary: false,
       startSongSec: from,
-      startPlayback: () => { if (!engine.isPlaying()) togglePlayPause(); },
+      startPlayback: () => { if (!engine.isPlaying()) togglePlayPause({ keepPlace: true }); },
       stopPlayback: () => { if (audioEngine === engine && engine.isPlaying()) togglePlayPause(); },
       onAutoStop: (why) => {
         // The transport ended the take: a seek, a speed change, a pause, or

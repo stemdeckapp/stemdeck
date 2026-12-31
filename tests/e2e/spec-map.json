@@ -267,6 +267,11 @@
       "specs": ["sections-lock", "sections-loop", "sections-rename", "sections-zoom", "song-structure-toggle", "zoom", "footer-time", "karaoke", "loop-transport"]
     },
     {
+      "why": "How bars are counted (#1427): the Bars ruler, and the loop Snap that lands on the same bar lines",
+      "paths": ["static/js/barRuler.js", "static/js/loopSnap.js"],
+      "specs": ["ruler-bars", "loop-snap", "help-mode"]
+    },
+    {
       "why": "The timeline wheel and zoom (#1164): what a wheel, a pinch or Ctrl/Cmd + wheel over the lanes asks for (wheelIntent.js), applied in transport.js, and the minus, plus and Fit control over the ruler",
       "paths": ["static/js/wheelIntent.js"],
       "specs": ["zoom", "sections-zoom", "drag-out", "eq-panels", "help-mode"]
@@ -284,7 +289,7 @@
     {
       "why": "Beat grid, metronome and count-in; the grid editor's tempo box, Lock tempo and its pure math (#1095)",
       "paths": ["static/js/beatgrid.js", "static/js/beatgridUi.js", "static/js/beatgridMath.js", "static/js/metronome.js", "static/js/clickSounds.js", "app/pipeline/click_render.py", "app/pipeline/click_sounds.py"],
-      "specs": ["click-track", "click-sound", "count-in-replay", "lane-alignment", "footer-fit", "zoom", "live-wave", "beatgrid-tempo", "grid-value-box", "help-mode"]
+      "specs": ["click-track", "click-sound", "count-in-replay", "lane-alignment", "footer-fit", "zoom", "live-wave", "beatgrid-tempo", "grid-value-box", "show-grid", "ruler-bars", "help-mode"]
     },
     {
       "why": "Quantize to grid (#1423): the Quantize button in the grid editor, the plan dialog and its refusals, the copy rows under a song and the cancel in the Queue, and the routes behind them",
@@ -450,6 +455,11 @@
       "why": "Settings > Transcription: each lane's Auto or Off and engine selects (only the engines that can take the lane), the engine's download, size and speed note, the Detail select and the engines it does not change, the notice and the engine lines from /api/transcribe/status, and the settings-applied event the lanes' MIDI chips follow",
       "paths": ["static/js/transcriptionSettings.js", "static/js/laneMidiView.js", "static/js/domKeep.js", "static/js/catalog.js", "static/css/settings.css"],
       "specs": ["transcription-settings", "lane-midi", "settings-nav", "settings-scroll", "help-mode"]
+    },
+    {
+      "why": "Waveform detail (Settings, General): the slider, its stored level, and the bar maths and window the lanes are drawn from",
+      "paths": ["static/js/waveBars.js", "static/js/waveDetail.js"],
+      "specs": ["wave-detail", "zoom", "lane-alignment", "settings-nav", "help-mode"]
     },
     {
       "why": "Include MIDI in the Export menu (index.html, laneMidiRows.js) and the midi=1 the stems zip request adds (player.js _stemsZipRequest)",

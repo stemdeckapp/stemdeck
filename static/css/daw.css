@@ -3628,6 +3628,26 @@ input, textarea { font-family: inherit; }
 }
 .pitch-reset:disabled { opacity: 0.35; cursor: default; }
 
+/* The ruler and readout unit (#1427): a small switch in the Position header,
+   beside its label, so it takes no width from the row of controls below and
+   hardly any height (the negative margin keeps the header's line height). */
+.footer-group-label .ruler-unit {
+  height: 16px; margin: -3px 0 -3px 4px; border-radius: 5px;
+  text-transform: none; letter-spacing: 0;
+}
+.footer-group-label .ruler-unit > button {
+  padding: 0 6px; font-size: 9px; font-weight: 600;
+  text-transform: none; letter-spacing: 0;
+}
+.footer-group-label .ruler-unit > button:disabled { opacity: 0.4; cursor: default; }
+.footer-group-label .ruler-unit > button:disabled:hover { background: transparent; color: var(--muted); }
+.footer-group-label .ruler-unit > button:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
+.ruler-unit-btn.active,
+.ruler-unit-btn.active:hover { background: rgba(74,140,255,0.16); color: #4a8cff; }
+/* In bars the readout is "Bar 12 · 3" over the total bar count: longer than
+   mm:ss, so smaller. */
+.footer-group-position .footer-elapsed.is-bars { font-size: 13px; min-width: 0; letter-spacing: 0; }
+
 .metro-mult-btn.active,
 .metro-mult-btn.active:hover {
   background: rgba(74,140,255,0.16); color: #4a8cff;

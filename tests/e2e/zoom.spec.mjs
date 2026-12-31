@@ -35,7 +35,10 @@ async function zoomState(page) {
     const scroller = document.querySelector(".wave-scroll");
     const canvas = document.querySelector(".wave-canvas");
     const svg = document.querySelector(".stem-waveform-row[data-stem] .stem-waveform-svg");
-    const rects = svg ? svg.querySelectorAll("rect") : [];
+    // The bar COUNT is the viewBox width. Only the bars on screen (plus a
+    // margin) are drawn as rects (static/js/waveBars.js barWindow), so counting
+    // rects would count the window, not the lane.
+    const barTotal = svg ? svg.viewBox.baseVal.width : 0;
     const box = svg ? svg.getBoundingClientRect() : null;
     return {
       zoomVar: parseFloat(
@@ -44,11 +47,11 @@ async function zoomState(page) {
       viewport: Math.round(scroller.clientWidth),
       content: Math.round(canvas.getBoundingClientRect().width),
       scrollLeft: Math.round(scroller.scrollLeft),
-      bars: rects.length,
+      bars: barTotal,
       // One bar occupies one viewBox unit, so its on-screen width is the
       // rendered svg width divided by the bar count. That is the number that
       // must not move when the zoom does.
-      barSlotPx: box && rects.length ? +(box.width / rects.length).toFixed(3) : null,
+      barSlotPx: box && barTotal ? +(box.width / barTotal).toFixed(3) : null,
       ticks: document.querySelectorAll("#ruler-time .tick").length,
       tickLabels: [...document.querySelectorAll("#ruler-time .tick-label")].slice(0, 3).map((e) => e.textContent),
       loopDisabled: document.getElementById("t-loop").disabled,

@@ -7,8 +7,12 @@
 //
 // `beats` is the grid's beat times in seconds, ascending. `bars` is the grid's
 // bar marks, `[{ beat: index, beats_per_bar: n }]`, the same shape beatgrid.js
-// keeps. A grid with no bar marks is read as 4 beats to a bar from beat 0, which
-// is what the metronome's own accent does when it has nothing better.
+// keeps. Bars are counted exactly as the Bars ruler and the editor canvas count
+// them (barRuler.js): bar 1 is the first mark, nothing is guessed before it, and
+// a grid with no bar marks has no bars, so it snaps to beats and their
+// divisions only (#1427).
+
+import { usableBarMarks, barStarts } from "./barRuler.js";
 
 // The finest a snap step may be on screen. Below this, neighbouring snap points
 // sit so close that a pointer cannot tell them apart and the snap just feels
@@ -27,6 +31,8 @@ export const SNAP_LADDER = [
   { id: "sixteenth", div: 16 },
 ];
 
+// Used only by a caller that asks for a level without saying how long a bar
+// is. The grid itself never defaults: no bar marks means no bar levels.
 const DEFAULT_BEATS_PER_BAR = 4;
 
 // Whether this drag snaps: the saved toggle, flipped by holding Shift. Without a
@@ -49,13 +55,6 @@ function intervalIndex(beats, t) {
   return lo;
 }
 
-function usableMarks(bars) {
-  const marks = (Array.isArray(bars) ? bars : [])
-    .filter((b) => Number.isInteger(b?.beat) && b.beat >= 0 && Number.isInteger(b.beats_per_bar) && b.beats_per_bar >= 1)
-    .sort((a, b) => a.beat - b.beat);
-  return marks.length ? marks : [{ beat: 0, beats_per_bar: DEFAULT_BEATS_PER_BAR }];
-}
-
 // Beats in the bar that beat `idx` falls in.
 function beatsPerBarAt(marks, idx) {
   let bpb = marks[0].beats_per_bar;
@@ -66,30 +65,23 @@ function beatsPerBarAt(marks, idx) {
   return bpb;
 }
 
-// Beat indices where a bar begins, in order. Bars before the first mark are
-// the first mark's length counted backwards, so a grid whose first mark sits
-// after a pickup still has bar lines there.
+// Beat indices where a bar begins, in order: from the first mark on, and none
+// before it. No marks, no bars.
 export function barStartIndices(beatCount, bars) {
-  const marks = usableMarks(bars);
-  const starts = [];
-  const first = marks[0];
-  for (let i = first.beat - first.beats_per_bar; i >= 0; i -= first.beats_per_bar) starts.unshift(i);
-  for (let m = 0; m < marks.length; m++) {
-    const end = m + 1 < marks.length ? marks[m + 1].beat : beatCount;
-    for (let i = marks[m].beat; i < end; i += marks[m].beats_per_bar) starts.push(i);
-  }
-  return starts;
+  return barStarts(beatCount, bars).map((s) => s.beat);
 }
 
 // The step to snap to at `pxPerSec`, for a grid whose beat here lasts
 // `beatSec` and whose bar here holds `beatsPerBar` beats: the finest one on the
 // ladder whose spacing is still at least SNAP_MIN_PX. When even the coarsest is
-// tighter than that (a very long track), the coarsest.
+// tighter than that (a very long track), the coarsest. `beatsPerBar` null means
+// the grid has no bars: the bar steps are not on offer.
 export function chooseSnapLevel({ pxPerSec, beatSec, beatsPerBar = DEFAULT_BEATS_PER_BAR }) {
-  if (!(pxPerSec > 0) || !(beatSec > 0)) return SNAP_LADDER[0];
+  const ladder = beatsPerBar === null ? SNAP_LADDER.filter((l) => !l.bars) : SNAP_LADDER;
+  if (!(pxPerSec > 0) || !(beatSec > 0)) return ladder[0];
   const beatPx = pxPerSec * beatSec;
-  let pick = SNAP_LADDER[0];
-  for (const level of SNAP_LADDER) {
+  let pick = ladder[0];
+  for (const level of ladder) {
     const px = level.bars ? level.bars * beatsPerBar * beatPx : beatPx / level.div;
     if (px >= SNAP_MIN_PX) pick = level;
   }
@@ -104,11 +96,11 @@ function levelAt(t, { beats, bars, pxPerSec }) {
   if (!Array.isArray(beats) || beats.length < 2 || !Number.isFinite(t)) return null;
   if (t < beats[0] || t > beats[beats.length - 1]) return null;
   const i = intervalIndex(beats, t);
-  const marks = usableMarks(bars);
+  const marks = usableBarMarks(bars).filter((m) => m.beat < beats.length);
   const level = chooseSnapLevel({
     pxPerSec,
     beatSec: beats[i + 1] - beats[i],
-    beatsPerBar: beatsPerBarAt(marks, i),
+    beatsPerBar: marks.length ? beatsPerBarAt(marks, i) : null,
   });
   return { i, level };
 }
