@@ -151,11 +151,19 @@ test("the take's waveform grows in its lane while recording, on the playhead, th
             const row = document.querySelector(`.stem-waveform-row[data-stem="${id}"]`);
             const rects = row ? [...row.querySelectorAll("rect")] : [];
             window.__live.removedWithBars = rects.length;
-            // The server's bars as drawn at that moment, in CSS px.
-            window.__live.server = {
-              bars: rects.length,
-              heights: rects.map((r) => (parseFloat(r.getAttribute("height")) / 48) * row.clientHeight),
-            };
+            // The server's bars as drawn at that moment, in CSS px. A lane
+            // draws only the bars on screen plus a margin (waveBars.js
+            // barWindow), so the lane's bar COUNT is the viewBox width and a
+            // rect's bar is its x, not its place among the rects. Bars not
+            // drawn stay NaN and are skipped by the comparison below.
+            const svg = row?.querySelector("svg");
+            const total = svg ? svg.viewBox.baseVal.width : 0;
+            const heights = new Array(total).fill(Number.NaN);
+            for (const r of rects) {
+              heights[Math.floor(parseFloat(r.getAttribute("x")))] =
+                (parseFloat(r.getAttribute("height")) / 48) * row.clientHeight;
+            }
+            window.__live.server = { bars: total, heights };
           }
         }
       }
@@ -222,22 +230,24 @@ test("the take's waveform grows in its lane while recording, on the playhead, th
     let n = 0;
     for (const i of drawn) {
       const j = i + shift;
-      if (j < 0 || j >= server.heights.length) continue;
+      if (j < 0 || j >= server.heights.length || !Number.isFinite(server.heights[j])) continue;
       sum += Math.abs(heights[i] - server.heights[j]);
       n++;
     }
     return sum / Math.max(1, n);
   };
-  const close = drawn.filter((i) => Math.abs(heights[i] - server.heights[i]) <= 2).length;
-  console.log(`live-wave handoff: ${drawn.length} bars, ${close} within 2 px, mean diff ${meanDiff(0).toFixed(2)} px (shift -1: ${meanDiff(-1).toFixed(2)}, +1: ${meanDiff(1).toFixed(2)}) on a ${live.handoff.height} px lane`);
-  expect(drawn.length).toBeGreaterThan(20);
+  // Only the bars the lane has drawn can be compared.
+  const compared = drawn.filter((i) => Number.isFinite(server.heights[i]));
+  const close = compared.filter((i) => Math.abs(heights[i] - server.heights[i]) <= 2).length;
+  console.log(`live-wave handoff: ${compared.length} bars, ${close} within 2 px, mean diff ${meanDiff(0).toFixed(2)} px (shift -1: ${meanDiff(-1).toFixed(2)}, +1: ${meanDiff(1).toFixed(2)}) on a ${live.handoff.height} px lane`);
+  expect(compared.length).toBeGreaterThan(20);
   // In time: no other bar offset matches better than none.
   expect(meanDiff(0)).toBeLessThan(meanDiff(-1));
   expect(meanDiff(0)).toBeLessThan(meanDiff(1));
   // In height: the live points are cut on the server's own grid, so the
   // bars match; a beep edge may still land a sample apart after the take is
   // resampled to the stems' rate.
-  expect(close / drawn.length, "share of bars within 2 px").toBeGreaterThan(0.95);
+  expect(close / compared.length, "share of bars within 2 px").toBeGreaterThan(0.95);
   expect(meanDiff(0), "mean live vs server bar height, px").toBeLessThan(0.5);
 
   // Keep: the server's waveform stays, no live lane comes back.

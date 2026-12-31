@@ -7,7 +7,7 @@
 // away, or its bar marks away.
 
 import { test, expect } from "@playwright/test";
-import { JOB_ID, SIBLING_JOB_ID, openStudio, waitForClickTrack } from "./helpers.mjs";
+import { JOB_ID, SIBLING_JOB_ID, openClickOptions, openStudio, waitForClickTrack } from "./helpers.mjs";
 
 const BEATS_URL = `/api/jobs/${JOB_ID}/beats`;
 
@@ -26,9 +26,13 @@ const ui = (page) => ({
   toolbar: page.locator("#beatgrid-toolbar"),
 });
 
+// The click track's options are left closed. At this window size they sit in a
+// popover that waitForClickTrack opens by default, and an open popover covers
+// the Position header, so a click on the Bars switch would land on its select.
+// A spec that needs the Grid button calls openClickOptions first.
 async function open(page, { tauri = false } = {}) {
   await openStudio(page, { tauri });
-  await waitForClickTrack(page);
+  await waitForClickTrack(page, { revealOptions: false });
 }
 
 const beatTimes = Array.from({ length: 12 }, (_, i) => i * 0.5);
@@ -54,6 +58,7 @@ test("the Grid editor shows one grid: the time lines step aside while it is open
   await expect(u.timeLines).toBeVisible();
   await expect(u.canvas).toHaveClass(/hidden/);
 
+  await openClickOptions(page);
   await u.grid.click();
   await expect(u.canvas).not.toHaveClass(/hidden/);
   await expect(u.timeLines).toBeHidden();
@@ -165,6 +170,7 @@ test.describe("an edited grid", () => {
     // 100 BPM respaces the grid to a beat every 0.6 s: bars at 0, 2.4 and
     // 4.8 s, so the second bar line moves to 40%. Same number of bars, so only
     // a ruler that is rebuilt from the edited grid shows it.
+    await openClickOptions(page);
     await u.grid.click();
     await expect(u.toolbar).not.toHaveClass(/hidden/);
     await u.bpm.fill("100");
