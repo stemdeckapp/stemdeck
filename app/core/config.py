@@ -2001,3 +2001,23 @@ def ensure_runtime_dirs() -> None:
     )
     for path in paths:
         path.mkdir(parents=True, exist_ok=True)
+
+
+# Quantize to grid (#1423, app/pipeline/quantize.py).
+# Free space a render needs, as a multiple of the copy's stems in the format
+# they are kept in (the plan's own number, shown before the render starts),
+# plus the one WAV a stem passes through while it is encoded.
+QUANTIZE_DISK_MARGIN = 1.5
+# How long a render takes, as seconds per second of audio, per stem. Measured
+# once (python-stretch 0.3.1, Windows x64, 24 threads): 1.2 to 1.9 s per 60 s
+# stereo stem. Rounded up, since a slower machine takes longer: only an
+# estimate the plan shows, never a limit.
+QUANTIZE_SECONDS_PER_AUDIO_SECOND = 0.035
+# The tail rule of the tempo map: a beat gap that needs a stretch outside the
+# engine's range is ignored, not refused, when it starts in the last 5 percent
+# of the song. A fade-out, a ritard or applause often has one stray or missing
+# beat there, and one such gap should not stop a song whose groove is steady.
+# A share of the length (not a number of bars) so it means the same for a 90 BPM
+# ballad and a 170 BPM track; about 12 s of a 4 minute song. Anything earlier
+# is part of the music and still refuses.
+QUANTIZE_TAIL_FRACTION = 0.05

@@ -186,6 +186,13 @@ async def _dispatch(job: Job) -> None:
     so a fresh submit and a post-restart resume go through the same path."""
     from app.pipeline.runner import run_local_pipeline, run_pipeline
 
+    if job.derived_from is not None:
+        # A copy of another song (Quantize to grid): nothing to download or
+        # separate, its audio comes from the original's stems.
+        from app.pipeline.quantize import run_quantize
+
+        await run_quantize(job, JOBS_DIR)
+        return
     source_url = job.source_url or ""
     if source_url.startswith("local:"):
         source = _find_local_source(JOBS_DIR / job.id)

@@ -51,6 +51,7 @@ from app.core.model_inventory import whisper_file
 from app.core.models import (
     FINISHED_STATUSES,
     LOUDNESS_VERSION,
+    CopyInProgress,
     Job,
     JobBusy,
     JobCancelled,
@@ -144,6 +145,7 @@ from app.pipeline.lyrics_retime import (
     wait_run_ended,
 )
 from app.pipeline.lyrics_retime import saved_view as saved_retime_view
+from app.pipeline.quantize import render_in_flight_from
 from app.pipeline.runner import _pipeline_lock
 from app.pipeline.stem_fill import FillRefused, cancel_fill, fill_stems, missing_stems
 from app.pipeline.stem_storage import store_split_stems
@@ -1151,6 +1153,14 @@ def _retained_source(job_id: str) -> Path | None:
     return None
 
 
+def _refuse_while_copied(job_id: str) -> None:
+    """409 "quantize_busy" while a quantized copy of the song is queued or being
+    made: it reads the song's stems to the end, so a fill, a split, a
+    re-extract, a MIDI run or a delete must wait."""
+    if render_in_flight_from(job_id):
+        raise CopyInProgress()
+
+
 def _resplit_source_url(source_url: str | None, new_id: str) -> str:
     """A source that names the same file without colliding with it.
 
@@ -1286,6 +1296,7 @@ async def start_vocal_split(job_id: str) -> Response:
     # after its own, so the two never both start.
     if job.stem_fill == "running" or job.stem_reextract_running():
         raise JobBusy()
+    _refuse_while_copied(job_id)
 
     stems_dir = (JOBS_DIR / job_id / "stems").resolve()
     if not stems_dir.is_relative_to(JOBS_DIR.resolve()):
@@ -1523,6 +1534,7 @@ async def fill_missing_stems(job_id: str, body: FillStemsBody) -> JSONResponse:
         raise HTTPException(status_code=404, detail="job not found")
     if job.post_hoc_running():
         raise HTTPException(status_code=409, detail="the song is busy")
+    _refuse_while_copied(job_id)
     missing = await asyncio.to_thread(missing_stems, stems_dir, wanted)
     if not missing:
         return JSONResponse({"filled": [], "state": _job_state(job)})
@@ -1537,6 +1549,7 @@ async def fill_missing_stems(job_id: str, body: FillStemsBody) -> JSONResponse:
     # keeps the song.
     if job.post_hoc_running():
         raise HTTPException(status_code=409, detail="the song is busy")
+    _refuse_while_copied(job_id)
     # A cancel is for the run it was sent to, as for the vocal split.
     job.cancel_requested = False
     fill_before = job.stem_fill
@@ -1622,6 +1635,7 @@ def _reextract_job(job_id: str) -> tuple[Job | None, JSONResponse | None, Path]:
         raise HTTPException(status_code=404, detail="job not found")
     if job.status != "done" or not stems_dir.is_dir():
         return None, _reextract_refusal("not_ready"), job_dir
+    _refuse_while_copied(job_id)
     return job, None, job_dir
 
 
@@ -3271,6 +3285,8 @@ def delete_job(job_id: str, response: Response) -> dict[str, str]:
             return {"job_id": job_id, "status": "deleting"}
     if job.post_hoc_running():
         raise JobBusy()
+    # A quantized copy being made reads this song's stems to the end.
+    _refuse_while_copied(job_id)
     # A timing of its lyrics in flight stops rather than write into a
     # directory being removed (it also checks the job is still registered).
     if cancel_run(job_id):

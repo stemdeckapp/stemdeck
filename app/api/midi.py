@@ -38,7 +38,7 @@ from app.api.jobs import _keep_saved_fields, _write_metadata_fields
 from app.api.stems import _stem_download_name
 from app.core import model_get, muscriptor_weights
 from app.core.config import JOB_ID_RE, JOBS_DIR, MIDI_DETAILS, MIDI_STEMS, TRANSCRIBE_MAX_SECONDS
-from app.core.models import FINISHED_STATUSES, Job, clean_midi
+from app.core.models import FINISHED_STATUSES, CopyInProgress, Job, clean_midi
 from app.core.registry import get as registry_get
 from app.core.registry import metadata_lock
 from app.core.registry import operation as registry_operation
@@ -53,6 +53,7 @@ from app.core.stem_files import stem_info, stem_path
 from app.core.stems_location import is_relocating
 from app.pipeline import jobqueue, midi_file, muscriptor, stem_level
 from app.pipeline import midi as midi_run
+from app.pipeline.quantize import render_in_flight_from
 
 logger = logging.getLogger("stemdeck.api.midi")
 
@@ -134,7 +135,10 @@ def _job(job_id: str) -> tuple[Job | None, Path | None]:
 def _song_busy(job: Job) -> bool:
     """Something writes into this song, or would move it: its separation,
     queued or running; a fill, split, re-extract or MIDI run on it; the
-    server stopping; a library move. Or the server's one MIDI slot is taken."""
+    server stopping; a library move. Or the server's one MIDI slot is taken.
+    Raises CopyInProgress while a quantized copy of the song is being made."""
+    if render_in_flight_from(job.id):
+        raise CopyInProgress()
     return (
         job.status not in FINISHED_STATUSES
         or job.post_hoc_running()

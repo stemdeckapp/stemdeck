@@ -57,6 +57,10 @@ pyloudnorm
 License: MIT
 Website: https://github.com/csteinmetz1/pyloudnorm
 
+python-stretch (Signalsmith Stretch)
+License: MIT
+Website: https://github.com/Signalsmith-Audio/signalsmith-stretch
+
 soundfile
 License: BSD
 Website: https://github.com/bastibe/python-soundfile

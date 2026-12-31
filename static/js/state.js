@@ -82,6 +82,7 @@ export const bgUndoBtn = $("bg-undo");
 export const bgRedoBtn = $("bg-redo");
 export const bgResetBtn = $("bg-reset");
 export const bgDoneBtn = $("bg-done");
+export const bgQuantizeBtn = $("bg-quantize");
 export const bgRippleEl = $("bg-ripple");
 export const bgSnapEl = $("bg-snap");
 export const bgBarLenEl = $("bg-barlen");

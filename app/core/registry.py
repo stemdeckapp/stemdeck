@@ -106,6 +106,9 @@ SAVED_FIELDS = (
     "trashed_at",
     "versions",
     "active_version",
+    # The song a Quantize copy was made from (#1423): without it a registry
+    # rebuilt from the folders would show every copy as an unrelated song.
+    "derived_from",
     "vocal_split_wanted",
     "selected_stems",
     # The parts of a DeFormer song the user picked (app.core.stem_parts).
@@ -374,6 +377,16 @@ def _prune_deleted(jobs_dir: Path) -> None:
         _deleted.difference_update(stale)
 
 
+def _is_persisted(job: Job) -> bool:
+    """Whether a job belongs in registry.json. A copy still being made is not:
+    its folder does not exist until the render renames it into place, so a
+    restart has nothing to resume or recover, and the user asks again. Saved,
+    it would come back as a song with no files."""
+    if job.derived_from is not None and job.status != "done":
+        return False
+    return job.status in _PERSISTED
+
+
 def persist(jobs_dir: Path) -> None:
     """Persist terminal jobs so completed library entries survive restarts.
 
@@ -398,7 +411,7 @@ def persist(jobs_dir: Path) -> None:
             records = [
                 job.to_record()
                 for job in sorted(_jobs.values(), key=lambda item: item.created_at)
-                if job.status in _PERSISTED
+                if _is_persisted(job)
             ]
             deleted = sorted(_deleted)
         payload = (

@@ -4,7 +4,7 @@
 // canvas rendering, with no knowledge of which buttons happen to drive it.
 
 import {
-  bgToolbar, bgUndoBtn, bgRedoBtn, bgResetBtn, bgDoneBtn,
+  bgToolbar, bgUndoBtn, bgRedoBtn, bgResetBtn, bgDoneBtn, bgQuantizeBtn,
   bgRippleEl, bgSnapEl, bgBarLenEl, bgHintEl, bgTempoEl, bgLockEl, bgStatusEl, metroEditBtn,
   metroShowGridBtn,
 } from "./state.js";
@@ -21,6 +21,9 @@ import { toggleMetronome, onMetronomeToggle } from "./transport.js";
 import { t, onLanguageChange } from "./i18n.js";
 import { storeGet, storeSet } from "./utils.js";
 import { studioMayAct } from "./controller/appFocus.js";
+import { canQuantize } from "./quantizeMath.js";
+import { getCurrentTrackInfo } from "./catalog.js";
+import { openQuantizeDialog, wireQuantizeDialog } from "./quantizeDialog.js";
 
 const TOOL_BTNS = [
   ["bg-tool-move", "move", "beatgrid.hint"],
@@ -225,7 +228,16 @@ export function syncBeatGridUi() {
   if (bgRedoBtn) bgRedoBtn.disabled = !canRedo();
   _syncTools();
   _syncTempo();
+  _syncQuantize();
   _renderShowGrid();
+}
+
+/** Quantize is offered on a song with a grid, and not on a copy: the server
+ *  refuses a copy of a copy, so the button never asks (#1423). */
+function _syncQuantize() {
+  if (!bgQuantizeBtn) return;
+  const derivedFrom = getCurrentTrackInfo()?.derivedFrom ?? null;
+  bgQuantizeBtn.hidden = !canQuantize({ hasGrid: hasBeatGrid(), derivedFrom });
 }
 
 export function setBeatGridAvailable(on) {
@@ -352,6 +364,8 @@ export function wireBeatGridUi() {
     if (!on && isBeatGridEditing()) toggleBeatGridEditor(false);
   });
 
+  bgQuantizeBtn?.addEventListener("click", () => openQuantizeDialog());
+  wireQuantizeDialog();
   bgUndoBtn?.addEventListener("click", () => { undoBeatGrid(); syncBeatGridUi(); });
   bgRedoBtn?.addEventListener("click", () => { redoBeatGrid(); syncBeatGridUi(); });
   bgDoneBtn?.addEventListener("click", () => toggleBeatGridEditor(false));

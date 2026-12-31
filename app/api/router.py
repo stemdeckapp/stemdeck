@@ -13,6 +13,7 @@ from app.api.midi import router as midi_router
 from app.api.my_models import router as my_models_router
 from app.api.playlist import router as playlist_router
 from app.api.qr import router as qr_router
+from app.api.quantize import router as quantize_router
 from app.api.queue import router as queue_router
 from app.api.search import router as search_router
 from app.api.speed_test import router as speed_test_router
@@ -26,6 +27,7 @@ router.include_router(config_router, tags=["config"])
 router.include_router(jobs_router, prefix="/jobs", tags=["jobs"])
 router.include_router(takes_router, prefix="/jobs", tags=["takes"])
 router.include_router(backing_router, prefix="/jobs", tags=["jobs"])
+router.include_router(quantize_router, prefix="/jobs", tags=["quantize"])
 router.include_router(events_router, tags=["events"])
 router.include_router(stems_router, tags=["stems"])
 router.include_router(midi_router, tags=["midi"])

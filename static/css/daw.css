@@ -7123,3 +7123,28 @@ html:not(.mode-daw) #master-drawer {
 .stems-pop-vnew:disabled { opacity: 0.45; cursor: default; }
 .stems-pop-vdelete.armed { border-color: var(--danger); color: var(--danger); }
 .stems-pop-vnew { border-color: var(--accent-2); color: var(--accent); font-weight: 600; }
+
+/* ── Quantize to grid (quantizeDialog.js, #1423) ── */
+.quantize-card { width: min(420px, calc(100vw - 32px)); text-align: left; align-items: stretch; gap: 10px; }
+.quantize-card h2 { margin: 0; padding-right: 32px; }
+.quantize-intro { margin: 0; font-size: 12px; color: var(--muted); line-height: 1.45; }
+.quantize-tempo { display: flex; align-items: center; justify-content: space-between; gap: 12px; font-size: 12px; }
+.quantize-tempo input {
+  width: 110px; background: var(--panel); color: var(--fg); border: 1px solid var(--border);
+  border-radius: 6px; padding: 5px 8px; font: inherit; font-family: var(--font-mono);
+}
+.quantize-message { margin: 0; min-height: 1.2em; font-size: 12px; color: var(--muted); line-height: 1.45; }
+.quantize-message.error { color: var(--danger); }
+.quantize-plan { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; font-size: 12px; }
+.quantize-plan li { padding: 4px 8px; background: var(--panel); border: 1px solid var(--border); border-radius: 6px; }
+.quantize-plan li.warn { border-color: rgba(214,90,74,0.55); color: var(--danger); }
+.quantize-tail { margin: 0; font-size: 12px; color: var(--accent); line-height: 1.45; }
+.quantize-tail:empty { display: none; }
+.quantize-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }
+.cat-version-copy .cat-version-stems { font-family: var(--font-mono); }
+.cat-version-copy.making .cat-version-stems { color: var(--accent); }
+/* The copy's name takes the room the tempo leaves, and Cancel stays in view
+   while it is being made. */
+.cat-version-copy .cat-version-name { flex: 1 1 auto; max-width: none; min-width: 0; }
+.cat-version-copy .cat-version-stems { flex: 0 0 auto; }
+.cat-version-copy.making .cat-version-del { opacity: 1; }

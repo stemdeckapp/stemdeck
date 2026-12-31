@@ -176,6 +176,18 @@ export async function stopQueuedJob(jobId) {
   await refreshQueue();
 }
 
+/** Cancel a quantized copy while it is being made (#1423). The copy has no
+ *  files worth keeping, so unlike an import it is cancelled, not stopped: its
+ *  half-written folder is removed and the original is never touched. */
+export async function cancelQueuedJob(jobId) {
+  try {
+    await fetch(`/api/jobs/${encodeURIComponent(jobId)}/cancel`, { method: "POST" });
+  } catch (e) {
+    console.warn("[queue] cancel failed:", e);
+  }
+  await refreshQueue();
+}
+
 // ─── transport ───────────────────────────────────────────────────────────────
 
 function startPolling() {
