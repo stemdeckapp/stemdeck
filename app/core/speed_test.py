@@ -614,7 +614,13 @@ def _clean_recommendation(raw: object, devices: Mapping[str, object]) -> dict | 
         return None
     clean_stems: dict[str, str] = {}
     for stem in stem_models.SELECTABLE_STEMS:
-        model_id = _one_of(stems.get(stem), stem_models.CHOICES[stem])
+        # Never Stem Fission: a hand-edited result must not steer "auto" to it.
+        model_id = _one_of(
+            stems.get(stem),
+            tuple(
+                m for m in stem_models.CHOICES[stem] if stem_models.engine_of(m) != "stem_fission"
+            ),
+        )
         if model_id is None:
             return None
         clean_stems[stem] = model_id
