@@ -986,6 +986,51 @@ def deformer_worker_spec(model_id: str) -> dict:
     }
 
 
+def stem_fission_worker_spec(model_id: str) -> dict:
+    """What the separation worker needs to run Stem Fission ``model_id``, for
+    its request line's "stem_fission_files": {"dir", "files": {<file name>:
+    {"size", "sha256", "mtime_ns"}}}. The sizes and SHA-256 are the registry's
+    pins; the worker checks the size and age on every job and the SHA-256 the
+    first time it reads each file. ValueError when the model is not a Stem
+    Fission or its weights are not all downloaded here."""
+    model = MODELS.get(model_id)
+    if model is None or model.engine != "stem_fission":
+        raise ValueError("not a Stem Fission model")
+    if not model_downloaded(model_id):
+        raise ValueError("the Stem Fission weights are not downloaded")
+    files: dict[str, dict] = {}
+    folders: set[Path] = set()
+    for f in model.files:
+        path = model_path(f)
+        folders.add(path.parent)
+        files[path.name] = {
+            "size": f.size,
+            "sha256": f.sha256,
+            "mtime_ns": path.stat().st_mtime_ns,
+        }
+    if len(folders) != 1:
+        raise ValueError("the Stem Fission weights are not in one folder")
+    return {"dir": str(folders.pop()), "files": files}
+
+
+def weights_missing(model_id: str) -> bool:
+    """Whether ``model_id`` needs weights that only Settings downloads and they
+    are not all there: true for a Stem Fission not downloaded, false for every
+    other model (Kim's worker fetches its checkpoint itself, and DeFormer's
+    file is part of model_available)."""
+    model = MODELS.get(model_id)
+    return model is not None and model.engine == "stem_fission" and not model_downloaded(model_id)
+
+
+def model_runnable(model_id: str) -> bool:
+    """Whether a job may start a pass of ``model_id`` now: model_available and
+    not weights_missing. The worker never fetches Stem Fission's weights, so a
+    pass started without them would only fail. model_available alone stays what
+    Settings may save as a choice, so a person can pick the model, then
+    download it."""
+    return model_available(model_id) and not weights_missing(model_id)
+
+
 def hub_checkpoints_dir() -> Path:
     """Where torch.hub keeps checkpoints: <torch.hub.get_dir()>/checkpoints.
     Imports torch; the server has it imported already (the device probe)."""
@@ -1113,7 +1158,8 @@ def resolve(
 
     "auto", an unknown id, a model that does not supply that stem and one that
     is not available here all resolve to the recommendation, so a job always
-    runs something this install has. A model the person added counts only
+    runs something this install has (model_runnable: a Stem Fission whose
+    weights are not downloaded yet is not one). A model the person added counts only
     while it is usable and declares that stem (choices_for). A DeFormer that
     does not fit this computer (fits: MPS, or less GPU or system memory than
     it needs, or memory not known) resolves to the recommendation too. Always the five
@@ -1127,7 +1173,7 @@ def resolve(
         if (
             isinstance(choice, str)
             and choice in choices_for(stem)
-            and model_available(choice)
+            and model_runnable(choice)
             and fits(choice, device, vram_mb, ram_mb, policy)
         ):
             plan[stem] = choice

@@ -43,6 +43,9 @@ _USER_FAILED_RE = re.compile(r"user model failed: (user_[a-f0-9]{12}): ([a-z_]{1
 # The same for a DeFormer (demucs_worker.DeFormerFailed); the id must also be
 # a DeFormer of the registry (deformer_failure).
 _DEFORMER_FAILED_RE = re.compile(r"deformer failed: ([a-z0-9_]{1,64}): ([a-z_]{1,32})")
+# The same for a Stem Fission (demucs_worker.StemFissionFailed); the id must
+# also be a Stem Fission of the registry (stem_fission_failure).
+_STEM_FISSION_FAILED_RE = re.compile(r"stem_fission failed: ([a-z0-9_]{1,64}): ([a-z_]{1,32})")
 # What stands in for a model the person added, or a DeFormer, that could not
 # run: it makes every selectable stem, and every install that separates at all
 # has it.
@@ -50,6 +53,9 @@ STAND_IN_MODEL = "htdemucs_6s"
 # At most this many models are stood in for in one job; a plan names at most
 # five, and a job failing over and over must end.
 MAX_STAND_INS = 3
+# The engines whose pass a worker that ends without a word has failed, so a
+# stand-in takes its place rather than a run of it again on the CPU.
+_STAND_IN_ENGINES = frozenset({"deformer", "stem_fission"})
 
 # Persistent worker (#309): only one job ever runs at a time (_pipeline_lock
 # in runner.py), so there is exactly one worker to track, not a pool. Reused
@@ -371,6 +377,24 @@ def _run_worker(
                 "[%s] DeFormer %s cannot be handed to the worker", job.id, model_id, exc_info=True
             )
             return 1, [f"deformer failed: {model_id}: weights_missing"]
+    # The same for each Stem Fission the plan names: where its downloaded
+    # weights are, which the worker checks again. Weights gone since the plan
+    # was made fail the attempt as that Stem Fission's failure, so separate()
+    # stands 6s in.
+    fission_files: dict[str, dict] = {}
+    for model_id in sorted(
+        {m for m in (plan or {}).values() if stem_models.engine_of(m) == "stem_fission"}
+    ):
+        try:
+            fission_files[model_id] = stem_models.stem_fission_worker_spec(model_id)
+        except Exception:  # noqa: BLE001 -- not downloaded any more since resolved
+            logger.warning(
+                "[%s] Stem Fission %s cannot be handed to the worker",
+                job.id,
+                model_id,
+                exc_info=True,
+            )
+            return 1, [f"stem_fission failed: {model_id}: weights_missing"]
     # GPU only: one check per GPU attempt, so the kill count below counts jobs.
     if device != "cpu" and device in _reap_left_behind():
         # A worker given up on after kill() may still hold the GPU's memory,
@@ -407,6 +431,8 @@ def _run_worker(
         if keep_native and stem_models.single_deformer(plan) is not None:
             # The nine part files beside the classic six (demucs_worker).
             request["keep_native"] = True
+    if fission_files:
+        request["stem_fission_files"] = fission_files
     req = json.dumps(request) + "\n"
     phases = stem_plan.phases(
         plan or stem_plan.base_plan(), device, quality, stem_models.user_model_rtf
@@ -635,7 +661,7 @@ def _run_worker(
         not job_ok
         and not said_error
         and phase_model is not None
-        and stem_models.engine_of(phase_model) == "deformer"
+        and stem_models.engine_of(phase_model) in _STAND_IN_ENGINES
         and not jobqueue.is_stopping()
     ):
         # The worker ended in a DeFormer pass without a word: killed for
@@ -644,7 +670,10 @@ def _run_worker(
         # rather than running it again on the CPU for hours. A shutdown is
         # neither (no new attempt then), nor is a cancel (raised above).
         code = "stalled" if stalled.is_set() else "crashed"
-        tail.append(f"deformer failed: {phase_model}: {code}")
+        label = (
+            "stem_fission" if stem_models.engine_of(phase_model) == "stem_fission" else "deformer"
+        )
+        tail.append(f"{label} failed: {phase_model}: {code}")
     return (0, tail) if job_ok else (1, tail)
 
 
@@ -778,6 +807,7 @@ def _separate(
         and not jobqueue.is_stopping()
         and cause != "model-download"
         and deformer_failure(tail) is None
+        and stem_fission_failure(tail) is None
     ):
         logger.warning(
             "[%s] demucs failed on %s (exit %s, cause=%s); retrying on CPU. tail:\n%s",
@@ -852,10 +882,23 @@ def deformer_failure(tail: list[str]) -> tuple[str, str] | None:
     return m.group(1), m.group(2)
 
 
+def stem_fission_failure(tail: list[str]) -> tuple[str, str] | None:
+    """(model id, reason code) when the LAST line of ``tail`` is a
+    "stem_fission failed" line naming a Stem Fission of the registry, else
+    None."""
+    if not tail:
+        return None
+    m = _STEM_FISSION_FAILED_RE.fullmatch(tail[-1].strip())
+    if m is None or stem_models.engine_of(m.group(1)) != "stem_fission":
+        return None
+    return m.group(1), m.group(2)
+
+
 def model_failure(tail: list[str]) -> tuple[str, str] | None:
     """(model id, reason code) of a model a stand-in may replace: a model the
-    person added or a DeFormer, said on the last line of ``tail``."""
-    return user_failure(tail) or deformer_failure(tail)
+    person added, a DeFormer or a Stem Fission, said on the last line of
+    ``tail``."""
+    return user_failure(tail) or deformer_failure(tail) or stem_fission_failure(tail)
 
 
 def _model_name(model_id: str) -> str | None:

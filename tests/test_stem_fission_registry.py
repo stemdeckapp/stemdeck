@@ -34,6 +34,15 @@ def installed(monkeypatch):
     monkeypatch.setattr(stem_models, "stem_fission_installed", lambda: True)
 
 
+@pytest.fixture
+def downloaded(monkeypatch):
+    """Both models' weights are on disk."""
+    real = stem_models.model_downloaded
+    monkeypatch.setattr(
+        stem_models, "model_downloaded", lambda model_id: model_id in BOTH or real(model_id)
+    )
+
+
 # ── the registry itself ──
 
 
@@ -276,7 +285,7 @@ def test_fits(model_id, device, vram, ok):
     assert stem_models.fits(model_id, device, vram, None) is ok
 
 
-@pytest.mark.usefixtures("installed")
+@pytest.mark.usefixtures("installed", "downloaded")
 def test_a_choice_this_machine_cannot_run_resolves_to_the_recommendation():
     choices = dict.fromkeys(SELECTABLE_STEMS, "auto")
     for model_id, device, vram, ok in (
@@ -312,10 +321,75 @@ def test_fission_is_not_a_choice_for_guitar_or_piano():
     }
 
 
-# ── the passes ──
+# ── weights not downloaded ──
 
 
 @pytest.mark.usefixtures("installed")
+def test_a_choice_whose_weights_are_not_downloaded_resolves_to_the_recommendation(monkeypatch):
+    """Settings may save the choice (model_available is code and torch only), so
+    a person can pick the model and then download it; a job in between runs the
+    recommendation, not a pass that would fail."""
+    monkeypatch.setattr(stem_models, "model_downloaded", lambda model_id: False)
+    choices = dict.fromkeys(FISSION_STEMS, SMALL)
+    assert _settings.check_stem_model_choices({"vocals": SMALL, "drums": LARGE})
+    for model_id in BOTH:
+        assert stem_models.model_available(model_id)
+        assert stem_models.weights_missing(model_id)
+        assert not stem_models.model_runnable(model_id)
+        plan = resolve({**choices, "vocals": model_id}, "cuda", 24576)
+        assert not set(BOTH) & set(plan.values())
+        assert plan["vocals"] == stem_models.recommended("vocals", "cuda", 24576)
+    assert not stem_models.weights_missing(SIX)
+    assert not stem_models.weights_missing("no_such_model")
+
+
+@pytest.mark.usefixtures("installed")
+def test_one_file_of_four_missing_is_not_downloaded(monkeypatch, tmp_path):
+    monkeypatch.setattr(stem_models, "MODELS_DIR", tmp_path)
+    for f in MODELS[LARGE].files[:-1]:
+        path = stem_models.model_path(f)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"x" * 8)
+    assert not stem_models.model_downloaded(LARGE)
+    assert not stem_models.model_runnable(LARGE)
+    assert resolve(dict.fromkeys(FISSION_STEMS, LARGE), "cuda", 24576)["vocals"] != LARGE
+
+
+@pytest.mark.usefixtures("installed", "downloaded")
+def test_downloaded_weights_make_it_a_choice_that_runs(monkeypatch):
+    assert stem_models.model_runnable(SMALL) and stem_models.model_runnable(LARGE)
+    plan = resolve(dict.fromkeys(FISSION_STEMS, LARGE), "cuda", 24576)
+    assert [plan[s] for s in FISSION_STEMS] == [LARGE] * 3
+
+
+def test_the_worker_spec_is_the_pins_and_the_folder(monkeypatch, tmp_path):
+    monkeypatch.setattr(stem_models, "MODELS_DIR", tmp_path)
+    with pytest.raises(ValueError):
+        stem_models.stem_fission_worker_spec(SMALL)  # nothing downloaded
+    with pytest.raises(ValueError):
+        stem_models.stem_fission_worker_spec("htdemucs_6s")
+    # Files of the pinned size count as downloaded: sparse ones.
+    for f in MODELS[SMALL].files:
+        stem_models.model_path(f).parent.mkdir(parents=True, exist_ok=True)
+        with open(stem_models.model_path(f), "wb") as fh:
+            fh.truncate(f.size)
+    spec = stem_models.stem_fission_worker_spec(SMALL)
+    assert spec["dir"] == str(tmp_path / "stem_fission")
+    assert set(spec["files"]) == {f.relpath.rsplit("/", 1)[-1] for f in MODELS[SMALL].files}
+    for f in MODELS[SMALL].files:
+        entry = spec["files"][f.relpath.rsplit("/", 1)[-1]]
+        assert (entry["size"], entry["sha256"]) == (f.size, f.sha256)
+        assert isinstance(entry["mtime_ns"], int)
+    # What the worker reads back is accepted as it is.
+    from app.pipeline import stem_fission
+
+    assert stem_fission.weights_set(SMALL, spec).model_id == SMALL
+
+
+# ── the passes ──
+
+
+@pytest.mark.usefixtures("installed", "downloaded")
 def test_a_mixed_plan_runs_fission_on_the_mix_then_the_6s_on_the_rest():
     plan = resolve(dict.fromkeys(FISSION_STEMS, SMALL), "cuda", 24576)
     assert [plan[s] for s in SELECTABLE_STEMS] == [SMALL, SMALL, SMALL, SIX, SIX]
