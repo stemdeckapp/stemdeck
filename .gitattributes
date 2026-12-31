@@ -26,3 +26,6 @@ desktop/src-tauri/tests/fixtures/*.json -text
 # The same for DeFormer (app/_vendor/deformer): its files are checked against
 # the upstream commit's git blob ids and the hashes in manifest.json.
 app/_vendor/deformer/** -text
+# The same for Stem Fission (app/_vendor/stem_fission): checked against the
+# upstream commit's git blob ids and the hashes in manifest.json.
+app/_vendor/stem_fission/** -text

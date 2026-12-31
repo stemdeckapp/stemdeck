@@ -1,0 +1,49 @@
+Vendored Stem Fission (stem_fission)
+
+Stem Fission is made by Meta Platforms, Inc. and affiliates (paper: arXiv
+2612.27694). Its code and weights are licensed under the MIT licence:
+LICENSE.stem_fission is the repository's LICENSE file, byte for byte. The
+weights of the audio encoder are also covered by the MIT licence of the
+PupuM2D contributors: LICENSE.PupuM2D is the repository's LICENSE_PupuM2D
+file, byte for byte. Every file taken from the repository keeps Meta's
+copyright header.
+
+Source
+  Repository: https://github.com/facebookresearch/stem-fission
+  Commit:     5f4ab8b5a12427bba01634497e80f1692f2d6693
+
+Weights
+  Not included. Hugging Face repository facebook/stem-fission, pinned at
+  revision 42d524af9997186360cc6a5dcc227c6100ac178a (the repository's main
+  branch moves; StemDeck never reads it). The weights are not gated. Which
+  files, their sizes and SHA-256 values belong to the registry in
+  app/core/stem_models.py, not to this folder.
+
+Why it is vendored
+  The upstream package declares torch>=2.11, torchaudio>=2.11 and
+  torchcodec>=1.0, which conflict with StemDeck's torch pin, and adding a
+  package would change uv.lock, which sends every existing desktop install to
+  a full reinstall. The code ran unmodified on torch 2.6. Only the separation
+  worker may put src/ on sys.path; the server never imports anything here.
+  torchcodec is not needed: upstream imports it only inside load_audio, which
+  is left out.
+
+What is here, and what changed
+  src/stem_fission/encoder.py     upstream stem_fission/encoder.py, unchanged
+  src/stem_fission/rotary.py      upstream stem_fission/rotary.py, unchanged
+  src/stem_fission/separator.py   upstream stem_fission/separator.py, unchanged
+  src/stem_fission/pipeline.py    upstream stem_fission/pipeline.py, unchanged
+  src/stem_fission/models.py      rewritten from upstream stem_fission/models.py.
+      Kept: Model and MODELS (every model's configuration and weight file
+      names). Changed: load_pretrained reads a local file in weights_dir only
+      (weights_dir is required; no WEIGHTS_URL, no torch.hub, no download),
+      with torch.load weights_only=True.
+  src/stem_fission/__init__.py    written for StemDeck: imports nothing. The
+      upstream one imported audio.py.
+
+Left out entirely: audio.py (load_audio and save_wav; load_audio is the only
+user of torchcodec), cli.py, tests/, assets/, docs.
+
+manifest.json lists every file with its SHA-256, and for each file taken from
+the repository its git blob id at the commit; tests/test_stem_fission_vendor.py
+checks them.
