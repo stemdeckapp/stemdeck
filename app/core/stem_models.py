@@ -378,6 +378,17 @@ _STEM_FISSION_SOURCE = "https://huggingface.co/facebook/stem-fission"
 # reserved 3.5 GB, Large at the medium preset reserved 7.55 GB (5.3 GB
 # allocated). Floors with a margin, not failure points. One card.
 STEM_FISSION_SMALL_MIN_VRAM_MB = 4096
+# Small on the CPU (float32), through the worker's own load and separate, 12
+# torch threads, 2026-12-31: a 60 s clip peaked at 7.01 GB of working set, 120 s
+# at 7.16 GB and a 202 s song (Levitating) at 7.53 GB, in 440 s, 991 s and
+# 1406 s (7.3, 8.3 and 7.0 times real time). Between chunks it holds 2 to 3.4
+# GB, so the peak is one chunk's activations (flat) plus about 3.7 MB per second
+# of audio, from the vendored loop's whole-song buffers (summed result, its
+# division, the trimmed and residual stems), which this wrapper cannot release
+# without rewriting that loop. Floor: the 202 s peak plus 25 percent, 9.41 GB,
+# rounded up to 10 GiB. A song of 10 minutes extrapolates to about 9.2 GB of
+# peak, still inside it; that length was not run.
+STEM_FISSION_SMALL_MIN_RAM_MB = 10240
 STEM_FISSION_LARGE_MIN_VRAM_MB = 8192
 
 
@@ -505,8 +516,8 @@ MODELS: dict[str, StemModel] = {
         ),
         # The two Stem Fissions: vocals, drums and bass only, never recommended
         # and never speed tested. Measured on one RTX 3080: Small 0.08 and
-        # Large at the medium preset 0.82 of real time, Small on the CPU 7.8
-        # (233 s for a 30 s clip). Large's CPU figure was never measured (the
+        # Large at the medium preset 0.82 of real time, Small on the CPU 8.3
+        # (the slowest of 60 s, 2 min and 3.4 min songs; see the RAM floor above). Large's CPU figure was never measured (the
         # 10x GPU ratio of the two is the estimate); it is not offered on the
         # CPU, so nothing reads it. bf16 on CUDA, float32 on the CPU.
         StemModel(
@@ -522,7 +533,8 @@ MODELS: dict[str, StemModel] = {
             requires="stem_fission",
             recommend_on=frozenset(),
             min_vram_mb=STEM_FISSION_SMALL_MIN_VRAM_MB,
-            cpu_rtf=7.8,
+            min_ram_mb=STEM_FISSION_SMALL_MIN_RAM_MB,
+            cpu_rtf=8.3,
             gpu_rtf=0.08,
             vram_mb=2977,
             note_key="settings.stemModels.note.stem_fission_small",
@@ -1072,31 +1084,43 @@ def _vram_ok(model: StemModel, vram_mb: int | None) -> bool:
     return model.min_vram_mb is None or vram_mb is None or vram_mb >= model.min_vram_mb
 
 
-def _fission_fits(model: StemModel, device: str, vram_mb: int | None) -> bool:
+def _fission_fits(model: StemModel, device: str, vram_mb: int | None, ram_mb: int | None) -> bool:
     """Whether Stem Fission ``model`` may run on ``device``. CUDA (bf16): the
     card's memory reaches min_vram_mb, and memory that is not known (ROCm, no
     nvidia-smi) counts as enough, as for Kim: a card that is too small fails
     and the job falls back to htdemucs_6s. CPU (float32): only a model with
-    cpu_ok (Small). Never MPS (complex STFT there is not verified), and never
-    a device this does not know."""
+    cpu_ok (Small), and only when the system memory reaches its min_ram_mb:
+    unknown memory is not enough, as for DeFormer, because too little memory
+    freezes the computer rather than failing. Never MPS (complex STFT there is
+    not verified), and never a device this does not know."""
     if device == "cuda":
         return _vram_ok(model, vram_mb)
     if device == "cpu":
-        return model.cpu_ok
+        if not model.cpu_ok:
+            return False
+        return model.min_ram_mb is None or (ram_mb is not None and ram_mb >= model.min_ram_mb)
     return False
 
 
-def fission_no_fit_reason(model_id: str, device: str, vram_mb: int | None) -> str | None:
+def fission_no_fit_reason(
+    model_id: str, device: str, vram_mb: int | None, ram_mb: int | None
+) -> str | None:
     """Why Stem Fission ``model_id`` does not fit ``device``, for Settings to
     say it: "cpu" (a model that is not offered on the processor: v1-Large),
     "vram" (a graphics card whose memory is known and under the model's
-    need), "device" (Apple's graphics, or a device this does not know). None
-    when it fits, and for a model that is not a Stem Fission."""
+    need), "ram" (v1-Small on the processor with too little system memory, or
+    memory that is not known), "device" (Apple's graphics, or a device this
+    does not know). None when it fits, and for a model that is not a Stem
+    Fission."""
     model = MODELS.get(model_id)
-    if model is None or model.engine != "stem_fission" or _fission_fits(model, device, vram_mb):
+    if (
+        model is None
+        or model.engine != "stem_fission"
+        or _fission_fits(model, device, vram_mb, ram_mb)
+    ):
         return None
     if device == "cpu":
-        return "cpu"
+        return "cpu" if not model.cpu_ok else "ram"
     if device == "cuda":
         return "vram"
     return "device"
@@ -1120,7 +1144,7 @@ def fits(
     what a pass needs free means it does not fit either."""
     model = MODELS.get(model_id)
     if model is not None and model.engine == "stem_fission":
-        return _fission_fits(model, device, vram_mb)
+        return _fission_fits(model, device, vram_mb, ram_mb)
     if model is None or model.engine != "deformer":
         return True
     policy = policy or DeformerPolicy()
@@ -1259,8 +1283,8 @@ def catalog(
     "native" (its twelve slots), "min_vram_mb" and "min_ram_mb" (what it
     needs), and, when ``device`` is given, "fits": whether it may run there
     with ``vram_mb`` and ``ram_mb``. A Stem Fission says "fits" the same way,
-    with "fits_reason" ("cpu", "vram", "device" or None) and "min_vram_mb"
-    and "cpu_ok", and stays "available" before its weights are downloaded:
+    with "fits_reason" ("cpu", "vram", "ram", "device" or None), "min_vram_mb",
+    "min_ram_mb" and "cpu_ok", and stays "available" before its weights are downloaded:
     "downloaded" says whether they are. Never a path. Every other built-in says
     "brought": false and "requires_terms": false.
 
@@ -1308,7 +1332,7 @@ def catalog(
         # the right reason (its memory floor and whether it runs on the CPU).
         for model_id, model in MODELS.items():
             if model.engine == "stem_fission":
-                reason = fission_no_fit_reason(model_id, device, vram_mb)
+                reason = fission_no_fit_reason(model_id, device, vram_mb, ram_mb)
                 models[model_id]["fits"] = reason is None
                 models[model_id]["fits_reason"] = reason
     for entry in added:
@@ -1357,7 +1381,7 @@ def _builtin_catalog_entry(
             min_ram_mb=m.min_ram_mb,
         )
     if m.engine == "stem_fission":
-        entry.update(min_vram_mb=m.min_vram_mb, cpu_ok=m.cpu_ok)
+        entry.update(min_vram_mb=m.min_vram_mb, min_ram_mb=m.min_ram_mb, cpu_ok=m.cpu_ok)
     return entry
 
 

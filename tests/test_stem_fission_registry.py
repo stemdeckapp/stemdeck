@@ -71,6 +71,10 @@ def test_both_models_are_registered_for_vocals_drums_and_bass_only():
 def test_the_device_floors_are_the_measured_ones():
     assert MODELS[SMALL].min_vram_mb == 4096
     assert MODELS[LARGE].min_vram_mb == 8192
+    # Measured on the CPU: peak 7.53 GB on a 202 s song, plus 25 percent, up to 10 GiB.
+    assert MODELS[SMALL].min_ram_mb == 10240
+    assert MODELS[LARGE].min_ram_mb is None
+    assert MODELS[SMALL].cpu_rtf == 8.3
     assert MODELS[SMALL].cpu_ok is True
     assert MODELS[LARGE].cpu_ok is False
 
@@ -270,8 +274,9 @@ def test_fission_is_never_a_choice_while_unavailable(monkeypatch):
         (LARGE, "cuda", 8191, False),
         (LARGE, "cuda", 4096, False),
         (LARGE, "cuda", None, True),
-        # CPU: Small only.
-        (SMALL, "cpu", None, True),
+        # CPU: Small only, and only with its system memory (below, with ram_mb);
+        # here the memory is not known, which is not enough.
+        (SMALL, "cpu", None, False),
         (LARGE, "cpu", None, False),
         (LARGE, "cpu", 81920, False),
         # Apple MPS and anything else: not offered.
@@ -286,52 +291,76 @@ def test_fits(model_id, device, vram, ok):
 
 
 @pytest.mark.parametrize(
-    ("model_id", "device", "vram", "reason"),
+    ("model_id", "device", "vram", "ram", "reason"),
     [
-        (SMALL, "cuda", 24576, None),
-        (SMALL, "cuda", 2048, "vram"),
-        (LARGE, "cuda", 4096, "vram"),
-        (LARGE, "cuda", None, None),
-        (SMALL, "cpu", None, None),
-        (LARGE, "cpu", None, "cpu"),
-        (SMALL, "mps", None, "device"),
-        (LARGE, "xpu", None, "device"),
+        (SMALL, "cuda", 24576, None, None),
+        (SMALL, "cuda", 2048, None, "vram"),
+        (LARGE, "cuda", 4096, None, "vram"),
+        (LARGE, "cuda", None, None, None),
+        (SMALL, "cpu", None, 16384, None),
+        (SMALL, "cpu", None, 8192, "ram"),
+        (SMALL, "cpu", None, None, "ram"),
+        (LARGE, "cpu", None, 65536, "cpu"),
+        (SMALL, "mps", None, None, "device"),
+        (LARGE, "xpu", None, None, "device"),
     ],
 )
-def test_the_reason_a_fission_does_not_fit(model_id, device, vram, reason):
-    assert stem_models.fission_no_fit_reason(model_id, device, vram) == reason
+def test_the_reason_a_fission_does_not_fit(model_id, device, vram, ram, reason):
+    assert stem_models.fission_no_fit_reason(model_id, device, vram, ram) == reason
     catalog = stem_models.catalog(
         lead_backing_available=True,
         include_user=False,
         device=device,
         vram_mb=vram,
+        ram_mb=ram,
     )
     entry = catalog["models"][model_id]
     assert entry["fits"] is (reason is None) and entry["fits_reason"] == reason
+    assert entry["min_ram_mb"] == MODELS[model_id].min_ram_mb
 
 
 def test_the_catalog_sends_no_fission_fit_without_a_device():
     catalog = stem_models.catalog(lead_backing_available=True, include_user=False)
     assert "fits" not in catalog["models"][LARGE]
-    assert stem_models.fission_no_fit_reason("htdemucs_6s", "cpu", None) is None
+    assert stem_models.fission_no_fit_reason("htdemucs_6s", "cpu", None, None) is None
+
+
+@pytest.mark.parametrize(
+    ("device", "vram", "ram", "ok"),
+    [
+        ("cpu", None, None, False),
+        ("cpu", None, 8192, False),
+        ("cpu", None, 10239, False),
+        ("cpu", None, 10240, True),
+        ("cpu", None, 65536, True),
+        # The card's rule does not read the computer's memory, and the other way round.
+        ("cuda", 4096, None, True),
+        ("cuda", 4096, 2048, True),
+        ("cuda", 2048, 65536, False),
+    ],
+)
+def test_small_memory_floor_by_device(device, vram, ram, ok):
+    assert stem_models.fits(SMALL, device, vram, ram) is ok
 
 
 @pytest.mark.usefixtures("installed", "downloaded")
 def test_a_choice_this_machine_cannot_run_resolves_to_the_recommendation():
     choices = dict.fromkeys(SELECTABLE_STEMS, "auto")
-    for model_id, device, vram, ok in (
-        (SMALL, "cuda", 8192, True),
-        (SMALL, "cuda", 2048, False),
-        (SMALL, "cpu", None, True),
-        (SMALL, "mps", None, False),
-        (LARGE, "cuda", 8192, True),
-        (LARGE, "cuda", 6144, False),
-        (LARGE, "cpu", None, False),
-        (LARGE, "mps", None, False),
+    for model_id, device, vram, ram, ok in (
+        (SMALL, "cuda", 8192, None, True),
+        (SMALL, "cuda", 2048, None, False),
+        (SMALL, "cpu", None, 16384, True),
+        (SMALL, "cpu", None, 8192, False),  # a small computer is never offered a crash
+        (SMALL, "cpu", None, None, False),
+        (SMALL, "mps", None, 16384, False),
+        (LARGE, "cuda", 8192, None, True),
+        (LARGE, "cuda", 6144, None, False),
+        (LARGE, "cpu", None, 65536, False),
+        (LARGE, "mps", None, 65536, False),
     ):
-        plan = resolve({**choices, "vocals": model_id}, device, vram)
+        plan = resolve({**choices, "vocals": model_id}, device, vram, ram)
         want = model_id if ok else stem_models.recommended("vocals", device, vram)
-        assert plan["vocals"] == want, (model_id, device, vram)
+        assert plan["vocals"] == want, (model_id, device, vram, ram)
         assert plan["vocals"] != model_id or ok
         # Nothing else changed.
         for stem in SELECTABLE_STEMS[1:]:

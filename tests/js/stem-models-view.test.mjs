@@ -303,7 +303,9 @@ eq("v1-Large on a small card says 8 GB", warningFor(noFitVram, "stem_fission_lar
 eq("v1-Small on a small card says 4 GB", warningFor(noFitVram, "stem_fission_small", t, "en").text.includes("about 4 GB"), true);
 eq("Apple graphics is the device reason", noFitText(fission({ stem_fission_small: { fits: false, fits_reason: "device" } }, { device: "mps" }), "stem_fission_small", t, "en"), en["settings.stemModels.fissionNoFit.device"]);
 eq("an unknown reason falls to the device text", noFitText(fission({ stem_fission_small: { fits: false, fits_reason: "other" } }), "stem_fission_small", t, "en"), en["settings.stemModels.fissionNoFit.device"]);
-check("no Fission reason mentions 16 GB", ["cpu", "vram", "device"].every((r) => !noFitText(fission({ stem_fission_large: { fits: false, fits_reason: r } }), "stem_fission_large", t, "en").includes("16 GB")));
+const noFitRam = fission({ stem_fission_small: { fits: false, fits_reason: "ram", min_ram_mb: 10240 } }, { device: "cpu" });
+eq("v1-Small on little memory says 10 GB", warningFor(noFitRam, "stem_fission_small", t, "en"), { kind: "noFit", text: "Stem Fission v1-Small on the processor needs about 10 GB of computer memory, and this computer has less. The next track uses the recommended model." });
+check("no Fission reason mentions 16 GB", ["cpu", "vram", "ram", "device"].every((r) => !noFitText(fission({ stem_fission_large: { fits: false, fits_reason: r } }), "stem_fission_large", t, "en").includes("16 GB")));
 check("DeFormer keeps its own text", noFitText(settings({ models: { ...MODELS, deformer_m: { ...MODELS.htdemucs_6s, engine: "deformer", brought: true, fits: false } } }), "deformer_m", t, "en") === en["settings.stemModels.deformerNoFit"]);
 eq("no fit beats not downloaded", warningFor(noFitCpu, "stem_fission_large", t, "en").kind, "noFit");
 eq("Small on the processor fits and is only not downloaded", warningFor(fission({}, { device: "cpu" }), "stem_fission_small", t, "en").kind, "notDownloaded");

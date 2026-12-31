@@ -389,7 +389,8 @@ export function noteLine(d, id, t) {
 
 /** Why a model does not fit: a Stem Fission says its own reason (the server's
  *  fits_reason: "cpu" for v1-Large on the processor, "vram" for a card under
- *  its memory floor, "device" for Apple graphics or a device it does not
+ *  its memory floor, "ram" for v1-Small on the processor with too little
+ *  computer memory, "device" for Apple graphics or a device it does not
  *  know), anything else is DeFormer's memory text. */
 export function noFitText(d, id, t, locale) {
   const m = models(d)[id];
@@ -399,6 +400,10 @@ export function noFitText(d, id, t, locale) {
     case "vram": {
       const gb = formatNumber((Number(m.min_vram_mb) || 0) / 1024, locale, 0);
       return t("settings.stemModels.fissionNoFit.vram", { gb });
+    }
+    case "ram": {
+      const gb = formatNumber((Number(m.min_ram_mb) || 0) / 1024, locale, 0);
+      return t("settings.stemModels.fissionNoFit.ram", { gb });
     }
     default: return t("settings.stemModels.fissionNoFit.device");
   }
