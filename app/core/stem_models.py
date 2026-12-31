@@ -525,7 +525,7 @@ MODELS: dict[str, StemModel] = {
             cpu_rtf=7.8,
             gpu_rtf=0.08,
             vram_mb=2977,
-            note_key=None,
+            note_key="settings.stemModels.note.stem_fission_small",
             speed_tested=False,
         ),
         StemModel(
@@ -544,7 +544,7 @@ MODELS: dict[str, StemModel] = {
             cpu_rtf=78.0,
             gpu_rtf=0.82,
             vram_mb=5300,
-            note_key=None,
+            note_key="settings.stemModels.note.stem_fission_large",
             speed_tested=False,
             cpu_ok=False,
         ),

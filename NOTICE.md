@@ -42,6 +42,7 @@ yourself. [docs/models.md](docs/models.md) has the details and any open question
 | [HT Demucs](https://github.com/facebookresearch/demucs) (6 stems, fine-tuned) | Meta AI | MIT |
 | [Mel-Band RoFormer (Kim)](https://huggingface.co/KimberleyJSN/melbandroformer) | Kimberley Jensen | MIT, as its model card declares |
 | [UVR-MDX-NET Karaoke 2](https://github.com/Anjok07/ultimatevocalremovergui) | Ultimate Vocal Remover | MIT, with credit to UVR |
+| [Stem Fission](https://huggingface.co/facebook/stem-fission) (v1-Small, v1-Large) | Meta | MIT, as its model card says. The audio encoder weights are derived from PupuM2D and also covered by its MIT license |
 | [DeFormer](https://huggingface.co/facebook/DeFormer), you supply the weights | Meta AI | CC BY-NC 4.0, non-commercial |
 | [All-In-One](https://github.com/mir-aidj/all-in-one) (song sections) | mir-aidj | MIT for the project. The weights are not stated separately (not verified) |
 | [Beat This!](https://github.com/CPJKU/beat_this) | Foscarin, Schlüter and Widmer (JKU Linz) | MIT |

@@ -55,7 +55,7 @@ def test_both_models_are_registered_for_vocals_drums_and_bass_only():
         assert model.recommend_on == frozenset()
         assert model.brought is None
         assert model.speed_tested is False
-        assert model.note_key is None
+        assert model.note_key == f"settings.stemModels.note.{model.id}"
         assert model.gpu_rtf is not None and model.cpu_rtf > 0
     for stem in SELECTABLE_STEMS:
         offered = {m for m in BOTH if m in CHOICES[stem]}
@@ -472,7 +472,7 @@ def test_the_catalog_lists_fission_with_its_size_and_no_deformer_fields():
         assert entry["download_bytes"] == size
         assert entry["downloaded"] is False and entry["available"] is True
         assert entry["brought"] is False and entry["requires_terms"] is False
-        assert entry["note_key"] is None
+        assert entry["note_key"] == f"settings.stemModels.note.{model_id}"
         # "fits" with its reason, so Settings says the Fission reason and not
         # DeFormer's "needs 16 GB" text.
         assert entry["fits"] is True and entry["fits_reason"] is None
