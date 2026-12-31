@@ -616,3 +616,268 @@ def test_the_worker_protocol_is_json_lines():
     }
     assert model_get.parse_event("Downloading: 50%") is None
     assert model_get.parse_event(json.dumps({"event": "other"})) is None
+
+
+# ── Stem Fission: two registry models, fetched by the verified download ──
+
+
+FISSION_BODY = b"fission weights " * 500
+FISSION_SHA = hashlib.sha256(FISSION_BODY).hexdigest()
+
+
+@pytest.fixture
+def tiny_fission(folders, monkeypatch):
+    """Stem Fission v1-Small made of two tiny pinned files (same address
+    prefix, https, the registry's shape), so the worker's own checks run on
+    bytes a test can write. Nothing is fetched."""
+    import dataclasses
+
+    other = FISSION_BODY + b"!"
+    files = (
+        stem_models.ModelFile(
+            url=stem_models.STEM_FISSION_HUB + "tiny-encoder.pt",
+            sha256=FISSION_SHA,
+            size=len(FISSION_BODY),
+            relpath="stem_fission/tiny-encoder.pt",
+        ),
+        stem_models.ModelFile(
+            url=stem_models.STEM_FISSION_HUB + "tiny-separator.pt",
+            sha256=hashlib.sha256(other).hexdigest(),
+            size=len(other),
+            relpath="stem_fission/tiny-separator.pt",
+        ),
+    )
+    small = dataclasses.replace(
+        stem_models.MODELS["stem_fission_small"],
+        files=files,
+        download_bytes=sum(f.size for f in files),
+    )
+    monkeypatch.setitem(stem_models.MODELS, "stem_fission_small", small)
+    return other
+
+
+def test_the_fission_plans_are_the_registry_files_under_stem_fission(folders):
+    for model_id in ("stem_fission_small", "stem_fission_large"):
+        plan = model_get.plan_for(model_id)
+        model = stem_models.MODELS[model_id]
+        assert plan is not None and plan.family == "pipeline" and plan.convert_to is None
+        assert [f.via for f in plan.files] == ["verified"] * len(model.files)
+        assert plan.total == model.download_bytes
+        for f, pinned in zip(plan.files, model.files, strict=True):
+            assert (f.url, f.sha256, f.size) == (pinned.url, pinned.sha256, pinned.size)
+            assert f.url.startswith(
+                "https://huggingface.co/facebook/stem-fission/resolve/"
+                "42d524af9997186360cc6a5dcc227c6100ac178a/"
+            )
+            assert f.dest.parent == folders / "models" / "stem_fission"
+    assert len(model_get.plan_for("stem_fission_small").files) == 2
+    assert len(model_get.plan_for("stem_fission_large").files) == 4
+    # One download of all the files, with the bytes of all of them.
+    assert model_get.plan_for("stem_fission_small").total == 1_774_401_470
+    assert model_get.plan_for("stem_fission_large").total == 4_136_593_336
+
+
+def test_fission_is_fetched_by_the_verified_download_not_kims(folders, monkeypatch):
+    """The Kim download refuses any file that is not Kim's, so a Fission file
+    through it failed at once: each goes to fetch_verified_file."""
+    from app.core import model_download
+
+    seen: list[tuple] = []
+
+    def fake(url, dst, sha256, size, **kw):
+        seen.append((url, dst, sha256, size, kw["on_bytes"]))
+
+    monkeypatch.setattr(model_download, "fetch_verified_file", fake)
+    plan = model_get.plan_for("stem_fission_small")
+    f = plan.files[0]
+    worker_mod._fetch(f, Path("x.pt"), lambda n: None)
+    assert seen and seen[0][:4] == (f.url, "x.pt", f.sha256, f.size)
+
+
+def test_nothing_downloads_fission_at_setup():
+    import inspect
+
+    from app.pipeline import warmup
+
+    source = inspect.getsource(warmup)
+    assert "model_get" not in source
+    assert "fetch_verified_file" not in source
+    for stem in stem_models.SELECTABLE_STEMS:
+        for device in ("cuda", "cpu", "mps"):
+            assert not stem_models.recommended(stem, device, 24576).startswith("stem_fission")
+
+
+def test_the_worker_downloads_both_files_and_places_them(tiny_fission, monkeypatch, no_net):
+    plan = model_get.plan_for("stem_fission_small")
+    bodies = {plan.files[0].url: FISSION_BODY, plan.files[1].url: tiny_fission}
+    monkeypatch.setattr(
+        worker_mod,
+        "_fetch",
+        lambda f, dst, on_bytes: (Path(dst).write_bytes(bodies[f.url]), on_bytes(f.size)),
+    )
+    said, emit = _events()
+    assert worker_mod.run(plan, TOKEN, emit) == 0
+    assert said[-1] == ("done", {})
+    assert [f.dest.read_bytes() for f in plan.files] == [FISSION_BODY, tiny_fission]
+    got = [e[1]["bytes"] for e in said if e[0] == "progress"]
+    assert got[-1] == plan.total and got == sorted(got)
+    assert stem_models.model_downloaded("stem_fission_small")
+    # The run's own folder is gone.
+    assert not [p for p in plan.files[0].dest.parent.iterdir() if p.name.startswith(".stemdeck")]
+
+
+def test_a_corrupt_fission_file_is_removed_and_the_good_one_kept(tiny_fission, monkeypatch, no_net):
+    plan = model_get.plan_for("stem_fission_small")
+
+    def fetch(f, dst, on_bytes):
+        # The second file arrives with the right length and the wrong bytes.
+        body = FISSION_BODY if f.url == plan.files[0].url else b"?" * f.size
+        Path(dst).write_bytes(body)
+        on_bytes(f.size)
+
+    monkeypatch.setattr(worker_mod, "_fetch", fetch)
+    said, emit = _events()
+    assert worker_mod.run(plan, TOKEN, emit) == 3
+    assert said[-1] == ("error", {"code": "checksum"})
+    assert plan.files[0].dest.read_bytes() == FISSION_BODY
+    assert not plan.files[1].dest.exists()
+    assert not stem_models.model_downloaded("stem_fission_small")
+    # What is left under the run's folder is for the parent to remove.
+    model_get.remove_staging(plan, TOKEN)
+    assert [p.name for p in plan.files[0].dest.parent.iterdir()] == [plan.files[0].dest.name]
+
+
+def test_a_restart_fetches_only_the_file_still_missing(tiny_fission, monkeypatch, no_net):
+    plan = model_get.plan_for("stem_fission_small")
+    plan.files[0].dest.parent.mkdir(parents=True)
+    plan.files[0].dest.write_bytes(FISSION_BODY)
+    calls: list = []
+
+    def fetch(f, dst, on_bytes):
+        calls.append(f.url)
+        Path(dst).write_bytes(tiny_fission)
+        on_bytes(f.size)
+
+    monkeypatch.setattr(worker_mod, "_fetch", fetch)
+    said, emit = _events()
+    assert worker_mod.run(plan, TOKEN, emit) == 0
+    assert calls == [plan.files[1].url]
+    assert said[0] == ("progress", {"bytes": len(FISSION_BODY), "phase": "download"})
+
+
+def test_a_same_size_corrupt_fission_file_is_fetched_again(tiny_fission, monkeypatch, no_net):
+    plan = model_get.plan_for("stem_fission_small")
+    plan.files[0].dest.parent.mkdir(parents=True)
+    plan.files[0].dest.write_bytes(b"?" * len(FISSION_BODY))
+    calls: list = []
+
+    def fetch(f, dst, on_bytes):
+        calls.append(f.url)
+        Path(dst).write_bytes(FISSION_BODY if f.url == plan.files[0].url else tiny_fission)
+
+    monkeypatch.setattr(worker_mod, "_fetch", fetch)
+    said, emit = _events()
+    assert worker_mod.run(plan, TOKEN, emit) == 0
+    assert len(calls) == 2 and plan.files[0].dest.read_bytes() == FISSION_BODY
+
+
+def test_a_fission_download_with_no_room_fetches_nothing(tiny_fission, monkeypatch, no_net):
+    plan = model_get.plan_for("stem_fission_small")
+    calls: list = []
+    monkeypatch.setattr(worker_mod, "_fetch", _writer(calls=calls))
+
+    class Usage:
+        free = plan.total  # the files fit, the spare does not
+
+    monkeypatch.setattr(worker_mod.shutil, "disk_usage", lambda path: Usage)
+    said, emit = _events()
+    assert worker_mod.run(plan, TOKEN, emit) == 3
+    assert said[-1] == ("error", {"code": "disk"}) and calls == []
+    assert not plan.files[0].dest.exists()
+
+
+def test_a_fission_download_cut_off_by_a_stop_leaves_nothing_under_the_final_name(
+    tiny_fission, monkeypatch, no_net
+):
+    plan = model_get.plan_for("stem_fission_small")
+
+    def fetch(f, dst, on_bytes):
+        Path(dst).write_bytes(b"half")
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(worker_mod, "_fetch", fetch)
+    said, emit = _events()
+    with pytest.raises(KeyboardInterrupt):
+        worker_mod.run(plan, TOKEN, emit)
+    assert not any(f.dest.exists() for f in plan.files)
+    model_get.remove_staging(plan, TOKEN)
+    assert not any(plan.files[0].dest.parent.glob(".stemdeck-get-*"))
+
+
+def test_a_fission_plan_that_is_not_the_registry_is_refused(tiny_fission, monkeypatch, no_net):
+    import dataclasses
+
+    plan = model_get.plan_for("stem_fission_small")
+    calls: list = []
+    monkeypatch.setattr(worker_mod, "_fetch", _writer(calls=calls))
+    for bad in (
+        dataclasses.replace(plan.files[0], url="https://evil.example/x.pt"),
+        dataclasses.replace(plan.files[0], via="kim"),
+        dataclasses.replace(plan.files[0], dest=plan.files[0].dest.parent.parent / "x.pt"),
+        dataclasses.replace(plan.files[0], sha256="0" * 64),
+    ):
+        said, emit = _events()
+        broken = model_get.Plan(plan.model_id, plan.family, (bad, *plan.files[1:]))
+        assert worker_mod.run(broken, TOKEN, emit) != 0, bad
+        assert said[-1][0] == "error"
+    assert calls == []
+
+
+@pytest.mark.skipif(os.name == "nt", reason="creating a link needs a privilege on Windows")
+def test_a_link_in_the_models_folder_is_refused(tiny_fission, monkeypatch, no_net, tmp_path):
+    plan = model_get.plan_for("stem_fission_small")
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    plan.files[0].dest.parent.parent.mkdir(parents=True, exist_ok=True)
+    plan.files[0].dest.parent.symlink_to(elsewhere, target_is_directory=True)
+    calls: list = []
+    monkeypatch.setattr(worker_mod, "_fetch", _writer(calls=calls))
+    said, emit = _events()
+    assert worker_mod.run(plan, TOKEN, emit) != 0
+    assert calls == [] and not list(elsewhere.iterdir())
+
+
+async def test_the_route_starts_a_fission_download_and_a_finished_one_is_409(
+    client, tiny_fission, monkeypatch
+):
+    """The real plan and inventory entry: Fission is offered while its weights
+    are missing, one run claims the slot, and complete weights answer 409."""
+    from app.api import config as config_api
+
+    monkeypatch.setattr(config_api, "_available", lambda model_id: True)
+    plan = model_get.plan_for("stem_fission_small")
+    started: list[str] = []
+
+    async def fake_run(p, token, cancel, holds_lock):
+        started.append(p.model_id)
+        for f, body in zip(p.files, (FISSION_BODY, tiny_fission), strict=True):
+            f.dest.parent.mkdir(parents=True, exist_ok=True)
+            f.dest.write_bytes(body)
+        if holds_lock:
+            from app.pipeline.runner import _pipeline_lock
+
+            _pipeline_lock.release()
+        model_get.settle({"state": "done", "phase": None, "error_code": None})
+
+    monkeypatch.setattr(config_api, "_run", fake_run)
+    async with client as c:
+        r = await c.post("/api/models/stem_fission_small/download")
+        assert r.status_code == 202, r.text
+        assert (await _settled(c))["state"] == "done"
+        assert started == ["stem_fission_small"]
+        assert model_get.snapshot()["model"] == "stem_fission_small"
+        assert all(f.dest.is_file() for f in plan.files)
+        _refused(await c.post("/api/models/stem_fission_small/download"), 409, "downloaded")
+        # The other model is a plan of the registry too, and is not mistaken
+        # for the one that is there.
+        _refused(await c.post("/api/models/stem_fission_nope/download"), 404, "not_found")

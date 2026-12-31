@@ -327,12 +327,12 @@ DEFORMER_MIN_RAM_LIMIT_GB = 12
 # repository is not gated. The Small and Large encoders are different files,
 # so both models installed is 5.9 GB. dereverb-v1-Large is not used.
 STEM_FISSION_REVISION = "42d524af9997186360cc6a5dcc227c6100ac178a"
-_STEM_FISSION_HUB = f"https://huggingface.co/facebook/stem-fission/resolve/{STEM_FISSION_REVISION}/"
+STEM_FISSION_HUB = f"https://huggingface.co/facebook/stem-fission/resolve/{STEM_FISSION_REVISION}/"
 
 
 def _fission_file(name: str, sha256: str, size: int) -> ModelFile:
     return ModelFile(
-        url=_STEM_FISSION_HUB + name, sha256=sha256, size=size, relpath=f"stem_fission/{name}"
+        url=STEM_FISSION_HUB + name, sha256=sha256, size=size, relpath=f"stem_fission/{name}"
     )
 
 
@@ -1086,6 +1086,22 @@ def _fission_fits(model: StemModel, device: str, vram_mb: int | None) -> bool:
     return False
 
 
+def fission_no_fit_reason(model_id: str, device: str, vram_mb: int | None) -> str | None:
+    """Why Stem Fission ``model_id`` does not fit ``device``, for Settings to
+    say it: "cpu" (a model that is not offered on the processor: v1-Large),
+    "vram" (a graphics card whose memory is known and under the model's
+    need), "device" (Apple's graphics, or a device this does not know). None
+    when it fits, and for a model that is not a Stem Fission."""
+    model = MODELS.get(model_id)
+    if model is None or model.engine != "stem_fission" or _fission_fits(model, device, vram_mb):
+        return None
+    if device == "cpu":
+        return "cpu"
+    if device == "cuda":
+        return "vram"
+    return "device"
+
+
 def fits(
     model_id: str,
     device: str,
@@ -1242,7 +1258,10 @@ def catalog(
     "weights_bytes" (the file and its size the person downloads), and
     "native" (its twelve slots), "min_vram_mb" and "min_ram_mb" (what it
     needs), and, when ``device`` is given, "fits": whether it may run there
-    with ``vram_mb`` and ``ram_mb``. Never a path. Every other built-in says
+    with ``vram_mb`` and ``ram_mb``. A Stem Fission says "fits" the same way,
+    with "fits_reason" ("cpu", "vram", "device" or None) and "min_vram_mb"
+    and "cpu_ok", and stays "available" before its weights are downloaded:
+    "downloaded" says whether they are. Never a path. Every other built-in says
     "brought": false and "requires_terms": false.
 
     A model the person added is listed while it is usable, after the built-in
@@ -1285,6 +1304,13 @@ def catalog(
     if device is not None:
         for model_id in BROUGHT:
             models[model_id]["fits"] = fits(model_id, device, vram_mb, ram_mb, policy)
+        # Stem Fission: "fits" as for DeFormer, and why not, so the page says
+        # the right reason (its memory floor and whether it runs on the CPU).
+        for model_id, model in MODELS.items():
+            if model.engine == "stem_fission":
+                reason = fission_no_fit_reason(model_id, device, vram_mb)
+                models[model_id]["fits"] = reason is None
+                models[model_id]["fits_reason"] = reason
     for entry in added:
         models[entry["id"]] = _user_catalog_entry(entry, bool(available(entry["id"])))
     return {
@@ -1330,6 +1356,8 @@ def _builtin_catalog_entry(
             min_vram_mb=m.min_vram_mb,
             min_ram_mb=m.min_ram_mb,
         )
+    if m.engine == "stem_fission":
+        entry.update(min_vram_mb=m.min_vram_mb, cpu_ok=m.cpu_ok)
     return entry
 
 

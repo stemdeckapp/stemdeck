@@ -30,6 +30,7 @@ import { STEM_MODELS_CHANGED_EVENT } from "./laneModelView.js";
 import {
   DOWNLOAD_POLL_FAILS,
   DOWNLOAD_POLL_MS,
+  MODELS_CHANGED_EVENT,
   canDownload,
   downloadErrorText,
   downloadRunning,
@@ -224,6 +225,7 @@ export async function wireModelsSettings(overlay) {
           poll();
         } else if (downloadRunning(was)) {
           await reload();
+          overlay.dispatchEvent(new CustomEvent(MODELS_CHANGED_EVENT));
         }
       } catch (err) {
         pollFails += 1;
@@ -261,6 +263,7 @@ export async function wireModelsSettings(overlay) {
     if (code === "downloaded") {
       // It arrived meanwhile (a song needed it): the list says so.
       await reload();
+      overlay.dispatchEvent(new CustomEvent(MODELS_CHANGED_EVENT));
       return;
     }
     refused = { id: m.id, text: downloadErrorText(code, t) };

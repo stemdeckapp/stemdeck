@@ -285,6 +285,37 @@ def test_fits(model_id, device, vram, ok):
     assert stem_models.fits(model_id, device, vram, None) is ok
 
 
+@pytest.mark.parametrize(
+    ("model_id", "device", "vram", "reason"),
+    [
+        (SMALL, "cuda", 24576, None),
+        (SMALL, "cuda", 2048, "vram"),
+        (LARGE, "cuda", 4096, "vram"),
+        (LARGE, "cuda", None, None),
+        (SMALL, "cpu", None, None),
+        (LARGE, "cpu", None, "cpu"),
+        (SMALL, "mps", None, "device"),
+        (LARGE, "xpu", None, "device"),
+    ],
+)
+def test_the_reason_a_fission_does_not_fit(model_id, device, vram, reason):
+    assert stem_models.fission_no_fit_reason(model_id, device, vram) == reason
+    catalog = stem_models.catalog(
+        lead_backing_available=True,
+        include_user=False,
+        device=device,
+        vram_mb=vram,
+    )
+    entry = catalog["models"][model_id]
+    assert entry["fits"] is (reason is None) and entry["fits_reason"] == reason
+
+
+def test_the_catalog_sends_no_fission_fit_without_a_device():
+    catalog = stem_models.catalog(lead_backing_available=True, include_user=False)
+    assert "fits" not in catalog["models"][LARGE]
+    assert stem_models.fission_no_fit_reason("htdemucs_6s", "cpu", None) is None
+
+
 @pytest.mark.usefixtures("installed", "downloaded")
 def test_a_choice_this_machine_cannot_run_resolves_to_the_recommendation():
     choices = dict.fromkeys(SELECTABLE_STEMS, "auto")
@@ -442,8 +473,11 @@ def test_the_catalog_lists_fission_with_its_size_and_no_deformer_fields():
         assert entry["downloaded"] is False and entry["available"] is True
         assert entry["brought"] is False and entry["requires_terms"] is False
         assert entry["note_key"] is None
-        # Settings reads "fits" as DeFormer's memory warning: not sent yet.
-        assert "fits" not in entry
+        # "fits" with its reason, so Settings says the Fission reason and not
+        # DeFormer's "needs 16 GB" text.
+        assert entry["fits"] is True and entry["fits_reason"] is None
+        assert entry["cpu_ok"] is (model_id == SMALL)
+        assert entry["min_vram_mb"] == (4096 if model_id == SMALL else 8192)
     rows = {r["stem"]: r.get("choices") for r in catalog["stems"] if "choices" in r}
     for stem in SELECTABLE_STEMS:
         assert (SMALL in rows[stem]) == (stem in FISSION_STEMS)

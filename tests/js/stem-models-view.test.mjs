@@ -12,8 +12,10 @@ import {
   estimateLine,
   fixedLine,
   hasStemModels,
+  fissionNeedsDownload,
   hintLine,
   isUserModel,
+  noFitText,
   noteLine,
   passSeconds,
   planMinutes,
@@ -270,6 +272,43 @@ const userVocalsCpu = (() => {
   return { ...base, stem_model_catalog: { ...base.stem_model_catalog, stems: base.stem_model_catalog.stems.map((e) => (e.stem === "vocals" ? { ...e, choices: [...e.choices, USER_ID] } : e)) } };
 })();
 eq("the cpu reason ignores a vocal model the user added", whyLine(userVocalsCpu, t, "en"), en["settings.stemModels.why.unavailable"]);
+
+// Stem Fission: chosen before its weights are downloaded (available stays
+// true, "downloaded" says whether they are), and its own no-fit reasons.
+const FISSION = (over) => ({ engine: "stem_fission", license: "MIT", source_url: "https://huggingface.co/facebook/stem-fission", cpu_rtf: null, gpu_rtf: null, available: true, downloaded: false, note_key: null, brought: false, fits: true, fits_reason: null, ...over });
+const FISSION_MODELS = {
+  ...MODELS,
+  stem_fission_small: FISSION({ name: "Stem Fission v1-Small", download_bytes: 1_774_401_470, min_vram_mb: 4096, cpu_ok: true }),
+  stem_fission_large: FISSION({ name: "Stem Fission v1-Large", download_bytes: 4_136_593_336, min_vram_mb: 8192, cpu_ok: false }),
+};
+const fission = (over = {}, { device = "cuda", models = FISSION_MODELS } = {}) => settings({ device, reason: device === "cuda" ? "gpu" : "cpu", models: Object.fromEntries(Object.entries(models).map(([id, m]) => [id, id.startsWith("stem_fission") ? { ...m, ...(over[id] || {}) } : m])) });
+
+const fDown = fission();
+check("a Stem Fission not downloaded needs a download", fissionNeedsDownload(fDown, "stem_fission_large") && fissionNeedsDownload(fDown, "stem_fission_small"));
+check("a downloaded Stem Fission does not", !fissionNeedsDownload(fission({ stem_fission_large: { downloaded: true } }), "stem_fission_large"));
+check("a Demucs model not downloaded is not a Fission download", !fissionNeedsDownload(fDown, "htdemucs_ft"));
+check("a Fission this install cannot run is unavailable, not a download", !fissionNeedsDownload(fission({ stem_fission_small: { available: false } }), "stem_fission_small"));
+eq("the option is tagged, not disabled", (({ label, disabled }) => ({ label, disabled }))(stemOptions(fDown, "drums", ["htdemucs_6s", "stem_fission_large"], t)[1]), { label: "Stem Fission v1-Large (Download needed)", disabled: false });
+eq("a downloaded Fission has no tag", stemOptions(fission({ stem_fission_large: { downloaded: true } }), "drums", ["stem_fission_large"], t)[0].label, "Stem Fission v1-Large");
+eq("the hint says where it is downloaded, in GB", hintLine(fDown, "stem_fission_large", t, "en"), "Not downloaded yet: 4.1 GB, downloaded in Settings, Models. License: MIT.");
+eq("Small is 1.8 GB", hintLine(fDown, "stem_fission_small", t, "en"), "Not downloaded yet: 1.8 GB, downloaded in Settings, Models. License: MIT.");
+eq("a downloaded Fission says its licence only", hintLine(fission({ stem_fission_small: { downloaded: true } }), "stem_fission_small", t, "en"), "Downloaded. License: MIT.");
+eq("not downloaded is its own warning", warningFor(fDown, "stem_fission_small", t, "en"), { kind: "notDownloaded", text: en["settings.stemModels.fissionNotDownloaded"] });
+eq("a downloaded Fission that fits has no warning", warningFor(fission({ stem_fission_small: { downloaded: true } }), "stem_fission_small", t, "en"), null);
+// The no-fit reasons, each its own words, never DeFormer's 16 GB text.
+const noFitCpu = fission({ stem_fission_large: { fits: false, fits_reason: "cpu" } }, { device: "cpu" });
+eq("v1-Large on the processor says so", warningFor(noFitCpu, "stem_fission_large", t, "en"), { kind: "noFit", text: en["settings.stemModels.fissionNoFit.cpu"] });
+const noFitVram = fission({ stem_fission_large: { fits: false, fits_reason: "vram" }, stem_fission_small: { fits: false, fits_reason: "vram" } });
+eq("v1-Large on a small card says 8 GB", warningFor(noFitVram, "stem_fission_large", t, "en").text, "This graphics card has less memory than this model needs (about 8 GB). The next track uses the recommended model.");
+eq("v1-Small on a small card says 4 GB", warningFor(noFitVram, "stem_fission_small", t, "en").text.includes("about 4 GB"), true);
+eq("Apple graphics is the device reason", noFitText(fission({ stem_fission_small: { fits: false, fits_reason: "device" } }, { device: "mps" }), "stem_fission_small", t, "en"), en["settings.stemModels.fissionNoFit.device"]);
+eq("an unknown reason falls to the device text", noFitText(fission({ stem_fission_small: { fits: false, fits_reason: "other" } }), "stem_fission_small", t, "en"), en["settings.stemModels.fissionNoFit.device"]);
+check("no Fission reason mentions 16 GB", ["cpu", "vram", "device"].every((r) => !noFitText(fission({ stem_fission_large: { fits: false, fits_reason: r } }), "stem_fission_large", t, "en").includes("16 GB")));
+check("DeFormer keeps its own text", noFitText(settings({ models: { ...MODELS, deformer_m: { ...MODELS.htdemucs_6s, engine: "deformer", brought: true, fits: false } } }), "deformer_m", t, "en") === en["settings.stemModels.deformerNoFit"]);
+eq("no fit beats not downloaded", warningFor(noFitCpu, "stem_fission_large", t, "en").kind, "noFit");
+eq("Small on the processor fits and is only not downloaded", warningFor(fission({}, { device: "cpu" }), "stem_fission_small", t, "en").kind, "notDownloaded");
+eq("the saved choice is kept before the download", selectedValue(settings({ saved: { ...auto5(), drums: "stem_fission_large" }, models: FISSION_MODELS }), "drums"), "stem_fission_large");
+eq("a Fission choice is sent as itself", postValue(fDown, "drums", "stem_fission_large"), "stem_fission_large");
 
 // Every key this module reads is in every table.
 const KEYS = Object.keys(en).filter((k) => k.startsWith("settings.stemModels.") || k.startsWith("help.set.stem"));
