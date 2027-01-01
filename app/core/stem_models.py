@@ -812,6 +812,18 @@ def engine_of(model_id: str) -> Engine:
     return "demucs"
 
 
+def plan_uses_demucs(plan: Mapping[str, str] | None) -> bool:
+    """Whether any stem of ``plan`` is produced by a Demucs model.
+
+    Separation quality (shifts) changes the Demucs passes only, so it matters
+    only then. An empty or missing plan is the base model, which is Demucs."""
+    if not plan:
+        return True
+    return any(
+        engine_of(model_id) == "demucs" for model_id in plan.values() if isinstance(model_id, str)
+    )
+
+
 def single_deformer(plan: Mapping[str, str] | None) -> str | None:
     """The DeFormer ``plan`` names for every selectable stem, when it names
     the same one for all five, else None. Only such a plan makes the part

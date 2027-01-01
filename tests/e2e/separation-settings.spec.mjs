@@ -59,12 +59,16 @@ function stemFields(machine, saved) {
   if (reason === "gpu") recommended.vocals = "kim_mel_roformer";
   const resolved = Object.fromEntries(STEMS5.map((s) => {
     const v = saved[s];
+    if (machine.noDemucs) return [s, "stem_fission_large"];
     return [s, v && v !== "auto" && models[v]?.available !== false ? v : recommended[s]];
   }));
   return {
     demucs_device_resolved: machine.device,
     demucs_devices_available: machine.device === "cuda" ? ["cuda", "cpu"] : ["cpu"],
     separation_quality: "standard",
+    // As the server says it (#1456): Best applies while a Demucs model still
+    // supplies at least one stem of the plan.
+    separation_quality_applies: Object.values(resolved).some((id) => /demucs/.test(id)),
     stem_models: { ...saved },
     stem_models_resolved: resolved,
     stem_models_recommended: recommended,
@@ -368,4 +372,24 @@ test("v1-Large on the processor says it does not run there, not DeFormer's memor
   await expect(warn).toHaveAttribute("data-kind", "noFit");
   await expect(warn).toHaveText(/does not run on the processor/);
   await expect(warn).not.toContainText("16 GB");
+});
+
+test("Separation quality stays on while Demucs still supplies guitar and piano (#1456)", async ({ page }) => {
+  await stubMachine(page, { device: "cuda", fission: "ready" });
+  await openSeparation(page);
+  const quality = page.locator(".set-separation-quality");
+  await expect(quality).toBeEnabled();
+  await expect(page.locator(".set-quality-off")).toBeHidden();
+  // Fission for vocals, drums and bass: Demucs still supplies the rest.
+  for (const stem of ["vocals", "drums", "bass"]) await select(page, stem).selectOption("stem_fission_large");
+  await expect(quality).toBeEnabled();
+  await expect(page.locator(".set-quality-off")).toBeHidden();
+});
+
+test("Separation quality is off, with the reason, when no stem of the plan uses Demucs (#1456)", async ({ page }) => {
+  // The server's answer for a plan with no Demucs stem (all from DeFormer, say).
+  await stubMachine(page, { device: "cuda", fission: "ready", noDemucs: true });
+  await openSeparation(page);
+  await expect(page.locator(".set-separation-quality")).toBeDisabled();
+  await expect(page.locator(".set-quality-off")).toHaveText("Not used: no stem in the current plan uses Demucs.");
 });

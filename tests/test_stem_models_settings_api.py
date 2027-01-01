@@ -443,3 +443,33 @@ def test_the_processor_stays_off_where_free_memory_cannot_be_read(monkeypatch):
     _settings.set_deformer_cpu(True)
     monkeypatch.setattr(memory, "available_ram_mb", lambda: None)
     assert _settings.deformer_policy().cpu is False
+
+
+@pytest.mark.parametrize(
+    ("plan", "applies"),
+    [
+        (dict.fromkeys(SELECTABLE_STEMS, SIX), True),
+        (dict.fromkeys(SELECTABLE_STEMS, FT), True),
+        # Fission covers vocals, drums and bass: Demucs still supplies the rest.
+        ({**dict.fromkeys(SELECTABLE_STEMS, SIX), "vocals": FS, "drums": FS, "bass": FS}, True),
+        (dict.fromkeys(SELECTABLE_STEMS, FS), False),
+        (dict.fromkeys(SELECTABLE_STEMS, DM), False),
+        ({**dict.fromkeys(SELECTABLE_STEMS, KIM)}, False),
+        ({}, True),
+        (None, True),
+    ],
+)
+def test_plan_uses_demucs(plan, applies):
+    assert stem_models.plan_uses_demucs(plan) is applies
+
+
+def test_the_answer_says_whether_separation_quality_applies(client, monkeypatch):
+    import app.main as main
+
+    assert client.get("/api/settings").json()["separation_quality_applies"] is True
+    monkeypatch.setattr(main, "resolve_stem_models", lambda _d: dict.fromkeys(SELECTABLE_STEMS, FS))
+    body = client.get("/api/settings").json()
+    assert body["separation_quality_applies"] is False
+    # Disabled on screen, not erased: the saved value stays and can be posted.
+    assert client.post("/api/settings", json={"separation_quality": "best"}).status_code == 200
+    assert client.get("/api/settings").json()["separation_quality"] == "best"

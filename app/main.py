@@ -572,6 +572,7 @@ def _stem_models_payload(device: str) -> dict[str, object]:
     choices = {stem: "auto" for stem in stem_models.SELECTABLE_STEMS}
     try:
         choices = get_stem_model_choices()
+        resolved = resolve_stem_models(device)
         lead_backing = vocal_split_capability()
         catalog = stem_models.catalog(
             lead_backing_available=lead_backing["available"],
@@ -586,7 +587,11 @@ def _stem_models_payload(device: str) -> dict[str, object]:
             "stem_models": choices,
             # Both follow a saved speed test that still describes this
             # machine (app/core/speed_test.py), as the next job does.
-            "stem_models_resolved": resolve_stem_models(device),
+            "stem_models_resolved": resolved,
+            # Separation quality changes the Demucs passes only: False when
+            # no stem of the next job's plan uses Demucs, and Settings then
+            # disables the control. The saved value is kept.
+            "separation_quality_applies": stem_models.plan_uses_demucs(resolved),
             "stem_models_recommended": recommended_stem_models(device),
             # "over-budget" when a fresh speed test moved the vocals off Kim.
             "stem_models_reason": stem_models_reason(device),
@@ -607,6 +612,7 @@ def _stem_models_payload(device: str) -> dict[str, object]:
         return {
             "stem_models": choices,
             "stem_models_resolved": base,
+            "separation_quality_applies": True,
             "stem_models_recommended": dict(base),
             "stem_models_reason": "unavailable",
             "stem_model_catalog": stem_models.catalog(

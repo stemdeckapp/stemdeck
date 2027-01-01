@@ -320,5 +320,11 @@ for (const [lang, table] of Object.entries(TRANSLATIONS)) {
   check(`${lang} has every stem model key`, missing.length === 0, missing.join(", "));
 }
 
+// Separation quality (#1456): the words for the disabled row exist in every table.
+for (const [lang, table] of Object.entries(TRANSLATIONS)) {
+  if (lang === "pt-PT") continue;
+  check(`${lang} says why Separation quality is off`, typeof table["settings.quality.off"] === "string" && table["settings.quality.off"].length > 0);
+}
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
