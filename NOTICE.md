@@ -4,8 +4,9 @@ StemDeck is free software under the GNU Affero General Public License, version 3
 (AGPL-3.0-only). The full text is in [LICENSE](LICENSE), and the source code is at
 <https://github.com/stemdeckapp/stemdeck>.
 
-This file lists the outside data, services and models StemDeck uses. The software packed into
-each download has its own list: `THIRD_PARTY_NOTICES.txt` and the `licenses/` folder there.
+This file lists the outside data, services and models StemDeck uses, and the audio driver kit in
+its Windows builds. The software packed into each download has its own list:
+`THIRD_PARTY_NOTICES.txt` and the `licenses/` folder there.
 
 "See their terms" means StemDeck's own files do not establish a license for that source. Read the
 linked page before you reuse its data.
@@ -50,3 +51,22 @@ yourself. [docs/models.md](docs/models.md) has the details and any open question
 | [Piano Transcription](https://zenodo.org/records/4034264) | Qiuqiang Kong (ByteDance) | CC BY 4.0 |
 | [YourMT3+](https://huggingface.co/mimbres/YourMT3) | Sungkyun Chang | Apache-2.0 |
 | [MuScriptor](https://huggingface.co/MuScriptor), you supply the weights | Kyutai and Mirelo | CC BY-NC 4.0, non-commercial |
+
+## Audio drivers on Windows
+
+| Software | Used for | License |
+|---|---|---|
+| ASIO® SDK 2.3.5, (c) 2026 Steinberg Media Technologies GmbH | Talking to an audio interface through its ASIO driver. Only in Windows builds made with ASIO support | [GPLv3](https://www.gnu.org/licenses/gpl-3.0.html), with some files under a BSD 3-clause license |
+
+Steinberg offers this SDK under its own ASIO License or under version 3 of the GNU General Public
+License. StemDeck uses it under the GPLv3, which can be combined with the AGPLv3 (section 13 of
+both licenses). The BSD text is in the `THIRD_PARTY_NOTICES.txt` of the Windows download, and the
+GPLv3 text is beside it in `GPL-3.0.txt`.
+
+The SDK is not in this repository. Its source is
+<https://download.steinberg.net/sdk_downloads/ASIO-SDK_2.3.5_2026-12-10.zip>.
+[scripts/ci/fetch-asio-sdk.ps1](scripts/ci/fetch-asio-sdk.ps1) downloads that file for a build and
+checks its SHA-256. If the link stops working, open an issue at
+<https://github.com/stemdeckapp/stemdeck/issues> and the source will be provided by another means.
+
+ASIO is a registered trademark of Steinberg Media Technologies GmbH.
