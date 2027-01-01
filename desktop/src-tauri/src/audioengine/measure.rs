@@ -118,7 +118,7 @@ fn output_side(
     move |block, now| {
         block.fill(0.0);
         if shared.is_muted() {
-            shared.silent.store(true, Relaxed);
+            shared.hand_out_silence();
             return;
         }
         if probe.fire.swap(false, Acquire) {
@@ -221,10 +221,13 @@ mod tests {
         let mut output = output_side(Arc::clone(&probe), Arc::clone(&shared), RATE);
         shared.mute();
         probe.fire();
-        let mut block = [1.0; 64];
-        output(&mut block, Instant::now());
-        assert_eq!(block, [0.0; 64]);
-        assert!(shared.silent.load(Relaxed));
+        for _ in 0..2 {
+            assert!(!shared.is_silent());
+            let mut block = [1.0; 64];
+            output(&mut block, Instant::now());
+            assert_eq!(block, [0.0; 64]);
+        }
+        assert!(shared.is_silent());
     }
 
     #[test]

@@ -29,6 +29,9 @@ pub fn monitor(shared: &Arc<Shared>, rate: u32, frames: u32, gain: f32) -> Callb
                 state.dropped.store(dropped, Relaxed);
 
                 let mut open = !state.is_muted() && !state.feedback.load(Relaxed);
+                if !open && fade.is_silent() {
+                    state.hand_out_silence();
+                }
                 let mut limited = false;
                 for sample in block.iter_mut() {
                     let input = *sample;
@@ -42,9 +45,6 @@ pub fn monitor(shared: &Arc<Shared>, rate: u32, frames: u32, gain: f32) -> Callb
                 }
                 if limited {
                     state.limited.fetch_add(1, Relaxed);
-                }
-                if !open && fade.is_silent() {
-                    state.silent.store(true, Relaxed);
                 }
             },
         }
@@ -117,12 +117,17 @@ mod tests {
         rig.shared.mute();
         let first = rig.play(&[0.5; 128]);
         assert!(first[0] > 0.45, "no jump to silence");
-        assert!(!rig.shared.silent.load(Relaxed));
-        for _ in 0..4 {
-            rig.play(&[0.5; 128]);
+        // 480 samples of fade: three more blocks with sound in them.
+        for _ in 0..3 {
+            assert!(rig.play(&[0.5; 128])[0] > 0.0);
+            assert!(!rig.shared.is_silent());
         }
-        assert!(rig.shared.silent.load(Relaxed));
+        // The first silent block is asked for while the last of the fade is
+        // still being played.
         assert_eq!(rig.play(&[0.5; 128]), vec![0.0; 128]);
+        assert!(!rig.shared.is_silent());
+        assert_eq!(rig.play(&[0.5; 128]), vec![0.0; 128]);
+        assert!(rig.shared.is_silent());
     }
 
     #[test]

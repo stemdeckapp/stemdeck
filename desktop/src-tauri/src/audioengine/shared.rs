@@ -9,6 +9,11 @@ use std::time::Instant;
 use super::backend::{Callbacks, StreamEvent};
 use super::guard;
 
+/// A driver plays one block while it asks for the next. So when it takes the
+/// second silent block, the end of the fade out has left it, and closing the
+/// device cuts nothing off.
+const SILENT_BLOCKS: u32 = 2;
+
 /// Counters and flags of one run. Atomics only: the audio threads write them
 /// and never wait for a reader.
 #[derive(Default)]
@@ -30,8 +35,8 @@ pub struct Shared {
     pub limited: AtomicU64,
     /// Fade out and stay silent. Never taken back.
     muted: AtomicBool,
-    /// The fade out is done.
-    pub silent: AtomicBool,
+    /// Blocks of nothing but silence handed out since the fade out.
+    silent_blocks: AtomicU32,
     pub feedback: AtomicBool,
     lost: AtomicBool,
     panicked: AtomicBool,
@@ -48,6 +53,16 @@ impl Shared {
 
     pub fn is_muted(&self) -> bool {
         self.muted.load(Relaxed)
+    }
+
+    /// The output side hands out a whole block of silence after the fade out.
+    pub fn hand_out_silence(&self) {
+        self.silent_blocks.fetch_add(1, Relaxed);
+    }
+
+    /// The fade out is done and the driver has played it.
+    pub fn is_silent(&self) -> bool {
+        self.silent_blocks.load(Relaxed) >= SILENT_BLOCKS
     }
 
     pub fn is_lost(&self) -> bool {

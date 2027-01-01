@@ -31,6 +31,8 @@ pub struct Fake {
     pub source: Mutex<Source>,
     /// Frames delivered, whatever was asked for. 0: as asked.
     pub grant: AtomicU32,
+    /// The rest between two blocks.
+    pub rest: Mutex<Duration>,
     /// The driver stops calling back, or never starts.
     pub quiet: AtomicBool,
     /// Tell the engine once that the device is gone.
@@ -69,6 +71,7 @@ impl Fake {
             open_panics: AtomicBool::new(false),
             source: Mutex::new(Source::Level(0.25)),
             grant: AtomicU32::new(0),
+            rest: Mutex::new(Duration::from_micros(200)),
             quiet: AtomicBool::new(false),
             lose: AtomicBool::new(false),
             glitch: AtomicBool::new(false),
@@ -113,7 +116,8 @@ impl Fake {
                 let peak = output.iter().fold(0.0f32, |m, s| m.max(s.abs()));
                 self.level.store(peak.to_bits(), SeqCst);
             }
-            std::thread::sleep(Duration::from_micros(200));
+            let rest = *self.rest.lock().unwrap();
+            std::thread::sleep(rest);
         }
     }
 }

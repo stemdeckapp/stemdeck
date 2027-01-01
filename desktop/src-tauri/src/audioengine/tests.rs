@@ -177,6 +177,18 @@ fn it_starts_is_heard_and_stops() {
 }
 
 #[test]
+fn a_slow_driver_still_plays_the_whole_fade_out() {
+    // So slow that the engine is always waiting for the next block. Closing on
+    // the block the fade ends in would leave that block as the last one.
+    let r = rig(quick());
+    *r.fake.rest.lock().unwrap() = Duration::from_millis(20);
+    r.start().unwrap();
+    until("the input at the output", || r.fake.out_level() == 0.25);
+    r.engine.stop(r.session).unwrap();
+    assert_eq!(r.fake.out_level(), 0.0);
+}
+
+#[test]
 fn the_buffer_reported_is_the_one_delivered() {
     let r = rig(quick());
     r.fake.grant.store(441, SeqCst);

@@ -158,7 +158,8 @@ struct Limits {
     list: Duration,
     open: Duration,
     close: Duration,
-    /// The fade out takes 10 ms, plus the block being played.
+    /// The longest wait for the fade out. It takes 10 ms, the block being
+    /// played and two silent ones: under 50 ms at 512 frames and 44.1 kHz.
     fade: Duration,
     /// From the opened stream to audio both ways.
     first_audio: Duration,
@@ -180,7 +181,7 @@ impl Default for Limits {
             list: Duration::from_secs(15),
             open: Duration::from_secs(8),
             close: Duration::from_secs(4),
-            fade: Duration::from_millis(50),
+            fade: Duration::from_millis(100),
             first_audio: Duration::from_secs(3),
             stall: Duration::from_secs(2),
             tick: Duration::from_millis(100),
@@ -349,13 +350,13 @@ fn trouble(shared: &Shared) -> Option<&'static str> {
     }
 }
 
-/// Fade out, and wait for that while the driver still plays.
+/// Fade out, and wait until the driver has played it.
 fn silence(shared: &Shared, wait: Duration) {
     shared.mute();
     let deadline = Instant::now() + wait;
     while shared.blocks().1 > 0
         && !shared.is_lost()
-        && !shared.silent.load(Ordering::Relaxed)
+        && !shared.is_silent()
         && Instant::now() < deadline
     {
         std::thread::sleep(Duration::from_millis(1));
