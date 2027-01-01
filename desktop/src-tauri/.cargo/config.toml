@@ -1,0 +1,8 @@
+# A build with ASIO support needs the Steinberg ASIO SDK. When CPAL_ASIO_DIR is
+# not set, asio-sys takes whatever is in %TEMP%\asio_sdk, or downloads an SDK
+# with no version and no hash check. This default names a folder that does not
+# exist, so such a build stops instead, and the error shows the script to run.
+# scripts/ci/fetch-asio-sdk.ps1 sets the real folder, and a variable that is
+# already set wins over this one (#1448). Builds without ASIO never read it.
+[env]
+CPAL_ASIO_DIR = { value = "asio-sdk-missing--run-scripts-ci-fetch-asio-sdk.ps1", relative = true }
