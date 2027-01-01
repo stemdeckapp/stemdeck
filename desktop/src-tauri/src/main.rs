@@ -5,6 +5,7 @@
 // to setup.log through shell_log.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod audioengine;
 mod backendjob;
 mod certs;
 mod childproc;
@@ -687,6 +688,13 @@ fn main() {
         .manage(dropin::DropInbox::default())
         // MIDI controllers (#1151). Dormant: nothing starts until the page asks.
         .manage(midiio::MidiIo::default())
+        // Audio outside the web view (#1449). Off until the page starts it.
+        .manage(audioengine::AudioEngine::default())
+        .on_page_load(|webview, load| {
+            if load.event() == tauri::webview::PageLoadEvent::Started {
+                audioengine::page_left(&webview.state::<audioengine::AudioEngine>());
+            }
+        })
         // Only ever fires where the native drop handler is on, which is Linux
         // (see dropin::NATIVE_FILE_DROP). Elsewhere the page handles drops.
         .on_window_event(|window, event| {
@@ -759,6 +767,12 @@ fn main() {
             midiio::midi_io_open_output,
             midiio::midi_io_close_output,
             midiio::midi_io_send,
+            audioengine::audio_engine_status,
+            audioengine::audio_engine_subscribe,
+            audioengine::audio_engine_list,
+            audioengine::audio_engine_start,
+            audioengine::audio_engine_stop,
+            audioengine::audio_engine_measure,
         ])
         .build(tauri::generate_context!())
         .expect("failed to build StemDeck desktop app")
@@ -771,6 +785,8 @@ fn main() {
                 dmabuf::clear_on_exit();
                 // Close MIDI ports, bounded in time (src/midiio/mod.rs).
                 midiio::shutdown(&app_handle.state::<midiio::MidiIo>());
+                // Release the audio device, bounded too (src/audioengine/mod.rs).
+                audioengine::shutdown(&app_handle.state::<audioengine::AudioEngine>());
                 // A stems move holds the store's saves while it brings the
                 // store, and the window's close and a quit wait for the whole
                 // move (stop_backend, ExitRequested below), as do an update
@@ -801,6 +817,7 @@ fn main() {
                     event: tauri::WindowEvent::CloseRequested { api, .. },
                     ..
                 } => {
+                    audioengine::window_closing(&app_handle.state::<audioengine::AudioEngine>());
                     let state = app_handle.state::<BackendState>();
                     if !stop_backend(&state) {
                         api.prevent_close();
@@ -12041,9 +12058,27 @@ mod tests {
             "native_file_drop",
             "open_url",
         ];
-        // Every command is in main.rs: generate_handler! lists them all, and
-        // no other module has one.
-        let source = include_str!("main.rs");
+        // Commands are in main.rs and in modules of their own (midiio,
+        // audioengine), so every source file is read.
+        fn read_sources(dir: &Path, all: &mut String) {
+            for entry in fs::read_dir(dir).expect("the source folder") {
+                let path = entry.expect("a folder entry").path();
+                if path.is_dir() {
+                    read_sources(&path, all);
+                } else if path.extension().is_some_and(|e| e == "rs") {
+                    all.push_str(&fs::read_to_string(&path).expect("a source file"));
+                    all.push('\n');
+                }
+            }
+        }
+        let mut source = String::new();
+        read_sources(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+            &mut source,
+        );
+        for name in ["fn midi_io_send", "fn audio_engine_start"] {
+            assert!(source.contains(name), "{name} was not read");
+        }
         let mut commands = 0;
         let mut lines = source.lines().map(str::trim);
         let mut blocking = Vec::new();

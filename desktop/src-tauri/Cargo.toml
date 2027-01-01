@@ -76,6 +76,9 @@ windows-sys = { version = "0.59", features = [
     "Win32_System_Console",
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_JobObjects",
+    # Releasing the audio device before the computer sleeps
+    # (src/audioengine/power.rs).
+    "Win32_System_Power",
     "Win32_System_Threading",
     # The single-instance guard's messages and its foreground hand-over
     # (src/single_instance.rs).
