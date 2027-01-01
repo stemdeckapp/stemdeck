@@ -6998,7 +6998,8 @@ function openLibraryEditor() {
             <div class="settings-row">
               <div class="settings-row-text">
                 <div class="settings-row-title" data-i18n="settings.quality.title">Separation quality</div>
-                <div class="settings-row-desc" data-i18n="settings.quality.desc">Best runs the separator twice with randomized shifts and averages the result, for cleaner stems in twice the time. Best only applies when Demucs models are selected. Stems made by other models (Stem Fission, Kim, DeFormer) are not changed by it.</div>
+                <div class="settings-row-desc" data-i18n="settings.quality.desc">Best runs the separator twice with randomized shifts and averages the result, for cleaner stems in twice the time.</div>
+                <div class="settings-row-desc set-quality-note"><strong data-i18n="settings.quality.demucsOnly">Best only applies when Demucs models are selected. Stems made by other models (Stem Fission, Kim, DeFormer) are not changed by it.</strong></div>
                 <div class="settings-row-desc set-quality-off" role="status" hidden data-i18n="settings.quality.off">Not used: no stem in the current plan uses Demucs.</div>
               </div>
               <select class="settings-select settings-select-wide set-separation-quality" aria-label="Separation quality" data-i18n-aria-label="settings.quality.title">
