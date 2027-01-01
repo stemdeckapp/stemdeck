@@ -92,6 +92,14 @@ License: GNU Lesser General Public License v2.1 for Chromaprint as a
 Source:  https://github.com/acoustid/chromaprint/releases/tag/v1.6.1
          https://git.ffmpeg.org/ffmpeg.git
 
+Audio driver kit (Windows only)
+-------------------------------
+This download does not contain the Steinberg ASIO® SDK. Windows builds of
+StemDeck made with ASIO support do, under the GNU General Public License v3.
+The source link is in
+https://github.com/stemdeckapp/stemdeck/blob/main/NOTICE.md
+ASIO is a registered trademark of Steinberg Media Technologies GmbH.
+
 OpenCC character table
 ----------------------
 License: Apache License 2.0

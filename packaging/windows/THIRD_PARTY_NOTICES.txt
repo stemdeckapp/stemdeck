@@ -29,6 +29,56 @@ midir (MIDI controllers in the desktop app)
 License: MIT
 Website: https://github.com/Boddlnagg/midir
 
+ASIO® SDK 2.3.5 (only in builds made with ASIO support)
+License: GNU General Public License v3 (GPL-3.0.txt beside this file),
+         and BSD 3-Clause for the host helper files, text below
+Website: https://www.steinberg.net/asiosdk
+StemDeck.exe talks to an audio interface's ASIO driver with code from the
+Steinberg ASIO SDK, Copyright (c) 2026 Steinberg Media Technologies GmbH.
+Steinberg offers the SDK under its own ASIO License or under version 3 of
+the GNU General Public License. StemDeck uses it under the GPLv3, which can
+be combined with StemDeck's own AGPLv3 (section 13 of both licenses).
+
+ASIO is a registered trademark of Steinberg Media Technologies GmbH.
+
+Written offer of source. The source of the SDK code in StemDeck.exe is:
+
+  https://download.steinberg.net/sdk_downloads/ASIO-SDK_2.3.5_2026-12-10.zip
+  SHA-256 ef5c3d2d6ce0ee83adfd90dad9fc1c77a7e0e82e46218312ff610919503d8da6
+
+StemDeck's own source, with the script that fetches and checks that file,
+is at https://github.com/stemdeckapp/stemdeck. If either link stops
+resolving, open an issue at https://github.com/stemdeckapp/stemdeck/issues
+and the source will be provided by another means.
+
+The SDK's host helper files (host/asiodrivers.cpp, host/pc/asiolist.cpp and
+their headers) carry this license:
+
+(c) 2026, Steinberg Media Technologies GmbH, All Rights Reserved
+
+Redistribution and use in source and binary forms, with or without modification,
+are permitted provided that the following conditions are met:
+
+  * Redistributions of source code must retain the above copyright notice,
+    this list of conditions and the following disclaimer.
+  * Redistributions in binary form must reproduce the above copyright notice,
+    this list of conditions and the following disclaimer in the documentation
+    and/or other materials provided with the distribution.
+  * Neither the name of the Steinberg Media Technologies nor the names of its
+    contributors may be used to endorse or promote products derived from this
+    software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
+ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED.
+IN NO EVENT SHALL THE COPYRIGHT OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT,
+INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING,
+BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF
+LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE
+OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE  OF THIS SOFTWARE, EVEN IF ADVISED
+OF THE POSSIBILITY OF SUCH DAMAGE.
+
 FastAPI
 License: MIT
 Website: https://fastapi.tiangolo.com/

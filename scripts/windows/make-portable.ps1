@@ -274,6 +274,9 @@ Copy-Item -Force (Join-Path $Root "packaging\windows\README-WINDOWS.txt") (Join-
 Copy-Item -Force (Join-Path $Root "packaging\windows\THIRD_PARTY_NOTICES.txt") (Join-Path $Stage "THIRD_PARTY_NOTICES.txt")
 # The AGPL asks for a copy of the license with every copy of the program.
 Copy-Item -Force (Join-Path $Root "LICENSE") (Join-Path $Stage "LICENSE.txt")
+# The GPL asks for the same, for the ASIO SDK code in a build with ASIO
+# support (#1448). THIRD_PARTY_NOTICES.txt points at this file.
+Copy-Item -Force (Join-Path $Root "packaging\windows\GPL-3.0.txt") (Join-Path $Stage "GPL-3.0.txt")
 
 if (Get-Command "py" -ErrorAction SilentlyContinue) {
   & py -3.12 -m venv $PythonDir

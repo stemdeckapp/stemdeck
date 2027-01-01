@@ -337,6 +337,12 @@ GPL terms depending on how the build was compiled.
 WebKitGTK and GTK shared libraries are provided by your Linux distribution and
 are not bundled. They are distributed under LGPL terms.
 
+This download does not contain the Steinberg ASIO® SDK. Windows builds of
+StemDeck made with ASIO support do, under the GNU General Public License v3.
+The source link is in
+https://github.com/stemdeckapp/stemdeck/blob/main/NOTICE.md
+ASIO is a registered trademark of Steinberg Media Technologies GmbH.
+
 Demucs model weights are not bundled. They are downloaded during first use.
 StemDeck should display the model source and license/usage terms before or
 during download.

@@ -1,0 +1,56 @@
+name: Windows ASIO SDK Check
+
+# Checks that the pinned ASIO SDK download (scripts/ci/fetch-asio-sdk.ps1,
+# #1448) works on the GitHub-hosted runner the Windows executable is built on,
+# and that a dead link or a wrong file stops it. No build here.
+#
+# The SDK must not be redistributed from this repository: no step may upload
+# it or put it in a cache.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "scripts/ci/fetch-asio-sdk.ps1"
+      - "tests/ci/test_fetch_asio_sdk_ps1.ps1"
+      - "desktop/src-tauri/.cargo/config.toml"
+      - ".github/workflows/windows-asio-sdk-check.yml"
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  fetch:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        # The shell of the workflows that build the Windows executable.
+        shell: powershell
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: a bad download stops the build
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File tests/ci/test_fetch_asio_sdk_ps1.ps1
+
+      - name: fetch the pinned SDK
+        run: scripts/ci/fetch-asio-sdk.ps1
+
+      # A separate step, because the build reads the variables from one too.
+      - name: the next step sees the SDK, and the checkout does not
+        run: |
+          Write-Host "CPAL_ASIO_DIR: $env:CPAL_ASIO_DIR"
+          Write-Host "INCLUDE: $env:INCLUDE"
+          if (-not $env:CPAL_ASIO_DIR -or -not (Test-Path -LiteralPath "$env:CPAL_ASIO_DIR\common\asio.h")) {
+            throw "CPAL_ASIO_DIR does not point at the SDK."
+          }
+          if (-not ([string]$env:INCLUDE).StartsWith("$env:CPAL_ASIO_DIR;")) {
+            throw "INCLUDE does not start with the SDK folder."
+          }
+          $changed = git status --porcelain
+          if ($LASTEXITCODE -ne 0) { throw "git status failed with exit code $LASTEXITCODE" }
+          if ($changed) { throw "The fetch changed the checkout: $changed" }
