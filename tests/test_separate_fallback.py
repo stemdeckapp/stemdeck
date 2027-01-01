@@ -147,6 +147,45 @@ for line in sys.stdin:
     assert (tmp_path / "shifts.txt").read_text() == "2"
 
 
+_ECHO_WORKER = """
+import sys, json, os
+for line in sys.stdin:
+    req = json.loads(line)
+    d = os.path.join(req["job_dir"], "htdemucs_6s", "source")
+    os.makedirs(d, exist_ok=True)
+    open(os.path.join(d, "vocals.wav"), "wb").write(b"RIFF")
+    open(os.path.join(req["job_dir"], "shifts.txt"), "w").write(str(req["shifts"]))
+    sys.stderr.write("100%\\n@@DONE@@\\n")
+    sys.stderr.flush()
+"""
+
+
+def _best_without_demucs(monkeypatch, tmp_path, job, **kwargs):
+    monkeypatch.setattr(sep_mod, "get_separation_quality", lambda: "best")
+    monkeypatch.setattr(sep_mod, "get_demucs_device", lambda: "cpu")
+    monkeypatch.setattr(sep_mod.stem_models, "plan_uses_demucs", lambda _plan: False)
+    monkeypatch.setattr(
+        sep_mod, "_spawn_worker_cmd", lambda device: [sys.executable, "-c", _ECHO_WORKER]
+    )
+    sep_mod.separate(job, tmp_path / "source.wav", tmp_path, **kwargs)
+
+
+def test_a_new_job_with_no_demucs_stem_is_recorded_and_run_as_standard(monkeypatch, tmp_path):
+    # #1456: Best changes the Demucs passes only.
+    job = Job(id="abcdefabc456")
+    _best_without_demucs(monkeypatch, tmp_path, job)
+    assert job.separation_quality == "standard"
+    assert (tmp_path / "shifts.txt").read_text() == "1"
+
+
+def test_a_recorded_quality_is_kept_whatever_the_plan(monkeypatch, tmp_path):
+    # A fill or a re-extract hands back what the song recorded: unchanged.
+    job = Job(id="abcdefabc457")
+    _best_without_demucs(monkeypatch, tmp_path, job, quality="best")
+    assert job.separation_quality == "best"
+    assert (tmp_path / "shifts.txt").read_text() == "2"
+
+
 def test_records_startup_timing_on_first_progress_line(job, tmp_path, monkeypatch):
     """#288/#309: time from dispatch to the first progress line demucs
     emits -- the full spawn/model-load cost for a fresh worker, near-zero

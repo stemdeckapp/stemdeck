@@ -201,6 +201,7 @@
   padding: 1px 5px; border-radius: 4px; background: var(--panel-3);
 }
 .settings-lock-note { font-style: italic; }
+.set-quality-note strong { font-weight: 700; color: var(--fg-2); }
 /* A setting that only applies while another is on. Dimmed and inert rather
    than removed, so the value stays readable while deciding about the other. */
 .settings-row.disabled { opacity: 0.45; }

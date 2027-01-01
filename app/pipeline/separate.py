@@ -735,6 +735,10 @@ def _separate(
     stand_in: bool = False,
 ) -> Path:
     _set(job, status="separating", progress=0.0, stage="Separating stems...")
+    # A quality given here is one already recorded (a fill, a re-extract):
+    # it is kept as it is. Only a new job's own reading of the setting can be
+    # set aside below, when no stem of its plan uses Demucs.
+    quality_given = quality is not None
     quality = quality or get_separation_quality()
     job.separation_model = DEMUCS_MODEL
     job.separation_quality = quality
@@ -776,6 +780,16 @@ def _separate(
                     stem: on_cpu[stem] if stem in replan else model_id
                     for stem, model_id in job.stem_models.items()
                 }
+    if (
+        not quality_given
+        and quality != "standard"
+        and not stem_models.plan_uses_demucs(job.stem_models)
+        and not (cpu_plan is not None and stem_models.plan_uses_demucs(cpu_plan))
+    ):
+        # Best changes the Demucs passes only (#1456): with none in the plan
+        # the song is recorded as Standard, as Settings shows the control off.
+        quality = "standard"
+        job.separation_quality = quality
     logger.info(
         "[%s] separating on device=%s plan: %s",
         job.id,

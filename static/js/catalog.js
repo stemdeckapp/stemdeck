@@ -5913,6 +5913,7 @@ async function wireGeneralSettings(overlay) {
   const deviceCopyStatus = overlay.querySelector(".set-device-copy-status");
   let deviceDiagnostics = "";
   const qualitySel = overlay.querySelector(".set-separation-quality");
+  const qualityOff = overlay.querySelector(".set-quality-off");
   const idleUnloadInput = overlay.querySelector(".set-idle-unload");
   const idleUnloadDesc = overlay.querySelector(".set-idle-unload-desc");
   const idleUnloadMsg = overlay.querySelector(".idle-unload-msg");
@@ -5980,6 +5981,12 @@ async function wireGeneralSettings(overlay) {
     if (sampleRateSel && d.export_sample_rate) sampleRateSel.value = String(d.export_sample_rate);
     if (portInput && d.port) portInput.value = String(d.port);
     if (qualitySel && d.separation_quality) qualitySel.value = d.separation_quality;
+    // Best changes the Demucs passes only (#1456): with no Demucs stem in the
+    // plan the control is off and says why. The saved value is kept.
+    if (qualitySel && typeof d.separation_quality_applies === "boolean") {
+      qualitySel.disabled = !d.separation_quality_applies;
+      if (qualityOff) qualityOff.hidden = d.separation_quality_applies;
+    }
     // Read the key, not truthiness: 0 (never unload) is a real value.
     if (idleUnloadInput && Number.isInteger(d.idle_unload_minutes)) {
       lastIdleUnload = d.idle_unload_minutes;
@@ -6992,6 +6999,8 @@ function openLibraryEditor() {
               <div class="settings-row-text">
                 <div class="settings-row-title" data-i18n="settings.quality.title">Separation quality</div>
                 <div class="settings-row-desc" data-i18n="settings.quality.desc">Best runs the separator twice with randomized shifts and averages the result, for cleaner stems in twice the time.</div>
+                <div class="settings-row-desc set-quality-note"><strong data-i18n="settings.quality.demucsOnly">Best only applies when Demucs models are selected. Stems made by other models (Stem Fission, Kim, DeFormer) are not changed by it.</strong></div>
+                <div class="settings-row-desc set-quality-off" role="status" hidden data-i18n="settings.quality.off">Not used: no stem in the current plan uses Demucs.</div>
               </div>
               <select class="settings-select settings-select-wide set-separation-quality" aria-label="Separation quality" data-i18n-aria-label="settings.quality.title">
                 <option value="standard" data-i18n="settings.quality.standard">Standard</option>
