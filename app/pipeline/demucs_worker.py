@@ -82,6 +82,19 @@ Protocol:
       "@@ERROR@@<json "deformer failed: <id>: <code>">"
     as the last line, the code one of deformer.FAILURE_CODES, and the parent
     stands HT Demucs 6 stems in for it the same way.
+  - A plan that names a Stem Fission (weights StemDeck downloads) comes with
+      "stem_fission_files": {"<id>": {"dir", "files": {"<file name>":
+                                      {"size", "sha256", "mtime_ns"}}}}
+    for exactly those ids (stem_models.stem_fission_worker_spec). The worker
+    never downloads them and never reads Settings. Its pass says
+    "@@SWEEPS@@1" and one "NN%" line per 8 s chunk, at the fixed medium
+    preset, and loads only the networks the plan's stems need. The model
+    stays held, on the processor, after a successful job and goes to the card
+    only for its pass; the card's cache is emptied after it. One that cannot
+    be loaded or run fails the job with one line of the cause, then
+      "@@ERROR@@<json "stem_fission failed: <id>: <code>">"
+    as the last line, the code one of stem_fission.FAILURE_CODES, and the
+    parent stands HT Demucs 6 stems in for it the same way.
   - On completion the worker writes one more stderr line and, only on
     failure, exits:
       "@@DONE@@"                          -- job ok, worker keeps serving
@@ -146,6 +159,20 @@ class DeFormerFailed(Exception):
 
     def __init__(self, model_id: str, code: str) -> None:
         super().__init__(f"{DEFORMER_FAILED_PREFIX}{model_id}: {code}")
+        self.model_id = model_id
+        self.code = code
+
+
+# The message the parent reads as "this Stem Fission could not run"
+# (separate.py's _STEM_FISSION_FAILED_RE, anchored, on the last line).
+STEM_FISSION_FAILED_PREFIX = "stem_fission failed: "
+
+
+class StemFissionFailed(Exception):
+    """A Stem Fission could not be loaded or run in this job."""
+
+    def __init__(self, model_id: str, code: str) -> None:
+        super().__init__(f"{STEM_FISSION_FAILED_PREFIX}{model_id}: {code}")
         self.model_id = model_id
         self.code = code
 
@@ -277,7 +304,9 @@ class Models:
     start and never dropped; the others load on the first job that needs them
     and stay until a job runs without them. A model the person added, and a
     DeFormer, is held with the SHA-256 it was loaded from, and loaded again if
-    a request names other bytes for it."""
+    a request names other bytes for it. A Stem Fission is held with its
+    files' SHA-256 and the stems it was loaded for, and loaded again when
+    either differs."""
 
     def __init__(self, base_id: str, base: Any) -> None:
         # What the person lets DeFormer use, set from each job's request.
@@ -325,6 +354,25 @@ class Models:
                 self._loaded[model_id] = _load_mel_roformer(model_id)
             else:
                 self._loaded[model_id] = load_demucs(model_id)
+        return self._loaded[model_id]
+
+    def get_stem_fission(
+        self, model_id: str, weights: Any, stems: tuple[str, ...], device: str
+    ) -> Any:
+        """Stem Fission ``model_id``, loaded on the CPU for ``stems`` on first
+        use. ``weights`` is its stem_fission.WeightsSet from the request: the
+        files are checked against it on every job, even when the model is held
+        already, so a file changed since the server checked it is refused."""
+        from app.pipeline import stem_fission
+
+        stem_fission.check_files(weights)
+        token = f"{weights.token}:{','.join(stems)}"
+        if self._sha.get(model_id) != token:
+            self._loaded.pop(model_id, None)
+            self._sha.pop(model_id, None)
+        if model_id not in self._loaded:
+            self._loaded[model_id] = stem_fission.load(weights, stems, device)
+            self._sha[model_id] = token
         return self._loaded[model_id]
 
     def get_user(self, model_id: str, spec: Any, file: Any) -> Any:
@@ -482,6 +530,65 @@ def _deformer_pass(
             _release(model, device)
 
 
+def _stem_fission_pass(
+    models: Models,
+    model_id: str,
+    files: dict[str, Any],
+    wav: Any,
+    device: str,
+    samplerate: int,
+    stems: tuple[str, ...],
+) -> dict[str, Any]:
+    """The stems ``stems`` of ``wav`` from Stem Fission ``model_id``, and only
+    those. Any failure, from a missing file to a sample that is not a number,
+    is StemFissionFailed with one code; the cause is said on the line before.
+    The model is on ``device`` only for the pass, and the card's cache is
+    emptied after it, whatever happened."""
+    from app.pipeline import stem_fission
+
+    model = None
+    try:
+        if device not in stem_fission.SUPPORTED_DEVICES:
+            raise stem_fission.StemFissionError(
+                "unsupported_device", f"it does not run on {device}"
+            )
+        if model_id not in files:
+            raise stem_fission.StemFissionError(
+                "weights_missing", "the request does not name its weights"
+            )
+        if samplerate != stem_fission.SAMPLE_RATE or wav.shape[0] != stem_fission.CHANNELS:
+            raise stem_fission.StemFissionError(
+                "unsupported_audio", "it needs 44.1 kHz stereo audio"
+            )
+        model = models.get_stem_fission(model_id, files[model_id], stems, device)
+        _say("@@SWEEPS@@1")
+        try:
+            stem_fission.to_device(model, device)
+            separated = stem_fission.separate(model, wav, device, _percent)
+        except Exception as e:  # noqa: BLE001 -- out of memory and the like: one code
+            code = "oom" if stem_fission.is_oom(e) else "run_failed"
+            raise stem_fission.StemFissionError(code, _cause(e)) from e
+        for audio in separated.values():
+            if not bool(audio.isfinite().all()):
+                raise stem_fission.StemFissionError(
+                    "non_finite", "it gave samples that are not numbers"
+                )
+        return {name: separated[name] for name in stems}
+    except stem_fission.StemFissionError as e:
+        _say(f"stem_fission {model_id} could not run ({e.code}): {_safe(_cause(e))}")
+        raise StemFissionFailed(model_id, e.code) from e
+    except Exception as e:  # noqa: BLE001 -- anything else while loading it
+        code = "oom" if stem_fission.is_oom(e) else "run_failed"
+        _say(f"stem_fission {model_id} could not run ({code}): {_safe(_cause(e))}")
+        raise StemFissionFailed(model_id, code) from e
+    finally:
+        if model is not None:
+            try:
+                stem_fission.release(model, device)
+            except Exception as e:  # noqa: BLE001 -- the pass's own outcome is what the job reports
+                _say(f"stem_fission {model_id}: giving its memory back failed: {_safe(_cause(e))}")
+
+
 def _safe(text: str) -> str:
     """``text`` for a stderr line the parent reads: no "%", which it would
     take for progress."""
@@ -499,6 +606,7 @@ def separate_plan(
     keep_native: bool = False,
     native_out: dict[str, dict[str, Any]] | None = None,
     accumulator: Any = None,
+    fission_files: dict[str, Any] | None = None,
 ) -> dict:
     """The stems ``plan`` makes of ``wav``, before the write: every kept stem,
     then "other" as the residual. ``user`` holds, per model the person added
@@ -506,7 +614,9 @@ def separate_plan(
     ``deformer_files``, per DeFormer it names, its deformer.WeightsFile. With
     ``keep_native`` each DeFormer pass's twelve native slots go into
     ``native_out`` by model id, summed into ``accumulator``'s file when given
-    (a plan with one DeFormer pass only: the file holds one pass)."""
+    (a plan with one DeFormer pass only: the file holds one pass).
+    ``fission_files`` holds, per Stem Fission the plan names, its
+    stem_fission.WeightsSet."""
     steps = stem_models.passes(plan)
     models.keep_only({model_id for model_id, _, _ in steps})
     samplerate = models.base.samplerate
@@ -518,9 +628,13 @@ def separate_plan(
     for model_id, source, stems in steps:
         _say(f"@@PHASE@@{model_id}")
         engine = _engine(model_id)
-        if engine == USER_ENGINE or engine == "deformer":
+        if engine in (USER_ENGINE, "deformer", "stem_fission"):
             if engine == USER_ENGINE:
                 kept = _user_pass(models, model_id, user or {}, wav, device, samplerate, stems)
+            elif engine == "stem_fission":
+                kept = _stem_fission_pass(
+                    models, model_id, fission_files or {}, wav, device, samplerate, stems
+                )
             else:
                 kept, native = _deformer_pass(
                     models,
@@ -538,7 +652,8 @@ def separate_plan(
             outputs[model_id] = kept
             # Only the stems the plan gave this model leave the rest: one it
             # made for a stem another model was given (a DeFormer's wind or
-            # keys) stays in what that model hears.
+            # keys) stays in what that model hears. Stem Fission makes only
+            # the stems it was given.
             for audio in kept.values() if wants_rest else ():
                 rest = wav - audio if rest is None else rest - audio
             continue
@@ -579,6 +694,7 @@ def _run_one_job(models: Models, device: str, req: dict) -> None:
     shifts = int(req.get("shifts", 1))
     user = _user_models(req.get("user_models"))
     deformer_files = _deformer_files(req.get("deformer_files"))
+    fission_files = _stem_fission_files(req.get("stem_fission_files"))
     models.deformer_policy = _deformer_policy(req.get("deformer_limits"))
     keep_native = req.get("keep_native", False)
     if not isinstance(keep_native, bool):
@@ -612,6 +728,7 @@ def _run_one_job(models: Models, device: str, req: dict) -> None:
             {m: (spec, f) for m, (spec, f, _) in user.items()},
             deformer_files,
             accumulator,
+            fission_files,
         )
     finally:
         # After a failure a view may still be held by the exception; the
@@ -630,6 +747,7 @@ def _separate_and_write(
     user: dict[str, tuple[Any, Any]],
     deformer_files: dict[str, Any],
     accumulator: Any,
+    fission_files: dict[str, Any] | None = None,
 ) -> None:
     from demucs.audio import save_audio
     from demucs.separate import load_track
@@ -649,6 +767,7 @@ def _separate_and_write(
         keep_native,
         native,
         accumulator,
+        fission_files,
     )
     del wav
     # One pass made them (single_deformer), so at most one entry.
@@ -797,6 +916,29 @@ def _deformer_files(raw: object) -> dict[str, Any]:
         except deformer.DeFormerError as e:
             _say(f"deformer {model_id} could not run ({e.code}): {_safe(_cause(e))}")
             raise DeFormerFailed(model_id, e.code) from e
+    return out
+
+
+def _stem_fission_files(raw: object) -> dict[str, Any]:
+    """The request's "stem_fission_files", each a stem_fission.WeightsSet. An
+    entry that does not describe its files, or names other bytes than the pins,
+    fails the job as that Stem Fission's failure, so the parent stands HT
+    Demucs 6 stems in."""
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        raise ValueError("stem_fission_files must be an object of model id to files")
+    from app.pipeline import stem_fission
+
+    out: dict[str, Any] = {}
+    for model_id, entry in raw.items():
+        if not isinstance(model_id, str) or _engine(model_id) != "stem_fission":
+            raise ValueError("stem_fission_files names a model that is not a Stem Fission")
+        try:
+            out[model_id] = stem_fission.weights_set(model_id, entry)
+        except stem_fission.StemFissionError as e:
+            _say(f"stem_fission {model_id} could not run ({e.code}): {_safe(_cause(e))}")
+            raise StemFissionFailed(model_id, e.code) from e
     return out
 
 

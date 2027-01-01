@@ -19,6 +19,7 @@ page itself on 2026-11-26 (`_SOURCES` in `app/core/model_inventory.py`).
 | Model | Author | Page | Licence |
 |---|---|---|---|
 | HT Demucs 6 stems, HT Demucs fine-tuned | Meta AI (Rouard, Massa, Défossez) | https://github.com/facebookresearch/demucs | MIT (its `LICENSE`) |
+| Stem Fission v1-Small, v1-Large | Meta (Dunn, Polisi, Qian, Cheng and Yang) | https://huggingface.co/facebook/stem-fission | MIT (the model card: code and weights; the encoder weights are derived from PupuM2D and also covered by its MIT licence) |
 | Mel-Band RoFormer (Kim) | Kimberley Jensen | https://huggingface.co/KimberleyJSN/melbandroformer | MIT, as the model card declares at the pinned revision |
 | UVR-MDX-NET Karaoke 2 | Ultimate Vocal Remover (Anjok07, aufr33) | https://github.com/Anjok07/ultimatevocalremovergui | MIT, with credit to UVR |
 | Basic Pitch | Spotify | https://github.com/spotify/basic-pitch | Apache-2.0 |
@@ -121,6 +122,62 @@ the card at the revision above.
 
 <!-- credit pending: the maintainer decides how to credit the community implementation of the Kim engine -->
 
+## Stem Fission (stem_fission_small, stem_fission_large)
+
+- **Supplies**: vocals, drums and bass only. Its own "other" output is not
+  used: guitar, piano and other come from `htdemucs_6s`.
+- **Source**: https://huggingface.co/facebook/stem-fission (weights) and
+  https://github.com/facebookresearch/stem-fission (code), by Meta. Paper:
+  https://arxiv.org/abs/2612.27694.
+- **Licence**: MIT. The model card (read at the pinned revision) says: "The code
+  and the weights are released under the MIT license", and that the weights of
+  the audio encoders (`stem-fission-*-encoder-*.pt`) are derived from PupuM2D
+  and "are also covered by its MIT license". The vendored copies are
+  `app/_vendor/stem_fission/LICENSE.stem_fission` (Copyright (c) Meta
+  Platforms, Inc. and affiliates) and `LICENSE.PupuM2D` (Copyright (c) 2026
+  PupuM2D contributors). The weights are not gated.
+- **Code**: Meta's inference code is vendored in `app/_vendor/stem_fission`
+  (commit `5f4ab8b5a12427bba01634497e80f1692f2d6693`), because the upstream
+  package asks for a newer torch than StemDeck pins. Four files are unchanged,
+  `models.py` is rewritten to read local files only, and `app/_vendor/stem_fission/NOTICE`
+  lists every change. Only the separation worker imports it.
+- **Download**: only from Settings > Models, never by a song. Pinned to Hugging
+  Face revision `42d524af9997186360cc6a5dcc227c6100ac178a`; every file is checked
+  against its size and SHA-256, and the download URL names the revision, not
+  `main`. Small is 1,774,401,470 bytes (about 1.8 GB), Large is 4,136,593,336
+  bytes (about 4.1 GB). With both installed, the two encoders are different
+  files, so they take about 5.9 GB.
+- **Auto never picks it.** It is offered for vocals, drums and bass in
+  Settings > Separation, and only when you choose it. A song whose Fission model
+  fails or is not downloaded is separated with `htdemucs_6s`.
+
+Measured on one computer (RTX 3080, a 3.9 minute song, 232.8 s of audio),
+measured by the maintainer:
+
+| | Download | Graphics memory | On the GPU | On the processor |
+|---|---|---|---|---|
+| `htdemucs_6s` (for reference) | 55 MB | | 8.2 s | |
+| v1-Small | about 1.8 GB | about 4 GB (floor 4096 MB; 2977 MB measured in use) | 18 s (real-time factor 0.08) | very slow, about 8 times real time (233 s for a 30 s clip) |
+| v1-Large | about 4.1 GB | about 8 GB (floor 8192 MB; 5300 MB measured in use) | 191 s (real-time factor 0.82) | not offered |
+
+The model card gives 4 GB (Small) and 7 GB (Large) of graphics memory at bf16.
+StemDeck's floors are a margin over what was measured, not a measured failure
+point. Other cards will differ; these are one card's figures, not a promise.
+
+**By ear.** The maintainer found v1-Large the best of the models tried, on
+listening. That is one listener's opinion, not a measurement, and no quality
+number is claimed here. The authors report 14.97 dB average cSDR on MUSDB18-HQ
+for four stems; that is their figure, not one StemDeck measured.
+
+**Hardware floors.** Small needs an NVIDIA graphics card with about 4 GB, or
+runs on the processor very slowly. Large needs an NVIDIA graphics card with
+about 8 GB and does not run on the processor. A model that cannot run on this
+computer says why in Settings, and the next song uses the recommended model.
+
+**Not verified.** Speed on any card other than the RTX 3080, and on Apple
+silicon or AMD cards. Quality beyond one listener's ear. The other nine
+languages of the Settings notes were not read by a native speaker.
+
 ## Choosing a model per stem
 
 Settings > Separation lists one row per stem. Vocals, drums, bass, guitar and
@@ -134,6 +191,10 @@ piano each take a model; "Auto" is the default and a missing setting means
 | Bass | `htdemucs_6s`, `htdemucs_ft` | `htdemucs_6s` |
 | Guitar | `htdemucs_6s` | `htdemucs_6s` |
 | Piano | `htdemucs_6s` | `htdemucs_6s` |
+
+`stem_fission_small` and `stem_fission_large` are offered for vocals, drums and
+bass once downloaded; "Auto" never picks them (see
+[Stem Fission](#stem-fission-stem_fission_small-stem_fission_large)).
 
 A model you added is listed too, after these, for each stem it declares
 ("Auto" never picks it; see [My models](#my-models-bring-your-own)).

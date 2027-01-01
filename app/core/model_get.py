@@ -14,6 +14,11 @@ and downloads nothing:
                               download bounded_downloads gives torch.hub (the
                               model mirror first for htdemucs_6s)
     kim_mel_roformer          mel_roformer.ensure_checkpoint
+    stem_fission_small,       model_download.fetch_verified_file against the
+    stem_fission_large        pins in stem_models.py (Hugging Face, one
+                              pinned revision); never at setup (warmup.py),
+                              and Auto never picks them, so only this button
+                              fetches them
     deformer_m, deformer_s    never: the person brings these weights
                               (app/core/deformer_weights.py), so plan_for
                               answers None and there is no button
@@ -144,6 +149,11 @@ def plan_for(model_id: str) -> Plan | None:
         return None
 
 
+def _via_of(f: Any) -> Via:
+    """The family download a registry file goes through (Demucs and Kim)."""
+    return "hub" if f.root == "torch_hub" else "kim"
+
+
 def _plan(model_id: str) -> Plan | None:
     from app.core import stem_models
 
@@ -159,7 +169,7 @@ def _plan(model_id: str) -> Plan | None:
                 f.sha256,
                 f.size,
                 stem_models.model_path(f),
-                "hub" if f.root == "torch_hub" else "kim",
+                "verified" if model.engine == "stem_fission" else _via_of(f),
             )
             for f in model.files
         )

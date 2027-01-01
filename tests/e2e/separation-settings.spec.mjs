@@ -32,9 +32,28 @@ const CATALOG_STEMS = [
 
 /** The per-stem fields a server on this machine answers, for the saved choices. */
 function stemFields(machine, saved) {
-  const models = machine.kim === false
+  let models = machine.kim === false
     ? { ...MODELS, kim_mel_roformer: { ...MODELS.kim_mel_roformer, available: false } }
     : MODELS;
+  // machine.fission: the two Stem Fissions, chosen before they are downloaded
+  // (available stays true; "downloaded" is the flag the page reads).
+  let catalogStems = CATALOG_STEMS;
+  if (machine.fission) {
+    const onCpu = machine.device === "cpu";
+    const fission = (name, bytes, vram, cpuOk) => ({
+      name, engine: "stem_fission", license: "MIT", source_url: "https://huggingface.co/facebook/stem-fission",
+      download_bytes: bytes, cpu_rtf: null, gpu_rtf: null, available: true, downloaded: machine.fission === "downloaded",
+      note_key: null, brought: false, min_vram_mb: vram, cpu_ok: cpuOk,
+      fits: !(onCpu && !cpuOk), fits_reason: onCpu && !cpuOk ? "cpu" : null,
+    });
+    models = {
+      ...models,
+      stem_fission_small: fission("Stem Fission v1-Small", 1_774_401_470, 4096, true),
+      stem_fission_large: fission("Stem Fission v1-Large", 4_136_593_336, 8192, false),
+    };
+    catalogStems = CATALOG_STEMS.map((s) => (["vocals", "drums", "bass"].includes(s.stem)
+      ? { ...s, choices: [...s.choices, "stem_fission_small", "stem_fission_large"] } : s));
+  }
   const reason = machine.device === "cuda" ? (machine.kim === false ? "unavailable" : "gpu") : "cpu";
   const recommended = Object.fromEntries(STEMS5.map((s) => [s, "htdemucs_6s"]));
   if (reason === "gpu") recommended.vocals = "kim_mel_roformer";
@@ -53,8 +72,8 @@ function stemFields(machine, saved) {
     stem_model_catalog: {
       // machine.leadBacking: { available, reason } as /api/health gives it.
       stems: machine.leadBacking
-        ? CATALOG_STEMS.map((s) => (s.stem === "lead_backing" ? { ...s, ...machine.leadBacking } : s))
-        : CATALOG_STEMS,
+        ? catalogStems.map((s) => (s.stem === "lead_backing" ? { ...s, ...machine.leadBacking } : s))
+        : catalogStems,
       models,
       min_vram_mb: 4096,
     },
@@ -310,3 +329,43 @@ for (const [reason, key] of [
     await expect(warn).toHaveText(why);
   });
 }
+
+test("Stem Fission can be chosen before it is downloaded: tagged, hinted, warned, and the choice is saved", async ({ page }) => {
+  const state = await stubMachine(page, { device: "cuda", fission: "missing" });
+  await openSeparation(page);
+  const drums = select(page, "drums");
+  const large = drums.locator('option[value="stem_fission_large"]');
+  await expect(large).toBeEnabled();
+  await expect(large).toHaveText("Stem Fission v1-Large (Download needed)");
+  await drums.selectOption("stem_fission_large");
+  await expect.poll(() => state.posts.length).toBe(1);
+  expect(state.posts[0]).toEqual({ stem_models: { drums: "stem_fission_large" } });
+  const row = page.locator('.stem-model-row[data-stem="drums"]');
+  await expect(row.locator(".set-stem-model-hint")).toHaveText(
+    "Not downloaded yet: 4.1 GB, downloaded in Settings, Models. License: MIT.",
+  );
+  await expect(row.locator(".set-stem-model-warn")).toHaveText(
+    "Not downloaded yet. Download it in Settings, Models first. Until then the next track uses the recommended model.",
+  );
+  await expect(row.locator(".set-stem-model-warn")).toHaveAttribute("data-kind", "notDownloaded");
+});
+
+test("a downloaded Stem Fission loses the tag and the warning", async ({ page }) => {
+  await stubMachine(page, { device: "cuda", fission: "downloaded" });
+  await openSeparation(page);
+  const drums = select(page, "drums");
+  await expect(drums.locator('option[value="stem_fission_small"]')).toHaveText("Stem Fission v1-Small");
+  await drums.selectOption("stem_fission_small");
+  await expect(page.locator('.stem-model-row[data-stem="drums"] .set-stem-model-hint')).toHaveText("Downloaded. License: MIT.");
+  await expect(page.locator('.stem-model-row[data-stem="drums"] .set-stem-model-warn')).toBeHidden();
+});
+
+test("v1-Large on the processor says it does not run there, not DeFormer's memory text", async ({ page }) => {
+  await stubMachine(page, { device: "cpu", fission: "downloaded" });
+  await openSeparation(page);
+  await select(page, "bass").selectOption("stem_fission_large");
+  const warn = page.locator('.stem-model-row[data-stem="bass"] .set-stem-model-warn');
+  await expect(warn).toHaveAttribute("data-kind", "noFit");
+  await expect(warn).toHaveText(/does not run on the processor/);
+  await expect(warn).not.toContainText("16 GB");
+});

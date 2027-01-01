@@ -175,7 +175,9 @@ def check_model(stem: str, model_id: str) -> None:
         return
     if model_id != stem_models.BASE and model_id not in stem_models.CHOICES.get(stem, ()):
         raise ReextractRefused("model_not_allowed")
-    if model_id in stem_models.MODELS and not stem_models.model_available(model_id):
+    if model_id in stem_models.MODELS and (
+        not stem_models.model_available(model_id) or stem_models.weights_missing(model_id)
+    ):
         raise ReextractRefused("model_unavailable")
 
 
@@ -216,6 +218,7 @@ def run_plan(recorded: dict[str, str], stem: str, model_id: str) -> dict[str, st
             and stem_models.engine_of(kept) != "demucs"
             and kept in stem_models.choices_for(s)
             and stem_models.model_available(kept)
+            and not stem_models.weights_missing(kept)
         ):
             plan[s] = kept
         elif _makes(model_id, s):

@@ -93,6 +93,39 @@ def _check_space(needs: dict[Path, int]) -> None:
             raise Failed("disk")
 
 
+def _check_fission(plan: Plan) -> None:
+    """A Stem Fission plan is only what the registry pins: each file one of
+    the registry's, from the pinned Hugging Face revision over https, going to
+    a plain file name under <models folder>/stem_fission, with no link in the
+    way (a link there could send a download anywhere). Raises Failed."""
+    from app.core import config, stem_models
+
+    if not plan.model_id.startswith("stem_fission_"):
+        return
+    model = stem_models.MODELS.get(plan.model_id)
+    if model is None or model.engine != "stem_fission":
+        raise Failed("failed")
+    pinned = {(f.url, f.sha256, f.size, stem_models.model_path(f)) for f in model.files}
+    root = config.MODELS_DIR / "stem_fission"
+    for f in plan.files:
+        if (f.url, f.sha256, f.size, f.dest) not in pinned or f.via != "verified":
+            print("not a pinned Stem Fission file", file=sys.stderr)
+            raise Failed("failed")
+        if not f.url.startswith(stem_models.STEM_FISSION_HUB) or not f.url.startswith("https://"):
+            print("not the pinned Stem Fission address", file=sys.stderr)
+            raise Failed("failed")
+        try:
+            linked = f.dest.is_symlink() or f.dest.parent.is_symlink()
+            inside = f.dest.parent.resolve() == root.resolve() and f.dest.resolve().parent == (
+                root.resolve()
+            )
+        except OSError:
+            linked, inside = True, False
+        if linked or not inside:
+            print("a Stem Fission file would not land in its own folder", file=sys.stderr)
+            raise Failed("io")
+
+
 def _fetch(f: PlanFile, dst: Path, on_bytes: Callable[[int], None]) -> None:
     """``f`` downloaded to ``dst``, verified, through its family's download."""
     from app.core.config import MODEL_DOWNLOAD_ATTEMPTS, TIMEOUT_MODEL_DOWNLOAD_READ
@@ -193,6 +226,7 @@ def run(plan: Plan, token: str, emit: Emit) -> int:
     from app.core.model_download import CHECKSUM_REASON, ModelDownloadError, file_matches
 
     try:
+        _check_fission(plan)
         model_get.sweep_stale_staging(plan)
         if plan.convert_to is not None:
             from app.pipeline import ymt3

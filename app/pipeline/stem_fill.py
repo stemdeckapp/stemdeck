@@ -111,7 +111,9 @@ def recorded_plan(job: Job) -> dict[str, str]:
     for model_id in sorted(set(plan.values())):
         if model_id in entries and not stem_models.user_model_usable(model_id):
             raise FillRefused("model_unavailable")
-        if model_id in MODELS and not model_available(model_id):
+        if model_id in MODELS and (
+            not model_available(model_id) or stem_models.weights_missing(model_id)
+        ):
             raise FillRefused("model_unavailable")
     return plan
 

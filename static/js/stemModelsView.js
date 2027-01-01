@@ -140,6 +140,20 @@ export function doesNotFit(d, id) {
   return m?.fits === false && m.installable !== false;
 }
 
+/** Whether a model is one of the Stem Fissions (Meta, v1-Small and v1-Large). */
+export function isFission(d, id) {
+  return models(d)[id]?.engine === "stem_fission";
+}
+
+/** Whether a Stem Fission can be chosen but its weights are not downloaded
+ *  yet: the choice is kept, and the next job uses the recommendation until
+ *  Settings, Models has downloaded it. Only an explicit false says so, and a
+ *  model this install cannot run at all is "unavailable" instead. */
+export function fissionNeedsDownload(d, id) {
+  const m = models(d)[id];
+  return m?.engine === "stem_fission" && m.available !== false && m.downloaded !== true;
+}
+
 /**
  * The options of one stem's select: value, label, disabled, recommended, add.
  * Labels read "HTDemucs 6s (Recommended)" or "Kim (Not available on this
@@ -157,6 +171,7 @@ export function stemOptions(d, stem, choices, t, { addOption = false } = {}) {
     const tags = [];
     if (recommended) tags.push(t("settings.stemModels.recommendedTag"));
     if (disabled) tags.push(t(needsSetup(d, id) && !doesNotFit(d, id) ? "settings.stemModels.needsSetup" : "settings.stemModels.unavailable"));
+    else if (fissionNeedsDownload(d, id)) tags.push(t("settings.stemModels.notDownloadedTag"));
     const name = user ? t("settings.myModels.yours", { name: modelName(d, id) }) : modelName(d, id);
     return { value: id, label: tags.length ? `${name} (${tags.join(", ")})` : name, disabled, recommended, add: false };
   });
@@ -356,6 +371,12 @@ export function hintLine(d, id, t, locale) {
     return t("settings.stemModels.hintBrought", { size: formatNumber(own, locale, 0), license });
   }
   if (m.downloaded === true) return t("settings.stemModels.hintDownloaded", { license });
+  // A Stem Fission is fetched only from Settings, Models, never by a job: say
+  // so, with its size in GB (1.8 and 4.1 are what a person reads).
+  if (m.engine === "stem_fission") {
+    const gb = formatNumber((Number(m.download_bytes) || 0) / 1e9, locale, 1);
+    return t("settings.stemModels.hintFission", { size: gb, license });
+  }
   const mb = Math.max(1, Math.round((Number(m.download_bytes) || 0) / 1e6));
   return t("settings.stemModels.hint", { size: formatNumber(mb, locale, 0), license });
 }
@@ -366,9 +387,33 @@ export function noteLine(d, id, t) {
   return typeof key === "string" && key.startsWith("settings.stemModels.note.") ? t(key) : "";
 }
 
+/** Why a model does not fit: a Stem Fission says its own reason (the server's
+ *  fits_reason: "cpu" for v1-Large on the processor, "vram" for a card under
+ *  its memory floor, "ram" for v1-Small on the processor with too little
+ *  computer memory, "device" for Apple graphics or a device it does not
+ *  know), anything else is DeFormer's memory text. */
+export function noFitText(d, id, t, locale) {
+  const m = models(d)[id];
+  if (m?.engine !== "stem_fission") return t("settings.stemModels.deformerNoFit");
+  switch (m.fits_reason) {
+    case "cpu": return t("settings.stemModels.fissionNoFit.cpu");
+    case "vram": {
+      const gb = formatNumber((Number(m.min_vram_mb) || 0) / 1024, locale, 0);
+      return t("settings.stemModels.fissionNoFit.vram", { gb });
+    }
+    case "ram": {
+      const gb = formatNumber((Number(m.min_ram_mb) || 0) / 1024, locale, 0);
+      return t("settings.stemModels.fissionNoFit.ram", { gb });
+    }
+    default: return t("settings.stemModels.fissionNoFit.device");
+  }
+}
+
 /**
  * The warning under a select for the model it shows, or null:
- *   noFit         DeFormer needs more memory than this computer has (the next job uses the recommendation)
+ *   noFit         DeFormer or a Stem Fission needs more memory than this
+ *                 computer has, or a device it does not run on (the next job uses the recommendation)
+ *   notDownloaded a Stem Fission whose weights are not downloaded yet (the next job uses the recommendation)
  *   needsSetup   weights the person brings, not set up yet (the next job uses the recommendation)
  *   unavailable  the model cannot run on this install (the next job uses the recommendation)
  *   untestedMps  a model that is not Demucs, on Apple Silicon
@@ -376,9 +421,10 @@ export function noteLine(d, id, t) {
  */
 export function warningFor(d, id, t, locale) {
   if (!models(d)[id]) return null;
-  if (doesNotFit(d, id)) return { kind: "noFit", text: t("settings.stemModels.deformerNoFit") };
+  if (doesNotFit(d, id)) return { kind: "noFit", text: noFitText(d, id, t, locale) };
   if (needsSetup(d, id)) return { kind: "needsSetup", text: t("settings.stemModels.needsSetupWarn") };
   if (!modelAvailable(d, id)) return { kind: "unavailable", text: t("settings.stemModels.unavailable") };
+  if (fissionNeedsDownload(d, id)) return { kind: "notDownloaded", text: t("settings.stemModels.fissionNotDownloaded") };
   const device = deviceOf(d);
   if (device === "mps" && !isDemucs(d, id)) return { kind: "untestedMps", text: t("settings.stemModels.untestedMps") };
   const s = passSeconds(d, id, device, qualityOf(d));

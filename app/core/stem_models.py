@@ -56,8 +56,8 @@ _SHA256_RE = re.compile(r"^[a-f0-9]{64}$")
 # A weights file the person brings: a plain file name, never a path.
 _BROUGHT_NAME_RE = re.compile(r"^[a-z0-9_]{1,64}\.pt$")
 
-Engine = Literal["demucs", "mel_roformer", "user_roformer", "deformer"]
-Requires = Literal["torch", "audio_separator", "deformer"]
+Engine = Literal["demucs", "mel_roformer", "user_roformer", "deformer", "stem_fission"]
+Requires = Literal["torch", "audio_separator", "deformer", "stem_fission"]
 Reason = Literal["gpu", "cpu", "mps", "low-vram", "unavailable"]
 PassInput = Literal["mix", "rest"]
 
@@ -160,6 +160,12 @@ class StemModel:
     # (deformer.memory_limit); None for the others.
     min_free_vram_mb: int | None = None
     min_free_ram_mb: int | None = None
+    # Whether the hardware speed test times it and "auto" may pick it. False
+    # for Stem Fission: it is never recommended, so a saved speed test and its
+    # table are the same with or without it (SPEED_TESTED).
+    speed_tested: bool = True
+    # Whether it may run on the CPU at all (Stem Fission v1-Large may not).
+    cpu_ok: bool = True
 
 
 # Kim's checkpoint, pinned to the Hugging Face commit that holds it. Revision,
@@ -314,6 +320,77 @@ DEFORMER_RAM_RESERVE_MB = 4096
 DEFORMER_MIN_VRAM_LIMIT_GB = DEFORMER_S_MIN_FREE_VRAM_MB // 1024
 DEFORMER_MIN_RAM_LIMIT_GB = 12
 
+# Stem Fission's weights (Meta, MIT), pinned to the Hugging Face revision that
+# holds them. Revision, sizes and SHA-256 (the LFS oid) read from
+# https://huggingface.co/api/models/facebook/stem-fission/tree/<revision> on
+# 2026-12-31 and matched against the files downloaded for the spike. The
+# repository is not gated. The Small and Large encoders are different files,
+# so both models installed is 5.9 GB. dereverb-v1-Large is not used.
+STEM_FISSION_REVISION = "42d524af9997186360cc6a5dcc227c6100ac178a"
+STEM_FISSION_HUB = f"https://huggingface.co/facebook/stem-fission/resolve/{STEM_FISSION_REVISION}/"
+
+
+def _fission_file(name: str, sha256: str, size: int) -> ModelFile:
+    return ModelFile(
+        url=STEM_FISSION_HUB + name, sha256=sha256, size=size, relpath=f"stem_fission/{name}"
+    )
+
+
+STEM_FISSION_SMALL_FILES = (
+    _fission_file(
+        "stem-fission-v1-Small-encoder-da2aaa09.pt",
+        "da2aaa09c546e89a4cb7329797e0dc8c7430befb42652e62fe184f6b71b3ceee",
+        1_612_655_987,
+    ),
+    _fission_file(
+        "stem-fission-v1-Small-separator-967e9642.pt",
+        "967e9642af28005e741453542be00846cccb0dbd58bff67c0164514f60ebcef3",
+        161_745_483,
+    ),
+)
+STEM_FISSION_LARGE_FILES = (
+    _fission_file(
+        "stem-fission-v1-Large-encoder-8045edcd.pt",
+        "8045edcdb23bb2c459b9a8ffc6d4654a3938d0bc255d7e64f1b551ba56318269",
+        3_358_700_595,
+    ),
+    _fission_file(
+        "stem-fission-v1-Large-vocals-9b7b98a7.pt",
+        "9b7b98a72ad7f755ece33f4487fbeaedb1675a5706ea5548097a0d4332ce6331",
+        259_305_076,
+    ),
+    _fission_file(
+        "stem-fission-v1-Large-drums-d6cba0a7.pt",
+        "d6cba0a7d0a549e09a0ade99a0e9678b76b4d3e05b6840b868324fe23a35fac2",
+        259_293_975,
+    ),
+    _fission_file(
+        "stem-fission-v1-Large-bass-ebeedc44.pt",
+        "ebeedc44bbda1b64a4640c20b218326ae4bb34ce2ac99e070b604f1d72b54f5d",
+        259_293_690,
+    ),
+)
+# Fission makes vocals, drums and bass (its own "other" is the residual
+# StemDeck computes itself). Guitar and piano stay with htdemucs_6s.
+_STEM_FISSION_STEMS = frozenset({"vocals", "drums", "bass"})
+_STEM_FISSION_SOURCE = "https://huggingface.co/facebook/stem-fission"
+# Graphics memory floors in MiB, from one RTX 3080 (232.8 s song, bf16): Small
+# reserved 3.5 GB, Large at the medium preset reserved 7.55 GB (5.3 GB
+# allocated). Floors with a margin, not failure points. One card.
+STEM_FISSION_SMALL_MIN_VRAM_MB = 4096
+# Small on the CPU (float32), through the worker's own load and separate, 12
+# torch threads, 2026-12-31: a 60 s clip peaked at 7.01 GB of working set, 120 s
+# at 7.16 GB and a 202 s song (Levitating) at 7.53 GB, in 440 s, 991 s and
+# 1406 s (7.3, 8.3 and 7.0 times real time). Between chunks it holds 2 to 3.4
+# GB, so the peak is one chunk's activations (flat) plus about 3.7 MB per second
+# of audio, from the vendored loop's whole-song buffers (summed result, its
+# division, the trimmed and residual stems), which this wrapper cannot release
+# without rewriting that loop. Floor: the 202 s peak plus 25 percent, 9.41 GB,
+# rounded up to 10 GiB. A song of 10 minutes extrapolates to about 9.2 GB of
+# peak, still inside it; that length was not run.
+STEM_FISSION_SMALL_MIN_RAM_MB = 10240
+STEM_FISSION_LARGE_MIN_VRAM_MB = 8192
+
 
 @dataclasses.dataclass(frozen=True)
 class DeformerPolicy:
@@ -437,6 +514,52 @@ MODELS: dict[str, StemModel] = {
             brought=DEFORMER_S_FILE,
             native=DEFORMER_NATIVE,
         ),
+        # The two Stem Fissions: vocals, drums and bass only, never recommended
+        # and never speed tested. Measured on one RTX 3080: Small 0.08 and
+        # Large at the medium preset 0.82 of real time, Small on the CPU 8.3
+        # (the slowest of 60 s, 2 min and 3.4 min songs; see the RAM floor above). Large's CPU figure was never measured (the
+        # 10x GPU ratio of the two is the estimate); it is not offered on the
+        # CPU, so nothing reads it. bf16 on CUDA, float32 on the CPU.
+        StemModel(
+            id="stem_fission_small",
+            name="Stem Fission v1-Small",
+            engine="stem_fission",
+            engine_name="Stem Fission",
+            stems=_STEM_FISSION_STEMS,
+            license="MIT",
+            source_url=_STEM_FISSION_SOURCE,
+            files=STEM_FISSION_SMALL_FILES,
+            download_bytes=sum(f.size for f in STEM_FISSION_SMALL_FILES),
+            requires="stem_fission",
+            recommend_on=frozenset(),
+            min_vram_mb=STEM_FISSION_SMALL_MIN_VRAM_MB,
+            min_ram_mb=STEM_FISSION_SMALL_MIN_RAM_MB,
+            cpu_rtf=8.3,
+            gpu_rtf=0.08,
+            vram_mb=2977,
+            note_key="settings.stemModels.note.stem_fission_small",
+            speed_tested=False,
+        ),
+        StemModel(
+            id="stem_fission_large",
+            name="Stem Fission v1-Large",
+            engine="stem_fission",
+            engine_name="Stem Fission",
+            stems=_STEM_FISSION_STEMS,
+            license="MIT",
+            source_url=_STEM_FISSION_SOURCE,
+            files=STEM_FISSION_LARGE_FILES,
+            download_bytes=sum(f.size for f in STEM_FISSION_LARGE_FILES),
+            requires="stem_fission",
+            recommend_on=frozenset(),
+            min_vram_mb=STEM_FISSION_LARGE_MIN_VRAM_MB,
+            cpu_rtf=78.0,
+            gpu_rtf=0.82,
+            vram_mb=5300,
+            note_key="settings.stemModels.note.stem_fission_large",
+            speed_tested=False,
+            cpu_ok=False,
+        ),
     )
 }
 
@@ -444,8 +567,12 @@ MODELS: dict[str, StemModel] = {
 BROUGHT: tuple[str, ...] = tuple(m.id for m in MODELS.values() if m.brought is not None)
 # The models the hardware speed test times and keeps in its table: every
 # built-in model StemDeck can fetch itself. A model whose weights the person
-# brings is left out, so a saved test stays valid with or without it.
-SPEED_TESTED: tuple[str, ...] = tuple(m.id for m in MODELS.values() if m.brought is None)
+# brings is left out, so a saved test stays valid with or without it, and so is
+# Stem Fission (speed_tested False): a saved test must read the same as before
+# it existed, and "auto" can never name it.
+SPEED_TESTED: tuple[str, ...] = tuple(
+    m.id for m in MODELS.values() if m.brought is None and m.speed_tested
+)
 
 # torch.hub's file names for the Demucs models (demucs/remote/files.txt).
 _HUB_CHECKPOINTS: dict[str, tuple[str, ...]] = {
@@ -465,11 +592,33 @@ def hub_files() -> dict[str, ModelFile]:
 SELECTABLE_STEMS: tuple[str, ...] = ("vocals", "drums", "bass", "guitar", "piano")
 
 # What each stem may be separated with, in the order Settings lists them.
-# DeFormer last: offered for every stem, after what StemDeck fetches itself.
+# Stem Fission after what StemDeck fetches itself, DeFormer last: offered for
+# every stem.
 CHOICES: dict[str, tuple[str, ...]] = {
-    "vocals": ("htdemucs_6s", "kim_mel_roformer", "deformer_m", "deformer_s"),
-    "drums": ("htdemucs_6s", "htdemucs_ft", "deformer_m", "deformer_s"),
-    "bass": ("htdemucs_6s", "htdemucs_ft", "deformer_m", "deformer_s"),
+    "vocals": (
+        "htdemucs_6s",
+        "kim_mel_roformer",
+        "stem_fission_small",
+        "stem_fission_large",
+        "deformer_m",
+        "deformer_s",
+    ),
+    "drums": (
+        "htdemucs_6s",
+        "htdemucs_ft",
+        "stem_fission_small",
+        "stem_fission_large",
+        "deformer_m",
+        "deformer_s",
+    ),
+    "bass": (
+        "htdemucs_6s",
+        "htdemucs_ft",
+        "stem_fission_small",
+        "stem_fission_large",
+        "deformer_m",
+        "deformer_s",
+    ),
     "guitar": ("htdemucs_6s", "deformer_m", "deformer_s"),
     "piano": ("htdemucs_6s", "deformer_m", "deformer_s"),
 }
@@ -477,7 +626,9 @@ CHOICES: dict[str, tuple[str, ...]] = {
 # What "auto" picks, best first. htdemucs_ft is never recommended: 0.6 dB
 # better drums and bass for 3.7 times the CPU time is the user's trade to make.
 # DeFormer is never here either: its weights are the person's own download
-# under a non-commercial licence, so only the person may choose it.
+# under a non-commercial licence, so only the person may choose it. Nor is Stem
+# Fission: "auto" never picks it (recommend_on is empty, it is not speed tested)
+# until a listening test says otherwise.
 PREFERENCE: dict[str, tuple[str, ...]] = {
     "vocals": ("kim_mel_roformer", "htdemucs_6s"),
     "drums": ("htdemucs_6s",),
@@ -539,6 +690,8 @@ def _requirement_met(requires: str) -> bool:
         return roformer_arch_available("mel_band_roformer")
     if requires == "deformer":
         return deformer_installed()
+    if requires == "stem_fission":
+        return stem_fission_installed()
     return False
 
 
@@ -589,6 +742,34 @@ def deformer_installed() -> bool:
         return False
     version = _torch_version()
     return version is not None and version >= DEFORMER_MIN_TORCH
+
+
+# Stem Fission's code needs torch 2.6 or later (nn.RMSNorm, scaled dot product
+# attention, complex STFT as the spike ran it); Intel macOS has torch 2.2.2, so
+# it reads as unavailable there. Not verified on that machine.
+STEM_FISSION_MIN_TORCH = (2, 6)
+# The vendored code's entry file, looked at, never imported, from here.
+STEM_FISSION_CODE = (
+    Path(__file__).resolve().parent.parent
+    / "_vendor"
+    / "stem_fission"
+    / "src"
+    / "stem_fission"
+    / "pipeline.py"
+)
+
+
+def stem_fission_installed() -> bool:
+    """Whether this install can run Stem Fission once its weights are
+    downloaded: torch is there at STEM_FISSION_MIN_TORCH or later, and so is
+    the vendored code. Imports neither."""
+    try:
+        if not _package_dirs("torch") or not STEM_FISSION_CODE.is_file():
+            return False
+    except OSError:
+        return False
+    version = _torch_version()
+    return version is not None and version >= STEM_FISSION_MIN_TORCH
 
 
 def roformer_arch_available(arch: str) -> bool:
@@ -817,6 +998,51 @@ def deformer_worker_spec(model_id: str) -> dict:
     }
 
 
+def stem_fission_worker_spec(model_id: str) -> dict:
+    """What the separation worker needs to run Stem Fission ``model_id``, for
+    its request line's "stem_fission_files": {"dir", "files": {<file name>:
+    {"size", "sha256", "mtime_ns"}}}. The sizes and SHA-256 are the registry's
+    pins; the worker checks the size and age on every job and the SHA-256 the
+    first time it reads each file. ValueError when the model is not a Stem
+    Fission or its weights are not all downloaded here."""
+    model = MODELS.get(model_id)
+    if model is None or model.engine != "stem_fission":
+        raise ValueError("not a Stem Fission model")
+    if not model_downloaded(model_id):
+        raise ValueError("the Stem Fission weights are not downloaded")
+    files: dict[str, dict] = {}
+    folders: set[Path] = set()
+    for f in model.files:
+        path = model_path(f)
+        folders.add(path.parent)
+        files[path.name] = {
+            "size": f.size,
+            "sha256": f.sha256,
+            "mtime_ns": path.stat().st_mtime_ns,
+        }
+    if len(folders) != 1:
+        raise ValueError("the Stem Fission weights are not in one folder")
+    return {"dir": str(folders.pop()), "files": files}
+
+
+def weights_missing(model_id: str) -> bool:
+    """Whether ``model_id`` needs weights that only Settings downloads and they
+    are not all there: true for a Stem Fission not downloaded, false for every
+    other model (Kim's worker fetches its checkpoint itself, and DeFormer's
+    file is part of model_available)."""
+    model = MODELS.get(model_id)
+    return model is not None and model.engine == "stem_fission" and not model_downloaded(model_id)
+
+
+def model_runnable(model_id: str) -> bool:
+    """Whether a job may start a pass of ``model_id`` now: model_available and
+    not weights_missing. The worker never fetches Stem Fission's weights, so a
+    pass started without them would only fail. model_available alone stays what
+    Settings may save as a choice, so a person can pick the model, then
+    download it."""
+    return model_available(model_id) and not weights_missing(model_id)
+
+
 def hub_checkpoints_dir() -> Path:
     """Where torch.hub keeps checkpoints: <torch.hub.get_dir()>/checkpoints.
     Imports torch; the server has it imported already (the device probe)."""
@@ -858,6 +1084,48 @@ def _vram_ok(model: StemModel, vram_mb: int | None) -> bool:
     return model.min_vram_mb is None or vram_mb is None or vram_mb >= model.min_vram_mb
 
 
+def _fission_fits(model: StemModel, device: str, vram_mb: int | None, ram_mb: int | None) -> bool:
+    """Whether Stem Fission ``model`` may run on ``device``. CUDA (bf16): the
+    card's memory reaches min_vram_mb, and memory that is not known (ROCm, no
+    nvidia-smi) counts as enough, as for Kim: a card that is too small fails
+    and the job falls back to htdemucs_6s. CPU (float32): only a model with
+    cpu_ok (Small), and only when the system memory reaches its min_ram_mb:
+    unknown memory is not enough, as for DeFormer, because too little memory
+    freezes the computer rather than failing. Never MPS (complex STFT there is
+    not verified), and never a device this does not know."""
+    if device == "cuda":
+        return _vram_ok(model, vram_mb)
+    if device == "cpu":
+        if not model.cpu_ok:
+            return False
+        return model.min_ram_mb is None or (ram_mb is not None and ram_mb >= model.min_ram_mb)
+    return False
+
+
+def fission_no_fit_reason(
+    model_id: str, device: str, vram_mb: int | None, ram_mb: int | None
+) -> str | None:
+    """Why Stem Fission ``model_id`` does not fit ``device``, for Settings to
+    say it: "cpu" (a model that is not offered on the processor: v1-Large),
+    "vram" (a graphics card whose memory is known and under the model's
+    need), "ram" (v1-Small on the processor with too little system memory, or
+    memory that is not known), "device" (Apple's graphics, or a device this
+    does not know). None when it fits, and for a model that is not a Stem
+    Fission."""
+    model = MODELS.get(model_id)
+    if (
+        model is None
+        or model.engine != "stem_fission"
+        or _fission_fits(model, device, vram_mb, ram_mb)
+    ):
+        return None
+    if device == "cpu":
+        return "cpu" if not model.cpu_ok else "ram"
+    if device == "cuda":
+        return "vram"
+    return "device"
+
+
 def fits(
     model_id: str,
     device: str,
@@ -866,14 +1134,17 @@ def fits(
     policy: DeformerPolicy | None = None,
 ) -> bool:
     """Whether a chosen model may run on ``device`` with this computer's
-    memory. Only DeFormer is held to it (every other model: always, their
-    memory rule is the recommendation's): never on MPS (its STFT there is not
+    memory. Only DeFormer and Stem Fission are held to it (every other model:
+    always, their memory rule is the recommendation's). Stem Fission:
+    _fission_fits. DeFormer: never on MPS (its STFT there is not
     verified), on a cuda GPU only when that GPU's memory reaches min_vram_mb,
     on the CPU only when the person turned that on (``policy``) and the system
     memory reaches min_ram_mb. Unknown memory is not enough: too little
     freezes the computer rather than failing. A limit the person set under
     what a pass needs free means it does not fit either."""
     model = MODELS.get(model_id)
+    if model is not None and model.engine == "stem_fission":
+        return _fission_fits(model, device, vram_mb, ram_mb)
     if model is None or model.engine != "deformer":
         return True
     policy = policy or DeformerPolicy()
@@ -927,7 +1198,8 @@ def resolve(
 
     "auto", an unknown id, a model that does not supply that stem and one that
     is not available here all resolve to the recommendation, so a job always
-    runs something this install has. A model the person added counts only
+    runs something this install has (model_runnable: a Stem Fission whose
+    weights are not downloaded yet is not one). A model the person added counts only
     while it is usable and declares that stem (choices_for). A DeFormer that
     does not fit this computer (fits: MPS, or less GPU or system memory than
     it needs, or memory not known) resolves to the recommendation too. Always the five
@@ -941,7 +1213,7 @@ def resolve(
         if (
             isinstance(choice, str)
             and choice in choices_for(stem)
-            and model_available(choice)
+            and model_runnable(choice)
             and fits(choice, device, vram_mb, ram_mb, policy)
         ):
             plan[stem] = choice
@@ -1010,7 +1282,10 @@ def catalog(
     "weights_bytes" (the file and its size the person downloads), and
     "native" (its twelve slots), "min_vram_mb" and "min_ram_mb" (what it
     needs), and, when ``device`` is given, "fits": whether it may run there
-    with ``vram_mb`` and ``ram_mb``. Never a path. Every other built-in says
+    with ``vram_mb`` and ``ram_mb``. A Stem Fission says "fits" the same way,
+    with "fits_reason" ("cpu", "vram", "ram", "device" or None), "min_vram_mb",
+    "min_ram_mb" and "cpu_ok", and stays "available" before its weights are downloaded:
+    "downloaded" says whether they are. Never a path. Every other built-in says
     "brought": false and "requires_terms": false.
 
     A model the person added is listed while it is usable, after the built-in
@@ -1053,6 +1328,13 @@ def catalog(
     if device is not None:
         for model_id in BROUGHT:
             models[model_id]["fits"] = fits(model_id, device, vram_mb, ram_mb, policy)
+        # Stem Fission: "fits" as for DeFormer, and why not, so the page says
+        # the right reason (its memory floor and whether it runs on the CPU).
+        for model_id, model in MODELS.items():
+            if model.engine == "stem_fission":
+                reason = fission_no_fit_reason(model_id, device, vram_mb, ram_mb)
+                models[model_id]["fits"] = reason is None
+                models[model_id]["fits_reason"] = reason
     for entry in added:
         models[entry["id"]] = _user_catalog_entry(entry, bool(available(entry["id"])))
     return {
@@ -1098,6 +1380,8 @@ def _builtin_catalog_entry(
             min_vram_mb=m.min_vram_mb,
             min_ram_mb=m.min_ram_mb,
         )
+    if m.engine == "stem_fission":
+        entry.update(min_vram_mb=m.min_vram_mb, min_ram_mb=m.min_ram_mb, cpu_ok=m.cpu_ok)
     return entry
 
 

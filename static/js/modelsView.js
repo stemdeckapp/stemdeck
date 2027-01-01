@@ -30,6 +30,11 @@ import { isHttpsLink, linkedSentence } from "./sourceLink.js";
 import { STEM_LABEL } from "./stemModelsView.js";
 import { ENGINE_FIELDS, MIDI_LANES, SETTING_FIELDS, laneChoice, laneEngine, laneNameKey } from "./laneMidiView.js";
 
+/** Said on the Settings dialog when a download ended, so the Separation tab
+ *  reads the settings again: a model's "downloaded" is what its select says
+ *  (a Stem Fission can be chosen before its weights are there). */
+export const MODELS_CHANGED_EVENT = "stemdeck:models-changed";
+
 /** The groups, in the order the tab lists them, each with its title key. */
 export const GROUPS = [
   { id: "separation", title: "settings.models.group.separation" },

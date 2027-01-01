@@ -363,6 +363,19 @@ StemDeck:
   MIT, as its model card declares. StemDeck downloads one pinned revision and
   checks its SHA-256. Source: https://huggingface.co/KimberleyJSN/melbandroformer
   It runs through audio-separator (MIT).
+- Stem Fission v1-Small and v1-Large weights (Meta, "Stem Fission: Source
+  Separation Using Pre-learned Embeddings", arXiv 2612.27694). License: MIT,
+  Copyright (c) Meta Platforms, Inc. and affiliates. The model card
+  (https://huggingface.co/facebook/stem-fission) says the code and the weights
+  are released under the MIT license, and that the weights of the audio
+  encoders are derived from PupuM2D and are also covered by its MIT license
+  (Copyright (c) 2026 PupuM2D contributors). StemDeck downloads them only from
+  Settings, Models, from one pinned revision
+  (42d524af9997186360cc6a5dcc227c6100ac178a), and checks each file's SHA-256.
+  Meta's inference code (https://github.com/facebookresearch/stem-fission,
+  commit 5f4ab8b5a12427bba01634497e80f1692f2d6693) is bundled in
+  app/_vendor/stem_fission with both MIT license files, LICENSE.stem_fission
+  and LICENSE.PupuM2D, and a NOTICE listing what was changed.
 - Demucs fine-tuned models (htdemucs_ft), from the same Demucs project as the
   Demucs entry above. License: MIT (Meta/Facebook Research).
   Source: https://github.com/facebookresearch/demucs

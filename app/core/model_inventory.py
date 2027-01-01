@@ -128,6 +128,10 @@ _BEAT_LICENSE = "MIT"
 #     are the ones its package names). beat_this: its repository, by Foscarin,
 #     Schlueter and Widmer at JKU Linz.
 _DEMUCS_SOURCE = ("Meta AI (Rouard, Massa, Défossez)", "https://github.com/facebookresearch/demucs")
+_STEM_FISSION_SOURCE = (
+    "Meta AI (Dunn, Polisi, Qian, Cheng, Yang)",
+    "https://huggingface.co/facebook/stem-fission",
+)
 _SOURCES: dict[str, tuple[str, str]] = {
     "htdemucs_6s": _DEMUCS_SOURCE,
     "htdemucs_ft": _DEMUCS_SOURCE,
@@ -136,6 +140,9 @@ _SOURCES: dict[str, tuple[str, str]] = {
         "Ultimate Vocal Remover (Anjok07, aufr33)",
         "https://github.com/Anjok07/ultimatevocalremovergui",
     ),
+    # Stem Fission: Meta's model card on Hugging Face at facebook/stem-fission.
+    "stem_fission_small": _STEM_FISSION_SOURCE,
+    "stem_fission_large": _STEM_FISSION_SOURCE,
     "basic_pitch": ("Spotify", "https://github.com/spotify/basic-pitch"),
     "piano_hr": ("Qiuqiang Kong (ByteDance)", "https://zenodo.org/records/4034264"),
     "ymt3": ("Sungkyun Chang", "https://huggingface.co/mimbres/YourMT3"),

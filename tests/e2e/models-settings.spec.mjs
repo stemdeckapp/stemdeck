@@ -197,9 +197,10 @@ test("at phone width the rows stack and nothing runs off the side", async ({ pag
 // and the list read again at the end has the model downloaded. Nothing is
 // fetched and nothing reaches the shared backend.
 
-async function downloadServer(page, { steps, refuse = null } = {}) {
+async function downloadServer(page, { steps, refuse = null, extra = [] } = {}) {
   const models = structuredClone(MODELS);
-  for (const m of models.models) if (["kim_mel_roformer", "piano_hr", "htdemucs_ft"].includes(m.id)) m.downloadable = true;
+  models.models.push(...extra);
+  for (const m of models.models) if (["kim_mel_roformer", "piano_hr", "htdemucs_ft", "stem_fission_large"].includes(m.id)) m.downloadable = true;
   models.models.find((m) => m.id === "kim_mel_roformer").available = true;
   const server = { models, run: { state: "idle", model: null, phase: null, bytes: 0, total: null, error_code: null }, posts: [], cancelled: false, polls: 0 };
   await page.route("**/api/models", (route) => route.fulfill({ json: { ...server.models, download: server.run } }));
@@ -323,4 +324,28 @@ test("at phone width a row's state and Download stay on the screen", async ({ pa
   const box = await row(page, "kim_mel_roformer").locator("button.models-download").boundingBox();
   expect(box.x).toBeGreaterThanOrEqual(0);
   expect(box.x + box.width).toBeLessThanOrEqual(375);
+});
+
+test("Stem Fission has its own Download with its size, progress, Cancel and a failure in plain words", async ({ page }) => {
+  await stubServer(page);
+  const server = await downloadServer(page, {
+    steps: [{ bytes: 1_200_000_000 }, { state: "failed", phase: null, error_code: "disk" }],
+    extra: [entry("stem_fission_large", "separation", "stems", {
+      name: "Stem Fission v1-Large", stems: ["vocals", "drums", "bass", "other"], download_bytes: 4_136_593_336,
+      source: { author: "Meta AI", url: "https://huggingface.co/facebook/stem-fission" },
+    })],
+  });
+  await openModels(page);
+  const fission = row(page, "stem_fission_large");
+  await expect(fission.locator(".models-state")).toHaveText("Not downloaded, 4.1 GB to download");
+  await expect(fission.locator("button.models-download")).toHaveAttribute("aria-label", "Download Stem Fission v1-Large");
+  await fission.locator("button.models-download").click();
+  await expect(fission.locator(".models-state")).toHaveText(/^Downloading 1[,.]?\d* of 4[,.]?\d* /);
+  await expect(fission.locator("button.models-cancel")).toBeVisible();
+  await expect(fission.locator(".models-download-msg")).toHaveText(
+    "There is not enough free disk space for this model. Free some space and try again.",
+  );
+  // A failure leaves Download to try again.
+  await expect(fission.locator("button.models-download")).toBeEnabled();
+  expect(server.posts).toEqual(["stem_fission_large"]);
 });

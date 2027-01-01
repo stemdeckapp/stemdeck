@@ -76,6 +76,7 @@ import {
 import { OPEN_MY_MODELS_EVENT, wireMyModels } from "./myModels.js";
 import { ADD_MODEL_VALUE } from "./myModelsView.js";
 import { STEM_MODELS_CHANGED_EVENT } from "./laneModelView.js";
+import { MODELS_CHANGED_EVENT } from "./modelsView.js";
 import {
   DEFORMER_CHANGED_EVENT, LIMIT_KINDS, allStemsPatch, allStemsView, limitKey, limitView, parseLimit,
 } from "./deformerView.js";
@@ -722,7 +723,7 @@ export async function wireSeparationSettings(overlay) {
   // usable or went, so the selects, the button and every stem that resolves
   // to it follow the settings answer. The lanes' Model tabs and the Extract
   // row hear it as a model change.
-  overlay.addEventListener(DEFORMER_CHANGED_EVENT, async () => {
+  const readSettingsAgain = async () => {
     const seqNow = answers.take();
     try {
       const r = await fetch("/api/settings", { cache: "no-store" });
@@ -731,9 +732,13 @@ export async function wireSeparationSettings(overlay) {
       document.dispatchEvent(new CustomEvent(STEM_MODELS_CHANGED_EVENT, { detail: d }));
       if (answers.latest(seqNow)) handOn(overlay, d);
     } catch (err) {
-      console.warn("[separation] settings not read again after a DeFormer change:", err);
+      console.warn("[separation] settings not read again after a Models change:", err);
     }
-  });
+  };
+  overlay.addEventListener(DEFORMER_CHANGED_EVENT, readSettingsAgain);
+  // A download ended in the Models tab: a Stem Fission is no longer "not
+  // downloaded", so its select and its warning follow.
+  overlay.addEventListener(MODELS_CHANGED_EVENT, readSettingsAgain);
   speedTest?.start();
   myModels?.start();
   const first = answers.take();

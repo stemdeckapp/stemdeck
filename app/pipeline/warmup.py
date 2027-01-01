@@ -103,8 +103,13 @@ def _extra_models() -> tuple[str, ...]:
             {
                 m
                 for m in plan.values()
-                # Weights the person brings (DeFormer) are never fetched.
-                if m != DEMUCS_MODEL and m in stem_models.MODELS and stem_models.MODELS[m].files
+                # Weights the person brings (DeFormer) are never fetched, nor
+                # are Stem Fission's: the person downloads them in Settings,
+                # Models, so setup stays as small as it was.
+                if m != DEMUCS_MODEL
+                and m in stem_models.MODELS
+                and stem_models.MODELS[m].files
+                and stem_models.MODELS[m].engine != "stem_fission"
             }
         )
     )

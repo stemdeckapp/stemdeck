@@ -297,6 +297,14 @@ SOURCES = {
     "ymt3": ("Sungkyun Chang", "https://huggingface.co/mimbres/YourMT3"),
     # The weights the person brings: their authors' own organization page.
     "muscriptor": ("Kyutai and Mirelo", "https://huggingface.co/MuScriptor"),
+    "stem_fission_small": (
+        "Meta AI (Dunn, Polisi, Qian, Cheng, Yang)",
+        "https://huggingface.co/facebook/stem-fission",
+    ),
+    "stem_fission_large": (
+        "Meta AI (Dunn, Polisi, Qian, Cheng, Yang)",
+        "https://huggingface.co/facebook/stem-fission",
+    ),
     "deformer_m": ("Meta AI (Tal, Adi)", "https://huggingface.co/facebook/DeFormer"),
     "deformer_s": ("Meta AI (Tal, Adi)", "https://huggingface.co/facebook/DeFormer"),
     "whisper_turbo": ("OpenAI", "https://github.com/openai/whisper"),
@@ -318,6 +326,8 @@ LICENCES = {
     # The weights' licence (the code is MIT): non-commercial.
     "muscriptor": "CC BY-NC 4.0",
     # Code and weights, Meta's repository and model card: non-commercial.
+    "stem_fission_small": "MIT",
+    "stem_fission_large": "MIT",
     "deformer_m": "CC BY-NC 4.0",
     "deformer_s": "CC BY-NC 4.0",
     "whisper_turbo": "MIT",

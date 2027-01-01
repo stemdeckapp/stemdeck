@@ -25,6 +25,7 @@ FT = "htdemucs_ft"
 # The DeFormers: offered for every stem after the models StemDeck fetches itself.
 DM = "deformer_m"
 DS = "deformer_s"
+FS, FL = "stem_fission_small", "stem_fission_large"
 ALL_AUTO = dict.fromkeys(SELECTABLE_STEMS, "auto")
 NEW_KEYS = {
     "stem_models",
@@ -132,8 +133,8 @@ def test_an_empty_choice_writes_nothing(client):
     assert _on_disk() is None
 
 
-_ONE_OF_VOCALS = f"stem_models.vocals must be one of: auto, {SIX}, {KIM}, {DM}, {DS}"
-_ONE_OF_DRUMS = f"stem_models.drums must be one of: auto, {SIX}, {FT}, {DM}, {DS}"
+_ONE_OF_VOCALS = f"stem_models.vocals must be one of: auto, {SIX}, {KIM}, {FS}, {FL}, {DM}, {DS}"
+_ONE_OF_DRUMS = f"stem_models.drums must be one of: auto, {SIX}, {FT}, {FS}, {FL}, {DM}, {DS}"
 _NOT_AN_OBJECT = "stem_models must be an object of stem to model"
 _UNKNOWN_STEM = "stem_models: unknown stem; choose from vocals, drums, bass, guitar, piano"
 
@@ -292,8 +293,8 @@ def test_a_usable_user_model_is_a_choice_that_round_trips_and_runs(client, store
     assert body["stem_models_recommended"]["drums"] == SIX
     catalog = body["stem_model_catalog"]
     rows = {row["stem"]: row for row in catalog["stems"]}
-    assert rows["drums"]["choices"] == [SIX, FT, DM, DS, USER_A]
-    assert rows["vocals"]["choices"] == [SIX, KIM, DM, DS]
+    assert rows["drums"]["choices"] == [SIX, FT, FS, FL, DM, DS, USER_A]
+    assert rows["vocals"]["choices"] == [SIX, KIM, FS, FL, DM, DS]
     assert catalog["models"][USER_A]["user"] is True
     assert USER_B not in catalog["models"]
 
@@ -322,7 +323,7 @@ def test_the_422_lists_the_user_models_that_are_choices(client, store):
     assert r.status_code == 422
     assert (
         r.json()["detail"]
-        == f"stem_models.drums must be one of: auto, {SIX}, {FT}, {DM}, {DS}, {USER_A}"
+        == f"stem_models.drums must be one of: auto, {SIX}, {FT}, {FS}, {FL}, {DM}, {DS}, {USER_A}"
     )
 
 

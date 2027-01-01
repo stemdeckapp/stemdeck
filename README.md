@@ -74,6 +74,7 @@ Each link downloads the latest release. [Release notes](https://github.com/stemd
 
 <br>
 
+- **Stem Fission (v1-Small and v1-Large),** Meta's MIT-licensed models for vocals, drums and bass. Download them from Settings > Models; they are slower than Demucs (v1-Large needs a graphics card with about 8 GB), and Auto never picks them. Details in [docs/models.md](docs/models.md).
 - **DeFormer (Experimental),** a model that splits a song into twelve instruments. I do not ship it: you download the weights yourself and accept its licence first. Demucs stays the default.
 - **Lyrics on imported songs.** Detect the lyrics of a song you imported, and fix a wrong line by double-clicking it.
 - **A master volume fader** in the transport bar, from -60 dB to +6 dB. It is saved, and exported files are not changed by it.

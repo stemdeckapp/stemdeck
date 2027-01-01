@@ -1,0 +1,72 @@
+{
+  "id": "b7a0353409d4dfdf",
+  "name": "Stem Fission",
+  "source": {
+    "repo": "https://github.com/facebookresearch/stem-fission",
+    "commit": "5f4ab8b5a12427bba01634497e80f1692f2d6693",
+    "licence": "MIT"
+  },
+  "weights": {
+    "licence": "MIT",
+    "repo": "https://huggingface.co/facebook/stem-fission",
+    "revision": "42d524af9997186360cc6a5dcc227c6100ac178a",
+    "bundled": false
+  },
+  "paper": "https://arxiv.org/abs/2612.27694",
+  "patched": [],
+  "rewritten": [
+    "src/stem_fission/models.py"
+  ],
+  "files": {
+    "src/stem_fission/encoder.py": {
+      "upstream": "stem_fission/encoder.py",
+      "git_blob": "b937f795ba76253abdd8416a38dca913b146aeee",
+      "upstream_sha256": "9dbe421fa4adadbb5c1b7cd230f6c32e6c2af261f9680dc56a96a5ad257e76d7",
+      "sha256": "9dbe421fa4adadbb5c1b7cd230f6c32e6c2af261f9680dc56a96a5ad257e76d7"
+    },
+    "src/stem_fission/rotary.py": {
+      "upstream": "stem_fission/rotary.py",
+      "git_blob": "5bc3160586c1a9c44c9af5fb1ac24eef42ce47fb",
+      "upstream_sha256": "62655ae8da4182f32fe0d2afa0948fa0a39cc2b1758cd8713e8d4d1b0672c629",
+      "sha256": "62655ae8da4182f32fe0d2afa0948fa0a39cc2b1758cd8713e8d4d1b0672c629"
+    },
+    "src/stem_fission/separator.py": {
+      "upstream": "stem_fission/separator.py",
+      "git_blob": "4027c28e232eb095e573e38df5a60891fc53b4df",
+      "upstream_sha256": "4f894dd25bfeb61a6c8ce7125ae02e6bc62507a344d07dead671b611737158c9",
+      "sha256": "4f894dd25bfeb61a6c8ce7125ae02e6bc62507a344d07dead671b611737158c9"
+    },
+    "src/stem_fission/pipeline.py": {
+      "upstream": "stem_fission/pipeline.py",
+      "git_blob": "c5e7973cae0e8a47cd93b7371522d073b50ab844",
+      "upstream_sha256": "2eedfe38cd29da87448e970d40180fa9e5ef46a22374b098722d244ef87353b7",
+      "sha256": "2eedfe38cd29da87448e970d40180fa9e5ef46a22374b098722d244ef87353b7"
+    },
+    "src/stem_fission/models.py": {
+      "upstream": "stem_fission/models.py",
+      "git_blob": "646d95a3c4d374767aee1cfa550ba3e0d8b07b8d",
+      "upstream_sha256": "a24b31002c5857f79eb8e47c5994fdd7cebeadf1903cf8ac1769062755edae1f",
+      "sha256": "6259abd82fe4e8ddb90eca67ca720039ed278680abff283bc89aa5ba62f65158"
+    }
+  },
+  "own": {
+    "src/stem_fission/__init__.py": {
+      "sha256": "5708d33a3248c88c7786a34f420bebe33b5f59a7d2e7635b3e5a4e72b4ab31ce"
+    },
+    "NOTICE": {
+      "sha256": "d620c74fb6e67cd57c906b2b24d816cbb29df458dca60af11380ab2c3bc5be37"
+    }
+  },
+  "licences": {
+    "LICENSE.stem_fission": {
+      "upstream": "LICENSE",
+      "git_blob": "b93be90515ccd0b9daedaa589e42bf5929693f1f",
+      "sha256": "da6d3703ed11cbe42bd212c725957c98da23cbff1998c05fa4b3d976d1a58e93"
+    },
+    "LICENSE.PupuM2D": {
+      "upstream": "LICENSE_PupuM2D",
+      "git_blob": "320ac2c8168eb3939f5ff51028b645b0f282e129",
+      "sha256": "70572f35d4aefaf0132cbb0e3a697cfa54498a955a0b1583657e61b034ba3c0d"
+    }
+  }
+}

@@ -553,8 +553,8 @@ def _stem_models_ok(value: object) -> bool:
 
 
 # A recorded stand-in (Job.stem_model_fallbacks): the id of a model the person
-# added or of a DeFormer (the models separate.py stands HT Demucs 6 stems in
-# for), the name it had then, and a reason code.
+# added, of a DeFormer or of a Stem Fission (the models separate.py stands HT
+# Demucs 6 stems in for), the name it had then, and a reason code.
 _FALLBACK_CODE_RE = re.compile(r"^[a-z_]{1,32}\Z")
 _FALLBACK_NAME_MAX = 200
 
@@ -565,7 +565,7 @@ def _stood_in_for(model: object) -> bool:
     if USER_MODEL_ID_RE.match(model):
         return True
     entry = MODELS.get(model)
-    return entry is not None and entry.engine == "deformer"
+    return entry is not None and entry.engine in ("deformer", "stem_fission")
 
 
 def _stem_model_fallbacks_ok(value: object) -> bool:
