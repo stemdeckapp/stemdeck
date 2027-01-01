@@ -14,6 +14,11 @@ Bundled in StemDeck.app:
 - The system WebKit WebView provided by macOS
 - midir and coremidi, for MIDI controllers (MIT;
   https://github.com/Boddlnagg/midir and https://github.com/chris-zen/coremidi)
+- cpal 0.18.2, by the cpal contributors, for opening an audio interface
+  through Core Audio (Apache License 2.0; https://github.com/RustAudio/cpal),
+  and coreaudio-rs 0.14.2, which it uses (MIT or Apache License 2.0;
+  https://github.com/RustAudio/coreaudio-rs). Both are used unchanged. The
+  license text is in APACHE-2.0.txt in the app's Contents/Resources folder
 
 Downloaded during first-run setup:
 

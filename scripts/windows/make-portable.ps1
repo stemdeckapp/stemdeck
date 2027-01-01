@@ -277,6 +277,15 @@ Copy-Item -Force (Join-Path $Root "LICENSE") (Join-Path $Stage "LICENSE.txt")
 # The GPL asks for the same, for the ASIO SDK code in a build with ASIO
 # support (#1448). THIRD_PARTY_NOTICES.txt points at this file.
 Copy-Item -Force (Join-Path $Root "packaging\windows\GPL-3.0.txt") (Join-Path $Stage "GPL-3.0.txt")
+# A second copy inside backend/, because the in-app updater takes only
+# StemDeck.exe and backend/ from a release. Without it an updated install runs
+# the new code beside the old notices, or none. The app copies these to its own
+# folder at launch (refresh_notices in main.rs, #1450).
+$LegalDir = Join-Path $BackendDir "legal"
+New-Item -ItemType Directory -Force $LegalDir | Out-Null
+foreach ($Notice in @("LICENSE.txt", "THIRD_PARTY_NOTICES.txt", "GPL-3.0.txt")) {
+  Copy-Item -Force (Join-Path $Stage $Notice) (Join-Path $LegalDir $Notice)
+}
 
 if (Get-Command "py" -ErrorAction SilentlyContinue) {
   & py -3.12 -m venv $PythonDir

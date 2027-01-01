@@ -20,6 +20,11 @@ name: Windows Sign Executable
 # projects on the executable's product name and version, and Tauri writes both
 # into the executable's version resource from Cargo.toml and tauri.conf.json.
 #
+# The executable is built with the low latency driver backend (the `asio` Cargo
+# feature, #1450). That needs the Steinberg SDK and libclang, so two steps get
+# and check them first, and a failure of either stops the job. The SDK stays in
+# the runner's temp folder: only stemdeck.exe is ever uploaded.
+#
 # A failed build, a refused or timed-out signing request, or a signature that
 # does not check out fails this job, and the release build that needs it does
 # not start. Nothing unsigned leaves this workflow under the signed name.
@@ -139,6 +144,15 @@ jobs:
             Set-Content "desktop/package.json"
           Write-Host "Building StemDeck.exe version $version"
 
+      # Before the download and the build, so a missing tool fails in seconds.
+      - name: find libclang
+        run: scripts/ci/find-libclang.ps1
+
+      # One pinned download, checked against a committed SHA-256. It sets
+      # CPAL_ASIO_DIR and INCLUDE for the build step.
+      - name: fetch the pinned SDK
+        run: scripts/ci/fetch-asio-sdk.ps1
+
       - name: build executable
         working-directory: desktop
         # The crash report address (desktop/src-tauri/src/telemetry.rs reads it
@@ -152,7 +166,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "rustup default stable failed with exit code $LASTEXITCODE" }
           npm ci --include=dev
           if ($LASTEXITCODE -ne 0) { throw "npm ci failed with exit code $LASTEXITCODE" }
-          node node_modules/@tauri-apps/cli/tauri.js build
+          node node_modules/@tauri-apps/cli/tauri.js build --features asio
           if ($LASTEXITCODE -ne 0) { throw "tauri build failed with exit code $LASTEXITCODE" }
 
       # Checked here, before the request, so a wrong product name or version

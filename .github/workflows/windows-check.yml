@@ -16,6 +16,7 @@ on:
     paths:
       - "desktop/src-tauri/**"
       - ".github/workflows/windows-check.yml"
+      - "scripts/ci/find-libclang.ps1"
 
 permissions: {}
 
@@ -84,3 +85,58 @@ jobs:
 
       - name: cargo test
         run: cargo test
+
+  # The same code with the low latency driver backend (#1450), which release
+  # builds have (windows-sign-exe.yml) and the job above leaves out. A job of its
+  # own, so the plain build stays proven to need no SDK and no LLVM.
+  asio:
+    if: >-
+      github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      CARGO_INCREMENTAL: 0
+    defaults:
+      run:
+        shell: powershell
+        working-directory: desktop/src-tauri
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Only the downloaded crates. The target folder is left out on purpose:
+      # asio-sys writes a library and bindings made from the SDK there, and
+      # nothing of the SDK goes into a cache (windows-asio-sdk-check.yml).
+      - name: cache crates
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: crates-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('desktop/src-tauri/Cargo.lock') }}
+          restore-keys: |
+            crates-${{ runner.os }}-${{ runner.arch }}-
+
+      # Before the download and the build, so a missing tool fails in seconds.
+      - name: find libclang
+        working-directory: .
+        run: scripts/ci/find-libclang.ps1
+
+      - name: fetch the pinned SDK
+        working-directory: .
+        run: scripts/ci/fetch-asio-sdk.ps1
+
+      # The same allowances as the job above.
+      - name: cargo clippy
+        run: >
+          cargo clippy --tests --features asio -- -D warnings
+          -A clippy::derivable_impls
+          -A clippy::single_match
+          -A clippy::trim_split_whitespace
+          -A unused_variables
+          -A clippy::needless_return
+
+      - name: cargo test
+        run: cargo test --features asio

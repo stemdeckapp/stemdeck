@@ -84,6 +84,14 @@ windows-sys = { version = "0.59", features = [
     # (src/single_instance.rs).
     "Win32_UI_WindowsAndMessaging",
 ] }
+# The native input monitor (src/audioengine/, #1450) through ASIO. Optional:
+# asio-sys compiles the Steinberg SDK, which is not in this repository, and
+# needs LLVM. See the `asio` feature below. Both pinned exactly: below 0.18.2
+# cpal dropped the audio of a duplex ASIO stream.
+cpal = { version = "=0.18.2", optional = true }
+# Already in the tree through cpal; named here because device.rs asks it for
+# one driver's state, which cpal can only do by loading every driver in turn.
+asio-sys = { version = "=0.4.0", optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # Pinned exactly, with the feature wry 0.55.1 uses: wry requires =2.0.2.
@@ -102,7 +110,18 @@ midir = { version = "=0.11.1", optional = true }
 [target.'cfg(not(target_os = "linux"))'.dependencies]
 midir = "=0.11.1"
 
+# The native input monitor through Core Audio (src/audioengine/, #1450). Needs
+# no SDK, so it is in every macOS build.
+[target.'cfg(target_os = "macos")'.dependencies]
+cpal = "=0.18.2"
+
 [features]
+# The low latency driver backend of the audio engine on Windows. Off by
+# default, so a build needs no SDK and no LLVM and then answers "no-backend".
+# Run scripts/ci/fetch-asio-sdk.ps1 and scripts/ci/find-libclang.ps1 in the
+# same PowerShell session before building with it. Release builds turn it on
+# (windows-sign-exe.yml).
+asio = ["dep:cpal", "dep:asio-sys", "cpal/asio"]
 # Turns the MIDI bridge on in Linux builds. Not for releases until the library
 # check has shipped (decision D1, #1148).
 linux-midi = ["dep:midir"]

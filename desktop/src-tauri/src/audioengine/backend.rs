@@ -1,9 +1,10 @@
 //! What the engine needs from an audio system.
 //!
 //! The traits keep the engine's state machine, time limits and safety testable
-//! without an audio device: the tests drive the fake in fake.rs. No build has a
-//! real backend yet (#1450 adds ASIO on Windows and Core Audio on macOS), so
-//! `platform_backend` answers `NO_BACKEND` everywhere.
+//! without an audio device: the tests drive the fake in fake.rs. The real one is
+//! device.rs. It is in macOS builds and in Windows builds with the `asio`
+//! feature, which is when build.rs sets `native_audio`. In every other build
+//! `platform_backend` answers `NO_BACKEND`.
 
 use std::sync::Arc;
 
@@ -54,8 +55,8 @@ pub struct StreamConfig {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "no build has a backend before #1450")
+    not(any(test, native_audio)),
+    expect(dead_code, reason = "this build has no backend")
 )]
 pub enum StreamEvent {
     /// The driver reported a dropout.
@@ -73,8 +74,8 @@ pub type OutputFn = Box<dyn FnMut(&mut [f32]) + Send>;
 /// The two sides can run on two threads. Each side is called by one thread at
 /// a time.
 #[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "no build has a backend before #1450")
+    not(any(test, native_audio)),
+    expect(dead_code, reason = "this build has no backend")
 )]
 pub struct Callbacks {
     /// One block of the chosen input channel, as -1..1 samples.
@@ -91,8 +92,8 @@ pub type MakeCallbacks = Box<dyn FnOnce(u32) -> Callbacks + Send>;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "no build has a backend before #1450")
+    not(any(test, native_audio)),
+    expect(dead_code, reason = "this build has no backend")
 )]
 pub enum OpenError {
     /// Gone since the listing.
@@ -125,5 +126,12 @@ pub trait Backend {
 
 /// Make this platform's backend. Called on the driver thread.
 pub fn platform_backend() -> Result<Box<dyn Backend>, String> {
-    Err(NO_BACKEND.to_string())
+    #[cfg(native_audio)]
+    {
+        Ok(Box::new(super::device::CpalBackend::new()?))
+    }
+    #[cfg(not(native_audio))]
+    {
+        Err(NO_BACKEND.to_string())
+    }
 }
