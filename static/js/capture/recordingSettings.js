@@ -383,6 +383,8 @@ export function buildRecordingPane(pane) {
     for (const inp of Object.values(inputs)) inp.sel.disabled = true;
     calBar.style.transform = "scaleX(0)";
     calStatus.textContent = t("rec.cal.running");
+    // Low latency monitoring would play the sweeps back into the cable.
+    announce("calibration-start");
     // Leaving the tab or closing Settings cancels the test (leave()), so it
     // never waits on a context that was closed under it.
     const abort = new AbortController();
@@ -410,6 +412,7 @@ export function buildRecordingPane(pane) {
       calStatus.textContent = t("rec.cal.inconsistent");
     } finally {
       if (calAbort === abort) calAbort = null;
+      announce("calibration-end");
       calibrating = false;
       calBtn.disabled = false;
       for (const inp of Object.values(inputs)) inp.picker.refresh();

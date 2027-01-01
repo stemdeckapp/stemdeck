@@ -59,14 +59,17 @@ export function latencyText(lat) {
  * The speakers warning's text while monitoring plays to an output whose
  * name says speakers (fx/inputChainModel.js outputKind), else "". An
  * interface's or an unnamed output says nothing either way: the standing
- * headphones note covers those.
+ * headphones note covers those. `output` names the output when the page does
+ * not play the monitor itself (nativeMonitor.js); without it, the page's own.
  */
-export async function speakersWarning() {
-  let label = "";
-  try {
-    label = defaultOutputLabel(await listDevices("audiooutput"));
-  } catch (err) {
-    console.warn("[rec] reading the output device failed:", err);
+export async function speakersWarning(output = null) {
+  let label = output || "";
+  if (output === null) {
+    try {
+      label = defaultOutputLabel(await listDevices("audiooutput"));
+    } catch (err) {
+      console.warn("[rec] reading the output device failed:", err);
+    }
   }
   if (outputKind(label) !== "speakers") return "";
   return t("rec.speakersWarn", { name: label.replace(/^(default|communications)\s*-\s+/i, "").trim() });

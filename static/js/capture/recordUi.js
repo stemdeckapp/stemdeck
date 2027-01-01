@@ -33,7 +33,10 @@ import { togglePlayPause, toggleLoop } from "../transport.js";
 import { checkCaptureSupport, renderPermissionState } from "./capturePermission.js";
 import { openCapture, openSilentCapture, meterFraction } from "./captureGraph.js";
 import { monitorDelayView } from "./latencyMath.js";
-import { SETTINGS_EVENT } from "./captureSettings.js";
+import { SETTINGS_EVENT, getNativeMonitor } from "./captureSettings.js";
+import { isDesktopApp } from "./captureDevices.js";
+import { createAudioEngine, createMonitorSwitch, createNativeMonitor } from "./nativeMonitor.js";
+import { NATIVE_MONITOR_VISIBLE, inputsDiffer, monitorStatusView, shownDeviceName, whyKey } from "./nativeMonitorModel.js";
 import { openRecordingSettings } from "./recordingSettings.js";
 import { recordBlockReason } from "./takeMath.js";
 import { startTake, onTakeEvent } from "./takeRecorder.js";
@@ -41,10 +44,11 @@ import {
   requestTakesReload, armedTracks, getTracks, setArmed, trackInput, addTrack, initTrackControls,
   refreshTrackInputs, showTrackNote, autoPickChannel, trackMeters,
 } from "./takeLanes.js";
-import { channelsNeeded, defaultInputId } from "./trackInputs.js";
-import { attachCapture, setMonitoring, getInputFx, copyChainToLane, initInputFx } from "./inputFx.js";
+import { channelText, channelsNeeded, defaultInputId, friendlyName } from "./trackInputs.js";
+import { attachCapture, setMonitoring, getInputFx, copyChainToLane, initInputFx, onInputFxChange } from "./inputFx.js";
 import { initLiveFxUi, renderLiveFx, hideLiveFx } from "./liveFxUi.js";
 import { inputChainsAllowed } from "../fxEngine.js";
+import { chainIsActive } from "../fx/chainModel.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -175,6 +179,7 @@ function closeCapture() {
   attachCapture(null);
   captureWant = null;
   renderLatency();
+  updateMonitorSoon();
 }
 
 /** Open the input on the current engine, reusing it when it is still live. */
@@ -195,6 +200,7 @@ async function ensureCapture(want = wantedInput()) {
   if (showOpening) setStatus("rec.status.opening");
   opening = openCapture(engine, { deviceId, channelCount }).then((res) => {
     opening = null;
+    updateMonitorSoon();
     if (showOpening && statusEl.textContent === t("rec.status.opening")) setStatus("");
     renderInputProblem(res.reason);
     if (!res.capture) return res;
@@ -218,7 +224,7 @@ async function ensureCapture(want = wantedInput()) {
     routeMonitor(capture);
     // Device names and channel counts are readable once permission is given.
     refreshTrackInputs();
-    capture.setMonitor(!!$("recMonitor")?.checked);
+    updateMonitor();
     unwatchLost = capture.onDeviceLost(onDeviceLost);
     renderLatency();
     startMeter();
@@ -235,6 +241,95 @@ async function ensureCapture(want = wantedInput()) {
 function routeMonitor(c) {
   if (!c || c.closed) return;
   attachCapture(c);
+}
+
+// ─── Which monitor is heard ───
+
+// The desktop app's engine, or null everywhere else.
+let native = null;
+// The latency test is running (recordingSettings.js).
+let calibrating = false;
+let monitorTimer = 0;
+// What the input's own monitor was last told, so nothing is said twice.
+let browserHeard = { capture: null, on: false };
+
+const monitorSwitch = createMonitorSwitch({
+  native: () => native,
+  facts: () => ({
+    enabled: !!native,
+    wanted: !!$("recMonitor")?.checked,
+    // The input of the song before still counts while the next one loads.
+    inputOpen: !!opening || (!!capture && !capture.closed),
+    config: native ? getNativeMonitor() : null,
+    effectsOn: !!native && inputChainsAllowed("studio") && audioArmed().some((tr) => chainIsActive(getInputFx(tr.id).chain)),
+    channels: native ? audioArmed().flatMap((tr) => trackInput(tr).channels) : [],
+    held: calibrating,
+  }),
+  setBrowser(on) {
+    const c = liveCapture();
+    if (!c || (browserHeard.capture === c && browserHeard.on === on)) return;
+    browserHeard = { capture: c, on };
+    c.setMonitor(on);
+  },
+});
+
+/** Play the monitor that fits now: the input's own, or the engine's. */
+function updateMonitor() {
+  monitorSwitch.update();
+  renderMonitorStatus();
+}
+
+/**
+ * The same, once the input has settled. It closes and opens again when its
+ * device changes, in this turn or the next frame, and the engine should not
+ * let go of its device for that.
+ */
+function updateMonitorSoon() {
+  if (!native) return;
+  clearTimeout(monitorTimer);
+  monitorTimer = setTimeout(updateMonitor, 50);
+}
+
+function onNativeChange(kind) {
+  if (kind === "state") {
+    updateMonitor();
+    const box = $("recMonitor");
+    if (box?.checked && native.blocked() === "feedback") {
+      box.checked = false;
+      setMonitoring(false);
+      $("recPanel")?.classList.remove("monitoring");
+    }
+    // With the panel closed its status line is not seen.
+    const key = native.state().phase === "idle" ? whyKey(native.blocked()) : null;
+    if (key && !panelOpen()) showTrackNote(t(key));
+    renderLiveFx();
+  }
+  renderLatency();
+}
+
+/** Under Hear myself: why this monitor plays, and whether another input is being recorded. */
+function renderMonitorStatus() {
+  const line = $("recMonitorStatus");
+  const warn = $("recMonitorMismatch");
+  if (!native || !line || !warn) return;
+  const state = native.state();
+  const view = monitorStatusView(monitorSwitch.choice(), state);
+  const text = view ? t(view.key, view.vars) : "";
+  // A live region: the same words again would be read out again.
+  if (line.textContent !== text) line.textContent = text;
+  line.hidden = !text;
+  const c = liveCapture();
+  const armed = audioArmed();
+  const channels = armed.length ? trackInput(armed[0]).channels : [];
+  const differ = !!c && native.running() && inputsDiffer({ label: c.deviceLabel, channels }, state.input);
+  const name = (device, chans) => (chans.length
+    ? t("rec.input.instrumentChoice", { name: device, input: channelText(chans) }) : device);
+  const mismatch = differ ? t("rec.native.mismatch", {
+    recording: name(friendlyName(c.deviceLabel), channels),
+    monitoring: name(shownDeviceName(state.input.name), [state.input.channel]),
+  }) : "";
+  if (warn.textContent !== mismatch) warn.textContent = mismatch;
+  warn.hidden = !mismatch;
 }
 
 /**
@@ -411,7 +506,7 @@ function runningTakeLatency() {
 function renderLatency() {
   const { monitorDelay } = els();
   if (!monitorDelay) return;
-  const view = monitorDelayView(liveCapture(), runningTakeLatency());
+  const view = monitorDelayView(liveCapture(), runningTakeLatency(), native?.state().delayMs ?? null);
   monitorDelay.textContent = view ? t(view.key, { ms: view.ms }) : "";
   monitorDelay.dataset.source = view ? view.source : "";
 }
@@ -930,6 +1025,12 @@ function onSettingsChanged(ev) {
     // The open input already uses the new figure: latencyCalibration.js
     // applies it to every open input of that device and rate.
     renderLatency();
+  } else if (kind === "calibration-start" || kind === "calibration-end") {
+    calibrating = kind === "calibration-start";
+    updateMonitor();
+  } else if (kind === "monitor") {
+    native?.retry();
+    updateMonitor();
   }
 }
 
@@ -938,6 +1039,7 @@ function onSettingsChanged(ev) {
 export function initRecordUi() {
   const e = els();
   if (!e.btn || !e.panel) return;
+  if (NATIVE_MONITOR_VISIBLE && isDesktopApp()) native = createNativeMonitor(createAudioEngine(), onNativeChange);
   e.btn.addEventListener("click", (ev) => { ev.stopPropagation(); onRecordClick(); });
   e.optsBtn?.addEventListener("click", (ev) => {
     ev.stopPropagation();
@@ -970,8 +1072,9 @@ export function initRecordUi() {
   e.monitor?.addEventListener("change", () => {
     // On: the chains are built before the monitor fades in. Off: they go
     // while it is still heard, so their removal is ducked, not clicked.
+    if (e.monitor.checked) native?.retry();
     setMonitoring(e.monitor.checked);
-    liveCapture()?.setMonitor(e.monitor.checked);
+    updateMonitor();
     e.panel.classList.toggle("monitoring", e.monitor.checked);
     renderLiveFx();
   });
@@ -987,7 +1090,12 @@ export function initRecordUi() {
   });
   initTrackControls();
   initInputFx();
-  initLiveFxUi({ onLayout: () => { if (panelOpen()) placePanel(); } });
+  initLiveFxUi({
+    onLayout: () => { if (panelOpen()) placePanel(); },
+    nativeOutput: () => native?.state().device ?? null,
+  });
+  // A pedal going on or off changes which monitor can play.
+  if (native) onInputFxChange(updateMonitor);
   // Arming a track on another device, or changing an armed track's input,
   // changes what the input should be: reopen it while the panel shows.
   document.addEventListener("stemdeck:tracks-armed", () => {
@@ -1015,6 +1123,7 @@ export function initRecordUi() {
   onLanguageChange(() => {
     renderRecButton();
     renderLatency();
+    renderMonitorStatus();
     renderReview();
     if (panelOpen()) renderMuteList();
   });

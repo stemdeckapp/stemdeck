@@ -613,17 +613,30 @@ const MONITOR_DELAY_KEY = {
   estimated: "rec.monitorDelay.estimated",
 };
 
+/** An open input's or a take's latency source; anything unknown is an estimate. */
+function latencySourceOfCapture(src) {
+  return src.latencySource === "measured" || src.latencySource === "manual" ? src.latencySource : "estimated";
+}
+
 /**
  * The recording panel's latency line: { key, ms, source }, or null with no
  * input open. During a take it shows the take's own latency (`take`, the
  * copy startTake made as the take began), since that is the figure the take
  * is placed with even if Settings changed the input's figure since; with no
  * take running it shows the input's current figure (`capture`).
+ *
+ * `nativeMs` is the delay of the desktop app's engine while that is what is
+ * heard (nativeMonitor.js), else null. Takes are still placed with the
+ * browser's round trip, so the line keeps saying when that is only an estimate.
  */
-export function monitorDelayView(capture, take = null) {
+export function monitorDelayView(capture, take = null, nativeMs = null) {
   const src = take || capture;
+  if (nativeMs !== null) {
+    const estimated = !!src && latencySourceOfCapture(src) === "estimated";
+    return { key: estimated ? "rec.monitorDelay.nativeEstimated" : "rec.monitorDelay.native", ms: nativeMs, source: "native" };
+  }
   if (!src) return null;
-  const source = src.latencySource === "measured" || src.latencySource === "manual" ? src.latencySource : "estimated";
+  const source = latencySourceOfCapture(src);
   const rt = Number.isFinite(src.roundTripSeconds) ? src.roundTripSeconds : 0;
   return { key: MONITOR_DELAY_KEY[source], ms: Math.round(rt * 1000), source };
 }

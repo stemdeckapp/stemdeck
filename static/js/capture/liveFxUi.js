@@ -28,6 +28,8 @@ let parts = null; // { side, body, head, ... } built once
 let mounted = null; // { trackId, strip }
 let chosen = null; // the track picked in "Effects of"
 let onLayout = () => {};
+// The output of the desktop app's engine while that is what is heard, else null.
+let nativeOutput = () => null;
 let latencyToken = 0;
 
 function el(tag, cls, text) {
@@ -103,6 +105,8 @@ function unmount() {
 async function renderLatencyLine(trackId) {
   const mine = ++latencyToken;
   const line = parts.latency;
+  // The engine is heard, not this path: recordUi.js has its delay.
+  if (nativeOutput() !== null) { line.hidden = true; return; }
   const text = latencyText(await inp.heardLatency(trackId));
   if (mine !== latencyToken) return;
   line.textContent = text;
@@ -173,7 +177,7 @@ async function renderSpeakers() {
   const warn = $("recSpeakersWarn");
   if (!warn) return;
   if (!inp.isMonitoring()) { warn.hidden = true; return; }
-  const text = await speakersWarning();
+  const text = await speakersWarning(nativeOutput());
   const speakers = inp.isMonitoring() && !!text;
   warn.hidden = !speakers;
   if (speakers) warn.textContent = text;
@@ -190,9 +194,13 @@ export function hideLiveFx() {
   latencyToken++;
 }
 
-/** Once, from recordUi.initRecordUi. `onLayout` re-places the panel. */
+/**
+ * Once, from recordUi.initRecordUi. `onLayout` re-places the panel,
+ * `nativeOutput` is the engine's output while it is heard, else null.
+ */
 export function initLiveFxUi(opts = {}) {
   onLayout = opts.onLayout || (() => {});
+  nativeOutput = opts.nativeOutput || (() => null);
   build();
   // The routes changed (a capture opened, a track armed, Low latency): the
   // latency line follows; a chain's own change re-renders its strip itself.

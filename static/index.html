@@ -1607,6 +1607,10 @@
         <span data-i18n="rec.monitor">Hear myself through StemDeck</span>
       </label>
       <p class="rec-note rec-monitor-delay" id="recMonitorDelay"></p>
+      <!-- Which monitor plays and why, and a warning when another input is
+           being recorded (capture/recordUi.js). Low latency monitoring only. -->
+      <p class="rec-note" id="recMonitorStatus" role="status" aria-live="polite" hidden></p>
+      <p class="rec-warn" id="recMonitorMismatch" role="alert" hidden></p>
       <p class="rec-note" data-i18n="rec.headphonesNote">Use headphones. With speakers the song bleeds into the take, and hearing yourself can feed back.</p>
       <!-- Shown while monitoring plays to speakers (capture/liveFxUi.js). -->
       <p class="rec-warn" id="recSpeakersWarn" role="alert" hidden></p>

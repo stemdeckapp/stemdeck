@@ -1,0 +1,272 @@
+// The desktop app's audio engine as the page uses it (#1451). The contract is
+// at the top of desktop/src-tauri/src/audioengine/mod.rs.
+//
+// Three parts, each replaceable in a test:
+//   createAudioEngine    the Tauri commands and the message channel
+//   createNativeMonitor  keeps the engine on what is wanted, one call at a time
+//   createMonitorSwitch  plays either the browser's monitor or the engine's
+//
+// The page is a remote origin to Tauri and cannot listen to its events, so it
+// hands a Channel to audio_engine_subscribe, as the MIDI bridge does
+// (controller/sources/tauriMidiSource.js).
+//
+// Only what is heard goes through here. Recording, the latency test and the
+// placing of takes stay in the browser, and nothing here writes the latency
+// they use (latencyCalibration.js).
+
+import { bufferDelayMs, chooseMonitor, shownDeviceName } from "./nativeMonitorModel.js";
+
+function coded(code, message = code) {
+  return Object.assign(new Error(message), { code });
+}
+
+/** The engine rejects with a code, or with "backend: <the driver's words>". */
+function codeOf(err) {
+  return err?.code || String(err?.message ?? err ?? "").split(":", 1)[0].trim();
+}
+
+/** The engine's commands. Every one rejects with an Error that has a `code`. */
+export function createAudioEngine(tauri = window.__TAURI__) {
+  const invoke = (cmd, args) => tauri.core.invoke(cmd, args);
+  let session = null;
+  let connecting = null;
+  let list = null;
+  let backend = null;
+  let onMessage = () => {};
+
+  async function subscribe() {
+    let status;
+    try {
+      status = await invoke("audio_engine_status");
+    } catch (err) {
+      console.warn("[monitor] the desktop app has no audio engine:", err);
+      throw coded("unavailable");
+    }
+    if (!status?.available) throw coded(status?.error === "driver-timeout" ? "driver-timeout" : "unavailable");
+    backend = status.backend;
+    const channel = new tauri.core.Channel();
+    channel.onmessage = (m) => { if (m && typeof m === "object") onMessage(m); };
+    try {
+      session = await invoke("audio_engine_subscribe", { channel });
+    } catch (err) {
+      console.warn("[monitor] the audio engine did not start:", err);
+      throw coded("unavailable");
+    }
+  }
+
+  async function connect() {
+    if (session !== null) return;
+    connecting ??= subscribe().finally(() => { connecting = null; });
+    await connecting;
+  }
+
+  async function call(cmd, args = {}) {
+    try {
+      return await invoke(cmd, { session, ...args });
+    } catch (err) {
+      const code = codeOf(err);
+      if (code === "stale-session") session = null;
+      throw coded(code, String(err?.message ?? err));
+    }
+  }
+
+  /** The devices, asked anew: {devices, sameDevice}. Loads every driver in turn, so it can take seconds. */
+  async function devices() {
+    await connect();
+    list = await call("audio_engine_list");
+    return list;
+  }
+
+  /**
+   * Start, and resolve once audio flows both ways. `wanted` is asked before
+   * the device opens, since connecting and listing take time.
+   */
+  async function start(request, wanted = () => true) {
+    for (let again = false; ; again = true) {
+      await connect();
+      // The engine opens only a device of its last listing.
+      if (!list) await devices();
+      if (!wanted()) throw coded("requested");
+      try {
+        return await call("audio_engine_start", { request });
+      } catch (err) {
+        // The session ended, or the device came after the listing: ask once more.
+        if (again || !["stale-session", "unknown-device"].includes(err.code)) throw err;
+        list = null;
+      }
+    }
+  }
+
+  return {
+    devices,
+    start,
+    /** Ends a run, and a start that has not answered. */
+    async stop() {
+      if (session !== null) await call("audio_engine_stop");
+    },
+    /** The round trip through a cable. Resolves the engine's figures and stores nothing. */
+    async measure(request) {
+      await connect();
+      if (!list) await devices();
+      return call("audio_engine_measure", { request });
+    },
+    /** What the last listing calls a device, or "". */
+    nameOf: (id) => list?.devices.find((d) => d.id === id)?.name || "",
+    /** Core Audio has not been measured on a Mac. */
+    experimental: () => backend === "coreaudio",
+    onMessage(fn) { onMessage = fn; },
+  };
+}
+
+const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+
+/**
+ * Keeps the engine on what is wanted: want(request) to play, want(null) to
+ * stop. Calls never overlap; a change during one is picked up after it.
+ *
+ * `onChange(kind)` runs on "state" (started, stopped, failed) and "figures"
+ * (the delay, at most once a second).
+ */
+export function createNativeMonitor(engine, onChange = () => {}) {
+  let goal = null;
+  // The request being started, or null.
+  let starting = null;
+  let cancelled = false;
+  let cancelling = null;
+  // The run that is heard, or null.
+  let run = null;
+  let blocked = null;
+  let settling = false;
+  // Runs that stopped before the answer of their start arrived.
+  const early = new Map();
+
+  function finish(reason) {
+    run = null;
+    if (reason !== "requested") blocked = reason;
+    onChange("state");
+  }
+
+  engine.onMessage((m) => {
+    if (m.k === "stopped") {
+      if (run?.id === m.run) finish(m.reason);
+      else early.set(m.run, m.reason);
+    } else if (m.k === "status" && run?.id === m.run) {
+      const before = bufferDelayMs(run);
+      // A second in which nothing was counted keeps the figures before it.
+      run.inputFrames = m.inputFrames || run.inputFrames;
+      run.outputFrames = m.outputFrames || run.outputFrames;
+      run.queuedFrames = m.queuedFrames || 0;
+      if (bufferDelayMs(run) !== before) onChange("figures");
+    }
+  });
+
+  async function begin(request) {
+    starting = request;
+    cancelled = false;
+    early.clear();
+    onChange("state");
+    try {
+      const { run: id, ...figures } = await engine.start(request, () => same(goal, request));
+      const reason = early.get(id);
+      if (reason === undefined) run = { id, request, queuedFrames: 0, ...figures };
+      else if (reason !== "requested") blocked = reason;
+    } catch (err) {
+      // A cancelled start fails one way or another, and says nothing about the next.
+      if (!cancelled) {
+        console.warn("[monitor] low latency monitoring did not start:", err);
+        blocked = err.code;
+      }
+    }
+    // A cancel still on its way must not meet the next start.
+    await cancelling;
+    cancelling = null;
+    starting = null;
+    onChange("state");
+  }
+
+  async function end() {
+    const ending = run;
+    try {
+      await engine.stop();
+    } catch (err) {
+      // The engine silences a run before it waits for the driver, so it is
+      // not heard even now.
+      console.warn("[monitor] stopping low latency monitoring failed:", err);
+      if (err.code === "driver-timeout") blocked = err.code;
+    }
+    // Most often its "stopped" came first.
+    if (run === ending) finish("requested");
+  }
+
+  async function settle() {
+    if (settling) return;
+    settling = true;
+    try {
+      for (;;) {
+        if (run && !same(run.request, goal)) await end();
+        else if (!run && goal && !blocked) await begin(goal);
+        else break;
+      }
+    } finally {
+      settling = false;
+    }
+  }
+
+  return {
+    want(request) {
+      if (same(goal, request)) return;
+      goal = request;
+      if (starting && !cancelled && !same(starting, goal)) {
+        // Opening a device takes seconds: end it now, not when it is done.
+        cancelled = true;
+        cancelling = engine.stop().catch((err) => console.warn("[monitor] ending a start failed:", err));
+      }
+      settle();
+    },
+    /** Forget why it failed or stopped. Only the user's own act does this. */
+    retry() {
+      blocked = null;
+      settle();
+    },
+    /** Why it will not start again on its own, or null. */
+    blocked: () => blocked,
+    /** True while the engine is heard. */
+    running: () => run !== null,
+    /** For monitorStatusView and the delay line. */
+    state() {
+      const phase = run ? "running" : starting ? "starting" : "idle";
+      if (!run) return { phase };
+      return {
+        phase,
+        device: shownDeviceName(engine.nameOf(run.request.outputDevice)),
+        input: { name: engine.nameOf(run.request.inputDevice), channel: run.request.inChannel },
+        // The larger side is the buffer the driver granted.
+        frames: Math.max(run.inputFrames, run.outputFrames),
+        sampleRate: run.sampleRate,
+        delayMs: bufferDelayMs(run),
+        experimental: engine.experimental(),
+      };
+    },
+  };
+}
+
+/**
+ * Plays one monitor at a time. `facts()` is what chooseMonitor needs, without
+ * `blocked`; `setBrowser(on)` opens or shuts the browser's monitor. `native()`
+ * is createNativeMonitor's, or null in a page without the engine.
+ *
+ * Call update() whenever a fact or the engine changed. The browser's monitor
+ * plays until the engine is heard, and again as soon as it is not.
+ */
+export function createMonitorSwitch({ native, facts, setBrowser }) {
+  let choice = { use: "off", why: null, request: null };
+  return {
+    update() {
+      const engine = native();
+      choice = chooseMonitor({ ...facts(), blocked: engine?.blocked() ?? null });
+      engine?.want(choice.request);
+      setBrowser(choice.use !== "off" && !engine?.running());
+    },
+    choice: () => choice,
+  };
+}
