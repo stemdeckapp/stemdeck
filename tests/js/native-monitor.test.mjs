@@ -9,11 +9,13 @@
 //
 // Run:  node tests/js/native-monitor.test.mjs
 
+import { readFileSync } from "node:fs";
 import {
-  NATIVE_MONITOR_VISIBLE, bufferDelayMs, chooseMonitor, compareDevices, inputsDiffer, monitorStatusView,
-  nativeRequest, normalizeNativeMonitor, shownDeviceName, whyKey,
+  NATIVE_MONITOR_VISIBLE, bufferDelayMs, buffersOf, chooseMonitor, compareDevices, inputsDiffer, isBuiltInPair,
+  monitorStatusView, nativeRequest, normalizeNativeMonitor, outputChoices, setupProblem, shownDeviceName, whyKey,
+  withDevice,
 } from "../../static/js/capture/nativeMonitorModel.js";
-import { createAudioEngine, createMonitorSwitch, createNativeMonitor } from "../../static/js/capture/nativeMonitor.js";
+import { createAudioEngine, createMonitorSwitch, createNativeMonitor, pageAudioEngine } from "../../static/js/capture/nativeMonitor.js";
 import { monitorDelayView } from "../../static/js/capture/latencyMath.js";
 import { calibrationKey, loadCalibration, saveCalibration } from "../../static/js/capture/latencyCalibration.js";
 import { TRANSLATIONS } from "../../static/js/i18n.js";
@@ -33,7 +35,9 @@ const CONFIG = normalizeNativeMonitor({
 const FACTS = { enabled: true, wanted: true, inputOpen: true, config: CONFIG, effectsOn: false, channels: [1], held: false };
 
 // ── What is stored ──
-check("nothing shows to users yet", NATIVE_MONITOR_VISIBLE === false);
+check("it is offered", NATIVE_MONITOR_VISIBLE === true);
+globalThis.window = {};
+eq("but not in a page outside the desktop app", pageAudioEngine(), null);
 eq("the defaults: the browser's monitor, no device, 128 frames", normalizeNativeMonitor(null),
   { mode: "browser", inputDevice: "", outputDevice: "", inChannel: null, outLeft: 0, outRight: 1, frames: 128 });
 eq("unusable stored values fall back to the defaults",
@@ -61,6 +65,62 @@ for (const [name, facts, want] of [
   ["after feedback, with a pedal active: still neither", { blocked: "feedback", effectsOn: true }, "off:feedback"],
 ]) eq(name, pick(facts), want);
 
+// ── Choosing the devices ──
+{
+  const dev = (id, name, over = {}) => ({ id, name, inputs: 2, outputs: 2, sampleRate: 48000, minFrames: null, maxFrames: null, ...over });
+  const focusrite = dev("f", "Focusrite USB ASIO", { minFrames: 16, maxFrames: 1024 });
+  const realtek = dev("r", "Realtek ASIO", { minFrames: 1024, maxFrames: 1024 });
+  const yamaha = dev("y", "Yamaha Steinberg USB ASIO", { minFrames: 256, maxFrames: 256 });
+  const windows = { sameDevice: true, devices: [focusrite, realtek, yamaha] };
+  const none = normalizeNativeMonitor({ mode: "native" });
+  const problem = (config, list) => setupProblem(config, list)?.key.split(".").at(-1) ?? null;
+
+  eq("the buffers a device takes", [focusrite, realtek, yamaha, dev("x", "X")].map((d) => buffersOf(d)),
+    [[64, 128, 256, 512], [], [256], [64, 128, 256, 512]]);
+  eq("the outputs offered: pairs, and a last one without a partner", [0, 1, 2, 5].map(outputChoices),
+    [[], [[0, 0]], [[0, 1]], [[0, 1], [2, 3], [4, 4]]]);
+
+  const picked = withDevice(none, "input", focusrite, windows);
+  eq("one Windows driver is both sides, and its input is not guessed",
+    [picked.inputDevice, picked.outputDevice, picked.inChannel], ["f", "f", null]);
+  eq("until an input is chosen it says so", problem(picked, windows), "choose");
+  eq("then nothing is wrong", problem({ ...picked, inChannel: 1 }, windows), null);
+  eq("nothing chosen: the same words", problem(none, windows), "choose");
+  eq("a buffer the device takes is set with it", withDevice(none, "input", yamaha, windows).frames, 256);
+  eq("a buffer the device stopped taking is named", problem({ ...picked, inChannel: 0, inputDevice: "y", outputDevice: "y" }, windows), "otherBuffer");
+  eq("no device again: nothing is kept of it", withDevice(picked, "input", null, windows), none);
+  eq("a device that is gone", problem({ ...picked, inputDevice: "gone", outputDevice: "gone" }, windows), "gone");
+  eq("an input the device does not have", problem({ ...picked, inChannel: 2 }, windows), "choose");
+  eq("1024 frames only: the device, its size and the sizes that work are named",
+    setupProblem(withDevice(none, "input", realtek, windows), windows),
+    { key: "settings.rec.native.bufferRange", vars: { device: "Realtek", frames: "1024", sizes: "64, 128, 256, 512" } });
+  eq("a range out of reach is written as one", setupProblem(
+    { ...none, inputDevice: "b", outputDevice: "b", inChannel: 0 },
+    { sameDevice: true, devices: [dev("b", "Big", { minFrames: 1024, maxFrames: 4096 })] },
+  ).vars.frames, "1024-4096");
+
+  const mic = dev("BuiltInMicrophoneDevice", "Micrófono del MacBook Pro", { inputs: 1, outputs: 0 });
+  const speakers = dev("BuiltInSpeakerDevice", "Altavoces del MacBook Pro", { inputs: 0 });
+  const phones = dev("BuiltInHeadphoneOutputDevice", "External Headphones", { inputs: 0 });
+  const scarlett = dev("usb", "Scarlett Solo USB");
+  const mac = { sameDevice: false, devices: [mic, speakers, phones, scarlett] };
+  const micOn = withDevice(none, "input", mic, mac);
+  eq("Core Audio: each side is its own, and a single input needs no choice",
+    [micOn.inputDevice, micOn.outputDevice, micOn.inChannel], ["BuiltInMicrophoneDevice", "", 0]);
+  eq("the built-in microphone into the built-in speakers is refused, in any language", problem(withDevice(micOn, "output", speakers, mac), mac), "builtIn");
+  eq("into headphones it is not", problem(withDevice(micOn, "output", phones, mac), mac), null);
+  for (const [a, b, want] of [
+    ["MacBook Pro Microphone", "MacBook Pro Speakers", true],
+    ["Built-in Microphone", "Built-in Output", true],
+    ["Studio Display Microphone", "MacBook Air Speakers", true],
+    ["Built-in Microphone", "Built-in Headphones", false],
+    ["Built-in Microphone", "Scarlett Solo USB", false],
+    ["Scarlett Solo USB", "MacBook Pro Speakers", false],
+    ["Focusrite USB ASIO", "Focusrite USB ASIO", false],
+  ]) eq(`${a} into ${b}: ${want ? "refused" : "allowed"}`, isBuiltInPair(dev("1", a), dev("2", b)), want);
+  eq("without both devices there is no pair", isBuiltInPair(mic, undefined), false);
+}
+
 // ── What is said ──
 {
   const codes = [
@@ -68,7 +128,7 @@ for (const [name, facts, want] of [
     "unavailable", "closed", "stale-session", "already-running", "unknown-device", "same-device-only", "bad-channel",
     "bad-buffer", "bad-gain", "device-busy", "driver-timeout", "backend",
     "sleep", "device-lost", "no-audio", "feedback", "internal",
-    "effects", "one-input", "not-set-up",
+    "effects", "one-input", "not-set-up", "built-in",
   ];
   // pt-PT holds only what differs from pt.
   const tables = Object.entries(TRANSLATIONS).filter(([lang]) => lang !== "pt-PT").map(([, table]) => table);
@@ -76,15 +136,28 @@ for (const [name, facts, want] of [
   eq("every code has a sentence in every language", silent, []);
   eq("nothing is said while the window closes", whyKey("closing"), null);
   const shown = Object.values(TRANSLATIONS).flatMap((table) => Object.entries(table))
-    .filter(([key]) => /^rec\.native|^rec\.monitorDelay|^help\.recMonitor/.test(key));
-  eq("the driver type is never named", shown.filter(([, v]) => /asio/i.test(v)), []);
+    .filter(([, v]) => /ASIO/.test(v));
+  eq("no sentence of the app names the driver type", shown, []);
+  const wanted = ["mode", "device", "output", "input", "channels", "buffer", "refresh"];
+  const settings = readFileSync(new URL("../../static/js/capture/nativeMonitorSettings.js", import.meta.url), "utf8");
+  const guide = readFileSync(new URL("../../static/js/helpMode.js", import.meta.url), "utf8");
+  eq("every control of the settings is in the Guide", wanted.filter((name) => !guide.includes(`["settings.rec.native.${name}.title", "help.set.recMonitor`)), []);
+  eq("and the list above is every control", [...settings.matchAll(/withRow\("(\w+)"/g)].map((m) => m[1]).sort(), [...wanted].sort());
+  const own = Object.keys(TRANSLATIONS.en).filter((key) => /^settings\.rec\.native\.|^help\.(set\.)?recMonitor|^rec\.native\./.test(key));
+  const gaps = tables.flatMap((table) => own.filter((key) => !table[key]
+    || (table !== TRANSLATIONS.en && table[key].length > 30 && table[key] === TRANSLATIONS.en[key])));
+  eq("every sentence of it is translated", gaps, []);
+  const holes = (s) => (s.match(/\{\w+\}/g) || []).sort().join();
+  eq("with the same placeholders", Object.values(TRANSLATIONS).flatMap((table) => own
+    .filter((key) => table[key] && holes(table[key]) !== holes(TRANSLATIONS.en[key]))), []);
   const running = { phase: "running", device: "Focusrite USB", frames: 128, sampleRate: 44100, experimental: false };
   eq("the engine's line", monitorStatusView({ use: "native" }, running), { key: "rec.native.on", vars: { device: "Focusrite USB", frames: 128, rate: 44.1 } });
   eq("Core Audio's line says Experimental", monitorStatusView({ use: "native" }, { ...running, experimental: true }).key, "rec.native.onExperimental");
   eq("the browser's monitor by choice: no line", monitorStatusView({ use: "browser", why: null }, { phase: "idle" }), null);
 }
-eq("a driver's name without the driver type", [shownDeviceName("Focusrite USB ASIO"), shownDeviceName("MacBook Pro Speakers")],
-  ["Focusrite USB", "MacBook Pro Speakers"]);
+eq("a driver's name without the driver type",
+  ["Focusrite USB ASIO", "MacBook Pro Speakers", "ASIO4ALL v2", "Generic Low Latency ASIO Driver", "CASIO USB-MIDI"].map(shownDeviceName),
+  ["Focusrite USB", "MacBook Pro Speakers", "4ALL v2", "Generic Low Latency Driver", "CASIO USB-MIDI"]);
 
 // ── The delay ──
 eq("128 frames each way at 44.1 kHz make 5.8 ms", bufferDelayMs({ inputFrames: 128, outputFrames: 128, sampleRate: 44100 }), 5.8);
@@ -126,7 +199,7 @@ const LIST = { sameDevice: true, devices: [{ id: "focusrite", name: "Focusrite U
 const turn = () => new Promise((r) => setTimeout(r, 0));
 
 /** A Tauri with an engine. `hold` keeps starts unanswered until `answer()`. */
-function fakeTauri({ status = { available: true, backend: "asio", error: null } } = {}) {
+function fakeTauri({ status = { available: true, backend: "asio", error: null }, list = LIST } = {}) {
   const f = {
     calls: [], session: 0, runs: 0, run: null, channel: null, hold: false, pending: null,
     failStart: null, failStop: null, stoppedFirst: null,
@@ -154,7 +227,7 @@ function fakeTauri({ status = { available: true, backend: "asio", error: null } 
     if (cmd === "audio_engine_status") return status;
     if (cmd === "audio_engine_subscribe") { f.channel = args.channel; f.session += 1; return f.session; }
     if (args.session !== f.session) throw "stale-session";
-    if (cmd === "audio_engine_list") return LIST;
+    if (cmd === "audio_engine_list") return list;
     if (cmd === "audio_engine_start") {
       if (f.failStart) throw f.failStart;
       if (f.run) throw "already-running";
@@ -265,6 +338,30 @@ for (const code of ["device-busy", "no-audio", "driver-timeout", "bad-buffer", "
   old.tauri.core.invoke = async () => { throw "Command audio_engine_status not found"; };
   await old.tick(true);
   eq("an app without the commands: the same", [old.heard(), old.choice().why], ["browser", "unavailable"]);
+}
+{
+  const p = page({
+    status: { available: true, backend: "coreaudio", error: null },
+    list: {
+      sameDevice: false,
+      devices: [
+        { id: "BuiltInMicrophoneDevice", name: "MacBook Pro Microphone", inputs: 1, outputs: 0, sampleRate: 48000 },
+        { id: "BuiltInSpeakerDevice", name: "MacBook Pro Speakers", inputs: 0, outputs: 2, sampleRate: 48000 },
+      ],
+    },
+  });
+  p.facts.config = { ...CONFIG, inputDevice: "BuiltInMicrophoneDevice", outputDevice: "BuiltInSpeakerDevice", inChannel: 0 };
+  await p.tick(true);
+  eq("the built-in microphone and speakers: the engine is never asked to start",
+    [p.heard(), p.choice().why, p.tauri.count("start")], ["browser", "built-in", 0]);
+}
+{
+  const engine = (status) => createAudioEngine(fakeTauri({ status }));
+  const ready = engine({ available: true, backend: "coreaudio", error: null });
+  eq("Settings asks whether the engine is there", await ready.trouble(), null);
+  check("and whether it is experimental", ready.experimental());
+  eq("a build without a backend", await engine({ available: false, backend: null, error: "no-backend" }).trouble(), "unavailable");
+  eq("a driver that hangs is not a missing engine", await engine({ available: false, backend: "asio", error: "driver-timeout" }).trouble(), "driver-timeout");
 }
 {
   const p = page();

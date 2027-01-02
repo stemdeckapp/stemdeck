@@ -743,6 +743,12 @@
 .rec-settings .rec-note, .rec-settings .rec-cal-status { font-size: 13px; line-height: 1.5; margin: 0 0 12px; }
 .rec-settings .rec-cal-progress { margin: 0 0 16px; }
 .rec-settings .rec-small-btn { height: 36px; padding: 0 16px; font-size: 13.5px; }
+/* Low latency monitoring (capture/nativeMonitorSettings.js): room for its
+   longest name, which ends in "Experimental", and the lines between the rows
+   that show once it is chosen. */
+.rec-settings #setRecMonitorMode { width: 310px; }
+.rec-native-details > .settings-row { border-top: 1px solid var(--border); }
+.rec-settings .rec-warn { font-size: 13px; line-height: 1.5; margin: 0 0 16px; }
 .rec-settings-preview { margin-bottom: 20px; border-radius: 8px; overflow: hidden; }
 
 /* ── Search results ── */

@@ -1,13 +1,11 @@
 // Low latency monitoring in the recording panel (static/js/capture/recordUi.js
 // with nativeMonitor.js, #1451): the browser's monitor and the desktop app's
-// audio engine, one heard at a time.
+// audio engine, one heard at a time. And its settings in Settings > Recording
+// (nativeMonitorSettings.js, #1452).
 //
 // The engine is a stub that answers the commands of
 // desktop/src-tauri/src/audioengine/mod.rs; no Rust runs and nothing plays.
 // The browser's side is real: its monitor gain is read from the capture graph.
-//
-// The feature is hidden until Settings has its controls (#1452), so every test
-// but the first serves nativeMonitorModel.js with its switch on.
 import { test, expect } from "@playwright/test";
 import { openStudio, stubTauri } from "./helpers.mjs";
 import { removeTracks, addTrack, waitForEngine } from "./recording-helpers.mjs";
@@ -27,14 +25,36 @@ test.afterEach(async ({ request }) => removeTracks(request));
 
 const en = (key) => TRANSLATIONS.en[key];
 
-/** The desktop app with an engine, low latency monitoring chosen. */
-async function desktop(page, { visible = true } = {}) {
+const STORE = "stemdeck:capture:nativeMonitor";
+const CHOSEN = { mode: "native", inputDevice: "f", outputDevice: "f", inChannel: 0, outLeft: 0, outRight: 1, frames: 128 };
+const WINDOWS = {
+  status: { available: true, backend: "asio", error: null, running: false, buffers: [64, 128, 256, 512] },
+  list: {
+    sameDevice: true,
+    devices: [
+      { id: "f", name: "Focusrite USB ASIO", inputs: 2, outputs: 4, sampleRate: 44100, minFrames: 16, maxFrames: 256 },
+      { id: "r", name: "Realtek ASIO", inputs: 2, outputs: 2, sampleRate: 48000, minFrames: 1024, maxFrames: 1024 },
+    ],
+  },
+};
+const MAC = {
+  status: { available: true, backend: "coreaudio", error: null, running: false, buffers: [64, 128, 256, 512] },
+  list: {
+    sameDevice: false,
+    devices: [
+      { id: "BuiltInMicrophoneDevice", name: "MacBook Pro Microphone", inputs: 1, outputs: 0, sampleRate: 48000, minFrames: 15, maxFrames: 4096 },
+      { id: "BuiltInSpeakerDevice", name: "MacBook Pro Speakers", inputs: 0, outputs: 2, sampleRate: 48000, minFrames: 15, maxFrames: 4096 },
+      { id: "BuiltInHeadphoneOutputDevice", name: "External Headphones", inputs: 0, outputs: 2, sampleRate: 48000, minFrames: 15, maxFrames: 4096 },
+    ],
+  },
+};
+
+/** The desktop app with an engine. `chosen` is what is stored before the page opens, or null. */
+async function stubEngine(page, { chosen = CHOSEN, computer = WINDOWS } = {}) {
   await stubTauri(page);
-  await page.addInitScript(() => {
+  await page.addInitScript(({ key, chosen, computer }) => {
     localStorage.setItem("stemdeck.mode", "daw");
-    localStorage.setItem("stemdeck:capture:nativeMonitor", JSON.stringify({
-      mode: "native", inputDevice: "f", outputDevice: "f", inChannel: 0, outLeft: 0, outRight: 1, frames: 128,
-    }));
+    if (chosen && !localStorage.getItem(key)) localStorage.setItem(key, JSON.stringify(chosen));
     const engine = {
       calls: [], run: 0, runs: 0, channel: null,
       end(reason) {
@@ -51,12 +71,12 @@ async function desktop(page, { visible = true } = {}) {
       engine.calls.push(cmd);
       switch (cmd) {
         case "audio_engine_status":
-          return { available: true, backend: "asio", error: null, running: false, buffers: [64, 128, 256, 512] };
+          return computer.status;
         case "audio_engine_subscribe":
           engine.channel = args.channel;
           return 1;
         case "audio_engine_list":
-          return { sameDevice: true, devices: [{ id: "f", name: "Focusrite USB ASIO", inputs: 2, outputs: 2, sampleRate: 44100 }] };
+          return computer.list;
         case "audio_engine_start":
           engine.run = ++engine.runs;
           return { run: engine.run, sampleRate: 44100, inputFrames: 128, outputFrames: 128 };
@@ -65,15 +85,12 @@ async function desktop(page, { visible = true } = {}) {
           return null;
       }
     };
-  });
-  if (visible) {
-    await page.route("**/js/capture/nativeMonitorModel.js*", async (route) => {
-      const response = await route.fetch();
-      const body = await response.text();
-      const on = body.replace("NATIVE_MONITOR_VISIBLE = false", "NATIVE_MONITOR_VISIBLE = true");
-      await route.fulfill({ response, body: on });
-    });
-  }
+  }, { key: STORE, chosen, computer });
+}
+
+/** The same, with a song open, a track armed and the recording panel showing. */
+async function desktop(page, options) {
+  await stubEngine(page, options);
   // stubTauri is called above, not through openStudio, so the engine's stub
   // wraps it.
   await openStudio(page);
@@ -92,8 +109,8 @@ const heard = (page) => expect.poll(() => page.evaluate(async () => {
   return [gain > 0.99 ? "browser" : gain < 0.01 ? "" : "fading", window.__engine.run ? "engine" : ""].join("");
 }), { timeout: 10000 });
 
-test("hidden: the browser's monitor plays and the engine is not asked for anything", async ({ page }) => {
-  await desktop(page, { visible: false });
+test("nothing chosen: the browser's monitor plays and the engine is not asked for anything", async ({ page }) => {
+  await desktop(page, { chosen: null });
   await page.locator("#recMonitor").check();
   await heard(page).toBe("browser");
   expect(await page.evaluate(() => window.__engine.calls)).toEqual([]);
@@ -149,4 +166,98 @@ test("closing the panel with nothing armed stops the engine", async ({ page }) =
   await page.keyboard.press("Escape");
   await page.locator(`.track-arm[data-track="${id}"]`).click();
   await expect.poll(() => page.evaluate(() => window.__engine.run)).toBe(0);
+});
+
+// ── Settings > Recording ──
+
+/** Settings on the Recording tab. */
+async function openRecordingTab(page) {
+  await page.evaluate(async () => (await import("/js/capture/recordingSettings.js")).openRecordingSettings());
+  await expect(page.locator("#setRecMic")).toBeVisible();
+}
+const stored = (page) => page.evaluate((key) => JSON.parse(localStorage.getItem(key)), STORE);
+const count = (page, cmd) => page.evaluate((c) => window.__engine.calls.filter((x) => x === c).length, cmd);
+const label = (page, id) => page.locator(`${id} option:checked`);
+
+test("Settings: nothing is preselected, and the choices are stored", async ({ page }) => {
+  await stubEngine(page, { chosen: null });
+  await openStudio(page);
+  await openRecordingTab(page);
+  const mode = page.locator("#setRecMonitorMode");
+  const device = page.locator("#setRecMonitorDevice");
+  await expect(mode).toHaveValue("browser");
+  await expect(device).toBeHidden();
+  // Listing loads every driver: not before it is asked for.
+  expect(await count(page, "audio_engine_list")).toBe(0);
+
+  await mode.selectOption("native");
+  await expect(label(page, "#setRecMonitorMode")).toHaveText(en("settings.rec.native.mode.native"));
+  await expect(device).toBeEnabled();
+  await expect(device).toHaveValue("");
+  await expect(device.locator("option")).toHaveText([en("settings.rec.native.pickDevice"), "Focusrite USB", "Realtek"]);
+  await expect(page.locator("#setRecMonitorOutput")).toBeHidden();
+  await expect(page.locator("#setRecMonitorExclusive")).toBeVisible();
+  const problem = page.locator("#setRecMonitorProblem");
+  await expect(problem).toHaveText(en("settings.rec.native.choose"));
+
+  await device.selectOption("f");
+  await expect(page.locator("#setRecMonitorInput")).toHaveValue("");
+  await page.locator("#setRecMonitorInput").selectOption({ label: "Input 2" });
+  await page.locator("#setRecMonitorChannels").selectOption({ label: "Output 3+4" });
+  // This device stops at 256 frames.
+  await expect(page.locator('#setRecMonitorBuffer option[value="512"]')).toBeDisabled();
+  await page.locator("#setRecMonitorBuffer").selectOption("64");
+  await expect(problem).toBeHidden();
+  await expect(page.locator("#setRecMonitorStatus")).toHaveText(en("settings.rec.native.ready"));
+  expect(await stored(page)).toEqual({
+    mode: "native", inputDevice: "f", outputDevice: "f", inChannel: 1, outLeft: 2, outRight: 3, frames: 64,
+  });
+  // Choosing opens no device.
+  expect(await count(page, "audio_engine_start")).toBe(0);
+});
+
+test("Settings: a device that only takes 1024 frames says so", async ({ page }) => {
+  await stubEngine(page, { chosen: null });
+  await openStudio(page);
+  await openRecordingTab(page);
+  await page.locator("#setRecMonitorMode").selectOption("native");
+  await page.locator("#setRecMonitorDevice").selectOption("r");
+  await expect(page.locator("#setRecMonitorProblem")).toContainText("Realtek only takes a buffer of 1024 frames.");
+});
+
+test("Settings on macOS: experimental, off, and the built-in microphone never plays through the built-in speakers", async ({ page }) => {
+  await stubEngine(page, { chosen: null, computer: MAC });
+  await openStudio(page);
+  await openRecordingTab(page);
+  const mode = page.locator("#setRecMonitorMode");
+  await expect(mode).toHaveValue("browser");
+  await expect(mode.locator("option")).toHaveText([en("settings.rec.native.mode.browser"), en("settings.rec.native.mode.experimental")]);
+  await mode.selectOption("native");
+  await expect(page.locator("#setRecMonitorExclusive")).toBeHidden();
+  await page.locator("#setRecMonitorDevice").selectOption("BuiltInMicrophoneDevice");
+  await page.locator("#setRecMonitorOutput").selectOption("BuiltInSpeakerDevice");
+  const problem = page.locator("#setRecMonitorProblem");
+  await expect(problem).toHaveText(en("settings.rec.native.builtIn"));
+  await page.locator("#setRecMonitorOutput").selectOption("BuiltInHeadphoneOutputDevice");
+  await expect(problem).toBeHidden();
+});
+
+test("Settings shows what is heard, and a change there is heard at once", async ({ page }) => {
+  await desktop(page);
+  await page.locator("#recMonitor").check();
+  await heard(page).toBe("engine");
+  await openRecordingTab(page);
+  await expect(page.locator("#setRecMonitorStatus")).toContainText("Focusrite USB, 128 frames at 44.1 kHz.");
+  await expect(page.locator("#setRecMonitorRefresh")).toBeDisabled();
+  await page.locator("#setRecMonitorMode").selectOption("browser");
+  await heard(page).toBe("browser");
+  await expect(page.locator("#setRecMonitorStatus")).toBeHidden();
+});
+
+test("a build without the engine, and a browser, have no such settings", async ({ page }) => {
+  await stubEngine(page, { chosen: null, computer: { status: { available: false, backend: null, error: "no-backend" }, list: null } });
+  await openStudio(page);
+  await openRecordingTab(page);
+  await expect.poll(() => count(page, "audio_engine_status")).toBe(1);
+  await expect(page.locator("#setRecMonitorMode")).toBeHidden();
 });

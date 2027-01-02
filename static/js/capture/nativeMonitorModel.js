@@ -12,10 +12,11 @@
 // few hundred milliseconds apart.
 
 /**
- * Keeps low latency monitoring out of sight. Settings has no controls for it
- * yet (#1452), which turns this on for the desktop app.
+ * Offers low latency monitoring in the desktop app (nativeMonitor.js
+ * pageAudioEngine, nativeMonitorSettings.js). False ships a release without
+ * it: no settings, and the engine is never asked for anything.
  */
-export const NATIVE_MONITOR_VISIBLE = false;
+export const NATIVE_MONITOR_VISIBLE = true;
 
 /** The buffer sizes the engine takes, in frames. */
 export const NATIVE_BUFFERS = [64, 128, 256, 512];
@@ -47,6 +48,100 @@ export function nativeRequest(config) {
   const { inputDevice, outputDevice, inChannel, outLeft, outRight, frames } = config;
   if (!inputDevice || !outputDevice || inChannel === null) return null;
   return { inputDevice, outputDevice, inChannel, outLeft, outRight, frames };
+}
+
+// ── Choosing the devices (nativeMonitorSettings.js) ──
+//
+// A device is one of the engine's listing: {id, name, inputs, outputs,
+// sampleRate, minFrames, maxFrames}. The last two are null when the driver
+// does not tell them.
+
+const takes = (device, frames) => (device.minFrames ?? 0) <= frames && frames <= (device.maxFrames ?? Infinity);
+
+/** The buffer sizes every one of these devices takes. */
+export function buffersOf(...devices) {
+  return NATIVE_BUFFERS.filter((frames) => devices.every((d) => takes(d, frames)));
+}
+
+/** The pairs of outputs a device offers, and its last one alone when it has no partner. */
+export function outputChoices(count) {
+  const out = [];
+  for (let i = 0; i < count; i += 2) out.push([i, Math.min(i + 1, count - 1)]);
+  return out;
+}
+
+/**
+ * The choices after another device was picked for one side, "input" or
+ * "output". `device` is null for none. On Windows one driver is both sides
+ * (`sameDevice`). The input is left open unless the device has only one: a
+ * guess could play the wrong one.
+ */
+export function withDevice(config, side, device, { devices, sameDevice }) {
+  const next = { ...config };
+  if (side === "input" || sameDevice) {
+    next.inputDevice = device?.id ?? "";
+    next.inChannel = device?.inputs === 1 ? 0 : null;
+  }
+  if (side === "output" || sameDevice) {
+    next.outputDevice = device?.id ?? "";
+    next.outLeft = 0;
+    next.outRight = device?.outputs === 1 ? 0 : 1;
+  }
+  const chosen = [next.inputDevice, next.outputDevice].map((id) => devices.find((d) => d.id === id)).filter(Boolean);
+  const sizes = buffersOf(...chosen);
+  if (sizes.length && !sizes.includes(next.frames)) {
+    next.frames = sizes.find((frames) => frames > next.frames) ?? sizes.at(-1);
+  }
+  return next;
+}
+
+// Core Audio's ids are the same in every language. Older Macs have others,
+// and there the names tell. An "Output" of an older Mac is its speakers or its
+// headphones, whichever is in use, so it counts as the speakers.
+const BUILT_IN = /built-?in|macbook|\bimac\b|studio display/i;
+const isBuiltInMic = ({ id, name }) => id === "BuiltInMicrophoneDevice" || (BUILT_IN.test(name) && /\bmic/i.test(name));
+const isBuiltInSpeakers = ({ id, name }) => id === "BuiltInSpeakerDevice"
+  || (BUILT_IN.test(name) && /speaker|output/i.test(name) && !/headphone/i.test(name));
+
+/**
+ * The computer's own microphone into its own speakers: centimetres apart, so
+ * it howls. Only Core Audio lists them as such. A Windows driver does not say
+ * what is plugged into it, and there the speakers warning and the engine's
+ * own feedback guard remain.
+ */
+export function isBuiltInPair(input, output) {
+  return !!input && !!output && isBuiltInMic(input) && isBuiltInSpeakers(output);
+}
+
+function framesText({ minFrames, maxFrames }) {
+  if (minFrames === maxFrames) return String(minFrames);
+  return `${minFrames ?? 1}${maxFrames == null ? "+" : `-${maxFrames}`}`;
+}
+
+/** What keeps these choices from working, as {key, vars}, or null. `list` is the engine's listing. */
+export function setupProblem(config, { devices }) {
+  const find = (id) => devices.find((d) => d.id === id);
+  const input = find(config.inputDevice);
+  const output = find(config.outputDevice);
+  if ((config.inputDevice && !input) || (config.outputDevice && !output)) {
+    return { key: "settings.rec.native.gone", vars: {} };
+  }
+  if (isBuiltInPair(input, output)) return { key: "settings.rec.native.builtIn", vars: {} };
+  const unfit = [input, output].find((d) => d && !buffersOf(d).length);
+  if (unfit) {
+    return {
+      key: "settings.rec.native.bufferRange",
+      vars: { device: shownDeviceName(unfit.name), frames: framesText(unfit), sizes: NATIVE_BUFFERS.join(", ") },
+    };
+  }
+  if (!input || !output || config.inChannel === null || config.inChannel >= input.inputs
+    || Math.max(config.outLeft, config.outRight) >= output.outputs) {
+    return { key: "settings.rec.native.choose", vars: {} };
+  }
+  if (!buffersOf(input, output).includes(config.frames)) {
+    return { key: "settings.rec.native.otherBuffer", vars: { frames: config.frames } };
+  }
+  return null;
 }
 
 /**
@@ -84,7 +179,8 @@ export function chooseMonitor({
   return { use: "native", why: null, request };
 }
 
-// Every code the engine can answer or stop with (audioengine/mod.rs).
+// Every code the engine can answer or stop with (audioengine/mod.rs), and the
+// page's own: the choices above and "built-in" (nativeMonitor.js).
 const WHY_KEY = {
   effects: "rec.native.effects",
   "one-input": "rec.native.oneInput",
@@ -98,6 +194,7 @@ const WHY_KEY = {
   "no-audio": "rec.native.noAudio",
   sleep: "rec.native.sleep",
   feedback: "rec.native.feedback",
+  "built-in": "rec.native.builtIn",
   "driver-timeout": "rec.native.timeout",
   unavailable: "rec.native.unavailable",
 };
@@ -137,9 +234,13 @@ export function bufferDelayMs({ inputFrames = 0, outputFrames = 0, queuedFrames 
   return Math.round(((inputFrames + outputFrames + queuedFrames) / sampleRate) * 10000) / 10;
 }
 
-/** A driver's name as the app shows it: "low latency driver" is the app's word, not the driver type's. */
+/**
+ * A driver's name as the app shows it: "low latency driver" is the app's word,
+ * and the driver type is never named, not even inside a name ("ASIO4ALL v2"
+ * reads "4ALL v2"). Casio's keyboards keep theirs.
+ */
 export function shownDeviceName(name) {
-  return text(name).replace(/\basio\b/gi, " ").replace(/\s+/g, " ").trim();
+  return text(name).replace(/\bcasio|asio/gi, (found) => (found.length > 4 ? found : " ")).replace(/\s+/g, " ").trim();
 }
 
 // ── Recording one input while hearing another ──
