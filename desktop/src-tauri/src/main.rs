@@ -626,6 +626,7 @@ fn main() {
             // ~30 MB forever is not.
             if let Ok(root) = app_root() {
                 sweep_update_leftovers(&root);
+                refresh_notices(&root);
             }
 
             let version_file = data_dir.join("last_version.txt");
@@ -2346,6 +2347,41 @@ fn sweep_update_leftovers(root: &Path) {
     let stale_exe = root.join(format!("{APP_EXE_NAME}.old"));
     if stale_exe.is_file() {
         let _ = fs::remove_file(&stale_exe);
+    }
+}
+
+/// The license files at the app root that describe what the executable holds.
+const NOTICE_FILES: [&str; 3] = ["LICENSE.txt", "THIRD_PARTY_NOTICES.txt", "GPL-3.0.txt"];
+
+/// Bring the license files at the app root up to those of the running version
+/// (#1450). An in-app update replaces only the executable and backend/, and the
+/// updater in every installed version does so, so the package carries a second
+/// copy in backend/legal (make-portable.ps1). Does nothing where that folder is
+/// missing: a source checkout, macOS, and Linux.
+fn refresh_notices(root: &Path) {
+    let from = root.join("backend").join("legal");
+    for name in NOTICE_FILES {
+        // Not in the package: nothing to bring up to date.
+        let Ok(new) = fs::read(from.join(name)) else {
+            continue;
+        };
+        let to = root.join(name);
+        if fs::read(&to).is_ok_and(|old| old == new) {
+            continue;
+        }
+        // Written beside it and then renamed, so a full disk cannot leave half a
+        // license in place of a whole one.
+        let part = root.join(format!("{name}.part"));
+        let written = fs::File::create(&part)
+            .and_then(|mut file| {
+                file.write_all(&new)?;
+                file.sync_all()
+            })
+            .and_then(|()| fs::rename(&part, &to));
+        if let Err(e) = written {
+            let _ = fs::remove_file(&part);
+            shell_log(&format!("could not update {name}: {e}"));
+        }
     }
 }
 
@@ -10647,6 +10683,44 @@ mod tests {
         backend_with_app(root.path(), "backend");
         super::sweep_update_leftovers(root.path());
         assert!(!root.path().join("backend.old").exists());
+    }
+
+    #[test]
+    fn an_updated_install_gets_the_license_files_of_the_new_version() {
+        let root = make_tmp();
+        // A source checkout has no backend/legal, and nothing appears.
+        super::refresh_notices(root.path());
+        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 0);
+
+        // What an update leaves: new files in backend/, an old notice and no GPL
+        // text at the root.
+        let legal = root.path().join("backend").join("legal");
+        fs::create_dir_all(&legal).unwrap();
+        for name in super::NOTICE_FILES {
+            fs::write(legal.join(name), format!("new {name}")).unwrap();
+        }
+        fs::write(root.path().join("THIRD_PARTY_NOTICES.txt"), "old").unwrap();
+        for _ in 0..2 {
+            super::refresh_notices(root.path());
+            for name in super::NOTICE_FILES {
+                let text = fs::read_to_string(root.path().join(name)).unwrap();
+                assert_eq!(text, format!("new {name}"));
+            }
+            // backend/ and the three files, no .part left.
+            assert_eq!(fs::read_dir(root.path()).unwrap().count(), 4);
+        }
+    }
+
+    #[test]
+    fn a_license_file_that_cannot_be_replaced_leaves_no_part_file() {
+        let root = make_tmp();
+        let legal = root.path().join("backend").join("legal");
+        fs::create_dir_all(&legal).unwrap();
+        fs::write(legal.join("LICENSE.txt"), "new").unwrap();
+        fs::create_dir_all(root.path().join("LICENSE.txt").join("in the way")).unwrap();
+        super::refresh_notices(root.path());
+        assert!(root.path().join("LICENSE.txt").is_dir());
+        assert!(!root.path().join("LICENSE.txt.part").exists());
     }
 
     #[test]

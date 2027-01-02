@@ -7,7 +7,9 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
-use super::backend::{platform_backend, Backend, DeviceList, OpenError, NO_BACKEND};
+#[cfg(not(native_audio))]
+use super::backend::NO_BACKEND;
+use super::backend::{platform_backend, Backend, DeviceList, OpenError};
 use super::fake::{device, Fake, FakeBackend, Source};
 use super::guard::CEILING;
 use super::*;
@@ -115,6 +117,22 @@ fn err<T>(code: &str) -> Result<T, String> {
     Err(code.to_string())
 }
 
+#[cfg(native_audio)]
+#[test]
+fn this_build_has_a_backend_and_names_it_without_touching_a_device() {
+    let engine = Arc::new(Engine::default());
+    let status = engine.init_backend(platform_backend);
+    assert_eq!(status.error, None);
+    assert!(status.available && !status.running);
+    let kind = if cfg!(windows) { "asio" } else { "coreaudio" };
+    assert_eq!(status.backend, Some(kind));
+    let session = engine.subscribe(Page::default().send()).expect("a session");
+    // Nothing was listed yet, so nothing can be opened.
+    assert_eq!(engine.start(session, &request()), err(ERR_UNKNOWN_DEVICE));
+    engine.shut_down(Duration::from_secs(5));
+}
+
+#[cfg(not(native_audio))]
 #[test]
 fn this_build_has_no_backend_and_says_so() {
     let engine = Arc::new(Engine::default());

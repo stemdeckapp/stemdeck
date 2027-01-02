@@ -77,6 +77,9 @@ if [[ -f "$REPO_ROOT/packaging/macos/THIRD_PARTY_NOTICES.txt" ]]; then
 fi
 # The AGPL asks for a copy of the license with every copy of the program.
 cp "$REPO_ROOT/LICENSE" "$RESOURCES/LICENSE.txt"
+# The Apache License asks for the same, for cpal in the executable (#1450).
+# THIRD_PARTY_NOTICES.txt points at this file.
+cp "$REPO_ROOT/app/_vendor/opencc/LICENSE" "$RESOURCES/APACHE-2.0.txt"
 
 # Signing must be the last thing that touches the bundle: any file changed
 # after this invalidates the seal and Gatekeeper reports the app as damaged.

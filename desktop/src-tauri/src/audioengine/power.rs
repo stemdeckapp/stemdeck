@@ -3,12 +3,12 @@
 //! Tauri and tao send no such event on a desktop. So there are two ways, and a
 //! run ends with either:
 //!
-//! - Windows tells this process before it suspends, and the device is released
-//!   before the machine sleeps.
+//! - Windows and macOS tell this process before they suspend, and the device is
+//!   released before the machine sleeps.
 //! - Everywhere, the watch thread compares a clock that goes on during sleep. A
 //!   tick that comes seconds late means the process did not run in between, and
-//!   the run ends on that first tick after waking. On macOS and Linux this is
-//!   the only way so far.
+//!   the run ends on that first tick after waking. On Linux this is the only
+//!   way.
 
 use std::time::Duration;
 
@@ -111,6 +111,124 @@ unsafe extern "system" fn suspend_callback(
     0
 }
 
+/// What IOKit says about a sleep, from IOKit/IOMessage.h.
+#[cfg(any(target_os = "macos", test))]
+mod message {
+    /// The machine would like to sleep because nobody uses it, and asks.
+    pub const CAN_SLEEP: u32 = 0xE000_0270;
+    /// The machine is going to sleep.
+    pub const WILL_SLEEP: u32 = 0xE000_0280;
+}
+
+/// Handle one message and say whether macOS waits for an answer to it. It waits
+/// 30 seconds for an answer that does not come.
+#[cfg(any(target_os = "macos", test))]
+fn on_power_message(message: u32, on_suspend: &(dyn Fn() + Send + Sync)) -> bool {
+    if message == message::WILL_SLEEP {
+        // A panic must not cross into macOS.
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(on_suspend));
+    }
+    // A question is answered with yes: StemDeck keeps no computer awake. The
+    // sleep can still be called off, so the sound goes on until it is certain.
+    message == message::CAN_SLEEP || message == message::WILL_SLEEP
+}
+
+/// Call `on_suspend` each time macOS is about to sleep, for as long as the
+/// process lives. macOS waits for it, for at most 30 seconds.
+#[cfg(target_os = "macos")]
+pub fn watch_suspend(on_suspend: impl Fn() + Send + Sync + 'static) -> Result<(), String> {
+    let (tell, told) = std::sync::mpsc::channel();
+    // The messages arrive on the run loop of the thread that asked for them, and
+    // the main thread's must not wait for an audio device.
+    std::thread::Builder::new()
+        .name("audio-sleep".into())
+        .spawn(move || iokit::run(Box::new(on_suspend), &tell))
+        .map_err(|e| e.to_string())?;
+    told.recv()
+        .map_err(|_| "the thread for it ended".to_string())?
+}
+
+#[cfg(target_os = "macos")]
+mod iokit {
+    use std::ffi::c_void;
+    use std::sync::mpsc::Sender;
+
+    type OnSuspend = Box<dyn Fn() + Send + Sync>;
+    type PowerCallback = unsafe extern "C" fn(*mut c_void, u32, u32, *mut c_void);
+
+    // From IOKit/pwr_mgt/IOPMLib.h, IOKit/IOKitLib.h and CFRunLoop.h. The io_*
+    // types are mach ports, which are 32 bits wide.
+    #[link(name = "IOKit", kind = "framework")]
+    extern "C" {
+        fn IORegisterForSystemPower(
+            context: *mut c_void,
+            notify_port: *mut *mut c_void,
+            callback: PowerCallback,
+            notifier: *mut u32,
+        ) -> u32;
+        fn IONotificationPortGetRunLoopSource(notify_port: *mut c_void) -> *mut c_void;
+        fn IOAllowPowerChange(power: u32, id: isize) -> i32;
+    }
+    #[link(name = "CoreFoundation", kind = "framework")]
+    extern "C" {
+        static kCFRunLoopDefaultMode: *const c_void;
+        fn CFRunLoopGetCurrent() -> *mut c_void;
+        fn CFRunLoopAddSource(run_loop: *mut c_void, source: *mut c_void, mode: *const c_void);
+        fn CFRunLoopRun();
+    }
+
+    struct Watch {
+        on_suspend: OnSuspend,
+        /// What the answers go to. Set before the first message can arrive.
+        power: u32,
+    }
+
+    /// Ask for the messages, say through `tell` whether that worked, and then
+    /// handle them. Returns only when it did not work.
+    pub fn run(on_suspend: OnSuspend, tell: &Sender<Result<(), String>>) {
+        let watch = Box::into_raw(Box::new(Watch {
+            on_suspend,
+            power: 0,
+        }));
+        let mut notify_port = std::ptr::null_mut();
+        let mut notifier = 0;
+        // SAFETY: the two out pointers are to this frame. `watch` is never freed
+        // once registered. Messages arrive only inside CFRunLoopRun below, so
+        // nothing reads `power` while it is written.
+        unsafe {
+            let power =
+                IORegisterForSystemPower(watch.cast(), &mut notify_port, on_message, &mut notifier);
+            if power == 0 {
+                drop(Box::from_raw(watch));
+                let _ = tell.send(Err("macOS refused the registration".into()));
+                return;
+            }
+            (*watch).power = power;
+            CFRunLoopAddSource(
+                CFRunLoopGetCurrent(),
+                IONotificationPortGetRunLoopSource(notify_port),
+                kCFRunLoopDefaultMode,
+            );
+            let _ = tell.send(Ok(()));
+            CFRunLoopRun();
+        }
+    }
+
+    unsafe extern "C" fn on_message(
+        context: *mut c_void,
+        _service: u32,
+        message: u32,
+        id: *mut c_void,
+    ) {
+        // SAFETY: the context `run` registered, never freed.
+        let watch = unsafe { &*context.cast::<Watch>() };
+        if super::on_power_message(message, &*watch.on_suspend) {
+            // SAFETY: the port and the message id are the ones macOS gave.
+            unsafe { IOAllowPowerChange(watch.power, id as isize) };
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -133,6 +251,30 @@ mod tests {
         let passed = now() - before;
         assert!(passed >= Duration::from_millis(20), "{passed:?}");
         assert!(passed < Duration::from_secs(30), "{passed:?}");
+    }
+
+    #[test]
+    fn macos_gets_an_answer_to_both_sleep_messages_and_only_a_real_sleep_stops() {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        static CALLS: AtomicU32 = AtomicU32::new(0);
+        let on_suspend = || {
+            CALLS.fetch_add(1, Ordering::SeqCst);
+            panic!("on purpose");
+        };
+        assert!(on_power_message(message::CAN_SLEEP, &on_suspend));
+        // The sleep was called off, and the machine woke up.
+        for other in [0xE000_0290, 0xE000_0300, 0xE000_0320] {
+            assert!(!on_power_message(other, &on_suspend));
+        }
+        assert_eq!(CALLS.load(Ordering::SeqCst), 0);
+        assert!(on_power_message(message::WILL_SLEEP, &on_suspend));
+        assert_eq!(CALLS.load(Ordering::SeqCst), 1);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_takes_the_registration() {
+        watch_suspend(|| {}).expect("registered");
     }
 
     #[cfg(windows)]

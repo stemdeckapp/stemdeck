@@ -29,6 +29,14 @@ midir (MIDI controllers in the desktop app)
 License: MIT
 Website: https://github.com/Boddlnagg/midir
 
+cpal 0.18.2 and asio-sys 0.4.0 (only in builds made with ASIO support)
+License: Apache License 2.0
+Website: https://github.com/RustAudio/cpal
+StemDeck.exe opens an audio interface with cpal, by the cpal contributors,
+which calls the ASIO SDK below through asio-sys, by Tom Gowan and the cpal
+contributors. Both are used unchanged. The license text is
+backend/app/_vendor/opencc/LICENSE, the same Apache License 2.0.
+
 ASIO® SDK 2.3.5 (only in builds made with ASIO support)
 License: GNU General Public License v3 (GPL-3.0.txt beside this file),
          and BSD 3-Clause for the host helper files, text below

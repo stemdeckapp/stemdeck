@@ -7,9 +7,10 @@
 //! stay in the web view. Pedals do too: with one active on the armed track the
 //! page keeps its own monitor and does not start this one.
 //!
-//! No build has a backend yet (#1450), so every build answers
-//! `available: false`. The engine is off at every launch and stays off until
-//! the page starts it. It writes no files, apart from lines in setup.log.
+//! macOS builds have a backend, and Windows builds made with the `asio` feature
+//! (Cargo.toml). Every other build answers `available: false` with the error
+//! `no-backend`. The engine is off at every launch and stays off until the page
+//! starts it. It writes no files, apart from lines in setup.log.
 //!
 //! # The contract with the page
 //!
@@ -32,6 +33,13 @@
 //!
 //! `available` is false with the error `driver-timeout` while a driver hangs,
 //! and true again once it answers.
+//!
+//! `backend` is "asio" on Windows and "coreaudio" on macOS. "coreaudio" is
+//! experimental: nobody has measured it on a Mac, so the page labels it and
+//! leaves it off until the user turns it on. "asio" takes the whole interface
+//! while it runs, and it is a code, not a word for the page to show: StemDeck
+//! writes "low latency driver" (NOTICE.md). `available` with an empty list means
+//! that no driver is installed, or none that loads.
 //!
 //! The order is: status, subscribe, list, start. `start` takes only a device of
 //! the last `list`. When `sameDevice` is true, both device ids must be equal.
@@ -83,6 +91,8 @@
 //! thread can take it in `page_left` and `window_closing`.
 
 mod backend;
+#[cfg(native_audio)]
+mod device;
 mod driver;
 mod guard;
 mod measure;
@@ -146,7 +156,8 @@ const DEVICE_ID_MAX_BYTES: usize = 1024;
 
 /// How long the exit path waits for the device to be released.
 const EXIT_WAIT: Duration = Duration::from_secs(1);
-/// Windows allows about two seconds between its suspend notice and the sleep.
+/// Windows allows about two seconds between its suspend notice and the sleep,
+/// and macOS 30.
 const SUSPEND_WAIT: Duration = Duration::from_millis(1500);
 const POLL: Duration = Duration::from_millis(5);
 
@@ -816,7 +827,7 @@ impl Engine {
 
     /// Once per engine, from the first run on.
     fn watch_suspend(self: &Arc<Self>) {
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         self.suspend_watch.call_once(|| {
             let engine = Arc::downgrade(self);
             let registered = power::watch_suspend(move || {
@@ -830,12 +841,12 @@ impl Engine {
                 ));
             }
         });
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, target_os = "macos")))]
         let _ = &self.suspend_watch;
     }
 
     /// The computer is about to sleep. Waits, so the device is released first.
-    #[cfg_attr(not(any(windows, test)), allow(dead_code))]
+    #[cfg_attr(not(any(windows, target_os = "macos", test)), allow(dead_code))]
     fn suspending(&self) {
         let run = self.lock().run.as_ref().map(|r| r.id);
         if let Some(run) = run {
