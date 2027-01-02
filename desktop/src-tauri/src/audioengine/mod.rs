@@ -68,7 +68,9 @@
 //!
 //! Reasons: `requested`, `closing`, `sleep`, `device-lost`, `no-audio` (the
 //! driver stopped calling), `feedback`, `internal`. After `feedback` the page
-//! must not turn its own monitor on by itself, which would howl again.
+//! must not turn its own monitor on by itself, which would howl again. A run
+//! that `stop` ends says `device-lost` or `feedback` all the same when that is
+//! what happened to it first.
 //!
 //! `measure` needs a cable from the output to the input, plays clicks for about
 //! five seconds and sends no messages. `stop` ends it, and it then rejects with
@@ -353,16 +355,30 @@ fn call_error(e: CallError) -> String {
     }
 }
 
-/// What the callbacks found wrong, if anything.
+/// What the callbacks found wrong, if anything. Feedback comes first: after any
+/// other reason the page turns its own monitor on.
 fn trouble(shared: &Shared) -> Option<&'static str> {
-    if shared.is_lost() {
+    if shared.feedback.load(Ordering::Relaxed) {
+        Some(FEEDBACK)
+    } else if shared.is_lost() {
         Some(LOST)
     } else if shared.has_panicked() {
         Some(INTERNAL)
-    } else if shared.feedback.load(Ordering::Relaxed) {
-        Some(FEEDBACK)
     } else {
         None
+    }
+}
+
+/// Why a run ended, when the caller had `reason` to end it. What the callbacks
+/// found may be too new for the watch thread to have seen. It counts all the
+/// same: a page that is told "requested" after feedback turns its own monitor on.
+///
+/// A device that goes away around a sleep is still a sleep.
+fn ended_by(shared: &Shared, reason: &'static str) -> &'static str {
+    match (reason, trouble(shared)) {
+        (REQUESTED, Some(found)) => found,
+        (SLEEP, Some(FEEDBACK)) => FEEDBACK,
+        _ => reason,
     }
 }
 
@@ -708,7 +724,7 @@ impl Engine {
             let Some(run) = inner.run.take_if(|r| r.id == id) else {
                 return Ok(());
             };
-            let _ = run.ended.set(reason);
+            let _ = run.ended.set(ended_by(&run.shared, reason));
             let owed = run.announced.load(Ordering::SeqCst) && run.session == inner.session;
             let send = inner.send.clone().filter(|_| owed);
             let driver = match &inner.slot {
@@ -719,6 +735,8 @@ impl Engine {
         };
         let shared = &run.shared;
         silence(shared, self.limits.fade);
+        // Asked again: the guard can trip in the block before the fade out.
+        let reason = ended_by(shared, reason);
         if let Some(send) = send {
             send(json!({"k": "stopped", "run": run.id, "reason": reason}));
         }

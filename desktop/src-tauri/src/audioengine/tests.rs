@@ -480,6 +480,66 @@ fn feedback_ends_the_run() {
     until("the device released", || r.is_idle());
 }
 
+/// The callbacks' flags of the run, for what the watch thread has not seen yet.
+fn flags(r: &Rig) -> Arc<Shared> {
+    Arc::clone(&r.engine.lock().run.as_ref().unwrap().shared)
+}
+
+/// A watch thread too slow to notice anything in a test.
+fn unwatched() -> Limits {
+    Limits {
+        tick: Duration::from_secs(5),
+        ..quick()
+    }
+}
+
+#[test]
+fn a_stop_that_comes_right_after_feedback_still_says_feedback() {
+    let r = rig(unwatched());
+    let run = r.start().unwrap().run;
+    *r.fake.source.lock().unwrap() = Source::Loop(1.5);
+    let shared = flags(&r);
+    until("the guard", || shared.feedback.load(SeqCst));
+    until("silence, with no help from the watch", || {
+        r.fake.out_level() == 0.0
+    });
+    r.engine.stop(r.session).unwrap();
+    assert_eq!(r.page.stopped(), [(run, "feedback".to_string())]);
+
+    // The loop needs a sound to grow from.
+    *r.fake.source.lock().unwrap() = Source::Level(0.25);
+    let run = r.start().unwrap().run;
+    until("a sound", || r.fake.out_level() > 0.0);
+    *r.fake.source.lock().unwrap() = Source::Loop(1.5);
+    let shared = flags(&r);
+    until("the guard again", || shared.feedback.load(SeqCst));
+    r.engine.suspending();
+    assert_eq!(r.page.stopped()[1], (run, "feedback".to_string()));
+}
+
+#[test]
+fn a_stop_that_comes_right_after_an_unplug_still_says_so() {
+    let r = rig(unwatched());
+    let run = r.start().unwrap().run;
+    r.fake.lose.store(true, SeqCst);
+    let shared = flags(&r);
+    until("the device lost", || shared.is_lost());
+    r.engine.stop(r.session).unwrap();
+    assert_eq!(r.page.stopped(), [(run, "device-lost".to_string())]);
+    assert!(r.is_idle());
+
+    let run = r.start().unwrap().run;
+    r.fake.lose.store(true, SeqCst);
+    let shared = flags(&r);
+    until("the device lost again", || shared.is_lost());
+    r.engine.suspending();
+    assert_eq!(
+        r.page.stopped()[1],
+        (run, "sleep".to_string()),
+        "a device that goes as the computer sleeps"
+    );
+}
+
 #[test]
 fn a_loud_input_is_held_at_the_ceiling() {
     let r = rig(quick());

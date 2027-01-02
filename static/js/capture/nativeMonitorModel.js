@@ -146,12 +146,15 @@ export function setupProblem(config, { devices }) {
 
 /**
  * Which monitor should play now: {use: "off" | "browser" | "native", why,
- * request}. `why` is set when low latency monitoring was chosen and something
- * else plays: "effects", "one-input", "not-set-up" or the engine's reason.
+ * request, heard}. `why` is set when low latency monitoring was chosen and
+ * something else plays, or nothing does: "effects", "one-input", "not-set-up"
+ * or the engine's reason. `heard` is true when the browser's monitor is.
  *
  *   enabled    this page can use the engine (the desktop app)
  *   wanted     Hear myself is on
- *   inputOpen  an input is open, or about to be: closing it ends monitoring
+ *   inputOpen  an input is open, or about to be: closing it ends monitoring.
+ *              Unplugging an interface closes it too, so the reason is kept
+ *   inputLive  that input is there now, so the browser's monitor can be heard
  *   config     normalizeNativeMonitor's
  *   effectsOn  an armed track's live effects change the sound
  *   channels   the input channels the armed tracks record
@@ -162,15 +165,17 @@ export function setupProblem(config, { devices }) {
  *              turned on again. It is not started again on its own.
  */
 export function chooseMonitor({
-  enabled = false, wanted = false, inputOpen = false, config, effectsOn = false, channels = [], held = false,
+  enabled = false, wanted = false, inputOpen = false, inputLive = inputOpen, config, effectsOn = false, channels = [], held = false,
   silent = false, blocked = null,
 }) {
-  const off = (why = null) => ({ use: "off", why, request: null });
-  const browser = (why = null) => ({ use: "browser", why, request: null });
+  const off = (why = null) => ({ use: "off", why, request: null, heard: false });
+  const browser = (why = null) => ({ use: "browser", why, request: null, heard: inputLive });
   // Any monitor would howl again.
   if (blocked === "feedback") return off("feedback");
-  if (!wanted || !inputOpen || silent) return off();
-  if (!enabled || config?.mode !== "native" || held) return browser();
+  if (!wanted || silent) return off();
+  const lowLatency = enabled && config?.mode === "native";
+  if (!inputOpen) return off(lowLatency ? blocked : null);
+  if (!lowLatency || held) return browser();
   // The engine has no effects.
   if (effectsOn) return browser("effects");
   // It plays one input, and the other armed one would go silent unnoticed.
@@ -178,7 +183,7 @@ export function chooseMonitor({
   const request = nativeRequest(config);
   if (!request) return browser("not-set-up");
   if (blocked) return browser(blocked);
-  return { use: "native", why: null, request };
+  return { use: "native", why: null, request, heard: false };
 }
 
 // Every code the engine can answer or stop with (audioengine/mod.rs), and the
@@ -224,6 +229,49 @@ export function monitorStatusView(choice, state) {
     key: state.experimental ? "rec.native.onExperimental" : "rec.native.on",
     vars: { device: state.device, frames: state.frames, rate: state.sampleRate / 1000 },
   };
+}
+
+// These two sentences name the browser monitor themselves.
+const NAMES_BROWSER = ["effects", "one-input"];
+
+/**
+ * Everything the status says, one {key, vars} for each sentence: what plays or
+ * why it does not, then that the browser monitor is heard, only when it is, or
+ * that the sound crackles.
+ */
+export function monitorStatusLines(choice, state) {
+  const view = monitorStatusView(choice, state);
+  if (!view) return [];
+  if (choice.heard && !NAMES_BROWSER.includes(choice.why)) {
+    return [view, { key: "rec.native.browserHeard", vars: {} }];
+  }
+  if (state.phase !== "running" || !state.crackles) return [view];
+  return [view, state.largerBuffer
+    ? { key: "rec.native.crackling", vars: { frames: state.largerBuffer } }
+    : { key: "rec.native.cracklingLargest", vars: {} }];
+}
+
+// ── Crackling ──
+
+/** This many seconds with a dropout among the last ten are crackling. */
+const ROUGH_SECONDS = 3;
+const WATCHED_SECONDS = 10;
+
+/**
+ * Counts the seconds with a dropout. `watch` is what this returned for the
+ * message before, null at the start of a run; `status` is the engine's message,
+ * one a second, with counts since the start. `crackles` stays true for the rest
+ * of the run: a sentence that comes and goes cannot be read.
+ */
+export function countDropouts(watch, { underruns = 0, glitches = 0 }) {
+  const total = underruns + glitches;
+  const recent = [...(watch?.recent ?? []), total > (watch?.total ?? 0)].slice(-WATCHED_SECONDS);
+  return { total, recent, crackles: !!watch?.crackles || recent.filter(Boolean).length >= ROUGH_SECONDS };
+}
+
+/** The next buffer size up that these devices take, or null. */
+export function largerBuffer(frames, ...devices) {
+  return buffersOf(...devices).find((size) => size > frames) ?? null;
 }
 
 /**
