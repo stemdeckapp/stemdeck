@@ -36,6 +36,7 @@ Three ways to get a secure context, in order of least effort:
 - Choose "Low latency driver" under Low latency monitoring ("Low latency (Experimental)" on macOS, where it is off until you choose it), then the device, the input and the outputs your headphones are on. On Windows the device needs its maker's low latency driver installed.
 - It plays one input, without live effects. While an effect is on, or the armed tracks use more than one input, you hear the browser monitor.
 - "only takes a buffer of 1024 frames": StemDeck uses 64, 128, 256 or 512 frames. Set one of these in the device's own control panel, then press Look again. A device that has no such setting cannot be used.
+- To see the delay you really get, press Measure monitor latency. It needs a cable from one of the monitoring outputs to the monitoring input, plays ten clicks and shows the median. The figure covers both audio buffers, the driver and the converters, so it is higher than the buffers alone: 128 frames at 44.1 kHz are 5.8 ms of buffers. Until you measure, the recording panel shows that minimum. The figure is kept for each device and buffer size, and it does not change where your takes are placed.
 - The built-in microphone is refused together with the built-in speakers, because the sound would feed back. Use headphones.
 - The driver can take over the whole device while you hear yourself. Other programs may have no sound on it until you turn Hear myself off.
 

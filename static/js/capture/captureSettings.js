@@ -5,7 +5,7 @@
 // so choices made before Settings had a Recording tab still apply.
 
 import { parseInputFxStore, withInputFx } from "../fx/inputChainModel.js";
-import { normalizeNativeMonitor } from "./nativeMonitorModel.js";
+import { normalizeMeasured, normalizeNativeMonitor } from "./nativeMonitorModel.js";
 
 const QUALITY_KEY = "stemdeck:video:quality";
 const MIRROR_KEY = "stemdeck:video:mirrorPreview";
@@ -15,7 +15,8 @@ export const DEFAULT_CAMERA_QUALITY = "720";
 /**
  * Fired on document whenever a recording setting changes.
  * detail.kind: "audioinput" | "calibration" | "calibration-start" |
- * "calibration-end" | "videoinput" | "quality" | "mirror" | "monitor"
+ * "calibration-end" | "measure-start" | "measure-end" | "videoinput" |
+ * "quality" | "mirror" | "monitor"
  */
 export const SETTINGS_EVENT = "stemdeck:recording-settings";
 
@@ -92,6 +93,24 @@ export function getNativeMonitor() {
 export function setNativeMonitor(config) {
   write(NATIVE_MONITOR_KEY, JSON.stringify(normalizeNativeMonitor(config)));
   announce("monitor");
+}
+
+// The delay the engine measured, per devices and buffer. Its own key: the
+// calibration that places takes (latencyCalibration.js) is another figure.
+const MONITOR_MEASURED_KEY = "stemdeck:capture:nativeMonitorMeasured";
+
+/** The measured delays (nativeMonitorModel.normalizeMeasured). */
+export function getMonitorMeasured() {
+  try {
+    return normalizeMeasured(JSON.parse(read(MONITOR_MEASURED_KEY, "{}")));
+  } catch (e) {
+    console.warn("[capture] the stored monitor delays are not readable:", e);
+    return {};
+  }
+}
+
+export function setMonitorMeasured(store) {
+  write(MONITOR_MEASURED_KEY, JSON.stringify(normalizeMeasured(store)));
 }
 
 export function announce(kind) {

@@ -626,14 +626,16 @@ function latencySourceOfCapture(src) {
  * take running it shows the input's current figure (`capture`).
  *
  * `nativeMs` is the delay of the desktop app's engine while that is what is
- * heard (nativeMonitor.js), else null. Takes are still placed with the
+ * heard (nativeMonitor.js), else null. `nativeMeasured` says that it was
+ * measured through a cable; otherwise it is what the buffers make. Takes are still placed with the
  * browser's round trip, so the line keeps saying when that is only an estimate.
  */
-export function monitorDelayView(capture, take = null, nativeMs = null) {
+export function monitorDelayView(capture, take = null, nativeMs = null, nativeMeasured = false) {
   const src = take || capture;
   if (nativeMs !== null) {
     const estimated = !!src && latencySourceOfCapture(src) === "estimated";
-    return { key: estimated ? "rec.monitorDelay.nativeEstimated" : "rec.monitorDelay.native", ms: nativeMs, source: "native" };
+    const key = nativeMeasured ? "rec.monitorDelay.nativeMeasured" : "rec.monitorDelay.native";
+    return { key: estimated ? `${key}Estimated` : key, ms: nativeMs, source: "native" };
   }
   if (!src) return null;
   const source = latencySourceOfCapture(src);

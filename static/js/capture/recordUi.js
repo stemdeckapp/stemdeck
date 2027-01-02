@@ -33,9 +33,9 @@ import { togglePlayPause, toggleLoop } from "../transport.js";
 import { checkCaptureSupport, renderPermissionState } from "./capturePermission.js";
 import { openCapture, openSilentCapture, meterFraction } from "./captureGraph.js";
 import { monitorDelayView } from "./latencyMath.js";
-import { SETTINGS_EVENT, getNativeMonitor } from "./captureSettings.js";
+import { SETTINGS_EVENT, getMonitorMeasured, getNativeMonitor } from "./captureSettings.js";
 import { createMonitorSwitch, createNativeMonitor, pageAudioEngine, reportMonitor } from "./nativeMonitor.js";
-import { inputsDiffer, monitorStatusView, shownDeviceName, whyKey } from "./nativeMonitorModel.js";
+import { inputsDiffer, measuredFor, monitorStatusView, shownDeviceName, whyKey } from "./nativeMonitorModel.js";
 import { openRecordingSettings } from "./recordingSettings.js";
 import { recordBlockReason } from "./takeMath.js";
 import { startTake, onTakeEvent } from "./takeRecorder.js";
@@ -248,6 +248,8 @@ function routeMonitor(c) {
 let native = null;
 // The latency test is running (recordingSettings.js).
 let calibrating = false;
+// The engine's delay is being measured (nativeMonitorSettings.js).
+let measuring = false;
 let monitorTimer = 0;
 // What the input's own monitor was last told, so nothing is said twice.
 let browserHeard = { capture: null, on: false };
@@ -263,6 +265,7 @@ const monitorSwitch = createMonitorSwitch({
     effectsOn: !!native && inputChainsAllowed("studio") && audioArmed().some((tr) => chainIsActive(getInputFx(tr.id).chain)),
     channels: native ? audioArmed().flatMap((tr) => trackInput(tr).channels) : [],
     held: calibrating,
+    silent: measuring,
   }),
   setBrowser(on) {
     const c = liveCapture();
@@ -508,7 +511,8 @@ function runningTakeLatency() {
 function renderLatency() {
   const { monitorDelay } = els();
   if (!monitorDelay) return;
-  const view = monitorDelayView(liveCapture(), runningTakeLatency(), native?.state().delayMs ?? null);
+  const state = native?.state();
+  const view = monitorDelayView(liveCapture(), runningTakeLatency(), state?.delayMs ?? null, state?.measured);
   monitorDelay.textContent = view ? t(view.key, { ms: view.ms }) : "";
   monitorDelay.dataset.source = view ? view.source : "";
 }
@@ -1030,6 +1034,9 @@ function onSettingsChanged(ev) {
   } else if (kind === "calibration-start" || kind === "calibration-end") {
     calibrating = kind === "calibration-start";
     updateMonitor();
+  } else if (kind === "measure-start" || kind === "measure-end") {
+    measuring = kind === "measure-start";
+    updateMonitor();
   } else if (kind === "monitor") {
     native?.retry();
     updateMonitor();
@@ -1042,7 +1049,7 @@ export function initRecordUi() {
   const e = els();
   if (!e.btn || !e.panel) return;
   const engine = pageAudioEngine();
-  if (engine) native = createNativeMonitor(engine, onNativeChange);
+  if (engine) native = createNativeMonitor(engine, onNativeChange, (request) => measuredFor(getMonitorMeasured(), request));
   e.btn.addEventListener("click", (ev) => { ev.stopPropagation(); onRecordClick(); });
   e.optsBtn?.addEventListener("click", (ev) => {
     ev.stopPropagation();

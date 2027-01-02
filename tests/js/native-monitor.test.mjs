@@ -12,11 +12,12 @@
 import { readFileSync } from "node:fs";
 import {
   NATIVE_MONITOR_VISIBLE, bufferDelayMs, buffersOf, chooseMonitor, compareDevices, inputsDiffer, isBuiltInPair,
-  monitorStatusView, nativeRequest, normalizeNativeMonitor, outputChoices, setupProblem, shownDeviceName, whyKey,
-  withDevice,
+  measureProblem, measuredFor, measuredView, monitorStatusView, nativeRequest, normalizeMeasured, normalizeNativeMonitor,
+  outputChoices, runDelay, setupProblem, shownDeviceName, whyKey, withDevice, withMeasured,
 } from "../../static/js/capture/nativeMonitorModel.js";
-import { createAudioEngine, createMonitorSwitch, createNativeMonitor, pageAudioEngine } from "../../static/js/capture/nativeMonitor.js";
+import { createAudioEngine, createMonitorSwitch, createNativeMonitor, monitorIdle, pageAudioEngine, reportMonitor } from "../../static/js/capture/nativeMonitor.js";
 import { monitorDelayView } from "../../static/js/capture/latencyMath.js";
+import { getMonitorMeasured, setMonitorMeasured } from "../../static/js/capture/captureSettings.js";
 import { calibrationKey, loadCalibration, saveCalibration } from "../../static/js/capture/latencyCalibration.js";
 import { TRANSLATIONS } from "../../static/js/i18n.js";
 
@@ -60,6 +61,8 @@ for (const [name, facts, want] of [
   ["two tracks on one input: the engine", { channels: [1, 1] }, "native:null"],
   ["no device chosen: the browser's", { config: { ...CONFIG, inputDevice: "" } }, "browser:not-set-up"],
   ["the latency test: the browser's, as without the engine", { held: true }, "browser:null"],
+  ["the engine's delay is measured: neither, or the clicks would play again", { silent: true }, "off:null"],
+  ["measured with the browser's monitor chosen: neither too", { silent: true, config: normalizeNativeMonitor(null) }, "off:null"],
   ["after a failure: the browser's", { blocked: "device-lost" }, "browser:device-lost"],
   ["after feedback: neither", { blocked: "feedback" }, "off:feedback"],
   ["after feedback, with a pedal active: still neither", { blocked: "feedback", effectsOn: true }, "off:feedback"],
@@ -138,12 +141,12 @@ for (const [name, facts, want] of [
   const shown = Object.values(TRANSLATIONS).flatMap((table) => Object.entries(table))
     .filter(([, v]) => /ASIO/.test(v));
   eq("no sentence of the app names the driver type", shown, []);
-  const wanted = ["mode", "device", "output", "input", "channels", "buffer", "refresh"];
+  const wanted = ["mode", "device", "output", "input", "channels", "buffer", "refresh", "measure"];
   const settings = readFileSync(new URL("../../static/js/capture/nativeMonitorSettings.js", import.meta.url), "utf8");
   const guide = readFileSync(new URL("../../static/js/helpMode.js", import.meta.url), "utf8");
   eq("every control of the settings is in the Guide", wanted.filter((name) => !guide.includes(`["settings.rec.native.${name}.title", "help.set.recMonitor`)), []);
   eq("and the list above is every control", [...settings.matchAll(/withRow\("(\w+)"/g)].map((m) => m[1]).sort(), [...wanted].sort());
-  const own = Object.keys(TRANSLATIONS.en).filter((key) => /^settings\.rec\.native\.|^help\.(set\.)?recMonitor|^rec\.native\./.test(key));
+  const own = Object.keys(TRANSLATIONS.en).filter((key) => /^settings\.rec\.native\.|^help\.(set\.)?recMonitor|^rec\.native\.|^rec\.monitorDelay\.native/.test(key));
   const gaps = tables.flatMap((table) => own.filter((key) => !table[key]
     || (table !== TRANSLATIONS.en && table[key].length > 30 && table[key] === TRANSLATIONS.en[key])));
   eq("every sentence of it is translated", gaps, []);
@@ -168,6 +171,43 @@ eq("what waits between the two sides counts", bufferDelayMs({ inputFrames: 128, 
   eq("the delay line shows the engine's delay", monitorDelayView(measured, null, 5.8), { key: "rec.monitorDelay.native", ms: 5.8, source: "native" });
   eq("and still says when takes are placed by an estimate", monitorDelayView(measured, guessed, 5.8).key, "rec.monitorDelay.nativeEstimated");
   eq("without the engine it is as before", monitorDelayView(measured), { key: "rec.monitorDelay.measured", ms: 20, source: "measured" });
+}
+
+// ── The measured delay ──
+const ANSWER = { sampleRate: 44100, inputFrames: 128, outputFrames: 128, clicks: 10, heard: 10, medianMs: 17.04, minMs: 16.9, maxMs: 17.26, inputPeak: 0.4, glitches: 0 };
+{
+  const problem = (over) => measureProblem({ ...ANSWER, ...over })?.key.split(".").at(-1) ?? null;
+  eq("ten clicks close together are a figure", problem({}), null);
+  eq("and so are eight", problem({ heard: 8 }), null);
+  eq("fewer are not, and the count is said", measureProblem({ ...ANSWER, heard: 7 }),
+    { key: "settings.rec.native.measure.some", vars: { found: 7, total: 10 } });
+  eq("none: the cable", problem({ heard: 0, medianMs: null, minMs: null, maxMs: null }), "nothing");
+  eq("times that disagree are no figure", measureProblem({ ...ANSWER, minMs: 4.04, maxMs: 300 }),
+    { key: "settings.rec.native.measure.uneven", vars: { min: 4, max: 300 } });
+
+  const store = withMeasured({}, CONFIG, ANSWER);
+  eq("a request finds the figure of its setup", measuredFor(store, nativeRequest(CONFIG))?.medianMs, 17.04);
+  eq("another input of the device has the same delay", measuredFor(store, { ...CONFIG, inChannel: 0 })?.medianMs, 17.04);
+  eq("another buffer or device has not been measured",
+    [measuredFor(store, { ...CONFIG, frames: 64 }), measuredFor(store, { ...CONFIG, outputDevice: "x" })], [null, null]);
+  eq("a second buffer is kept next to the first, and a second measure replaces",
+    Object.values(withMeasured(withMeasured(store, { ...CONFIG, frames: 64 }, { ...ANSWER, medianMs: 9 }), CONFIG, { ...ANSWER, medianMs: 16 })).map((m) => m.medianMs), [16, 9]);
+  eq("unusable stored figures are dropped",
+    [null, [], 7, { a: null, b: { ...ANSWER, medianMs: null }, c: { ...ANSWER, sampleRate: "x" } }].map(normalizeMeasured), [{}, {}, {}, {}]);
+  eq("the sentence has the figure, its range and the buffers' share", measuredView(measuredFor(store, CONFIG)).vars,
+    { ms: 17, min: 16.9, max: 17.3, frames: 128, rate: 44.1, buffers: 5.8 });
+
+  const run = { sampleRate: 44100, inputFrames: 128, outputFrames: 128, queuedFrames: 0 };
+  const figure = measuredFor(store, CONFIG);
+  eq("a run as it was measured: the measured delay", runDelay(run, figure), { ms: 17, measured: true });
+  eq("what waits between the two sides comes on top", runDelay({ ...run, queuedFrames: 128 }, figure), { ms: 19.9, measured: true });
+  eq("not measured: the buffers", runDelay(run, null), { ms: 5.8, measured: false });
+  eq("another rate or granted buffer than measured: the buffers again",
+    [runDelay({ ...run, sampleRate: 48000 }, figure), runDelay({ ...run, outputFrames: 256 }, figure)].map((d) => d.measured), [false, false]);
+  const estimated = { roundTripSeconds: 0.26, latencySource: "estimated" };
+  eq("the delay line says it was measured", monitorDelayView({ roundTripSeconds: 0.02, latencySource: "measured" }, null, 17, true),
+    { key: "rec.monitorDelay.nativeMeasured", ms: 17, source: "native" });
+  eq("and still that takes are placed by an estimate", monitorDelayView(estimated, null, 17, true).key, "rec.monitorDelay.nativeMeasuredEstimated");
 }
 
 // ── Recording one input, hearing another ──
@@ -240,7 +280,10 @@ function fakeTauri({ status = { available: true, backend: "asio", error: null },
       if (f.failStop) throw f.failStop;
       return null;
     }
-    if (cmd === "audio_engine_measure") return { medianMs: 15, heard: 10, clicks: 10 };
+    if (cmd === "audio_engine_measure") {
+      if (f.run) throw "already-running";
+      return ANSWER;
+    }
     throw `no command ${cmd}`;
   }
   f.core = { invoke, Channel };
@@ -248,7 +291,7 @@ function fakeTauri({ status = { available: true, backend: "asio", error: null },
 }
 
 /** The page: a switch over a fake browser monitor. Notes every moment neither or both are heard. */
-function page(opts) {
+function page({ measuredOf, ...opts } = {}) {
   const tauri = fakeTauri(opts);
   const p = { tauri, facts: { ...FACTS, wanted: false }, browser: false, log: [], native: null };
   const sw = createMonitorSwitch({
@@ -259,7 +302,7 @@ function page(opts) {
       p.browser = on;
     },
   });
-  p.native = createNativeMonitor(createAudioEngine(tauri), (kind) => { if (kind === "state") sw.update(); });
+  p.native = createNativeMonitor(createAudioEngine(tauri), (kind) => { if (kind === "state") sw.update(); }, measuredOf);
   p.choice = sw.choice;
   p.set = async (facts) => { Object.assign(p.facts, facts); sw.update(); for (let i = 0; i < 5; i++) await turn(); };
   // As the checkbox does (recordUi.js).
@@ -409,6 +452,47 @@ for (const code of ["device-busy", "no-audio", "driver-timeout", "bad-buffer", "
   eq("another input chosen: the engine restarts on it", [p.heard(), p.tauri.calls.at(-1).args.request.inChannel], ["native", 0]);
 }
 
+// ── Measuring while it plays ──
+{
+  let store = {};
+  const p = page({ measuredOf: (request) => measuredFor(store, request) });
+  await p.tick(true);
+  eq("before a measure, the delay is the buffers'", [p.native.state().delayMs, p.native.state().measured], [5.8, false]);
+  await p.set({ silent: true });
+  eq("while it measures, neither monitor is heard", p.heard(), "none");
+  store = withMeasured(store, CONFIG, ANSWER);
+  await p.set({ silent: false });
+  eq("then the engine is back, with the measured delay", [p.heard(), p.native.state().delayMs, p.native.state().measured], ["native", 17, true]);
+  p.tauri.say({ inputFrames: 256, outputFrames: 256, queuedFrames: 0 });
+  eq("until the driver delivers another buffer", [p.native.state().delayMs, p.native.state().measured], [11.6, false]);
+}
+{
+  const engine = createAudioEngine(fakeTauri());
+  eq("a measure cancelled before the device opens never opens it",
+    await engine.measure(nativeRequest(CONFIG), () => false).catch((err) => err.code), "requested");
+  const tauri = fakeTauri();
+  const again = createAudioEngine(tauri);
+  await again.devices();
+  tauri.session += 1;
+  eq("a session that ended is replaced for a measure too", (await again.measure(nativeRequest(CONFIG))).heard, 10);
+}
+{
+  const listeners = new Set();
+  globalThis.CustomEvent = class { constructor(type) { this.type = type; } };
+  globalThis.document = {
+    addEventListener: (_, fn) => listeners.add(fn), removeEventListener: (_, fn) => listeners.delete(fn),
+    dispatchEvent: (ev) => [...listeners].forEach((fn) => fn(ev)),
+  };
+  let idle = false;
+  reportMonitor({ use: "native" }, { phase: "running" });
+  monitorIdle().then(() => { idle = true; });
+  await turn();
+  check("a measure waits while the engine still plays", !idle);
+  reportMonitor({ use: "off" }, { phase: "idle" });
+  await turn();
+  check("and goes on once it stopped", idle && !listeners.size);
+}
+
 // ── The latency takes are placed with ──
 {
   const store = new Map();
@@ -420,9 +504,15 @@ for (const code of ["device-busy", "no-audio", "driver-timeout", "bad-buffer", "
   p.tauri.say({ inputFrames: 64, outputFrames: 64, queuedFrames: 0 });
   await p.tick(false);
   const result = await createAudioEngine(p.tauri).measure(nativeRequest(CONFIG));
-  eq("the engine's round trip is answered", result.medianMs, 15);
+  eq("the engine's round trip is answered", result.medianMs, 17.04);
   eq("monitoring and measuring through the engine store nothing", JSON.stringify([...store]), before);
-  eq("the calibration for takes is untouched", [loadCalibration("mic1", 48000).roundTripMs, [...store.keys()]], [268, [calibrationKey("mic1", 48000)]]);
+  // As the button does (nativeMonitorSettings.js).
+  setMonitorMeasured(withMeasured(getMonitorMeasured(), CONFIG, result));
+  eq("the measured delay is stored under its own key", [...store.keys()], [calibrationKey("mic1", 48000), "stemdeck:capture:nativeMonitorMeasured"]);
+  eq("and read back", measuredFor(getMonitorMeasured(), nativeRequest(CONFIG)).medianMs, 17.04);
+  eq("the calibration for takes is untouched", [JSON.stringify([...store].slice(0, 1)), loadCalibration("mic1", 48000).roundTripMs], [before, 268]);
+  store.set("stemdeck:capture:nativeMonitorMeasured", "{broken");
+  eq("a stored figure that cannot be read counts as none", getMonitorMeasured(), {});
   const capture = Object.freeze({ roundTripSeconds: 0.268, latencySource: "measured" });
   monitorDelayView(capture, null, 15);
   eq("showing the engine's delay leaves the input's round trip alone", capture.roundTripSeconds, 0.268);

@@ -156,18 +156,20 @@ export function setupProblem(config, { devices }) {
  *   effectsOn  an armed track's live effects change the sound
  *   channels   the input channels the armed tracks record
  *   held       the latency test is running: it times the browser's path
+ *   silent     the engine's own delay is being measured: a monitor would play
+ *              the clicks back into the cable
  *   blocked    why the engine last failed or stopped, until Hear myself is
  *              turned on again. It is not started again on its own.
  */
 export function chooseMonitor({
   enabled = false, wanted = false, inputOpen = false, config, effectsOn = false, channels = [], held = false,
-  blocked = null,
+  silent = false, blocked = null,
 }) {
   const off = (why = null) => ({ use: "off", why, request: null });
   const browser = (why = null) => ({ use: "browser", why, request: null });
   // Any monitor would howl again.
   if (blocked === "feedback") return off("feedback");
-  if (!wanted || !inputOpen) return off();
+  if (!wanted || !inputOpen || silent) return off();
   if (!enabled || config?.mode !== "native" || held) return browser();
   // The engine has no effects.
   if (effectsOn) return browser("effects");
@@ -232,6 +234,76 @@ export function monitorStatusView(choice, state) {
 export function bufferDelayMs({ inputFrames = 0, outputFrames = 0, queuedFrames = 0, sampleRate = 0 }) {
   if (!(sampleRate > 0)) return null;
   return Math.round(((inputFrames + outputFrames + queuedFrames) / sampleRate) * 10000) / 10;
+}
+
+// ── The measured delay (nativeMonitorSettings.js) ──
+//
+// The engine plays clicks through a cable and times them. Its figure holds
+// both buffers, what the driver keeps on top of them and the converters
+// (audioengine/measure.rs). It describes the monitor only: takes are placed
+// with the calibration (latencyCalibration.js), which nothing here touches.
+
+/** Of ten clicks, how many have to come back for a figure. */
+const ENOUGH_HEARD = 0.8;
+/** Times further apart than this are noise or a struggling driver, not one delay. */
+const MAX_SPREAD_MS = 10;
+
+const tenth = (ms) => Math.round(ms * 10) / 10;
+const positive = (v) => Number.isFinite(v) && v > 0;
+
+/** What the engine's answer to a measure is worth: null for a usable figure, else {key, vars}. */
+export function measureProblem({ clicks, heard, medianMs, minMs, maxMs }) {
+  if (!heard || !positive(medianMs)) return { key: "settings.rec.native.measure.nothing", vars: {} };
+  if (heard < clicks * ENOUGH_HEARD) return { key: "settings.rec.native.measure.some", vars: { found: heard, total: clicks } };
+  if (maxMs - minMs > MAX_SPREAD_MS) {
+    return { key: "settings.rec.native.measure.uneven", vars: { min: tenth(minMs), max: tenth(maxMs) } };
+  }
+  return null;
+}
+
+// One figure per devices and buffer asked for. Not per channel: the channels
+// of a device share its buffers, and the cable often has to go into another
+// input than the instrument.
+const setupKey = ({ inputDevice, outputDevice, frames }) => JSON.stringify([inputDevice, outputDevice, frames]);
+
+/** The stored figures made safe: an object of setup key to figure. */
+export function normalizeMeasured(raw) {
+  const entries = raw && typeof raw === "object" && !Array.isArray(raw) ? Object.entries(raw) : [];
+  return Object.fromEntries(entries.filter(([, m]) => m
+    && [m.medianMs, m.minMs, m.maxMs, m.sampleRate, m.inputFrames, m.outputFrames].every(positive)));
+}
+
+/** The stored figures with the engine's answer for this setup (a config or a request). */
+export function withMeasured(store, setup, { medianMs, minMs, maxMs, sampleRate, inputFrames, outputFrames }) {
+  return { ...store, [setupKey(setup)]: { medianMs, minMs, maxMs, sampleRate, inputFrames, outputFrames } };
+}
+
+/** The stored figure for a setup, or null. */
+export function measuredFor(store, setup) {
+  return store[setupKey(setup)] ?? null;
+}
+
+/** The sentence for a stored figure: {key, vars}. */
+export function measuredView(measured) {
+  return {
+    key: "settings.rec.native.measure.result",
+    vars: {
+      ms: tenth(measured.medianMs), min: tenth(measured.minMs), max: tenth(measured.maxMs),
+      frames: Math.max(measured.inputFrames, measured.outputFrames), rate: measured.sampleRate / 1000,
+      buffers: bufferDelayMs(measured),
+    },
+  };
+}
+
+/**
+ * The delay of a run: {ms, measured}. The measured figure, plus what waits
+ * between the two sides now, as long as the device runs as it did then.
+ * Otherwise what the buffers make, which is a minimum.
+ */
+export function runDelay(run, measured) {
+  const fits = !!measured && ["sampleRate", "inputFrames", "outputFrames"].every((k) => measured[k] === run[k]);
+  if (!fits) return { ms: bufferDelayMs(run), measured: false };
+  return { ms: tenth(measured.medianMs + ((run.queuedFrames || 0) / run.sampleRate) * 1000), measured: true };
 }
 
 /**
