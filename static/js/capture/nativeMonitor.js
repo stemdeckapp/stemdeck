@@ -1,7 +1,8 @@
 // The desktop app's audio engine as the page uses it (#1451). The contract is
 // at the top of desktop/src-tauri/src/audioengine/mod.rs.
 //
-// Three parts, each replaceable in a test:
+// Three parts, each replaceable in a test, and the one engine the page shares
+// (pageAudioEngine):
 //   createAudioEngine    the Tauri commands and the message channel
 //   createNativeMonitor  keeps the engine on what is wanted, one call at a time
 //   createMonitorSwitch  plays either the browser's monitor or the engine's
@@ -14,7 +15,8 @@
 // placing of takes stay in the browser, and nothing here writes the latency
 // they use (latencyCalibration.js).
 
-import { bufferDelayMs, chooseMonitor, shownDeviceName } from "./nativeMonitorModel.js";
+import { isDesktopApp } from "./captureDevices.js";
+import { NATIVE_MONITOR_VISIBLE, bufferDelayMs, chooseMonitor, isBuiltInPair, shownDeviceName } from "./nativeMonitorModel.js";
 
 function coded(code, message = code) {
   return Object.assign(new Error(message), { code });
@@ -42,8 +44,8 @@ export function createAudioEngine(tauri = window.__TAURI__) {
       console.warn("[monitor] the desktop app has no audio engine:", err);
       throw coded("unavailable");
     }
+    backend = status?.backend ?? null;
     if (!status?.available) throw coded(status?.error === "driver-timeout" ? "driver-timeout" : "unavailable");
-    backend = status.backend;
     const channel = new tauri.core.Channel();
     channel.onmessage = (m) => { if (m && typeof m === "object") onMessage(m); };
     try {
@@ -70,7 +72,12 @@ export function createAudioEngine(tauri = window.__TAURI__) {
     }
   }
 
-  /** The devices, asked anew: {devices, sameDevice}. Loads every driver in turn, so it can take seconds. */
+  const find = (id) => list?.devices.find((d) => d.id === id);
+
+  /**
+   * The devices, asked anew: {devices, sameDevice}. Loads every driver in
+   * turn, so it can take seconds. While a run is on it is the last listing.
+   */
   async function devices() {
     await connect();
     list = await call("audio_engine_list");
@@ -87,6 +94,7 @@ export function createAudioEngine(tauri = window.__TAURI__) {
       // The engine opens only a device of its last listing.
       if (!list) await devices();
       if (!wanted()) throw coded("requested");
+      if (isBuiltInPair(find(request.inputDevice), find(request.outputDevice))) throw coded("built-in");
       try {
         return await call("audio_engine_start", { request });
       } catch (err) {
@@ -98,6 +106,15 @@ export function createAudioEngine(tauri = window.__TAURI__) {
   }
 
   return {
+    /** Why this computer cannot use the engine ("unavailable", "driver-timeout"), or null. Loads no driver. */
+    async trouble() {
+      try {
+        await connect();
+        return null;
+      } catch (err) {
+        return err.code;
+      }
+    },
     devices,
     start,
     /** Ends a run, and a start that has not answered. */
@@ -111,12 +128,38 @@ export function createAudioEngine(tauri = window.__TAURI__) {
       return call("audio_engine_measure", { request });
     },
     /** What the last listing calls a device, or "". */
-    nameOf: (id) => list?.devices.find((d) => d.id === id)?.name || "",
+    nameOf: (id) => find(id)?.name || "",
     /** Core Audio has not been measured on a Mac. */
     experimental: () => backend === "coreaudio",
     onMessage(fn) { onMessage = fn; },
   };
 }
+
+let shared = null;
+
+/**
+ * The page's engine, or null where there is none. The recording panel and
+ * Settings use the same one: a second session would end the first one's run.
+ */
+export function pageAudioEngine() {
+  if (!NATIVE_MONITOR_VISIBLE || !isDesktopApp()) return null;
+  shared ??= createAudioEngine();
+  return shared;
+}
+
+// What the recording panel plays, for Settings to show: the choice of
+// createMonitorSwitch and the state of createNativeMonitor.
+let report = { choice: { use: "off", why: null, request: null }, state: { phase: "idle" } };
+
+/** Fired on document when monitorReport() changed. */
+export const MONITOR_REPORT_EVENT = "stemdeck:monitor-report";
+
+export function reportMonitor(choice, state) {
+  report = { choice, state };
+  document.dispatchEvent(new CustomEvent(MONITOR_REPORT_EVENT));
+}
+
+export const monitorReport = () => report;
 
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 

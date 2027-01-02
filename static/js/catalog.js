@@ -6798,6 +6798,8 @@ const SETTINGS_SECTIONS = [
 // The Recording pane is built the first time it opens, so until then search
 // finds its settings from this list instead of from the page.
 const RECORDING_SEARCH_ROWS = ["mic", "iface", "latency", "camera", "quality", "mirror"];
+// Low latency monitoring too, where the desktop app has an audio engine.
+if (window.__TAURI__?.core?.invoke && !/Linux/.test(navigator.userAgent)) RECORDING_SEARCH_ROWS.push("native.mode");
 // The same for the Controllers pane (controller/controllersSettings.js): its
 // rows' title and description keys, without loading the module.
 const CONTROLLERS_SEARCH_ROWS = [

@@ -31,6 +31,14 @@ Three ways to get a secure context, in order of least effort:
 
 **`./run.sh: Permission denied`:** run `chmod +x run.sh`.
 
+**You hear yourself late while recording:** Hear myself through StemDeck plays through the browser monitor, which can be a quarter of a second late. The desktop app on Windows and macOS also has low latency monitoring, in Settings, Recording:
+
+- Choose "Low latency driver" under Low latency monitoring ("Low latency (Experimental)" on macOS, where it is off until you choose it), then the device, the input and the outputs your headphones are on. On Windows the device needs its maker's low latency driver installed.
+- It plays one input, without live effects. While an effect is on, or the armed tracks use more than one input, you hear the browser monitor.
+- "only takes a buffer of 1024 frames": StemDeck uses 64, 128, 256 or 512 frames. Set one of these in the device's own control panel, then press Look again. A device that has no such setting cannot be used.
+- The built-in microphone is refused together with the built-in speakers, because the sound would feed back. Use headphones.
+- The driver can take over the whole device while you hear yourself. Other programs may have no sound on it until you turn Hear myself off.
+
 ## Linux desktop app
 
 **StemDeck closes as soon as it opens on Wayland:** the terminal shows `Error 71 (Protocol error) dispatching to Wayland display`, often after `Missing acquire timeline`. This is WebKitGTK's DMA-BUF renderer, seen mostly with the NVIDIA driver. StemDeck turns that renderer off by itself in two cases: a Wayland session with the NVIDIA driver loaded, and after two launches in a row that closed before their window finished loading with the renderer on. One early close is not enough, because a kill, a logout or running out of memory looks the same. The second switch is saved, and it is not for good: after 10 launches that load cleanly, or when WebKitGTK or the NVIDIA driver changes, StemDeck tries the renderer again, and one more early close turns it back off. Each retry that ends that way doubles the wait: 20, then 40, then at most 80 clean launches. Quitting normally within the first 5 seconds is not counted as an early close, and it does not reset the count either. A logout or a `kill` (SIGTERM) in those seconds does count as an early close; the two-in-a-row rule is there so that one of them changes nothing. If StemDeck still closes, start it with the renderer off:

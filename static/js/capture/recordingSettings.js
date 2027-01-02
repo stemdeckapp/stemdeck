@@ -1,6 +1,7 @@
 // Settings > Recording: the two inputs (a microphone and an audio
 // interface, each with its level), the latency test and the latency set by
-// hand, and the camera.
+// hand, low latency monitoring in the desktop app (nativeMonitorSettings.js),
+// and the camera.
 //
 // These are set once per machine rather than per take, so they live in
 // Settings and the recording panel keeps only what changes from take to take
@@ -23,6 +24,7 @@ import { createPlaybackContext } from "../audioContext.js";
 import { checkCaptureSupport, renderPermissionState, requestMedia } from "./capturePermission.js";
 import { buildDevicePicker, getRememberedDevice, allowDeviceNames } from "./captureDevices.js";
 import { openCapture, meterFraction } from "./captureGraph.js";
+import { buildNativeMonitorSection } from "./nativeMonitorSettings.js";
 import { buildRolePicker } from "./trackInputs.js";
 import { runCalibration, setManualLatency, clearManualLatency } from "./latencyCalibration.js";
 import { parseManualLatencyMs, MANUAL_MAX_MS, CAL_MAX_RT_SEC } from "./latencyMath.js";
@@ -193,6 +195,8 @@ export function buildRecordingPane(pane) {
   const camStatus = el("div", "rec-permission");
   camStatus.hidden = true;
 
+  const monitor = buildNativeMonitorSection({ el, row, section });
+
   pane.append(
     section(
       allowRow, allowStatus,
@@ -203,6 +207,7 @@ export function buildRecordingPane(pane) {
       row("settings.rec.latency.title", "settings.rec.latency.desc", calBtn), testSeg, latency, calInstr, calProgress, calStatus,
       row("settings.rec.latency.manual.title", "settings.rec.latency.manual.desc", manual),
     ),
+    ...(monitor ? [monitor.element] : []),
     section(
       row("settings.rec.camera.title", "settings.rec.camera.desc", camSel),
       row("settings.rec.quality.title", "settings.rec.quality.desc", qualSel),
@@ -474,6 +479,7 @@ export function buildRecordingPane(pane) {
       testChoice = null;
       renderPermissionState(allowStatus, null);
       renderLatency();
+      monitor?.enter();
       const support = checkCaptureSupport();
       if (!support.ok) {
         for (const inp of Object.values(inputs)) renderPermissionState(inp.permission, support.reason, "audio");
@@ -496,6 +502,7 @@ export function buildRecordingPane(pane) {
       // Before the inputs and the context close: the test ends as cancelled,
       // stops its recorder and releases the controls.
       calAbort?.abort();
+      monitor?.leave();
       if (raf) cancelAnimationFrame(raf);
       raf = 0;
       stopCamera();

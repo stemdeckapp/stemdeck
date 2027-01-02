@@ -34,9 +34,8 @@ import { checkCaptureSupport, renderPermissionState } from "./capturePermission.
 import { openCapture, openSilentCapture, meterFraction } from "./captureGraph.js";
 import { monitorDelayView } from "./latencyMath.js";
 import { SETTINGS_EVENT, getNativeMonitor } from "./captureSettings.js";
-import { isDesktopApp } from "./captureDevices.js";
-import { createAudioEngine, createMonitorSwitch, createNativeMonitor } from "./nativeMonitor.js";
-import { NATIVE_MONITOR_VISIBLE, inputsDiffer, monitorStatusView, shownDeviceName, whyKey } from "./nativeMonitorModel.js";
+import { createMonitorSwitch, createNativeMonitor, pageAudioEngine, reportMonitor } from "./nativeMonitor.js";
+import { inputsDiffer, monitorStatusView, shownDeviceName, whyKey } from "./nativeMonitorModel.js";
 import { openRecordingSettings } from "./recordingSettings.js";
 import { recordBlockReason } from "./takeMath.js";
 import { startTake, onTakeEvent } from "./takeRecorder.js";
@@ -276,6 +275,7 @@ const monitorSwitch = createMonitorSwitch({
 /** Play the monitor that fits now: the input's own, or the engine's. */
 function updateMonitor() {
   monitorSwitch.update();
+  if (native) reportMonitor(monitorSwitch.choice(), native.state());
   renderMonitorStatus();
 }
 
@@ -303,6 +303,8 @@ function onNativeChange(kind) {
     const key = native.state().phase === "idle" ? whyKey(native.blocked()) : null;
     if (key && !panelOpen()) showTrackNote(t(key));
     renderLiveFx();
+  } else {
+    reportMonitor(monitorSwitch.choice(), native.state());
   }
   renderLatency();
 }
@@ -1039,7 +1041,8 @@ function onSettingsChanged(ev) {
 export function initRecordUi() {
   const e = els();
   if (!e.btn || !e.panel) return;
-  if (NATIVE_MONITOR_VISIBLE && isDesktopApp()) native = createNativeMonitor(createAudioEngine(), onNativeChange);
+  const engine = pageAudioEngine();
+  if (engine) native = createNativeMonitor(engine, onNativeChange);
   e.btn.addEventListener("click", (ev) => { ev.stopPropagation(); onRecordClick(); });
   e.optsBtn?.addEventListener("click", (ev) => {
     ev.stopPropagation();

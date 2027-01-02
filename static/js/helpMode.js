@@ -825,6 +825,15 @@ const SETTINGS = [
     ["settings.rec.iface.title", "help.set.recIface"],
     ["settings.rec.latency.title", "help.set.recLatency"],
     ["settings.rec.latency.manual.title", "help.set.recLatencyManual"],
+    // Low latency monitoring (capture/nativeMonitorSettings.js): desktop app
+    // only, and only where its audio engine is there.
+    ["settings.rec.native.mode.title", "help.set.recMonitorMode"],
+    ["settings.rec.native.device.title", "help.set.recMonitorDevice"],
+    ["settings.rec.native.input.title", "help.set.recMonitorInput"],
+    ["settings.rec.native.output.title", "help.set.recMonitorOutput"],
+    ["settings.rec.native.channels.title", "help.set.recMonitorChannels"],
+    ["settings.rec.native.buffer.title", "help.set.recMonitorBuffer"],
+    ["settings.rec.native.refresh.title", "help.set.recMonitorRefresh"],
     ["settings.rec.camera.title", "help.set.recCamera"],
   ]],
   // MIDI controllers (controller/controllersSettings.js, #1153), in the
