@@ -39,6 +39,11 @@ Three ways to get a secure context, in order of least effort:
 - To see the delay you really get, press Measure monitor latency. It needs a cable from one of the monitoring outputs to the monitoring input, plays ten clicks and shows the median. The figure covers both audio buffers, the driver and the converters, so it is higher than the buffers alone: 128 frames at 44.1 kHz are 5.8 ms of buffers. Until you measure, the recording panel shows that minimum. The figure is kept for each device and buffer size, and it does not change where your takes are placed.
 - The built-in microphone is refused together with the built-in speakers, because the sound would feed back. Use headphones.
 - The driver can take over the whole device while you hear yourself. Other programs may have no sound on it until you turn Hear myself off.
+- When the audio device is unplugged, used by another program or stops, or the computer goes to sleep, the recording panel says what happened and what to do. Low latency monitoring does not start again by itself: turn Hear myself through StemDeck off and on. Until then you hear the browser monitor, if its input is still there.
+- "is not connected, or another program is using it": many drivers give the same answer for both, so check the cable and close other programs that use the device.
+- "The audio driver does not answer": StemDeck gave up waiting for the driver, and the sound is off. Restart StemDeck.
+- When the sound feeds back, Hear myself turns itself off after about a second and a half at full level, and no monitor comes back until you turn it on again. Feedback that a speaker or an amplifier holds below full level is not noticed, so use headphones.
+- "The sound broke up several times": there were dropouts in three of the last ten seconds. Choose the buffer size the message names.
 
 ## Linux desktop app
 

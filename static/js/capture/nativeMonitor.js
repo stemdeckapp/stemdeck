@@ -16,7 +16,9 @@
 // nothing here writes the latency they use (latencyCalibration.js).
 
 import { isDesktopApp } from "./captureDevices.js";
-import { NATIVE_MONITOR_VISIBLE, bufferDelayMs, chooseMonitor, isBuiltInPair, runDelay, shownDeviceName } from "./nativeMonitorModel.js";
+import {
+  NATIVE_MONITOR_VISIBLE, bufferDelayMs, chooseMonitor, countDropouts, isBuiltInPair, largerBuffer, runDelay, shownDeviceName,
+} from "./nativeMonitorModel.js";
 
 function coded(code, message = code) {
   return Object.assign(new Error(message), { code });
@@ -126,6 +128,8 @@ export function createAudioEngine(tauri = window.__TAURI__) {
     measure: (request, wanted = () => true) => open("audio_engine_measure", request, wanted),
     /** What the last listing calls a device, or "". */
     nameOf: (id) => find(id)?.name || "",
+    /** The next buffer size up that the devices of a request take, or null. */
+    largerBuffer: ({ frames, inputDevice, outputDevice }) => largerBuffer(frames, ...[find(inputDevice), find(outputDevice)].filter(Boolean)),
     /** Core Audio has not been measured on a Mac. */
     experimental: () => backend === "coreaudio",
     onMessage(fn) { onMessage = fn; },
@@ -146,7 +150,7 @@ export function pageAudioEngine() {
 
 // What the recording panel plays, for Settings to show: the choice of
 // createMonitorSwitch and the state of createNativeMonitor.
-let report = { choice: { use: "off", why: null, request: null }, state: { phase: "idle" } };
+let report = { choice: { use: "off", why: null, request: null, heard: false }, state: { phase: "idle" } };
 
 /** Fired on document when monitorReport() changed. */
 export const MONITOR_REPORT_EVENT = "stemdeck:monitor-report";
@@ -177,7 +181,7 @@ const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
  * Keeps the engine on what is wanted: want(request) to play, want(null) to
  * stop. Calls never overlap; a change during one is picked up after it.
  *
- * `onChange(kind)` runs on "state" (started, stopped, failed) and "figures"
+ * `onChange(kind)` runs on "state" (started, stopped, failed, crackles) and "figures"
  * (the delay, at most once a second). `measuredOf(request)` is the figure
  * measured for it (nativeMonitorModel.measuredFor), or null.
  */
@@ -190,6 +194,8 @@ export function createNativeMonitor(engine, onChange = () => {}, measuredOf = ()
   // The run that is heard, or null.
   let run = null;
   let blocked = null;
+  // The run that was stopped from here before the engine said why it ended.
+  let unexplained = null;
   let settling = false;
   // Runs that stopped before the answer of their start arrived.
   const early = new Map();
@@ -203,13 +209,20 @@ export function createNativeMonitor(engine, onChange = () => {}, measuredOf = ()
   engine.onMessage((m) => {
     if (m.k === "stopped") {
       if (run?.id === m.run) finish(m.reason);
-      else early.set(m.run, m.reason);
+      else if (m.run === unexplained) {
+        // It howled just before the stop was asked for. The browser's monitor
+        // is on by now, and would howl too.
+        if (m.reason === "feedback") { blocked = m.reason; onChange("state"); }
+      } else early.set(m.run, m.reason);
     } else if (m.k === "status" && run?.id === m.run) {
       const before = bufferDelayMs(run);
+      const crackled = !!run.dropouts?.crackles;
+      run.dropouts = countDropouts(run.dropouts, m);
       // A second in which nothing was counted keeps the figures before it.
       run.inputFrames = m.inputFrames || run.inputFrames;
       run.outputFrames = m.outputFrames || run.outputFrames;
       run.queuedFrames = m.queuedFrames || 0;
+      if (run.dropouts.crackles !== crackled) onChange("state");
       if (bufferDelayMs(run) !== before) onChange("figures");
     }
   });
@@ -249,7 +262,10 @@ export function createNativeMonitor(engine, onChange = () => {}, measuredOf = ()
       if (err.code === "driver-timeout") blocked = err.code;
     }
     // Most often its "stopped" came first.
-    if (run === ending) finish("requested");
+    if (run === ending) {
+      unexplained = ending.id;
+      finish("requested");
+    }
   }
 
   async function settle() {
@@ -286,7 +302,7 @@ export function createNativeMonitor(engine, onChange = () => {}, measuredOf = ()
     blocked: () => blocked,
     /** True while the engine is heard. */
     running: () => run !== null,
-    /** For monitorStatusView and the delay line. */
+    /** For monitorStatusLines and the delay line. */
     state() {
       const phase = run ? "running" : starting ? "starting" : "idle";
       if (!run) return { phase };
@@ -301,6 +317,8 @@ export function createNativeMonitor(engine, onChange = () => {}, measuredOf = ()
         delayMs: delay.ms,
         measured: delay.measured,
         experimental: engine.experimental(),
+        crackles: !!run.dropouts?.crackles,
+        largerBuffer: engine.largerBuffer(run.request),
       };
     },
   };
@@ -315,7 +333,7 @@ export function createNativeMonitor(engine, onChange = () => {}, measuredOf = ()
  * plays until the engine is heard, and again as soon as it is not.
  */
 export function createMonitorSwitch({ native, facts, setBrowser }) {
-  let choice = { use: "off", why: null, request: null };
+  let choice = { use: "off", why: null, request: null, heard: false };
   return {
     update() {
       const engine = native();

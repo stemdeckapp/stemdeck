@@ -152,6 +152,38 @@ mod tests {
     }
 
     #[test]
+    fn a_pickup_next_to_a_speaker_is_silent_a_second_and_a_half_after_the_limit() {
+        // 20 ms from the output back into the pickup, and louder each time.
+        for (gain, back) in [(1.0, 1.2), (1.0, 4.0), (4.0, 0.5), (0.5, 2.5)] {
+            let mut rig = Rig::new(gain);
+            let mut air = std::collections::VecDeque::from(vec![vec![0.0; 128]; 7]);
+            let pluck: Vec<f32> = (0..128).map(|i| 0.1 * (i as f32 * 0.4).sin()).collect();
+            air.push_back(pluck);
+            let (mut blocks, mut at_limit, mut silent) = (0_u32, None, None);
+            while silent.is_none() {
+                let input = air.pop_front().unwrap();
+                let out = rig.play(&input);
+                let peak = out.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+                let clipped = input.iter().any(|s| s.abs() >= 0.98);
+                if at_limit.is_none() && (clipped || rig.shared.limited.load(Relaxed) > 0) {
+                    at_limit = Some(blocks);
+                }
+                if at_limit.is_some() && peak == 0.0 && rig.shared.feedback.load(Relaxed) {
+                    silent = Some(blocks);
+                }
+                air.push_back(out.iter().map(|s| (s * back).clamp(-1.0, 1.0)).collect());
+                blocks += 1;
+                assert!(blocks < 6 * RATE / 128, "gain {gain}, back {back}: no stop");
+            }
+            let seconds = (silent.unwrap() - at_limit.unwrap()) as f32 * 128.0 / RATE as f32;
+            assert!(
+                (1.4..1.65).contains(&seconds),
+                "gain {gain}, back {back}: {seconds} s"
+            );
+        }
+    }
+
+    #[test]
     fn a_missing_input_block_is_counted() {
         let mut rig = Rig::new(1.0);
         let mut out = [0.0; 128];

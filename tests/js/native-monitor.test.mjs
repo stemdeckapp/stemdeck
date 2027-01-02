@@ -12,7 +12,7 @@
 import { readFileSync } from "node:fs";
 import {
   NATIVE_MONITOR_VISIBLE, bufferDelayMs, buffersOf, chooseMonitor, compareDevices, inputsDiffer, isBuiltInPair,
-  measureProblem, measuredFor, measuredView, monitorStatusView, nativeRequest, normalizeMeasured, normalizeNativeMonitor,
+  countDropouts, largerBuffer, measureProblem, measuredFor, measuredView, monitorStatusLines, monitorStatusView, nativeRequest, normalizeMeasured, normalizeNativeMonitor,
   outputChoices, runDelay, setupProblem, shownDeviceName, whyKey, withDevice, withMeasured,
 } from "../../static/js/capture/nativeMonitorModel.js";
 import { createAudioEngine, createMonitorSwitch, createNativeMonitor, monitorIdle, pageAudioEngine, reportMonitor } from "../../static/js/capture/nativeMonitor.js";
@@ -54,6 +54,9 @@ for (const [name, facts, want] of [
   ["everything set: the engine", {}, "native:null"],
   ["Hear myself off: neither", { wanted: false }, "off:null"],
   ["no input open: neither", { inputOpen: false }, "off:null"],
+  ["the interface unplugged, which closes the input too: the reason stays", { inputOpen: false, blocked: "device-lost" }, "off:device-lost"],
+  ["with the browser's monitor chosen there is none", { inputOpen: false, blocked: "device-lost", config: normalizeNativeMonitor(null) }, "off:null"],
+  ["and none with Hear myself off", { wanted: false, blocked: "device-lost" }, "off:null"],
   ["a page without the engine: the browser's, with nothing to explain", { enabled: false }, "browser:null"],
   ["the browser's monitor chosen: the same", { config: normalizeNativeMonitor(null) }, "browser:null"],
   ["a pedal active: the browser's, because of the effects", { effectsOn: true }, "browser:effects"],
@@ -157,6 +160,38 @@ for (const [name, facts, want] of [
   eq("the engine's line", monitorStatusView({ use: "native" }, running), { key: "rec.native.on", vars: { device: "Focusrite USB", frames: 128, rate: 44.1 } });
   eq("Core Audio's line says Experimental", monitorStatusView({ use: "native" }, { ...running, experimental: true }).key, "rec.native.onExperimental");
   eq("the browser's monitor by choice: no line", monitorStatusView({ use: "browser", why: null }, { phase: "idle" }), null);
+
+  const keys = (facts, state = { phase: "idle" }) => monitorStatusLines(chooseMonitor({ ...FACTS, ...facts }), state).map((l) => l.key);
+  eq("a failure says why, and that the browser's monitor is heard", keys({ blocked: "sleep" }), ["rec.native.sleep", "rec.native.browserHeard"]);
+  eq("but not when the input is gone too", keys({ blocked: "device-lost", inputOpen: false }), ["rec.native.lost"]);
+  eq("nor while it opens again", keys({ blocked: "device-lost", inputLive: false }), ["rec.native.lost"]);
+  eq("after feedback nothing is heard, and nothing says so", keys({ blocked: "feedback" }), ["rec.native.feedback"]);
+  eq("effects name the browser's monitor themselves", keys({ effectsOn: true }), ["rec.native.effects"]);
+  eq("the browser's monitor by choice: nothing", keys({ config: normalizeNativeMonitor(null) }), []);
+  eq("crackling: the next buffer size", monitorStatusLines(chooseMonitor(FACTS), { ...running, crackles: true, largerBuffer: 256 }).at(-1),
+    { key: "rec.native.crackling", vars: { frames: 256 } });
+  eq("at the largest one: other words", keys({}, { ...running, crackles: true, largerBuffer: null }), ["rec.native.on", "rec.native.cracklingLargest"]);
+  // Every reason the player can do something about names the next step.
+  const acts = /turn Hear myself|in Settings|Restart StemDeck|headphones/;
+  eq("every failure names a next step", codes.filter((c) => !["unavailable", "effects", "one-input"].includes(c) && !acts.test(TRANSLATIONS.en[whyKey(c)])), []);
+  const heard = tables.flatMap((table) => codes.filter((c) => !["effects", "one-input"].includes(c) && table[whyKey(c)].includes(table["rec.native.browserHeard"])));
+  eq("no failure claims by itself that the browser's monitor is heard", heard, []);
+}
+
+// ── Crackling ──
+{
+  // The dropouts of each second, added up as the engine counts them.
+  const run = (...seconds) => {
+    let underruns = 0;
+    return seconds.reduce((watch, n) => countDropouts(watch, { underruns: underruns += n }), null).crackles;
+  };
+  eq("one bad second, or two, is no crackling", [run(40), run(3, 0, 3)], [false, false]);
+  eq("three are", run(1, 0, 1, 0, 0, 1), true);
+  eq("spread over more than ten seconds they are not", run(1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 1), false);
+  eq("it stays said when it gets better", run(1, 1, 1, ...Array(20).fill(0)), true);
+  eq("dropouts the driver reports count too", [1, 2, 3].reduce((w, glitches) => countDropouts(w, { glitches }), null).crackles, true);
+  eq("the next size up that every device takes",
+    [largerBuffer(128, { minFrames: 16, maxFrames: 512 }, { minFrames: 512, maxFrames: 1024 }), largerBuffer(256, { maxFrames: 256 }), largerBuffer(512)], [512, null, null]);
 }
 eq("a driver's name without the driver type",
   ["Focusrite USB ASIO", "MacBook Pro Speakers", "ASIO4ALL v2", "Generic Low Latency ASIO Driver", "CASIO USB-MIDI"].map(shownDeviceName),
@@ -242,7 +277,7 @@ const turn = () => new Promise((r) => setTimeout(r, 0));
 function fakeTauri({ status = { available: true, backend: "asio", error: null }, list = LIST } = {}) {
   const f = {
     calls: [], session: 0, runs: 0, run: null, channel: null, hold: false, pending: null,
-    failStart: null, failStop: null, stoppedFirst: null,
+    failStart: null, failStop: null, stoppedFirst: null, stopReason: "requested",
     heard: () => f.run !== null,
     count: (cmd) => f.calls.filter((c) => c.cmd === `audio_engine_${cmd}`).length,
     /** The run ends by itself. */
@@ -276,7 +311,8 @@ function fakeTauri({ status = { available: true, backend: "asio", error: null },
     }
     if (cmd === "audio_engine_stop") {
       if (f.pending) { f.pending.reject("requested"); f.pending = null; }
-      f.end("requested");
+      f.end(f.stopReason);
+      f.stopReason = "requested";
       if (f.failStop) throw f.failStop;
       return null;
     }
@@ -363,6 +399,48 @@ for (const reason of ["device-lost", "no-audio", "sleep", "internal", "closing"]
   eq("feedback: neither monitor is heard", p.heard(), "none");
   await p.set({ wanted: false });
   eq("and the reason stays on screen with Hear myself off", monitorStatusView(p.choice(), p.native.state()).key, "rec.native.feedback");
+}
+
+// An interface that is unplugged takes the browser's input with it.
+for (const order of ["the engine first", "the input first"]) {
+  const p = page();
+  await p.tick(true);
+  if (order === "the input first") {
+    p.tauri.stopReason = "device-lost";
+    await p.set({ inputOpen: false });
+  } else {
+    p.tauri.end("device-lost");
+    await p.set({ inputOpen: false });
+  }
+  eq(`unplugged, ${order}: nothing is heard, and the reason is said`,
+    [p.heard(), ...monitorStatusLines(p.choice(), p.native.state()).map((l) => l.key)], ["none", "rec.native.lost"]);
+  await p.set({ inputOpen: true });
+  eq(`unplugged, ${order}: plugged in again, it waits for the player`, [p.heard(), p.tauri.count("start")], ["browser", 1]);
+  await p.tick(false);
+  await p.tick(true);
+  eq(`unplugged, ${order}: and then plays`, p.heard(), "native");
+}
+{
+  const p = page();
+  await p.tick(true);
+  // The run is over, its message still on the way, when a pedal goes on.
+  const run = p.tauri.run;
+  p.tauri.run = null;
+  await p.set({ effectsOn: true });
+  p.tauri.channel.onmessage({ k: "stopped", run, reason: "feedback" });
+  await p.set({});
+  eq("feedback told after the stop was answered: neither monitor is heard", [p.heard(), p.choice().why], ["none", "feedback"]);
+}
+{
+  const p = page();
+  await p.tick(true);
+  for (const underruns of [2, 2, 5]) p.tauri.say({ inputFrames: 128, outputFrames: 128, underruns });
+  eq("two bad seconds are not worth a word", p.native.state().crackles, false);
+  p.tauri.say({ inputFrames: 128, outputFrames: 128, underruns: 9 });
+  eq("the third suggests the next buffer, and it goes on playing", [p.heard(), ...monitorStatusLines(p.choice(), p.native.state())],
+    ["native", monitorStatusView(p.choice(), p.native.state()), { key: "rec.native.crackling", vars: { frames: 256 } }]);
+  await p.set({ config: { ...CONFIG, frames: 256 } });
+  eq("with another buffer the count starts again", [p.heard(), p.native.state().crackles], ["native", false]);
 }
 
 // Starts that fail.

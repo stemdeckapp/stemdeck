@@ -19,7 +19,7 @@ import { announce, getMonitorMeasured, getNativeMonitor, setMonitorMeasured, set
 import { speakersWarning } from "./liveFxShared.js";
 import { MONITOR_REPORT_EVENT, monitorIdle, monitorReport, pageAudioEngine } from "./nativeMonitor.js";
 import {
-  NATIVE_BUFFERS, buffersOf, measureProblem, measuredFor, measuredView, monitorStatusView, nativeRequest, outputChoices,
+  NATIVE_BUFFERS, buffersOf, measureProblem, measuredFor, measuredView, monitorStatusLines, nativeRequest, outputChoices,
   setupProblem, shownDeviceName, whyKey, withDevice, withMeasured,
 } from "./nativeMonitorModel.js";
 import { channelText } from "./trackInputs.js";
@@ -191,10 +191,11 @@ export function buildNativeMonitorSection({ el, row, section, onMeasuring = () =
       : !list?.devices.length ? { key: `${K}.none`, vars: {} } : setupProblem(config, list);
     show(problem, wrong ? t(wrong.key, wrong.vars) : "");
     if (wrong) { show(status, ""); return; }
-    const view = monitorStatusView(choice, state) ?? { key: `${K}.ready`, vars: {} };
+    const said = monitorStatusLines(choice, state);
+    const lines = said.length ? said : [{ key: `${K}.ready`, vars: {} }];
     const delayKey = state.measured ? "rec.monitorDelay.nativeMeasured" : "rec.monitorDelay.native";
-    const delay = state.phase === "running" && state.delayMs ? ` ${t(delayKey, { ms: state.delayMs })}` : "";
-    show(status, t(view.key, view.vars) + delay);
+    if (state.phase === "running" && state.delayMs) lines.push({ key: delayKey, vars: { ms: state.delayMs } });
+    show(status, lines.map((line) => t(line.key, line.vars)).join(" "));
   }
 
   function renderMeasure() {

@@ -24,6 +24,8 @@ test.beforeEach(async ({ request }) => removeTracks(request));
 test.afterEach(async ({ request }) => removeTracks(request));
 
 const en = (key) => TRANSLATIONS.en[key];
+/** What the status says while the browser's monitor stands in. */
+const standIn = (key) => `${en(key)} ${en("rec.native.browserHeard")}`;
 
 const STORE = "stemdeck:capture:nativeMonitor";
 const CHOSEN = { mode: "native", inputDevice: "f", outputDevice: "f", inChannel: 0, outLeft: 0, outRight: 1, frames: 128 };
@@ -60,6 +62,12 @@ async function stubEngine(page, { chosen = CHOSEN, computer = WINDOWS } = {}) {
       // What a measure answers, or null to leave it open until a stop.
       measured: { sampleRate: 44100, inputFrames: 128, outputFrames: 128, clicks: 10, heard: 10, medianMs: 17.04, minMs: 16.9, maxMs: 17.26, inputPeak: 0.4, glitches: 0 },
       measuring: null,
+      // The code a start is refused with, or null.
+      refuse: null,
+      /** The engine's message of one second, with counts since the start. */
+      second(counts) {
+        this.channel.onmessage({ k: "status", run: this.run, inputFrames: 128, outputFrames: 128, queuedFrames: 0, ...counts });
+      },
       end(reason) {
         const run = this.run;
         this.run = 0;
@@ -81,6 +89,7 @@ async function stubEngine(page, { chosen = CHOSEN, computer = WINDOWS } = {}) {
         case "audio_engine_list":
           return computer.list;
         case "audio_engine_start":
+          if (engine.refuse) throw engine.refuse;
           engine.run = ++engine.runs;
           return { run: engine.run, sampleRate: 44100, inputFrames: 128, outputFrames: 128 };
         case "audio_engine_measure":
@@ -158,7 +167,7 @@ test("a lost device brings the browser's monitor back, feedback turns Hear mysel
   await heard(page).toBe("engine");
   await page.evaluate(() => window.__engine.end("device-lost"));
   await heard(page).toBe("browser");
-  await expect(status).toHaveText(en("rec.native.lost"));
+  await expect(status).toHaveText(standIn("rec.native.lost"));
   await box.uncheck();
   await box.check();
   await heard(page).toBe("engine");
@@ -166,6 +175,66 @@ test("a lost device brings the browser's monitor back, feedback turns Hear mysel
   await heard(page).toBe("");
   await expect(box).not.toBeChecked();
   await expect(status).toHaveText(en("rec.native.feedback"));
+});
+
+test("a busy device and a sleep say what to do, and the browser's monitor stands in", async ({ page }) => {
+  await desktop(page);
+  const status = page.locator("#recMonitorStatus");
+  const box = page.locator("#recMonitor");
+  await page.evaluate(() => { window.__engine.refuse = "device-busy"; });
+  await box.check();
+  await expect(status).toHaveText(standIn("rec.native.busy"));
+  await heard(page).toBe("browser");
+  await page.evaluate(() => { window.__engine.refuse = null; });
+  await box.uncheck();
+  await box.check();
+  await heard(page).toBe("engine");
+  const starts = await count(page, "audio_engine_start");
+  await page.evaluate(() => window.__engine.end("sleep"));
+  await expect(status).toHaveText(standIn("rec.native.sleep"));
+  await heard(page).toBe("browser");
+  // It never starts again by itself.
+  expect(await count(page, "audio_engine_start")).toBe(starts);
+});
+
+test("an interface that takes the browser's input with it still says why", async ({ page }) => {
+  await desktop(page);
+  await page.locator("#recMonitor").check();
+  await heard(page).toBe("engine");
+  await page.evaluate(async () => {
+    const { inputCapture } = await import("/js/capture/inputFx.js");
+    // The input cannot be opened again while the interface is away.
+    const real = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+    window.__asked = 0;
+    window.__replug = () => { navigator.mediaDevices.getUserMedia = real; };
+    navigator.mediaDevices.getUserMedia = async () => { window.__asked += 1; throw new DOMException("gone", "NotFoundError"); };
+    window.__engine.end("device-lost");
+    inputCapture().track.dispatchEvent(new Event("ended"));
+  });
+  // No browser monitor either, so the line does not claim one.
+  await expect(page.locator("#recMonitorStatus")).toHaveText(en("rec.native.lost"));
+  await expect(page.locator("#recMonitor")).toBeChecked();
+  // The meters run on every frame, and do not ask for the input on each.
+  await page.waitForTimeout(500);
+  expect(await page.evaluate(() => window.__asked)).toBeLessThan(5);
+  // Plugged in again: off and on brings low latency monitoring back.
+  await page.evaluate(() => window.__replug());
+  await page.locator("#recMonitor").uncheck();
+  await page.locator("#recMonitor").check();
+  await heard(page).toBe("engine");
+});
+
+test("crackling suggests the next buffer size", async ({ page }) => {
+  await desktop(page);
+  await page.locator("#recMonitor").check();
+  await heard(page).toBe("engine");
+  const status = page.locator("#recMonitorStatus");
+  const hint = en("rec.native.crackling").replace("{frames}", "256");
+  await page.evaluate(() => { for (const underruns of [1, 2]) window.__engine.second({ underruns }); });
+  await expect(status).not.toContainText(hint);
+  await page.evaluate(() => window.__engine.second({ underruns: 3 }));
+  await expect(status).toContainText(hint);
+  await heard(page).toBe("engine");
 });
 
 test("closing the panel with nothing armed stops the engine", async ({ page }) => {

@@ -35,7 +35,7 @@ import { openCapture, openSilentCapture, meterFraction } from "./captureGraph.js
 import { monitorDelayView } from "./latencyMath.js";
 import { SETTINGS_EVENT, getMonitorMeasured, getNativeMonitor } from "./captureSettings.js";
 import { createMonitorSwitch, createNativeMonitor, pageAudioEngine, reportMonitor } from "./nativeMonitor.js";
-import { inputsDiffer, measuredFor, monitorStatusView, shownDeviceName, whyKey } from "./nativeMonitorModel.js";
+import { inputsDiffer, measuredFor, monitorStatusLines, shownDeviceName } from "./nativeMonitorModel.js";
 import { openRecordingSettings } from "./recordingSettings.js";
 import { recordBlockReason } from "./takeMath.js";
 import { startTake, onTakeEvent } from "./takeRecorder.js";
@@ -65,9 +65,10 @@ let startPos = 0;
 // lanes, which replaces the engine and its AudioContext; this is what brings
 // the input back on the new one without another click.
 let wantCapture = false;
-// The input the armed tracks asked for could not be opened (not connected,
-// refused): no retry until the armed tracks or their inputs change.
-let armBlocked = null;
+// The input that could not be opened (not connected, refused). The meters ask
+// for the input on every frame, so neither asks for this one again until a
+// device comes or goes, the armed tracks change, or the user acts.
+let inputBlocked = null;
 let armRaf = 0;
 // Per armed mono track: how long its input has been silent while another
 // input of the device had signal (autoPick).
@@ -202,22 +203,27 @@ async function ensureCapture(want = wantedInput()) {
     updateMonitorSoon();
     if (showOpening && statusEl.textContent === t("rec.status.opening")) setStatus("");
     renderInputProblem(res.reason);
-    if (!res.capture) return res;
+    if (!res.capture) {
+      inputBlocked = deviceId;
+      return res;
+    }
     if (audioEngine !== engine) {
       res.capture.close();
       return { capture: null, reason: "unknown" };
     }
+    inputBlocked = null;
     if (deviceId && res.capture.fellBack && audioArmed().length) {
       // The armed track's device is gone and the browser opened another:
       // a meter or a monitor on the wrong input would mislead.
       res.capture.close();
-      armBlocked = deviceId;
+      inputBlocked = deviceId;
       showTrackNote(t("rec.status.trackInputMissing", { name: audioArmed()[0]?.name || "" }));
       return { capture: null, reason: null, missing: true };
     }
     capture = res.capture;
     captureWant = { deviceId, channelCount };
     wantCapture = true;
+    if (statusEl?.textContent === t("rec.status.inputLost")) setStatus("");
     // The live chains are built (or not) before the monitor is heard.
     setMonitoring(!!$("recMonitor")?.checked);
     routeMonitor(capture);
@@ -261,6 +267,7 @@ const monitorSwitch = createMonitorSwitch({
     wanted: !!$("recMonitor")?.checked,
     // The input of the song before still counts while the next one loads.
     inputOpen: !!opening || (!!capture && !capture.closed),
+    inputLive: !!liveCapture(),
     config: native ? getNativeMonitor() : null,
     effectsOn: !!native && inputChainsAllowed("studio") && audioArmed().some((tr) => chainIsActive(getInputFx(tr.id).chain)),
     channels: native ? audioArmed().flatMap((tr) => trackInput(tr).channels) : [],
@@ -302,9 +309,10 @@ function onNativeChange(kind) {
       setMonitoring(false);
       $("recPanel")?.classList.remove("monitoring");
     }
-    // With the panel closed its status line is not seen.
-    const key = native.state().phase === "idle" ? whyKey(native.blocked()) : null;
-    if (key && !panelOpen()) showTrackNote(t(key));
+    // With the panel closed its status line is not seen. Only the reason: an
+    // input that goes with the device takes the browser's monitor with it.
+    const why = native.state().phase === "idle" ? native.blocked() : null;
+    if (why && why === monitorSwitch.choice().why && !panelOpen()) showTrackNote(monitorStatusSentences()[0]);
     renderLiveFx();
   } else {
     reportMonitor(monitorSwitch.choice(), native.state());
@@ -312,14 +320,18 @@ function onNativeChange(kind) {
   renderLatency();
 }
 
-/** Under Hear myself: why this monitor plays, and whether another input is being recorded. */
+/** Which monitor plays, or why the chosen one does not and what to do about it. */
+function monitorStatusSentences() {
+  return monitorStatusLines(monitorSwitch.choice(), native.state()).map((line) => t(line.key, line.vars));
+}
+
+/** Under Hear myself: the status, and whether another input is being recorded. */
 function renderMonitorStatus() {
   const line = $("recMonitorStatus");
   const warn = $("recMonitorMismatch");
   if (!native || !line || !warn) return;
   const state = native.state();
-  const view = monitorStatusView(monitorSwitch.choice(), state);
-  const text = view ? t(view.key, view.vars) : "";
+  const text = monitorStatusSentences().join(" ");
   // A live region: the same words again would be read out again.
   if (line.textContent !== text) line.textContent = text;
   line.hidden = !text;
@@ -355,11 +367,7 @@ function startArmMeter() {
     let c = liveCapture();
     if (!c && audioEngine && !opening && !group) {
       const want = wantedInput();
-      // One try per armed set: a refused or missing input is not asked for
-      // again every frame (arming again, or another input, clears this).
-      if (armBlocked !== want.deviceId) {
-        ensureCapture(want).then((res) => { if (!res?.capture) armBlocked = want.deviceId; });
-      }
+      if (inputBlocked !== want.deviceId) ensureCapture(want);
     }
     if (c && !captureMatches(wantedInput()) && !group && !opening) {
       closeCapture();
@@ -472,7 +480,10 @@ function startMeter() {
     meterRaf = 0;
     if (!panelOpen()) return;
     const c = liveCapture();
-    if (!c && wantCapture && audioEngine && !opening && !group && panelWantsInput()) ensureCapture();
+    if (!c && wantCapture && audioEngine && !opening && !group && panelWantsInput()) {
+      const want = wantedInput();
+      if (inputBlocked !== want.deviceId) ensureCapture(want);
+    }
     // With tracks armed, what they record; else the whole device. A video
     // track records no sound, so it adds nothing to the meter.
     const armed = audioArmed();
@@ -1082,12 +1093,21 @@ export function initRecordUi() {
   e.monitor?.addEventListener("change", () => {
     // On: the chains are built before the monitor fades in. Off: they go
     // while it is still heard, so their removal is ducked, not clicked.
-    if (e.monitor.checked) native?.retry();
+    if (e.monitor.checked) {
+      native?.retry();
+      // An interface plugged in again: its input closed when it went away, and
+      // without one nothing is monitored.
+      if (!liveCapture() && !group && audioEngine && panelWantsInput() && checkCaptureSupport().ok) {
+        ensureCapture().then(() => { if (panelOpen()) placePanel(); });
+      }
+    }
     setMonitoring(e.monitor.checked);
     updateMonitor();
     e.panel.classList.toggle("monitoring", e.monitor.checked);
     renderLiveFx();
   });
+  // An interface plugged in again opens by itself while a meter is on.
+  navigator.mediaDevices?.addEventListener?.("devicechange", () => { inputBlocked = null; });
   e.keep?.addEventListener("click", onKeep);
   e.discard?.addEventListener("click", onDiscard);
 
@@ -1110,7 +1130,7 @@ export function initRecordUi() {
   // changes what the input should be: reopen it while the panel shows.
   document.addEventListener("stemdeck:tracks-armed", () => {
     if (isRecording()) return;
-    armBlocked = null;
+    inputBlocked = null;
     // Arming is a click: the moment a suspended context may start.
     const ctx = audioEngine?.audioContext;
     if (ctx?.state === "suspended") ctx.resume().catch((e) => console.warn("[rec] resume failed:", e));
