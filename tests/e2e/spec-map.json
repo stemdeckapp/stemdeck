@@ -322,7 +322,7 @@
     {
       "why": "Recording: capture, takes, take folders, track inputs, meters",
       "paths": ["static/js/capture/**", "static/js/vuScale.js", "static/css/recording.css", "app/api/takes.py", "app/pipeline/take_render.py", "tests/e2e/recording-helpers.mjs"],
-      "specs": ["recording", "recording-no-peaks", "recording-real-audio", "recording-tracks", "take-folders", "take-folders-live", "live-wave", "video-take", "track-header", "composer-arming", "drag-out", "eq-panels", "streamer-media", "streamer", "video-sync", "error-box-narrow", "performance-export-menu"]
+      "specs": ["native-monitor", "recording", "recording-no-peaks", "recording-real-audio", "recording-tracks", "take-folders", "take-folders-live", "live-wave", "video-take", "track-header", "composer-arming", "drag-out", "eq-panels", "streamer-media", "streamer", "video-sync", "error-box-narrow", "performance-export-menu"]
     },
     {
       "why": "Lane headers are built by the take lanes and the record UI, so every lane spec reads them",
@@ -350,7 +350,7 @@
         "static/js/capture/captureSettings.js", "static/js/capture/recordUi.js", "static/js/fx/**",
         "static/js/fxEngine.js", "static/css/fx.css"
       ],
-      "specs": ["live-input-fx", "performance-input-fx", "recording", "recording-tracks", "help-mode"]
+      "specs": ["native-monitor", "live-input-fx", "performance-input-fx", "recording", "recording-tracks", "help-mode"]
     },
     {
       "why": "Master bus, mastering and export",

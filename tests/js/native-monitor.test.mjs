@@ -1,0 +1,335 @@
+// The browser's monitor and the desktop app's audio engine, one heard at a
+// time (static/js/capture/nativeMonitor.js, nativeMonitorModel.js, #1451).
+//
+// The engine here is a fake that keeps the contract written at the top of
+// desktop/src-tauri/src/audioengine/mod.rs: sessions, runs, and a "stopped"
+// that can arrive before the answer of the start it ends. Its own behaviour is
+// covered by the cargo tests. That sound really moves from one monitor to the
+// other needs a computer with an audio interface.
+//
+// Run:  node tests/js/native-monitor.test.mjs
+
+import {
+  NATIVE_MONITOR_VISIBLE, bufferDelayMs, chooseMonitor, compareDevices, inputsDiffer, monitorStatusView,
+  nativeRequest, normalizeNativeMonitor, shownDeviceName, whyKey,
+} from "../../static/js/capture/nativeMonitorModel.js";
+import { createAudioEngine, createMonitorSwitch, createNativeMonitor } from "../../static/js/capture/nativeMonitor.js";
+import { monitorDelayView } from "../../static/js/capture/latencyMath.js";
+import { calibrationKey, loadCalibration, saveCalibration } from "../../static/js/capture/latencyCalibration.js";
+import { TRANSLATIONS } from "../../static/js/i18n.js";
+
+let pass = 0;
+let fail = 0;
+const check = (name, cond, detail = "") => {
+  if (cond) { pass++; console.log(`PASS  ${name}`); } else { fail++; console.log(`FAIL  ${name}${detail ? "  -- " + detail : ""}`); }
+};
+const eq = (name, got, want) => check(name, JSON.stringify(got) === JSON.stringify(want), `got ${JSON.stringify(got)}, want ${JSON.stringify(want)}`);
+// The failures below are provoked, and each is logged.
+console.warn = () => {};
+
+const CONFIG = normalizeNativeMonitor({
+  mode: "native", inputDevice: "focusrite", outputDevice: "focusrite", inChannel: 1, frames: 128,
+});
+const FACTS = { enabled: true, wanted: true, inputOpen: true, config: CONFIG, effectsOn: false, channels: [1], held: false };
+
+// ── What is stored ──
+check("nothing shows to users yet", NATIVE_MONITOR_VISIBLE === false);
+eq("the defaults: the browser's monitor, no device, 128 frames", normalizeNativeMonitor(null),
+  { mode: "browser", inputDevice: "", outputDevice: "", inChannel: null, outLeft: 0, outRight: 1, frames: 128 });
+eq("unusable stored values fall back to the defaults",
+  normalizeNativeMonitor({ mode: "turbo", inputDevice: 4, inChannel: -1, outLeft: 1.5, outRight: "2", frames: 32 }), normalizeNativeMonitor(null));
+eq("no request until a device and an input are chosen",
+  [nativeRequest(normalizeNativeMonitor({ mode: "native" })), nativeRequest({ ...CONFIG, inChannel: null })], [null, null]);
+eq("a request has the fields the engine accepts, and no other", Object.keys(nativeRequest(CONFIG)),
+  ["inputDevice", "outputDevice", "inChannel", "outLeft", "outRight", "frames"]);
+
+// ── Which monitor plays ──
+const pick = (facts) => { const c = chooseMonitor({ ...FACTS, ...facts }); return `${c.use}:${c.why}`; };
+for (const [name, facts, want] of [
+  ["everything set: the engine", {}, "native:null"],
+  ["Hear myself off: neither", { wanted: false }, "off:null"],
+  ["no input open: neither", { inputOpen: false }, "off:null"],
+  ["a page without the engine: the browser's, with nothing to explain", { enabled: false }, "browser:null"],
+  ["the browser's monitor chosen: the same", { config: normalizeNativeMonitor(null) }, "browser:null"],
+  ["a pedal active: the browser's, because of the effects", { effectsOn: true }, "browser:effects"],
+  ["two inputs armed: the browser's, which plays both", { channels: [0, 1] }, "browser:one-input"],
+  ["two tracks on one input: the engine", { channels: [1, 1] }, "native:null"],
+  ["no device chosen: the browser's", { config: { ...CONFIG, inputDevice: "" } }, "browser:not-set-up"],
+  ["the latency test: the browser's, as without the engine", { held: true }, "browser:null"],
+  ["after a failure: the browser's", { blocked: "device-lost" }, "browser:device-lost"],
+  ["after feedback: neither", { blocked: "feedback" }, "off:feedback"],
+  ["after feedback, with a pedal active: still neither", { blocked: "feedback", effectsOn: true }, "off:feedback"],
+]) eq(name, pick(facts), want);
+
+// ── What is said ──
+{
+  const codes = [
+    // ERR_* in audioengine/mod.rs, then the reasons of "stopped".
+    "unavailable", "closed", "stale-session", "already-running", "unknown-device", "same-device-only", "bad-channel",
+    "bad-buffer", "bad-gain", "device-busy", "driver-timeout", "backend",
+    "sleep", "device-lost", "no-audio", "feedback", "internal",
+    "effects", "one-input", "not-set-up",
+  ];
+  // pt-PT holds only what differs from pt.
+  const tables = Object.entries(TRANSLATIONS).filter(([lang]) => lang !== "pt-PT").map(([, table]) => table);
+  const silent = codes.filter((c) => tables.some((table) => !(whyKey(c) in table)));
+  eq("every code has a sentence in every language", silent, []);
+  eq("nothing is said while the window closes", whyKey("closing"), null);
+  const shown = Object.values(TRANSLATIONS).flatMap((table) => Object.entries(table))
+    .filter(([key]) => /^rec\.native|^rec\.monitorDelay|^help\.recMonitor/.test(key));
+  eq("the driver type is never named", shown.filter(([, v]) => /asio/i.test(v)), []);
+  const running = { phase: "running", device: "Focusrite USB", frames: 128, sampleRate: 44100, experimental: false };
+  eq("the engine's line", monitorStatusView({ use: "native" }, running), { key: "rec.native.on", vars: { device: "Focusrite USB", frames: 128, rate: 44.1 } });
+  eq("Core Audio's line says Experimental", monitorStatusView({ use: "native" }, { ...running, experimental: true }).key, "rec.native.onExperimental");
+  eq("the browser's monitor by choice: no line", monitorStatusView({ use: "browser", why: null }, { phase: "idle" }), null);
+}
+eq("a driver's name without the driver type", [shownDeviceName("Focusrite USB ASIO"), shownDeviceName("MacBook Pro Speakers")],
+  ["Focusrite USB", "MacBook Pro Speakers"]);
+
+// ── The delay ──
+eq("128 frames each way at 44.1 kHz make 5.8 ms", bufferDelayMs({ inputFrames: 128, outputFrames: 128, sampleRate: 44100 }), 5.8);
+eq("what waits between the two sides counts", bufferDelayMs({ inputFrames: 128, outputFrames: 128, queuedFrames: 64, sampleRate: 48000 }), 6.7);
+{
+  const measured = { roundTripSeconds: 0.02, latencySource: "measured" };
+  const guessed = { roundTripSeconds: 0.26, latencySource: "estimated" };
+  eq("the delay line shows the engine's delay", monitorDelayView(measured, null, 5.8), { key: "rec.monitorDelay.native", ms: 5.8, source: "native" });
+  eq("and still says when takes are placed by an estimate", monitorDelayView(measured, guessed, 5.8).key, "rec.monitorDelay.nativeEstimated");
+  eq("without the engine it is as before", monitorDelayView(measured), { key: "rec.monitorDelay.measured", ms: 20, source: "measured" });
+}
+
+// ── Recording one input, hearing another ──
+for (const [a, b, want] of [
+  ["Analogue 1 + 2 (Focusrite USB Audio)", "Focusrite USB ASIO", "same"],
+  ["Microphone (Scarlett Solo USB) (1235:8211)", "Focusrite USB ASIO", "same"],
+  ["Line (2- MG-XU) (0499:1703)", "Yamaha Steinberg USB ASIO", "same"],
+  ["Microphone (Realtek(R) Audio)", "Realtek ASIO", "same"],
+  ["Microphone (Logitech StreamCam)", "Focusrite USB ASIO", "different"],
+  ["MacBook Pro Microphone (Built-in)", "Scarlett Solo USB", "different"],
+  ["Microphone (Logitech StreamCam)", "ASIO4ALL v2", "unknown"],
+  ["Microphone (High Definition Audio Device)", "Focusrite USB ASIO", "unknown"],
+  ["", "Focusrite USB ASIO", "unknown"],
+]) eq(`${a || "(no name)"} and ${b}: ${want}`, compareDevices(a, b), want);
+{
+  const focusrite = (channel) => ({ name: "Focusrite USB ASIO", channel });
+  const label = "Analogue 1 + 2 (Focusrite USB Audio)";
+  eq("one interface, one input: no warning", inputsDiffer({ label, channels: [1] }, focusrite(1)), false);
+  eq("one interface, another of its inputs: a warning", inputsDiffer({ label, channels: [0] }, focusrite(1)), true);
+  eq("the third input, which the browser lists as a device's first: no warning",
+    inputsDiffer({ label: "Analogue 3 + 4 (Focusrite USB Audio)", channels: [0] }, focusrite(2)), false);
+  eq("nothing armed: only the devices are compared", inputsDiffer({ label, channels: [] }, focusrite(1)), false);
+  eq("another device: a warning", inputsDiffer({ label: "Microphone (Logitech StreamCam)", channels: [0] }, focusrite(0)), true);
+}
+
+// ── The two monitors together ──
+
+const LIST = { sameDevice: true, devices: [{ id: "focusrite", name: "Focusrite USB ASIO", inputs: 2, outputs: 2, sampleRate: 44100 }] };
+const turn = () => new Promise((r) => setTimeout(r, 0));
+
+/** A Tauri with an engine. `hold` keeps starts unanswered until `answer()`. */
+function fakeTauri({ status = { available: true, backend: "asio", error: null } } = {}) {
+  const f = {
+    calls: [], session: 0, runs: 0, run: null, channel: null, hold: false, pending: null,
+    failStart: null, failStop: null, stoppedFirst: null,
+    heard: () => f.run !== null,
+    count: (cmd) => f.calls.filter((c) => c.cmd === `audio_engine_${cmd}`).length,
+    /** The run ends by itself. */
+    end(reason) {
+      const run = f.run;
+      f.run = null;
+      if (run) f.channel.onmessage({ k: "stopped", run, reason });
+    },
+    say: (m) => f.channel.onmessage({ k: "status", run: f.run, ...m }),
+    answer() { const p = f.pending; f.pending = null; p?.resolve(); },
+  };
+  class Channel { constructor() { this.onmessage = null; } }
+  const started = () => {
+    f.runs += 1;
+    f.run = f.runs;
+    const answer = { run: f.run, sampleRate: 44100, inputFrames: 128, outputFrames: 128 };
+    if (f.stoppedFirst) f.end(f.stoppedFirst);
+    return answer;
+  };
+  async function invoke(cmd, args) {
+    f.calls.push({ cmd, args });
+    if (cmd === "audio_engine_status") return status;
+    if (cmd === "audio_engine_subscribe") { f.channel = args.channel; f.session += 1; return f.session; }
+    if (args.session !== f.session) throw "stale-session";
+    if (cmd === "audio_engine_list") return LIST;
+    if (cmd === "audio_engine_start") {
+      if (f.failStart) throw f.failStart;
+      if (f.run) throw "already-running";
+      if (f.hold) await new Promise((resolve, reject) => { f.pending = { resolve, reject }; });
+      return started();
+    }
+    if (cmd === "audio_engine_stop") {
+      if (f.pending) { f.pending.reject("requested"); f.pending = null; }
+      f.end("requested");
+      if (f.failStop) throw f.failStop;
+      return null;
+    }
+    if (cmd === "audio_engine_measure") return { medianMs: 15, heard: 10, clicks: 10 };
+    throw `no command ${cmd}`;
+  }
+  f.core = { invoke, Channel };
+  return f;
+}
+
+/** The page: a switch over a fake browser monitor. Notes every moment neither or both are heard. */
+function page(opts) {
+  const tauri = fakeTauri(opts);
+  const p = { tauri, facts: { ...FACTS, wanted: false }, browser: false, log: [], native: null };
+  const sw = createMonitorSwitch({
+    native: () => p.native,
+    facts: () => p.facts,
+    setBrowser(on) {
+      if (on !== p.browser) p.log.push(on ? "browser on" : "browser off");
+      p.browser = on;
+    },
+  });
+  p.native = createNativeMonitor(createAudioEngine(tauri), (kind) => { if (kind === "state") sw.update(); });
+  p.choice = sw.choice;
+  p.set = async (facts) => { Object.assign(p.facts, facts); sw.update(); for (let i = 0; i < 5; i++) await turn(); };
+  // As the checkbox does (recordUi.js).
+  p.tick = (on) => { if (on) p.native.retry(); return p.set({ wanted: on }); };
+  p.heard = () => [p.browser && "browser", tauri.heard() && "native"].filter(Boolean).join("+") || "none";
+  return p;
+}
+
+{
+  const p = page();
+  await p.set({});
+  check("nothing is asked of the engine before Hear myself is on", p.tauri.calls.length === 0);
+  p.tauri.hold = true;
+  await p.tick(true);
+  eq("while the engine starts, the browser's monitor is heard", p.heard(), "browser");
+  eq("and the line says so", monitorStatusView(p.choice(), p.native.state()).key, "rec.native.starting");
+  p.tauri.answer();
+  await turn(); await turn();
+  eq("once it is heard, the browser's is not", p.heard(), "native");
+  eq("the calls follow the contract's order", p.tauri.calls.map((c) => c.cmd.slice(13)), ["status", "subscribe", "list", "start"]);
+  eq("the granted buffer and the delay", [p.native.state().frames, p.native.state().delayMs], [128, 5.8]);
+  p.tauri.say({ inputFrames: 256, outputFrames: 256, queuedFrames: 0 });
+  eq("follow what the driver delivers", [p.native.state().frames, p.native.state().delayMs], [256, 11.6]);
+  p.tauri.hold = false;
+  await p.set({ effectsOn: true });
+  eq("a pedal goes on: the browser's monitor, alone", p.heard(), "browser");
+  eq("and the line says effects are on", monitorStatusView(p.choice(), p.native.state()).key, "rec.native.effects");
+  await p.set({ effectsOn: false });
+  eq("the pedal goes off: the engine again", p.heard(), "native");
+  await p.set({ held: true });
+  eq("the latency test runs without the engine", p.heard(), "browser");
+  await p.set({ held: false });
+  eq("and the engine returns after it", p.heard(), "native");
+  await p.set({ inputOpen: false });
+  eq("the input closes: nothing is heard", p.heard(), "none");
+  await p.set({ inputOpen: true });
+  await p.tick(false);
+  eq("Hear myself off: nothing is heard", p.heard(), "none");
+}
+
+// Every stop the engine reports by itself.
+for (const reason of ["device-lost", "no-audio", "sleep", "internal", "closing"]) {
+  const p = page();
+  await p.tick(true);
+  p.tauri.end(reason);
+  eq(`${reason}: the browser's monitor is back at once`, p.heard(), "browser");
+  await p.set({});
+  eq(`${reason}: the engine does not start again by itself`, p.tauri.count("start"), 1);
+  await p.tick(false);
+  await p.tick(true);
+  eq(`${reason}: turning Hear myself off and on tries again`, p.heard(), "native");
+}
+{
+  const p = page();
+  await p.tick(true);
+  p.tauri.end("feedback");
+  await p.set({});
+  eq("feedback: neither monitor is heard", p.heard(), "none");
+  await p.set({ wanted: false });
+  eq("and the reason stays on screen with Hear myself off", monitorStatusView(p.choice(), p.native.state()).key, "rec.native.feedback");
+}
+
+// Starts that fail.
+for (const code of ["device-busy", "no-audio", "driver-timeout", "bad-buffer", "backend: it broke"]) {
+  const p = page();
+  p.tauri.failStart = code;
+  await p.tick(true);
+  eq(`start answers ${code}: the browser's monitor`, [p.heard(), p.tauri.count("start")], ["browser", 1]);
+  check(`start answers ${code}: it was never muted`, !p.log.includes("browser off"), p.log.join(", "));
+}
+{
+  const p = page({ status: { available: false, backend: null, error: "no-backend" } });
+  await p.tick(true);
+  eq("a build without a backend: the browser's monitor", [p.heard(), p.choice().why], ["browser", "unavailable"]);
+  const old = page();
+  old.tauri.core.invoke = async () => { throw "Command audio_engine_status not found"; };
+  await old.tick(true);
+  eq("an app without the commands: the same", [old.heard(), old.choice().why], ["browser", "unavailable"]);
+}
+{
+  const p = page();
+  p.tauri.stoppedFirst = "device-lost";
+  await p.tick(true);
+  eq("a stop that arrives before its start's answer counts", [p.heard(), p.choice().why], ["browser", "device-lost"]);
+}
+{
+  const p = page();
+  p.tauri.hold = true;
+  await p.tick(true);
+  await p.tick(false);
+  eq("turned off while it starts: the start is ended, nothing is heard", [p.heard(), p.tauri.count("stop")], ["none", 1]);
+  p.tauri.hold = false;
+  await p.tick(true);
+  eq("turned on again: the engine", p.heard(), "native");
+}
+{
+  const p = page();
+  p.tauri.hold = true;
+  p.tick(true);
+  await turn(); await turn(); await turn();
+  p.tauri.hold = false;
+  p.tick(false);
+  await p.tick(true);
+  eq("turned off and on while it starts: the engine, once", [p.heard(), p.tauri.runs], ["native", 1]);
+}
+{
+  const p = page();
+  await p.tick(true);
+  p.tauri.failStop = "driver-timeout";
+  await p.set({ effectsOn: true });
+  eq("the driver hangs as it stops: the browser's monitor", p.heard(), "browser");
+  await p.set({ effectsOn: false });
+  eq("and the line says the driver does not answer", [p.heard(), monitorStatusView(p.choice(), p.native.state()).key], ["browser", "rec.native.timeout"]);
+}
+{
+  const p = page();
+  await p.tick(true);
+  await p.tick(false);
+  p.tauri.session += 1;
+  await p.tick(true);
+  eq("a session that ended is replaced", [p.heard(), p.tauri.count("subscribe")], ["native", 2]);
+  await p.set({ config: { ...CONFIG, inChannel: 0 } });
+  eq("another input chosen: the engine restarts on it", [p.heard(), p.tauri.calls.at(-1).args.request.inChannel], ["native", 0]);
+}
+
+// ── The latency takes are placed with ──
+{
+  const store = new Map();
+  globalThis.localStorage = { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, v), removeItem: (k) => store.delete(k) };
+  saveCalibration("mic1", 48000, { roundTripMs: 268, source: "measured" });
+  const before = JSON.stringify([...store]);
+  const p = page();
+  await p.tick(true);
+  p.tauri.say({ inputFrames: 64, outputFrames: 64, queuedFrames: 0 });
+  await p.tick(false);
+  const result = await createAudioEngine(p.tauri).measure(nativeRequest(CONFIG));
+  eq("the engine's round trip is answered", result.medianMs, 15);
+  eq("monitoring and measuring through the engine store nothing", JSON.stringify([...store]), before);
+  eq("the calibration for takes is untouched", [loadCalibration("mic1", 48000).roundTripMs, [...store.keys()]], [268, [calibrationKey("mic1", 48000)]]);
+  const capture = Object.freeze({ roundTripSeconds: 0.268, latencySource: "measured" });
+  monitorDelayView(capture, null, 15);
+  eq("showing the engine's delay leaves the input's round trip alone", capture.roundTripSeconds, 0.268);
+}
+
+console.log(`\n${pass} passed, ${fail} failed`);
+process.exit(fail ? 1 : 0);

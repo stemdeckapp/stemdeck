@@ -5,6 +5,7 @@
 // so choices made before Settings had a Recording tab still apply.
 
 import { parseInputFxStore, withInputFx } from "../fx/inputChainModel.js";
+import { normalizeNativeMonitor } from "./nativeMonitorModel.js";
 
 const QUALITY_KEY = "stemdeck:video:quality";
 const MIRROR_KEY = "stemdeck:video:mirrorPreview";
@@ -13,7 +14,8 @@ export const DEFAULT_CAMERA_QUALITY = "720";
 
 /**
  * Fired on document whenever a recording setting changes.
- * detail.kind: "audioinput" | "calibration" | "videoinput" | "quality" | "mirror"
+ * detail.kind: "audioinput" | "calibration" | "calibration-start" |
+ * "calibration-end" | "videoinput" | "quality" | "mirror" | "monitor"
  */
 export const SETTINGS_EVENT = "stemdeck:recording-settings";
 
@@ -71,6 +73,25 @@ export function readInputFxStore() {
 /** Store one track's live input effects (removed when nothing is set). */
 export function writeInputFx(trackId, rec) {
   write(INPUT_FX_KEY, JSON.stringify(withInputFx(readInputFxStore(), trackId, rec)));
+}
+
+// ── Low latency monitoring (capture/nativeMonitor.js) ──
+
+const NATIVE_MONITOR_KEY = "stemdeck:capture:nativeMonitor";
+
+/** The chosen monitor and its devices (nativeMonitorModel.normalizeNativeMonitor). */
+export function getNativeMonitor() {
+  try {
+    return normalizeNativeMonitor(JSON.parse(read(NATIVE_MONITOR_KEY, "{}")));
+  } catch (e) {
+    console.warn("[capture] the stored monitor choice is not readable:", e);
+    return normalizeNativeMonitor(null);
+  }
+}
+
+export function setNativeMonitor(config) {
+  write(NATIVE_MONITOR_KEY, JSON.stringify(normalizeNativeMonitor(config)));
+  announce("monitor");
 }
 
 export function announce(kind) {

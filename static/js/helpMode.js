@@ -284,6 +284,8 @@ const HELP = [
   ["#recPermission .rec-link", "help.recSettingsLink"],
   ["#recStatus .rec-link", "help.addTrack"],
   [".rec-check:has(#recMonitor)", "help.recMonitor"],
+  ["#recMonitorStatus", "help.recMonitorStatus"],
+  ["#recMonitorMismatch", "help.recMonitorMismatch"],
   ["#recPanel .rec-mute", "help.recMute"],
   ["#recKeep", "help.recKeep"],
   ["#recDiscard", "help.recDiscard"],
