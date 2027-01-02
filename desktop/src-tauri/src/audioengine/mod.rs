@@ -36,7 +36,10 @@
 //!
 //! `backend` is "asio" on Windows and "coreaudio" on macOS. "coreaudio" is
 //! experimental: nobody has measured it on a Mac, so the page labels it and
-//! leaves it off until the user turns it on. "asio" takes the whole interface
+//! leaves it off until the user turns it on. The label goes once `measure` on a
+//! Mac with an audio interface gives a median of at most 20 ms at 128 frames
+//! and 12 ms at 64, without crackle and with the backing track heard at the
+//! same time (#1453). "asio" takes the whole interface
 //! while it runs, and it is a code, not a word for the page to show: StemDeck
 //! writes "low latency driver" (NOTICE.md). `available` with an empty list means
 //! that no driver is installed, or none that loads.
@@ -70,6 +73,8 @@
 //! `measure` needs a cable from the output to the input, plays clicks for about
 //! five seconds and sends no messages. `stop` ends it, and it then rejects with
 //! the reason. `medianMs`, `minMs` and `maxMs` are null when no click was heard.
+//! The time is the delay of the monitor without `queuedFrames`; measure.rs says
+//! what is in it.
 //!
 //! # Sessions
 //!

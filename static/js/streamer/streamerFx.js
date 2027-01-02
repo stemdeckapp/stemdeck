@@ -89,6 +89,9 @@ export const perfFx = createInputFx({
 });
 
 let hear = false;
+// The desktop app's own monitor is being measured through a cable: this one
+// would play the clicks back into it (capture/nativeMonitorSettings.js).
+let measuring = false;
 let attached = null;
 let routeSig = "";
 let ui = null;
@@ -110,7 +113,7 @@ export function setHearing(on) {
   // As the recording panel: the chain is built (or taken out, ducked, while
   // the monitor still plays) before the monitor's gain moves.
   perfFx.setMonitoring(hear);
-  attached?.setMonitor(hear, monitorLevel());
+  attached?.setMonitor(hear && !measuring, monitorLevel());
   ui?.hearSwitch.set(hear);
   paintNotes();
   paintSpeakers();
@@ -125,7 +128,7 @@ export function setHearing(on) {
 export function setMonitorLevel(v, { save = true } = {}) {
   const next = monitorLevelOf(v);
   host.setLevel(next, save);
-  attached?.setMonitor(hear, next);
+  attached?.setMonitor(hear && !measuring, next);
   paintLevel();
 }
 
@@ -303,7 +306,7 @@ export function paintStreamerFx() {
     perfFx.attachCapture(attached);
     // A new input starts silent (captureGraph.js): it plays only if Hear
     // myself is on, once its routes are built.
-    attached?.setMonitor(hear, monitorLevel());
+    attached?.setMonitor(hear && !measuring, monitorLevel());
     paintSection();
   }
   const ch = host.channels();
@@ -320,7 +323,7 @@ export function paintStreamerFx() {
 export function streamerFxSettingsChanged() {
   perfFx.apply();
   // The Monitor level read again: heard at once if Hear myself is on.
-  attached?.setMonitor(hear, monitorLevel());
+  attached?.setMonitor(hear && !measuring, monitorLevel());
   paintSection();
 }
 
@@ -435,7 +438,13 @@ export function initStreamerFx({ channels, kind, read, write, level, setLevel, t
     if (id === ROUTE) paintSection();
     else paintLatency();
   });
-  document.addEventListener(SETTINGS_EVENT, (ev) => { if (ev.detail?.kind === "calibration") paintLatency(); });
+  document.addEventListener(SETTINGS_EVENT, (ev) => {
+    const kind = ev.detail?.kind;
+    if (kind === "calibration") paintLatency();
+    if (kind !== "measure-start" && kind !== "measure-end") return;
+    measuring = kind === "measure-start";
+    attached?.setMonitor(hear && !measuring, monitorLevel());
+  });
   navigator.mediaDevices?.addEventListener?.("devicechange", () => paintSpeakers());
   onLanguageChange(() => {
     strip?.refresh();

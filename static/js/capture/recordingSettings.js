@@ -195,7 +195,10 @@ export function buildRecordingPane(pane) {
   const camStatus = el("div", "rec-permission");
   camStatus.hidden = true;
 
-  const monitor = buildNativeMonitorSection({ el, row, section });
+  const monitor = buildNativeMonitorSection({
+    el, row, section,
+    onMeasuring: (on) => { calBtn.disabled = on; },
+  });
 
   pane.append(
     section(
@@ -226,6 +229,13 @@ export function buildRecordingPane(pane) {
   let calibrating = false;
   // The running test's cancel, or null.
   let calAbort = null;
+  // The latency test and the monitor's own measurement both play into the
+  // same cable: one at a time.
+  function setCalibrating(on) {
+    calibrating = on;
+    calBtn.disabled = on;
+    monitor?.hold(on);
+  }
 
   // ── Microphone ──
 
@@ -373,13 +383,11 @@ export function buildRecordingPane(pane) {
     // Claimed before the input is waited for: a second click while it opens
     // (a permission prompt, a slow device) would start a second test on the
     // same recorder, and the first would never hear "started".
-    calibrating = true;
-    calBtn.disabled = true;
+    setCalibrating(true);
     const tested = inputs[testRole()];
     const c = await openInput(tested);
     if (!c) {
-      calibrating = false;
-      calBtn.disabled = false;
+      setCalibrating(false);
       calStatus.textContent = t("rec.cal.needInputSettings");
       renderLatency();
       return;
@@ -418,8 +426,7 @@ export function buildRecordingPane(pane) {
     } finally {
       if (calAbort === abort) calAbort = null;
       announce("calibration-end");
-      calibrating = false;
-      calBtn.disabled = false;
+      setCalibrating(false);
       for (const inp of Object.values(inputs)) inp.picker.refresh();
       renderLatency();
     }

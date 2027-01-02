@@ -11,12 +11,12 @@
 // hands a Channel to audio_engine_subscribe, as the MIDI bridge does
 // (controller/sources/tauriMidiSource.js).
 //
-// Only what is heard goes through here. Recording, the latency test and the
-// placing of takes stay in the browser, and nothing here writes the latency
-// they use (latencyCalibration.js).
+// Only what is heard goes through here, and the measuring of its delay.
+// Recording, the latency test and the placing of takes stay in the browser, and
+// nothing here writes the latency they use (latencyCalibration.js).
 
 import { isDesktopApp } from "./captureDevices.js";
-import { NATIVE_MONITOR_VISIBLE, bufferDelayMs, chooseMonitor, isBuiltInPair, shownDeviceName } from "./nativeMonitorModel.js";
+import { NATIVE_MONITOR_VISIBLE, bufferDelayMs, chooseMonitor, isBuiltInPair, runDelay, shownDeviceName } from "./nativeMonitorModel.js";
 
 function coded(code, message = code) {
   return Object.assign(new Error(message), { code });
@@ -85,10 +85,10 @@ export function createAudioEngine(tauri = window.__TAURI__) {
   }
 
   /**
-   * Start, and resolve once audio flows both ways. `wanted` is asked before
-   * the device opens, since connecting and listing take time.
+   * A command that opens the device. `wanted` is asked before it does, since
+   * connecting and listing take time.
    */
-  async function start(request, wanted = () => true) {
+  async function open(cmd, request, wanted) {
     for (let again = false; ; again = true) {
       await connect();
       // The engine opens only a device of its last listing.
@@ -96,7 +96,7 @@ export function createAudioEngine(tauri = window.__TAURI__) {
       if (!wanted()) throw coded("requested");
       if (isBuiltInPair(find(request.inputDevice), find(request.outputDevice))) throw coded("built-in");
       try {
-        return await call("audio_engine_start", { request });
+        return await call(cmd, { request });
       } catch (err) {
         // The session ended, or the device came after the listing: ask once more.
         if (again || !["stale-session", "unknown-device"].includes(err.code)) throw err;
@@ -116,17 +116,14 @@ export function createAudioEngine(tauri = window.__TAURI__) {
       }
     },
     devices,
-    start,
-    /** Ends a run, and a start that has not answered. */
+    /** Start, and resolve once audio flows both ways. */
+    start: (request, wanted = () => true) => open("audio_engine_start", request, wanted),
+    /** Ends a run, a measure, and a start that has not answered. */
     async stop() {
       if (session !== null) await call("audio_engine_stop");
     },
     /** The round trip through a cable. Resolves the engine's figures and stores nothing. */
-    async measure(request) {
-      await connect();
-      if (!list) await devices();
-      return call("audio_engine_measure", { request });
-    },
+    measure: (request, wanted = () => true) => open("audio_engine_measure", request, wanted),
     /** What the last listing calls a device, or "". */
     nameOf: (id) => find(id)?.name || "",
     /** Core Audio has not been measured on a Mac. */
@@ -161,6 +158,19 @@ export function reportMonitor(choice, state) {
 
 export const monitorReport = () => report;
 
+/** Resolves once the recording panel's run is over: the engine has one place for a run. */
+export function monitorIdle() {
+  return new Promise((resolve) => {
+    const look = () => {
+      if (report.state.phase !== "idle") return;
+      document.removeEventListener(MONITOR_REPORT_EVENT, look);
+      resolve();
+    };
+    document.addEventListener(MONITOR_REPORT_EVENT, look);
+    look();
+  });
+}
+
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
 /**
@@ -168,9 +178,10 @@ const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
  * stop. Calls never overlap; a change during one is picked up after it.
  *
  * `onChange(kind)` runs on "state" (started, stopped, failed) and "figures"
- * (the delay, at most once a second).
+ * (the delay, at most once a second). `measuredOf(request)` is the figure
+ * measured for it (nativeMonitorModel.measuredFor), or null.
  */
-export function createNativeMonitor(engine, onChange = () => {}) {
+export function createNativeMonitor(engine, onChange = () => {}, measuredOf = () => null) {
   let goal = null;
   // The request being started, or null.
   let starting = null;
@@ -279,6 +290,7 @@ export function createNativeMonitor(engine, onChange = () => {}) {
     state() {
       const phase = run ? "running" : starting ? "starting" : "idle";
       if (!run) return { phase };
+      const delay = runDelay(run, measuredOf(run.request));
       return {
         phase,
         device: shownDeviceName(engine.nameOf(run.request.outputDevice)),
@@ -286,7 +298,8 @@ export function createNativeMonitor(engine, onChange = () => {}) {
         // The larger side is the buffer the driver granted.
         frames: Math.max(run.inputFrames, run.outputFrames),
         sampleRate: run.sampleRate,
-        delayMs: bufferDelayMs(run),
+        delayMs: delay.ms,
+        measured: delay.measured,
         experimental: engine.experimental(),
       };
     },

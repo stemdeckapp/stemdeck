@@ -834,6 +834,7 @@ const SETTINGS = [
     ["settings.rec.native.channels.title", "help.set.recMonitorChannels"],
     ["settings.rec.native.buffer.title", "help.set.recMonitorBuffer"],
     ["settings.rec.native.refresh.title", "help.set.recMonitorRefresh"],
+    ["settings.rec.native.measure.title", "help.set.recMonitorMeasure"],
     ["settings.rec.camera.title", "help.set.recCamera"],
   ]],
   // MIDI controllers (controller/controllersSettings.js, #1153), in the

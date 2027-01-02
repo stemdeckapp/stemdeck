@@ -1,7 +1,7 @@
 // Low latency monitoring in the recording panel (static/js/capture/recordUi.js
 // with nativeMonitor.js, #1451): the browser's monitor and the desktop app's
 // audio engine, one heard at a time. And its settings in Settings > Recording
-// (nativeMonitorSettings.js, #1452).
+// (nativeMonitorSettings.js, #1452), with the measuring of its delay (#1453).
 //
 // The engine is a stub that answers the commands of
 // desktop/src-tauri/src/audioengine/mod.rs; no Rust runs and nothing plays.
@@ -57,6 +57,9 @@ async function stubEngine(page, { chosen = CHOSEN, computer = WINDOWS } = {}) {
     if (chosen && !localStorage.getItem(key)) localStorage.setItem(key, JSON.stringify(chosen));
     const engine = {
       calls: [], run: 0, runs: 0, channel: null,
+      // What a measure answers, or null to leave it open until a stop.
+      measured: { sampleRate: 44100, inputFrames: 128, outputFrames: 128, clicks: 10, heard: 10, medianMs: 17.04, minMs: 16.9, maxMs: 17.26, inputPeak: 0.4, glitches: 0 },
+      measuring: null,
       end(reason) {
         const run = this.run;
         this.run = 0;
@@ -80,8 +83,14 @@ async function stubEngine(page, { chosen = CHOSEN, computer = WINDOWS } = {}) {
         case "audio_engine_start":
           engine.run = ++engine.runs;
           return { run: engine.run, sampleRate: 44100, inputFrames: 128, outputFrames: 128 };
+        case "audio_engine_measure":
+          if (engine.run) throw "already-running";
+          if (engine.measured) return engine.measured;
+          return new Promise((_, reject) => { engine.measuring = reject; });
         default:
           engine.end("requested");
+          engine.measuring?.("requested");
+          engine.measuring = null;
           return null;
       }
     };
@@ -252,6 +261,60 @@ test("Settings shows what is heard, and a change there is heard at once", async 
   await page.locator("#setRecMonitorMode").selectOption("browser");
   await heard(page).toBe("browser");
   await expect(page.locator("#setRecMonitorStatus")).toBeHidden();
+});
+
+test("measuring silences the monitor, and the figure shows where the delay is", async ({ page }) => {
+  await desktop(page);
+  const delay = page.locator("#recMonitorDelay");
+  await page.locator("#recMonitor").check();
+  await heard(page).toBe("engine");
+  await expect(delay).toContainText("at least 5.8 ms late");
+  const calibration = () => page.evaluate(() => Object.entries(localStorage).filter(([key]) => /latency|calibration/i.test(key)));
+  const before = await calibration();
+
+  await openRecordingTab(page);
+  const measure = page.locator("#setRecMonitorMeasure");
+  const result = page.locator("#setRecMonitorMeasured");
+  await expect(measure).toBeEnabled();
+  await expect(result).toBeHidden();
+  // Left open first: nothing may play into the cable while it runs.
+  await page.evaluate(() => { window.__engine.held = window.__engine.measured; window.__engine.measured = null; });
+  await measure.click();
+  await expect(result).toHaveText(en("settings.rec.native.measure.running"));
+  await heard(page).toBe("");
+  await expect(measure).toBeDisabled();
+  await expect(page.locator("#setRecMonitorBuffer")).toBeDisabled();
+  await expect(page.locator("#setRecCalibrate")).toBeDisabled();
+  // Another tab ends it, and the monitor is back.
+  await page.locator('.settings-tab[data-tab="export"]').click();
+  await heard(page).toBe("engine");
+  await page.locator('.settings-tab[data-tab="recording"]').click();
+  await expect(result).toBeHidden();
+
+  await page.evaluate(() => { window.__engine.measured = window.__engine.held; });
+  await expect(measure).toBeEnabled();
+  await measure.click();
+  await expect(result).toContainText("Measured: 17 ms at 128 frames and 44.1 kHz (from 16.9 to 17.3 ms).");
+  await heard(page).toBe("engine");
+  await expect(page.locator("#setRecMonitorStatus")).toContainText("about 17 ms late");
+  await expect(delay).toContainText("about 17 ms late");
+  // The latency takes are placed with is another figure.
+  expect(await calibration()).toEqual(before);
+});
+
+test("a measure without a cable says so and stores nothing", async ({ page }) => {
+  await stubEngine(page);
+  await openStudio(page);
+  await openRecordingTab(page);
+  await page.evaluate(() => Object.assign(window.__engine.measured, { heard: 0, medianMs: null, minMs: null, maxMs: null }));
+  const measure = page.locator("#setRecMonitorMeasure");
+  await expect(measure).toBeEnabled();
+  await measure.click();
+  await expect(page.locator("#setRecMonitorMeasured")).toHaveText(en("settings.rec.native.measure.nothing"));
+  expect(await page.evaluate(() => localStorage.getItem("stemdeck:capture:nativeMonitorMeasured"))).toBeNull();
+  // Without an input there is nothing to measure.
+  await page.locator("#setRecMonitorInput").selectOption("");
+  await expect(measure).toBeDisabled();
 });
 
 test("a build without the engine, and a browser, have no such settings", async ({ page }) => {
